@@ -1,0 +1,17 @@
+part,source,placed,rx_deg,ry_deg,rz_deg,tx,ty,tz,gap_required_mm,nearest_part_mm,hp_penalty,classes
+F_lower_leg_1,F_lower_leg.step,True,-45.0,-35.264,45.0,96.718,101.784,124.683,5.0,8.39,1.089,
+F_lower_leg_2,F_lower_leg.step,True,-45.0,-35.264,45.0,192.984,144.851,124.683,5.0,10.52,1.089,
+F_lower_leg_3,F_lower_leg.step,True,-45.0,-35.264,75.0,97.632,-8.26,134.817,5.0,8.96,1.102,
+F_lower_leg_4,F_lower_leg.step,True,-90.0,-90.0,0.0,45.6,354.133,5.067,5.0,8.71,1.266,
+F_lid_stem_1,F_lid_stem.step,True,71.398,1.354,45.973,304.718,77.799,73.85,5.0,10.03,0.967,cylindrical
+F_lid_stem_2,F_lid_stem.step,True,66.323,-12.968,19.734,75.98,41.121,102.255,5.0,10.4,0.968,cylindrical
+F_lid_stem_3,F_lid_stem.step,True,90.0,0.0,90.0,365.867,295.843,118.577,5.0,10.08,1.029,cylindrical
+F_lid_stem_4,F_lid_stem.step,True,-90.0,0.0,90.0,14.067,148.909,123.644,5.0,8.39,1.029,cylindrical
+F_upper_1,F_upper.step,True,154.562,-23.246,140.316,237.015,222.68,117.081,5.0,8.71,1.058,
+F_upper_2,F_upper.step,True,46.429,-35.924,-150.831,272.482,82.393,58.014,5.0,9.29,0.883,
+F_upper_3,F_upper.step,True,45.0,-35.264,15.0,94.795,283.804,65.786,5.0,9.96,0.881,
+F_upper_4,F_upper.step,True,46.429,-35.924,-60.831,188.015,176.215,106.147,5.0,8.96,0.883,
+clamp_ring_1,F_clamp_ring.stl,True,180.0,0.0,0.0,280.733,78.052,237.167,5.0,12.41,0.461,plate
+clamp_ring_2,F_clamp_ring.stl,True,0.0,0.0,90.0,100.852,78.067,244.633,5.0,9.67,0.461,plate
+clamp_ring_3,F_clamp_ring.stl,True,0.0,0.0,90.0,121.119,83.133,257.3,5.0,9.67,0.461,plate
+clamp_ring_4,F_clamp_ring.stl,True,0.0,0.0,90.0,212.319,219.933,254.767,5.0,9.36,0.461,plate

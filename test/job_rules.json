@@ -1,0 +1,5 @@
+{"box": [300, 300, 250], "gap": 5, "wall_xy": 5, "wall_z": 3, "quality": 0.7, "priority": "accuracy", "grouping": "grouped",
+ "items": [{"file": "F_lid_stem.step", "qty": 3, "rules": {"orientation": "upright"}},
+           {"file": "F_clamp_ring.stl", "qty": 2, "name": "ring", "rules": {"critical": true}},
+           {"file": "rules/rod_150.step", "qty": 4},
+           {"file": "rules/plate_150x100x3.stl", "qty": 2}]}

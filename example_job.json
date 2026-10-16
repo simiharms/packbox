@@ -1,0 +1,17 @@
+{
+  "box": [380, 380, 284],
+  "gap": 5,
+  "wall_xy": 5,
+  "wall_z": 3,
+  "quality": 0.5,
+  "priority": "balanced",
+  "grouping": "mixed",
+  "cross_section": true,
+  "cs_extra_height": 0,
+  "items": [
+    {"file": "test/F_lower_leg.step", "qty": 4},
+    {"file": "test/F_upper.step", "qty": 4},
+    {"file": "test/F_lid_stem.step", "qty": 4},
+    {"file": "test/F_clamp_ring.stl", "qty": 4, "name": "clamp_ring"}
+  ]
+}

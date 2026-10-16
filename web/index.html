@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>packbox · MJF build packer</title>
+<link rel="stylesheet" href="/web/style.css">
+<script type="importmap">
+{ "imports": { "three": "/web/vendor/three.module.min.js", "three/addons/": "/web/vendor/jsm/" } }
+</script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">▣</span> packbox <span class="sub">MJF build packer</span></div>
+  <div class="hdr-right">
+    <span id="status-pill" class="pill">ready</span>
+    <button id="rules-btn" class="ghost small" title="orientation rules from the HP MJF guide">HP rules</button>
+    <button id="theme" class="ghost small" title="toggle dark mode">◐</button>
+  </div>
+</header>
+
+<main id="main">
+  <aside id="side">
+    <section class="card">
+      <div id="drop" tabindex="0">
+        <div class="drop-icon">⇩</div>
+        <div><b>Drop STEP / STL / 3MF files</b></div>
+        <div class="muted">or click to browse · multi-solid STEP and 3MF builds are split into parts</div>
+        <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
+      </div>
+      <div id="parts-head" class="row between hidden">
+        <h3>Parts <span id="parts-count" class="muted"></span></h3>
+        <button id="clear-parts" class="ghost small">remove all</button>
+      </div>
+      <div id="parts"></div>
+    </section>
+
+    <section class="card">
+      <h3>Build box</h3>
+      <select id="preset" aria-label="printer preset"></select>
+      <div class="row three">
+        <label>X <input id="bx" type="number" min="10" step="1"></label>
+        <label>Y <input id="by" type="number" min="10" step="1"></label>
+        <label>Z (height) <input id="bz" type="number" min="10" step="1"></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Distances</h3>
+      <div class="slider">
+        <div class="row between"><span>Between parts</span><output id="gap-v"></output></div>
+        <input id="gap" type="range" min="1" max="20" step="0.5" aria-label="distance between parts">
+      </div>
+      <div class="slider">
+        <div class="row between"><span>To side walls</span><output id="wxy-v"></output></div>
+        <input id="wxy" type="range" min="0" max="40" step="1" aria-label="distance to side walls">
+      </div>
+      <div class="slider">
+        <div class="row between"><span>To floor &amp; top</span><output id="wz-v"></output></div>
+        <input id="wz" type="range" min="0" max="30" step="1" aria-label="distance to floor and top">
+      </div>
+      <label class="check"><input id="dense" type="checkbox"> dense parts ≥ <input id="dense-gap" type="number" min="5" max="30" step="1" class="tiny"> mm apart <span class="muted">(HP: elephant skin)</span></label>
+    </section>
+
+    <section class="card">
+      <h3>Quantity ⟷ Quality</h3>
+      <div class="slider">
+        <input id="quality" type="range" min="0" max="100" step="5" aria-label="quantity versus quality">
+        <div class="row between ends"><span>max. parts per build</span><output id="quality-v"></output><span>max. part quality</span></div>
+      </div>
+      <p id="quality-hint" class="hint"></p>
+    </section>
+
+    <section class="card">
+      <div class="row between">
+        <h3>Floor first</h3>
+        <label class="switch" title="on / off"><input id="floor" type="checkbox"><span></span></label>
+      </div>
+      <p class="hint">Fills the floor and the lower part of the box before the build grows upwards; the build height drives powder,
+        print and cooling time. Within the orientation tolerance of the quality slider, packbox picks the orientation that does not raise the build.</p>
+      <label class="check"><input id="compact" type="checkbox"> Monte Carlo compaction after packing
+        <span class="muted">(drops the top parts lower, shakes floor parts into corners, retries parts that did not fit)</span></label>
+    </section>
+
+    <section class="card">
+      <div class="row between"><h3>HP goals</h3><span id="lock-state" class="muted"></span></div>
+      <div class="row">
+        <select id="priority" aria-label="goal preset"></select>
+        <button id="unlock" class="ghost small nowrap" title="unlock the sliders (switches to Custom)">🔒 Edit</button>
+      </div>
+      <div id="goals">
+        <div class="slider goal">
+          <div class="row between"><span title="stair-stepping, flat tops, smooth down-facing surfaces">Look &amp; feel</span><output id="g-look-v"></output></div>
+          <input id="g-look" type="range" min="0" max="100" step="5" aria-label="emphasis look and feel">
+        </div>
+        <div class="slider goal">
+          <div class="row between"><span title="holes and cylinders vertical, plates flat, critical parts centred">Dimensional accuracy</span><output id="g-accuracy-v"></output></div>
+          <input id="g-accuracy" type="range" min="0" max="100" step="5" aria-label="emphasis dimensional accuracy">
+        </div>
+        <div class="slider goal">
+          <div class="row between"><span title="low parts, short build, low packing density">Mechanical properties</span><output id="g-mechanical-v"></output></div>
+          <input id="g-mechanical" type="range" min="0" max="100" step="5" aria-label="emphasis mechanical properties">
+        </div>
+      </div>
+      <p id="priority-hint" class="hint"></p>
+      <label class="check top" title="look & feel term: big planar faces end up between these angles to the base plate (diagonal placement, HP p12). Taller parts, so a higher build."><input id="diag" type="checkbox"> <span>Diagonal finish (look &amp; feel): big flat faces
+        <span class="nowrap"><input id="diag-min" type="number" min="0" max="90" step="5" class="tiny deg">–<input id="diag-max" type="number" min="0" max="90" step="5" class="tiny deg">°</span> to the base plate</span></label>
+    </section>
+
+    <section class="card">
+      <div class="row between">
+        <h3>Cross-section optimizer</h3>
+        <label class="switch" title="on / off"><input id="cs" type="checkbox"><span></span></label>
+      </div>
+      <p class="hint" id="cs-hint">Balances the fused area per layer (HP p10): staggers parts so that big cross-sections do not start or end in the same layers. Never raises the build height (unless allowed below), never worsens orientations or gaps.</p>
+      <div class="slider" id="csx-wrap">
+        <div class="row between"><span>Allowed extra build height</span><output id="csx-v"></output></div>
+        <input id="csx" type="range" min="0" max="60" step="1" aria-label="allowed extra build height">
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row between">
+        <h3>Small parts cage</h3>
+        <label class="switch" title="on / off"><input id="cage" type="checkbox"><span></span></label>
+      </div>
+      <p class="hint">Parts below the volume limit are packed together inside a printed grid cage, so they do not get lost in the powder.
+        Openings are sized from the smallest part; cut the bars to open the cage after depowdering.</p>
+      <div class="row three">
+        <label>below (cm³) <input id="cage-vol" type="number" min="0.05" max="50" step="0.1"></label>
+        <label>bars (mm) <input id="cage-bar" type="number" min="0.8" max="4" step="0.1"></label>
+        <label>gap inside (mm) <input id="cage-gap" type="number" min="1" max="10" step="0.5"></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Identical parts</h3>
+      <div class="seg" id="grouping">
+        <button data-v="mixed">Best fit (scattered)</button>
+        <button data-v="grouped">Grouped together</button>
+      </div>
+      <p class="hint" style="min-height:0">Grouped copies stand next to each other <b>in the same orientation</b>.</p>
+      <details class="adv">
+        <summary>Advanced</summary>
+        <label>Orientation search
+          <select id="orient"><option value="fast">fast (24)</option><option value="normal">normal (~100)</option><option value="thorough">thorough (~200)</option></select>
+        </label>
+        <label>Search
+          <select id="search"><option value="fast">fast: coarse pre-selection, ~2–4× faster</option><option value="exact">exact: every orientation at full resolution</option></select>
+        </label>
+        <label>Attempts (different part orders, run in parallel on all cores) <input id="attempts" type="number" min="1" max="32" step="1" class="tiny"></label>
+        <label>Mesh parts in STEP
+          <select id="meshstep"><option value="tessellated">AP242 tessellated (compact)</option><option value="brep">faceted solids (large)</option><option value="none">leave out (3MF only)</option></select>
+        </label>
+      </details>
+    </section>
+  </aside>
+
+  <section id="stage">
+    <div id="viewer"></div>
+    <div id="tl">
+    <div id="view-tools" class="toolbar">
+      <div class="group">
+        <button data-view="iso" title="isometric (1)">Iso</button><button data-view="top" title="top (2)">Top</button><button data-view="front" title="front (3)">Front</button><button data-view="side" title="right side (4)">Side</button>
+      </div>
+      <div class="group">
+        <button id="fit" title="fit and centre (F)">⤢ Fit</button>
+        <span class="seg-mini" id="frame"><button data-v="parts" title="views centre on the parts">Parts</button><button data-v="box" title="views centre on the build box">Box</button></span>
+      </div>
+      <div class="group">
+        <button id="ortho" title="orthographic / perspective (O)">Ortho</button>
+        <button id="toggle-box" title="show the build box outline (B)">Outline</button>
+        <button id="section-btn" title="section plane: cut the build at a height (S)">Section</button>
+        <button id="edges-btn" title="feature edges (E)">Edges</button>
+        <button id="xray-btn" title="see-through parts: cavities and inner features (X)">X-ray</button>
+      </div>
+      <button id="show-res" class="hidden" title="show the result panel">Result ▸</button>
+    </div>
+    <div id="view-label" class="hidden"></div>
+    <div id="density-label" class="hidden"></div>
+    </div>
+    <div id="tip" class="hidden"></div>
+    <div id="section-bar" class="hidden">
+      <span>Section</span>
+      <input id="section" type="range" min="0" max="380" step="0.5" aria-label="section height">
+      <output id="section-v"></output>
+      <button id="section-off" class="icon light" title="close section (Esc)">×</button>
+    </div>
+    <div id="nav-hint">drag rotate · right-drag pan · wheel zoom · double-click focus · F fit · 1–4 views · E edges · X x-ray</div>
+
+    <div id="actions">
+      <button id="pack" class="primary" disabled>Pack</button>
+      <button id="cancel" class="stage-btn hidden">Cancel</button>
+      <div id="progress" class="hidden"><div class="bar"><div></div></div><span id="progress-t"></span></div>
+    </div>
+  </section>
+
+  <aside id="results" class="hidden">
+    <div class="row between"><h3>Result</h3><button id="close-res" class="ghost small" title="hide panel">hide ▸</button></div>
+    <div id="stats"></div>
+    <div id="downloads"></div>
+    <div id="unplaced" class="warn hidden"></div>
+    <section id="cs-panel" class="hidden">
+      <div class="row between"><h4>Fused area per height</h4><span class="muted">HP p10</span></div>
+      <div id="cs-metrics"></div>
+      <div id="cs-legend" class="legend"></div>
+      <div id="cs-chart"></div>
+      <p class="muted small">Hover the chart to cut the 3D view at that height, click to pin the section.</p>
+      <details><summary>Data table</summary><div id="cs-table"></div></details>
+    </section>
+    <details open><summary>Process advice (HP guide)</summary><ul id="advice"></ul></details>
+    <details><summary>Log</summary><pre id="log"></pre></details>
+  </aside>
+</main>
+
+<dialog id="rules-dlg">
+  <div class="row between"><h3>Orientation &amp; placement rules (HP MJF tips and tricks, 2017)</h3><button id="rules-close" class="ghost small">close</button></div>
+  <div id="rules-body"></div>
+  <p class="muted">The Quantity ⟷ Quality slider sets how strongly these rules weigh against packing density; the HP goals set their relative weights.</p>
+</dialog>
+<script type="module" src="/web/app.js"></script>
+</body>
+</html>
