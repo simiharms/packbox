@@ -1,4 +1,4 @@
-# packbox 2.4 — MJF build packer with HP orientation rules
+# packbox 2.5 — MJF build packer with HP orientation rules
 
 You drop STEP, STL or 3MF parts in, set the quantities, the box and the distances, and choose how much part
 quality matters against the number of parts per build. packbox returns a **packed assembly STEP** together with:
@@ -14,6 +14,13 @@ Two guarantees hold for the output:
 
 The orientation rules come from the guide *HP MJF General part quality tips and tricks*. They are listed with
 page numbers in **[RULES.md](RULES.md)**.
+
+**New in 2.5** (review of 2.4 against the HP guide, and speed)
+
+* **Holes in STL / 3MF parts are detected.** Before, mesh parts always had 0 holes, so the HP hole rule (holes in the XY plane, p5, p13) did nothing for them. The same bracket had 2 holes as STEP and 0 as STL. Mesh and STEP now agree on the test parts (RULES.md §3).
+* **Plates lie flat under Accuracy.** A loophole in the last-area rule let a 1° tilt look better than flat; a 3 mm plate stood 6.5 mm high instead of 3 mm (RULES.md §3).
+* **Faster placement, same results:** the FFT search only spans the occupied height of the build, the gap dilations are cached, and each part is prepared once instead of once per attempt. Measured on a 4-core machine: example job 390 → 301 s, `test/job_rules.json` 82 → 46 s (placement alone 287 → 211 s and 61 → 28 s). The gain is largest while the build is low; jobs with very tall parts gain less.
+* The minimum-gap report is exact for gap settings above 25 mm; the progress display keeps polling after a failed request; the testbench compares STEP and mesh analysis of the same part (MESH-holes).
 
 **New in 2.4**
 
@@ -394,7 +401,7 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    * volume
    * mean wall thickness (2·V/A)
    * whether it is thin & long, a plate or dense
-   * the cylinder and hole axes, taken exactly from STEP faces, or from the surface normals for meshes
+   * the cylinder and hole axes, taken exactly from STEP faces, or from the cylindrical facet strips of meshes
 2. **Orientations.** About 100 candidates are generated per part:
    * axis-aligned rotations
    * principal axes
@@ -447,7 +454,23 @@ zip entry without zip64. Large builds went over 2 GB, the export stopped with th
 STEP / 3MF finished. packbox now has its own instanced zip64 writer: the float example job went from 2.0 MB to
 285 KB.
 
-**Run time.** Measured on a 30-part mixed job on a 2-core machine:
+**Run time 2.5.** Default settings (4 attempts, compaction, cross-section optimizer), 4-core machine:
+
+| job | 2.4 | 2.5 | placement 2.4 → 2.5 |
+|---|---|---|---|
+| `example_job.json` (16 large parts, 380 × 380 × 284) | 390 s | 301 s | 287 → 211 s |
+| `test/job_rules.json` (11 parts, 300 × 300 × 250) | 82 s | 46 s | 61 → 28 s |
+
+Where 2.5 saves time:
+
+* the FFT correlation only covers the box up to the highest occupied layer (above it every spot is free; the result is identical);
+* the coarse orientation ranking stops as soon as no remaining orientation can enter the shortlist;
+* surface sampling, hole filling and gap dilation of the voxel kernels are 3–18× faster, and dilations are cached;
+* each part's orientations and HP penalties are computed once and shared with all attempt processes.
+
+Compaction and the cross-section optimizer keep their time budgets (a share of the packing time).
+
+**Run time 2.4.** Measured on a 30-part mixed job on a 2-core machine:
 
 | mode | time | used height | mean HP penalty |
 |---|---|---|---|
@@ -461,7 +484,7 @@ STEP / 3MF finished. packbox now has its own instanced zip64 writer: the float e
   * Every extra attempt is a full repack.
   * Low quality keeps more orientations, so it is *slower* than high quality.
 * **Which preset costs most:** thorough × many attempts. 68 parts × thorough × 20 attempts is ≈ 270,000 FFT pairs.
-* **Recommended for large jobs:** `normal` + `fast` search + 4 attempts (the 2.4 default). Attempts now run on all cores in parallel.
+* **Recommended for large jobs:** `normal` + `fast` search + 4 attempts (the default since 2.4). Attempts now run on all cores in parallel.
 * **2.4 adds** the Monte Carlo compaction: 30 % of the packing time, at least 10 s and at most 60 s. It is skipped for single parts; `--compact off` or the checkbox removes it. The orientation refinement adds about 1 s per part type (normal) or 2 s (thorough), none for `fast`.
 * **Stage timing:** the report JSON (`timing`) and the log show the time per stage: FFT, coarse search, verification, cross-section optimizer, final check, outputs.
 
