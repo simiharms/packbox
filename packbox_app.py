@@ -20,7 +20,7 @@ import trimesh
 import packbox_core as pc
 
 WEB = Path(__file__).parent / "web"
-VERSION = "2.4"
+VERSION = pc.__version__
 SERVER = None
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("model/gltf-binary", ".glb")

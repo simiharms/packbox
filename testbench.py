@@ -33,6 +33,7 @@ RULES = {
     "INV-box":      ("parts inside the box and the wall clearances", "-"),
     "INV-gap":      ("every pair at least max(gap_i, gap_j) apart (exact mesh distance)", "-"),
     "INV-files":    ("STEP / 3MF written; 3MF contains every placed part", "-"),
+    "MESH-holes":   ("a part given as STEP and as mesh: same holes and classes from both", "5, 13"),
     "R01-borders":  ("avoid the borders; critical parts nearer the centre", "5, 10, 12, 20"),
     "R02-stair":    ("no surfaces 0-20 deg to horizontal (stair-stepping)", "6, 8, 15, 21"),
     "R03-cosmetic": ("cosmetic faces upside down", "6, 14"),
@@ -147,7 +148,7 @@ def rules_from_row(r):
 
 
 def load_parts(folders, manifest_extra, log):
-    items, results = [], []
+    items, results, by_stem = [], [], {}
     for folder in folders:
         man = read_manifest(folder)
         man.update({m["file"]: {k: str(v) for k, v in m.items()} for m in manifest_extra.get(str(folder), [])})
@@ -161,6 +162,7 @@ def load_parts(folders, manifest_extra, log):
                 for t in ts:
                     t.qty = int(row.get("qty") or 1)
                     items.append(t)
+                    by_stem.setdefault((str(folder), t.name), {})["brep" if t.info.get("brep") else "mesh"] = t
                     w = []
                     if not t.mesh.is_watertight:
                         w.append("mesh not watertight: volume / density / cross-section unreliable")
@@ -175,6 +177,15 @@ def load_parts(folders, manifest_extra, log):
                 results.append(dict(job="load", part=f.name, rule="LOAD", status="ERROR", value="", expected="loads",
                                     note=f"{type(ex).__name__}: {ex}"))
                 log(f"  LOAD ERROR {f.name}: {ex}")
+    for (_, name), d in sorted(by_stem.items()):     # STEP is exact: the mesh analysis must find the same features
+        if len(d) < 2:
+            continue
+        b, m = d["brep"].info, d["mesh"].info
+        hb, hm = b["holes"], m["holes"]
+        ok = abs(hb - hm) <= max(1, round(0.1 * hb)) and set(b["classes"]) == set(m["classes"])
+        results.append(dict(job="load", part=name, rule="MESH-holes", status="PASS" if ok else "WARN",
+                            value=f"holes STEP {hb} / mesh {hm}; classes {b['classes'] or '-'} / {m['classes'] or '-'}",
+                            expected="same holes (±10 %) and classes", note=""))
     return items, results
 
 
@@ -557,7 +568,7 @@ def main(argv=None):
             if row:
                 jobs.append(row)
     meta = dict(when=time.strftime("%Y-%m-%d %H:%M"), profile=a.profile, n_parts=len(parts), seconds=time.time() - t0,
-                box=a.box, version=getattr(pc, "__version__", "2.2"))
+                box=a.box, version=pc.__version__)
     write_report(out, results, jobs, meta)
     bad = sum(1 for r in results if r["status"] in ("FAIL", "ERROR"))
     log(f"testbench: {len(results)} checks, {bad} FAIL/ERROR -> {out / 'report.html'}")

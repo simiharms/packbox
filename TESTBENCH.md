@@ -63,6 +63,7 @@ Statuses:
 |---|---|---|
 | LOAD | file loads; triangles, size, classes, holes; mesh watertight | exception (ERROR); WARN for open meshes |
 | CRASH | packing raises an exception | always (ERROR, with traceback) |
+| MESH-holes | a part present as STEP **and** STL / 3MF (same name): holes and classes found in the mesh match the exact STEP analysis (v2.5) | WARN if the hole count differs by more than max(1, 10 %) or the classes differ |
 | INV-count | placed + unplaced = requested; the generated small-parts cage is not counted, its contents are | a part is lost |
 | INV-box | every part inside the walls | any part outside |
 | INV-gap | **every pair** ≥ max(gap_i, gap_j), exact mesh distance | any pair closer |

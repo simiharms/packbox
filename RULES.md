@@ -1,4 +1,4 @@
-# Orientation and placement rules (HP MJF guide) — v2.4
+# Orientation and placement rules (HP MJF guide) — v2.5
 
 Source: *HP Multi Jet Fusion printing tips and tricks* (3D Customer Assurance, August 2017, 21 pages).
 Page numbers below refer to that PDF. Every rule has an ID; the testbench (`testbench.py`, TESTBENCH.md) checks
@@ -14,12 +14,12 @@ weight on the flowchart rules. The goal chapters (p6–13) then add emphasis.
 | R01 | Avoid the borders of the print bed (flowchart start); place critical parts in the centre | 5, 10, 12, 20 | all, accuracy++ | Side-wall slider; with quality > 0 a soft cost in the outer border band (v2.4; before: a pull to the exact centre for every part, which split the floor into slivers); ★ critical parts are pulled to the centre (×3) |
 | R02 | Stair-stepping on surfaces 0–20° to horizontal; upside-down surfaces are smoother | 6, 8, 15, 21 | look | `stair` term: area at 2–20° (up-facing ×1, down-facing ×0.3) |
 | R03 | Visible / cosmetic surfaces upside down | 6, 14 | per part | Pick the face(s) in the preview. The `cosmetic` term (weight 3, independent of the goal) wants them facing down |
-| R04 | Last area to be fused big? Rotate > 20° — unless that moves XY features **and** the last-layer surface does not matter (flowchart) | 5, 6, 19 | all (flowchart), look++ | `last` term: near-horizontal up-facing area in the top 3 mm, fading out at 20°. It competes with the hole term R09 exactly as the flowchart branches |
+| R04 | Last area to be fused big? Rotate > 20° — unless that moves XY features **and** the last-layer surface does not matter (flowchart) | 5, 6, 19 | all (flowchart), look++ | `last` term: near-horizontal up-facing area reaching into the top 3 mm (a planar face counts whole, v2.5), fading out at 20°. It competes with the hole term R09 exactly as the flowchart branches |
 | R05 | Capillarity: minimise the top surface (diagonal placement) | 12, 15, 18 | look | `top` term: near-horizontal up-facing area anywhere |
 | R06 | Very dense parts: start and finish small; hollow; ≥ 10 mm apart (elephant skin) | 5, 6, 7, 18, 20 | all (flowchart) | Dense = mean wall 2V/A ≥ 8 mm (setting; the guide gives no number). `first` term for dense parts. Gap raised to the dense value whenever the switch is on |
 | R07 | Thin & long (≥ 10:1): slow cooling, bottom of the bucket, vertical if ≤ 200 mm, horizontal if longer | 5, 11 | all (flowchart) | `long` term by the 200 mm rule. Placed first in quality mode (low in the bucket). Slow-cooling advice |
 | R08 | Warpage: place horizontally, as low as possible; plates / honeycombs at minimum height, centred, +50 % cooling | 12, 16 | accuracy | `height` + `plate` terms; gravity; cooling advice |
-| R09 | Small features / holes on the XY plane; cylindrical bodies vertical | 5, 13 | all (flowchart), accuracy++ | Cylinder and hole axes from STEP faces (normals for meshes). Per part, **holes / threads critical** triples the hole term |
+| R09 | Small features / holes on the XY plane; cylindrical bodies vertical | 5, 13 | all (flowchart), accuracy++ | Cylinder and hole axes from STEP faces, or from the cylindrical facet strips of meshes (v2.5). Per part, **holes / threads critical** triples the hole term |
 | R10 | No fused-area discontinuities (staircase) | 10 | accuracy | Cross-section optimizer (switch) plus a layer-balance term while packing |
 | R11 | Mechanical: fast cooling, low packing density, short build | 9, 17 | mechanical | `jobh` (stronger gravity → short build); advice |
 | R12 | Print mode / cooling are one setting per job | 3, 4, 9, 11 | build | Advice checks the goals of **all** parts; CONFLICT messages |
@@ -93,6 +93,14 @@ Also found by the testbench / profiling:
   about Z widens that box (a cube turned 45° scored 0.71 instead of 1.0), so diagonal XY placement lowered the
   penalty: a loophole. It now divides by the part's own longest dimension. The testbench checks this as INV-spin.
 
+### v2.5 review (code against this table)
+
+| Finding | Effect | v2.5 |
+|---|---|---|
+| R09 for meshes: `_mesh_cylinder_axes` only recognised a part that is one cylinder as a whole, and never counted holes | Every STL / 3MF part had **0 holes**: the hole term (accuracy weight 2.0) did nothing for mesh input. The same bracket had 2 holes as STEP and 0 as STL, and was wrongly classed "cylindrical" | Holes and bosses are found in the tessellation: adjacent facets of a cylinder meet along edges parallel to its axis; each patch is tested (normals around the axis, ≥ 150° covered, a circle fit decides hole or boss). Holes on the test parts, STEP / STL: bracket 2 / 2, tube 1 / 1, clamp ring 7 / 7, F_upper 10 / 10, F_lid_stem 21 / 21, F_lower_leg 13 / 12. Spheres and cones give no false cylinders |
+| R04 / R08: the `last` / `first` area counted triangle centres in the top / bottom 3 mm | A tilt of about 1° (no stair-stepping cost below 2°) pushed half of a flat top out of the band. Under Accuracy, quality 1, the 150 × 100 × 3 plate stood 1° tilted (6.5 mm high) instead of flat, against R08 | A planar face counts whole once any point of it is in the band; its weight only fades with the real angle (2–20°). The plate now lies flat under Accuracy and tilts 30° under Balanced / Look & feel (flowchart) |
+| Final gap check | Pairs further apart than 25 mm (bounding box) were reported by their box distance. With a gap setting above 25 mm the report could show a false violation | The exact check covers the largest required gap + 5 mm |
+
 ## 4. Known ambiguities (the testbench reports them as AMBIG)
 
 * **Plain plates under Balanced or Mechanical.**
@@ -103,7 +111,7 @@ Also found by the testbench / profiling:
 * **"Very dense"** has no number in the guide (default: 8 mm mean wall).
 * **"Aspect ratio 10:1"** doesn't say against which dimension. packbox uses longest / middle dimension, so a 300 × 30 × 3 strip counts as thin & long; a 200 × 25 × 2 strip counts as a plate, not as long.
 * **"Distance between parts of at least 10 mm"** (p7) vs "massive parts farther apart" (p20). packbox applies 10 mm between a dense part and *any* neighbour, which is conservative.
-* **Holes in meshes (STL / 3MF)** are estimated from the surface normals. Thread flanks or polygonal holes may be missed. STEP is exact.
+* **Holes in meshes (STL / 3MF)** are found from the tessellation (cylindrical facet strips). Very coarse polygonal holes (facet steps above 50°, e.g. hexagons), thread flanks and holes with a fillet on both ends in thin walls may be missed. STEP is exact.
 
 ## 5. How the sliders act
 

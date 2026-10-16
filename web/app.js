@@ -719,7 +719,9 @@ $('cancel').onclick = () => job && fetch(`/api/job/${job}/cancel`, { method: 'PO
 
 async function poll() {
   if (!job) return;
-  const d = await (await fetch(`/api/job/${job}?since=${logLen}`)).json();
+  let d;
+  try { d = await (await fetch(`/api/job/${job}?since=${logLen}`)).json(); }
+  catch { setTimeout(poll, 1500); return; }                                // one failed request must not stop the polling
   if (d.log?.length) { $('log').textContent += d.log.join('\n') + '\n'; logLen = d.log_len; $('log').scrollTop = 1e9; }
   const pr = d.progress || {};
   const el = d.elapsed, mmss = (x) => `${Math.floor(x / 60)}:${String(Math.round(x % 60)).padStart(2, '0')}`;

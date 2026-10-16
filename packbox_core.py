@@ -9,6 +9,8 @@ see RULES.md for the mapping guide -> code.
 """
 from __future__ import annotations
 
+__version__ = "2.5"
+
 import heapq, json, math, os, random, tempfile, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
@@ -18,7 +20,7 @@ import trimesh
 import fcl
 import scipy.fft
 import scipy.signal
-from scipy.ndimage import binary_dilation, binary_fill_holes
+from scipy.ndimage import binary_dilation, distance_transform_edt, label
 from scipy.spatial.transform import Rotation as Rot
 
 SUPPORTED = {".step", ".stp", ".stl", ".3mf"}
@@ -223,6 +225,7 @@ class Template:
     profiles: dict = field(default_factory=dict)     # orientation index -> fused-area profile (mm² per CS_FINE)
     solid_for_step: object = None
     uid: str = ""
+    planar_groups: tuple = None       # (order, starts, group of each face): planar facets, for the last / first area
 
 
 @dataclass
@@ -328,8 +331,86 @@ def _brep_cylinder_axes(shape):
     return clusters
 
 
-def _mesh_cylinder_axes(mesh):
-    """cylinder-like if face normals are (almost) all perpendicular to one axis and spread around it."""
+def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0):
+    """Cylindrical patches of a tessellated mesh (holes and bosses), clustered by axis like _brep_cylinder_axes.
+    Adjacent facets of a tessellated cylinder meet at a small angle along edges parallel to its axis, so the
+    adjacency edges are grouped by direction and each connected face patch is tested: normals perpendicular to the
+    axis and spread around it (>= min_cover deg, so fillets do not count). A circle fit through the facet centres
+    along their normals tells a hole (normals point to the axis) from a boss. Holes weigh x1.5 as for STEP input."""
+    try:
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        ang = np.degrees(mesh.face_adjacency_angles)
+        sel = (ang > 0.02) & (ang <= max_step)          # fine tessellations step < 0.5 deg; planes are ~0
+    except Exception:
+        return _mesh_cylinder_body(mesh)
+    if sel.sum() < 4:
+        return _mesh_cylinder_body(mesh)
+    fa = mesh.face_adjacency[sel]
+    ev = mesh.vertices[mesh.face_adjacency_edges[sel]]
+    d = ev[:, 1] - ev[:, 0]
+    d /= np.linalg.norm(d, axis=1, keepdims=True) + 1e-12
+    d *= np.where(d[np.arange(len(d)), np.argmax(np.abs(d), 1)] < 0, -1.0, 1.0)[:, None]   # sign-normalised
+    n, a, C = mesh.face_normals, mesh.area_faces, mesh.triangles_center
+    adj = mesh.face_adjacency
+    flat_all = adj[ang <= 0.02]
+    votes, free = [], np.ones(len(d), bool)
+    for _ in range(12):                                   # axis directions, most frequent first
+        if free.sum() < 4:
+            break
+        q = np.round(d[free] * 20).astype(int)
+        _, inv, cnt = np.unique(q, axis=0, return_inverse=True, return_counts=True)
+        inv = inv.ravel()
+        seed = d[free][np.argmax(inv == np.argmax(cnt))]
+        mem = free & (np.abs(d @ seed) > 0.985)
+        if mem.sum() < 4:
+            free[np.flatnonzero(free)[inv == np.argmax(cnt)]] = False
+            continue
+        free &= ~mem
+        ax = d[mem].mean(0); ax /= np.linalg.norm(ax)
+        inset = np.zeros(len(n), bool); inset[fa[mem].ravel()] = True
+        flat = flat_all[inset[flat_all[:, 0]] & inset[flat_all[:, 1]]]     # coplanar halves of one facet strip
+        e = np.vstack([fa[mem], flat])
+        _, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(n), len(n))), directed=False)
+        faces = np.flatnonzero(inset)
+        u1 = np.cross(ax, [1.0, 0, 0] if abs(ax[0]) < 0.9 else [0, 1.0, 0]); u1 /= np.linalg.norm(u1)
+        u2 = np.cross(ax, u1)
+        for c in np.unique(lab[faces]):
+            f = faces[lab[faces] == c]
+            if len(f) < 4 or np.median(np.abs(n[f] @ ax)) > 0.12:
+                continue
+            m = np.stack([n[f] @ u1, n[f] @ u2], 1)
+            m /= np.linalg.norm(m, axis=1, keepdims=True) + 1e-12
+            th = np.sort(np.degrees(np.arctan2(m[:, 1], m[:, 0])))
+            if 360.0 - np.max(np.diff(np.r_[th, th[0] + 360.0])) < min_cover:
+                continue
+            A = np.zeros((2 * len(f), 3)); A[0::2, 0] = 1; A[1::2, 1] = 1; A[0::2, 2] = m[:, 0]; A[1::2, 2] = m[:, 1]
+            s_r = np.linalg.lstsq(A, np.stack([C[f] @ u1, C[f] @ u2], 1).ravel(), rcond=None)[0][2]
+            hole = bool(s_r < 0)                          # centre = point - |r| * normal: normals point to the axis
+            # a strip of a sphere / torus is locally a cylinder too, but short and its surface continues smoothly
+            # past both ends; a real cylinder ends at sharp edges or is at least half a radius long
+            inp = np.zeros(len(n), bool); inp[f] = True
+            bnd = inp[adj[:, 0]] != inp[adj[:, 1]]
+            smooth = float((ang[bnd] < 20.0).mean()) if bnd.any() else 1.0
+            length = float(np.ptp(mesh.vertices[mesh.faces[f]].reshape(-1, 3) @ ax))
+            if smooth > 0.5 and length < 0.5 * abs(s_r):
+                continue
+            votes.append((ax, float(a[f].sum()) * (1.5 if hole else 1.0), hole))
+    if not votes:
+        return _mesh_cylinder_body(mesh)
+    clusters = []
+    for ax, w, hole in votes:
+        for c in clusters:
+            if abs(c["ax"] @ ax) > 0.985:
+                c["w"] += w; c["holes"] += int(hole); break
+        else:
+            clusters.append(dict(ax=ax, w=w, holes=int(hole)))
+    return clusters
+
+
+def _mesh_cylinder_body(mesh):
+    """fallback for coarse meshes: cylinder-like if face normals are (almost) all perpendicular to one axis and
+    spread around it."""
     n, a = mesh.face_normals, mesh.area_faces
     C = (n * a[:, None]).T @ n / a.sum()
     w, v = np.linalg.eigh(C)                      # ascending
@@ -361,7 +442,7 @@ def analyze(t: Template):
     t_eff = 2 * vol / area if vol and area > 0 else None          # ~ wall thickness for thin-walled parts
     long_thin = a / max(b, 1e-6) >= 10.0
     plate = (not long_thin) and c / max(b, 1e-6) <= 0.15
-    dense = t_eff is not None and t_eff >= 8.0
+    dense = t_eff is not None and t_eff >= Settings.dense_wall      # default; pack() applies the job's value
     cyl = _brep_cylinder_axes(t.shape) if t.shape is not None else _mesh_cylinder_axes(m)
     tot = sum(x["w"] for x in cyl) or 1.0
     cyl_frac = sum(x["w"] for x in cyl) / (area * 1.5) if cyl else 0.0
@@ -438,11 +519,12 @@ def candidate_orientations(t: Template, level: str) -> list[np.ndarray]:
             rs += [Rot.from_euler(dst_axis_name(dst), 45 * k, degrees=True) * base for k in range(8)]
     if level == "thorough":
         rs += list(Rot.random(48, random_state=1))
-    mats = []
+    mats = []                                    # drop duplicates (first one kept), one array compare per candidate
+    keep = np.zeros((len(rs), 3, 3))
     for r in rs:
         M = r.as_matrix()
-        if not any(np.abs(M - X).max() < 1e-3 for X in mats):
-            mats.append(M)
+        if not mats or not (np.abs(keep[:len(mats)] - M).max(axis=(1, 2)) < 1e-3).any():
+            keep[len(mats)] = M; mats.append(M)
     return mats
 
 
@@ -460,29 +542,56 @@ def allowed_orientation(R: np.ndarray, rules: dict) -> bool:
     return True
 
 
+def _planar_groups(t: Template):
+    """faces grouped by planar facet (single faces are their own group), sorted for np.*.reduceat"""
+    if t.planar_groups is None:
+        nf = len(t.mesh.faces)
+        grp = np.arange(nf)
+        try:
+            for k, f in enumerate(t.mesh.facets):
+                grp[f] = nf + k
+        except Exception:
+            pass
+        _, grp = np.unique(grp, return_inverse=True)
+        order = np.argsort(grp, kind="stable")
+        starts = np.flatnonzero(np.r_[True, np.diff(grp[order]) != 0])
+        t.planar_groups = (order, starts, grp.ravel())
+    return t.planar_groups
+
+
 def hp_penalty(t: Template, R: np.ndarray, prio: dict) -> tuple[float, dict]:
     """orientation penalty from the HP guide (0 = ideal). Returns total and the individual terms."""
     m = t.mesh
-    n = m.face_normals @ R.T
     a = m.area_faces
     A = a.sum()
-    nz = n[:, 2]
+    nz = m.face_normals @ R[2]                                        # only heights matter: the z row of R
     ang = np.degrees(np.arccos(np.clip(np.abs(nz), 0, 1)))          # surface angle to the XY plane
     up, down = nz > 0, nz < 0
     stair = (a[(ang > 2) & (ang < 20) & up].sum() + 0.3 * a[(ang > 2) & (ang < 20) & down].sum()) / A
     # near-horizontal faces count as "flat" with a weight that fades out at 20 deg (no loophole at 2 deg)
     wflat = np.clip((20.0 - ang) / 18.0, 0.0, 1.0)
     top = (a * wflat)[up].sum() / A                                    # capillarity: up-facing area anywhere
-    V = m.vertices @ R.T
-    zmin, zmax = V[:, 2].min(), V[:, 2].max()
-    zc = (m.triangles_center @ R.T)[:, 2]
+    z = m.vertices @ R[2]
+    zmin, zmax = z.min(), z.max()
     band = min(3.0, 0.25 * max(zmax - zmin, 1e-6))                     # "the last / first area": top / bottom 3 mm
-    last = (a * wflat)[up & (zc >= zmax - band)].sum() / A
-    first = (a * wflat)[down & (zc <= zmin + band)].sum() / A
-    ext = V.max(0) - V.min(0)
+    # a planar face counts completely once any point of it is in the band. Counting triangle centres let a tilt of
+    # ~1 deg (no stair-stepping cost below 2 deg) push half of a flat top out of the band (a plate under Accuracy
+    # stood 1 deg tilted instead of flat, R08); its weight fades with the real angle instead (wflat, 2-20 deg)
+    order, starts, grp = _planar_groups(t)
+    o = order[wflat[order] > 0]                   # faces of one planar group share their normal: all or none
+    last = first = 0.0
+    if len(o):
+        g = grp[o]
+        st = np.flatnonzero(np.r_[True, g[1:] != g[:-1]])
+        zf = z[m.faces[o]]
+        gmax = np.repeat(np.maximum.reduceat(zf.max(1), st), np.diff(np.r_[st, len(o)]))
+        gmin = np.repeat(np.minimum.reduceat(zf.min(1), st), np.diff(np.r_[st, len(o)]))
+        aw = a[o] * wflat[o]
+        last = aw[up[o] & (gmax >= zmax - band)].sum() / A
+        first = aw[down[o] & (gmin <= zmin + band)].sum() / A
     info = t.info
     # relative to the part's own longest dimension (OBB), so a spin about Z never changes the penalty
-    height = ext[2] / max(float(info.get("length") or ext.max()), 1e-9)
+    height = (zmax - zmin) / max(float(info.get("length") or np.ptp(m.vertices, axis=0).max()), 1e-9)
     terms = dict(stair=stair, top=top, last=last, first=first if info.get("dense") else 0.0, height=height,
                  plate=0.0, long=0.0, cyl=0.0, diag=0.0, cosmetic=0.0)
     pl = info.get("_planes") or []
@@ -547,6 +656,97 @@ def ball(r):
     return (g ** 2).sum(0) <= r * r + 0.5
 
 
+def dilate(K, r):
+    """K padded by r and dilated by ball(r). Identical to binary_dilation(pad(K, r), ball(r)); the distance
+    transform is used for larger radii, where it is many times faster (r = 8: ~18x)."""
+    P = np.pad(K, r)
+    if r <= 3:
+        return binary_dilation(P, ball(r))
+    return distance_transform_edt(~P) ** 2 <= r * r + 0.5
+
+
+def fill_holes(K):
+    """binary_fill_holes (6-connected background) via one labelling pass, ~3-4x faster"""
+    lab, _ = label(np.pad(~K, 1, constant_values=True))
+    return (lab != lab[0, 0, 0])[1:-1, 1:-1, 1:-1]
+
+
+def surface_points(V, F, h):
+    """points on every triangle on a barycentric grid with spacing <= h (replaces subdivide_to_size + face
+    centres: same coverage, ~5-10x faster, no vertex merging)"""
+    T = V[F]
+    e = np.linalg.norm(T[:, [1, 2, 0]] - T, axis=2).max(1)
+    k = np.maximum(1, np.ceil(e / h)).astype(int)
+    out = []
+    for kk in np.unique(k):
+        i, j = np.nonzero(np.add.outer(np.arange(kk + 1), np.arange(kk + 1)) <= kk)
+        W = np.stack([1 - (i + j) / kk, i / kk, j / kk], 1)
+        out.append(np.einsum("wk,nkd->nwd", W, T[k == kk]).reshape(-1, 3))
+    return np.vstack(out)
+
+
+class FreeSpace:
+    """Feasible kernel positions (a, b, c) by FFT correlation against an occupancy grid.
+
+    occ:  grid, > 0.5 = blocked (placed parts dilated by their own gap, plus the walls)
+    lo, hi: the free interior [lo, hi) of the grid inside the walls; a kernel must lie completely inside it
+    kmax: largest kernel shape that will be asked for (sets the FFT size)
+    raw, r: optional larger-gap check - raw = placed parts (not dilated); positions(K, Kd) then also blocks a
+          position where Kd (K padded and dilated by r) touches a placed part
+
+    Exact, and much cheaper than correlating the whole box: above the highest occupied slice `zcut` nothing can
+    collide, so the FFT only spans the grid up to zcut. Of the free region above zcut only the first `n_above`
+    slices are returned (every placement score is monotone in c there, so higher positions never rank better);
+    n_above=None returns all of them."""
+
+    def __init__(self, occ, lo, hi, kmax, raw=None, r=0, n_above=2, timing=None, zcut=None):
+        N = self.N = np.array(occ.shape)
+        self.lo, self.hi = np.asarray(lo, int), np.asarray(hi, int)
+        self.r, self.n_above, self.timing = r, n_above, timing
+        lo, hi = self.lo, self.hi
+        if zcut is None:                                     # else: given by the caller (it tracks the build top)
+            zs = np.flatnonzero((occ[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] > 0.5).any(axis=(0, 1)))
+            zcut = int(lo[2] + zs[-1] + 1) if len(zs) else 0
+            if raw is not None:
+                zr = np.flatnonzero((raw > 0.5).any(axis=(0, 1)))
+                zcut = max(zcut, int(zr[-1] + 1 + r) if len(zr) else 0)
+        self.zcut = zcut = min(zcut, int(N[2]))
+        self.Focc = self.Fraw = None
+        if zcut > 0:
+            km = np.asarray(kmax, int) + (2 * r if raw is not None else 0)
+            self.fshape = [scipy.fft.next_fast_len(int(n + k - 1), real=True) for n, k in zip((N[0], N[1], zcut), km)]
+            self.Focc = _rfftn((occ[:, :, :zcut] > 0.5).astype(np.float32), self.fshape)
+            if raw is not None:
+                self.Fraw = _rfftn((raw[:, :, :zcut] > 0.5).astype(np.float32), self.fshape)
+
+    def positions(self, K, Kd=None):
+        lo, hi, zcut, fshape = self.lo, self.hi, self.zcut, getattr(self, "fshape", None)
+        ks = np.array(K.shape)
+        pmax = hi - ks                                       # last allowed position per axis (inclusive)
+        if np.any(pmax < lo):
+            return np.zeros((0, 3), int)
+        parts = []
+        cl = min(zcut, int(pmax[2]) + 1)                     # positions c in [lo_c, cl) need the correlation
+        if cl > lo[2]:
+            tf = time.time()
+            C = _irfftn(self.Focc * _rfftn(K[::-1, ::-1, ::-1].astype(np.float32), fshape), fshape)
+            o = ks - 1
+            bad = C[o[0] + lo[0]:o[0] + pmax[0] + 1, o[1] + lo[1]:o[1] + pmax[1] + 1, o[2] + lo[2]:o[2] + cl] > 0.5
+            if self.Fraw is not None and Kd is not None:
+                C2 = _irfftn(self.Fraw * _rfftn(Kd[::-1, ::-1, ::-1].astype(np.float32), fshape), fshape)
+                o = ks - 1 + self.r
+                bad |= C2[o[0] + lo[0]:o[0] + pmax[0] + 1, o[1] + lo[1]:o[1] + pmax[1] + 1, o[2] + lo[2]:o[2] + cl] > 0.5
+            if self.timing is not None:
+                self.timing["fft"] = self.timing.get("fft", 0.0) + time.time() - tf
+                self.timing["fft_n"] = self.timing.get("fft_n", 0) + 1
+            parts.append(np.argwhere(~bad) + lo)
+        c0 = max(zcut, int(lo[2]))
+        c1 = int(pmax[2]) + 1 if self.n_above is None else min(int(pmax[2]) + 1, c0 + self.n_above)
+        if c1 > c0:                                          # above zcut the whole interior is free
+            parts.append(np.mgrid[lo[0]:pmax[0] + 1, lo[1]:pmax[1] + 1, c0:c1].reshape(3, -1).T)
+        return np.vstack(parts) if len(parts) > 1 else (parts[0] if parts else np.zeros((0, 3), int))
+
+
 def make_bvh(mesh):
     m = fcl.BVHModel()
     m.beginModel(len(mesh.vertices), len(mesh.faces))
@@ -570,6 +770,8 @@ class Packer:
         self.box = np.array(s.box, float)
         self.pitch = float(s.pitch) if s.pitch else float(np.clip(self.box.max() / 150.0, 0.5, 5.0))
         self.N = np.floor(self.box / self.pitch).astype(int)
+        w = np.array([math.ceil(s.wall_xy / self.pitch)] * 2 + [math.ceil(s.wall_z / self.pitch)])
+        self.in_lo, self.in_hi = w, self.N - w                     # free interior [in_lo, in_hi) inside the walls
         self.log = log or (lambda *a, **k: None)
         self.progress = progress or (lambda d: None)
         self.cancel = cancel or (lambda: False)
@@ -589,10 +791,11 @@ class Packer:
 
     def prepare(self, t: Template):
         if t.pts is not None:
+            if t.bvh is None:                                      # prepared in another process (attempt worker)
+                t.bvh = make_bvh(t.mesh)
             return
-        v, f = trimesh.remesh.subdivide_to_size(t.mesh.vertices, t.mesh.faces, max_edge=self.pitch / 2.2)
-        pts = np.vstack([v, v[f].mean(axis=1)])
-        q = np.round(pts / (self.pitch / 4)).astype(np.int64)
+        pts = surface_points(np.asarray(t.mesh.vertices, float), np.asarray(t.mesh.faces), self.pitch / 3)
+        q = np.round(pts / (self.pitch / 6)).astype(np.int64)        # dedupe finer than the voxel (fewer missed slivers)
         q -= q.min(0)
         key = (q[:, 0] * (q[:, 1].max() + 1) + q[:, 1]) * (q[:, 2].max() + 1) + q[:, 2]   # 1-D key: much faster unique
         _, keep = np.unique(key, return_index=True)
@@ -653,10 +856,17 @@ class Packer:
             idx = np.floor((q - o) / self.pitch).astype(int)
             K = np.zeros(idx.max(0) + 1, bool)
             K[idx[:, 0], idx[:, 1], idx[:, 2]] = True
-            K = binary_fill_holes(K)
+            K = fill_holes(K)
             prof = K.sum(axis=(0, 1)).astype(np.float32)          # cross-section per layer (voxels)
             t.kernels[i] = (K, o, np.argwhere(K).mean(0), hash((K.shape, np.packbits(K).tobytes())), prof)
         return t.kernels[i]
+
+    def dilated(self, t: Template, i: int, r: int):
+        """kernel i padded by r and dilated by its gap ball (cached: used for every stamp and larger-gap check)"""
+        key = ("d", i, r)
+        if key not in t.kernels:
+            t.kernels[key] = dilate(self.kernel(t, i)[0], r)
+        return t.kernels[key]
 
     # ---- main loop
     def run(self, templates, order, seed=0, max_verify=300, topk=12):
@@ -681,6 +891,7 @@ class Packer:
         t0 = time.time()
         cen_box = (N - 1) / 2.0
         top_cur = 0                                                # current build top (voxels)
+        top_occ = 0                                                # top of the dilated occupancy (voxels)
         W_RAISE = float(s.floor_weight) if s.floor_first else 0.0  # growing the build costs W x gravity
         if seed >= 2 and W_RAISE:                                  # Monte Carlo attempts also vary the strategy
             W_RAISE *= rnd.choice([0.4, 0.7, 1.0, 1.5])
@@ -733,18 +944,17 @@ class Packer:
                 return sc
 
             if s.search == "fast" and len(todo) > max(1, s.fine_k) and placed:
-                todo = self._coarse_rank(t, todo, occ, score, max(1, s.fine_k))
+                todo = self._coarse_rank(t, todo, occ, score, max(1, s.fine_k), top_occ)
             if s.grouping == "grouped" and same:
                 # grouped copies keep the orientation of the first copy; others only if it does not fit anymore
                 oi0 = same[0].orient_index
                 first = [(-1.0, i) for _, i in todo if i == oi0] or ([(-1.0, oi0)] if oi0 < len(t.orients) else [])
                 todo = first + [(float("inf"), i) for _, i in todo if i != oi0]
             if todo:
-                kmax = np.max([self.kernel(t, i)[0].shape for _, i in todo], axis=0) + 2 * r_t
-                fshape = [scipy.fft.next_fast_len(int(N[j] + kmax[j] - 1), real=True) for j in range(3)]
-                Focc = _rfftn(occ, fshape)
-                Fraw = _rfftn(raw, fshape) if (g_t > base_gap + 1e-9 and placed) else None
-                Bt = ball(r_t)
+                big_gap = g_t > base_gap + 1e-9 and placed          # this part needs a larger gap than its neighbours
+                space = FreeSpace(occ, self.in_lo, self.in_hi, np.max([self.kernel(t, i)[0].shape for _, i in todo], axis=0),
+                                  raw if big_gap else None, r_t, timing=self.timing,
+                                  zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)))
             heap, verified = [], 0
             for oi in range(len(todo) + 1):
                 if self.cancel():
@@ -758,8 +968,7 @@ class Packer:
                     if res is None:
                         continue
                     R, tr, d, obj, vlo, vhi, K = res
-                    Kd = binary_dilation(np.pad(K, r_t), Bt)
-                    self._stamp(occ, Kd, np.array(abc) - r_t)
+                    self._stamp(occ, self.dilated(t, i, r_t), np.array(abc) - r_t)
                     self._stamp(raw, K, np.array(abc))
                     prof = self.kernel(t, i)[4]
                     layer[abc[2]:abc[2] + len(prof)] += prof[:max(0, min(len(prof), N[2] - abc[2]))]
@@ -768,28 +977,15 @@ class Packer:
                     pl = Placement(t, copies[ti], R, tr, d, obj, i, vlo, vhi, g_t, tuple(int(x) for x in abc), r_t)
                     placed.append(pl); ok = True
                     top_cur = max(top_cur, int(abc[2]) + K.shape[2])
+                    top_occ = max(top_occ, int(abc[2]) + K.shape[2] + r_t)
                     self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {pl.name:28s} gap {min(d, 9999):6.1f} mm"
                              f"  top {vhi[2]:6.1f}  HP penalty {t.penalty[i]:.2f}  ({oi}/{len(todo)} orientations)")
                     break
                 if ok or oi == len(todo) or verified >= max_verify:
                     break
                 _, i = todo[oi]
-                tf = time.time()
                 K, o, cen, h, prof = self.kernel(t, i)
-                Kf = K[::-1, ::-1, ::-1].astype(np.float32)
-                C = _irfftn(Focc * _rfftn(Kf, fshape), fshape)
-                C = C[K.shape[0] - 1:N[0], K.shape[1] - 1:N[1], K.shape[2] - 1:N[2]]
-                bad = C > 0.5
-                if Fraw is not None:                         # this part needs a larger gap than its neighbours
-                    Kd = binary_dilation(np.pad(K, r_t), Bt)[::-1, ::-1, ::-1].astype(np.float32)
-                    C2 = _irfftn(Fraw * _rfftn(Kd, fshape), fshape)
-                    off = np.array(K.shape) - 1 + r_t
-                    C2 = C2[off[0]:off[0] + C.shape[0], off[1]:off[1] + C.shape[1], off[2]:off[2] + C.shape[2]]
-                    if C2.shape == C.shape:
-                        bad |= C2 > 0.5
-                self.timing["fft"] = self.timing.get("fft", 0.0) + time.time() - tf
-                self.timing["fft_n"] = self.timing.get("fft_n", 0) + 1
-                feas = np.argwhere(~bad)
+                feas = space.positions(K, self.dilated(t, i, r_t) if big_gap else None)
                 if len(feas) == 0:
                     continue
                 sc = score(feas, i, cen, prof)
@@ -801,37 +997,43 @@ class Packer:
                 self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {t.name}_{copies[ti]:<3d} DOES NOT FIT")
         return placed, unplaced
 
-    def _coarse_rank(self, t, todo, occ, score, k_fine):
+    def _coarse_rank(self, t, todo, occ, score, k_fine, top_occ=None):
         """Fast search: correlate every orientation on a 2x coarser grid (8x fewer voxels, conservative),
         keep the k_fine orientations with the best coarse score for the exact full-resolution search; the rest
         stay as fallback, evaluated only if none of the selected ones can be verified."""
         t0 = time.time()
-        occ_c = pool2(occ > 0.5).astype(np.float32)
-        Nc = np.array(occ_c.shape)
+        occ_c = pool2(occ > 0.5)
         kc = {}
         for _, i in todo:
             key = ("c", i)
             if key not in t.kernels:
                 t.kernels[key] = pool2(self.kernel(t, i)[0])
             kc[i] = t.kernels[key]
-        kmax = np.max([kc[i].shape for _, i in todo], axis=0)
-        fshape = [scipy.fft.next_fast_len(int(Nc[j] + kmax[j] - 1), real=True) for j in range(3)]
-        F = _rfftn(occ_c, fshape)
-        ranked = []
-        for lb, i in todo:
-            K = kc[i]
-            if np.any(np.array(K.shape) > Nc):
-                ranked.append((float("inf"), lb, i)); continue
-            C = _irfftn(F * _rfftn(K[::-1, ::-1, ::-1].astype(np.float32), fshape), fshape)
-            C = C[K.shape[0] - 1:Nc[0], K.shape[1] - 1:Nc[1], K.shape[2] - 1:Nc[2]]
-            feas = np.argwhere(C < 0.5)
+        # a coarse cell is wall-free if both of its fine voxels are inside the interior
+        space = FreeSpace(occ_c, -(-self.in_lo // 2), self.in_hi // 2, np.max([kc[i].shape for _, i in todo], axis=0),
+                          zcut=None if top_occ is None else min(occ_c.shape[2], -(-top_occ // 2)))
+        ranked, best = [], []                              # best: max-heap (negated) of the k_fine best coarse scores
+        todo = sorted(todo)
+        for n, (lb, i) in enumerate(todo):
+            # lb is a lower bound of every score of orientation i (see run); once it cannot beat the k_fine-th best
+            # coarse score, neither can any later orientation (todo is sorted by lb): the selection is complete
+            if len(best) == k_fine and lb >= -best[0]:
+                ranked += [(float("inf"), lb_, i_) for lb_, i_ in todo[n:]]
+                break
+            feas = space.positions(kc[i])
             if len(feas) == 0:
                 ranked.append((float("inf"), lb, i)); continue
             Kf, o, cen, h, prof = self.kernel(t, i)
-            ranked.append((float(score(feas * 2, i, cen, prof).min()), lb, i))
+            sc = float(score(feas * 2, i, cen, prof).min())
+            ranked.append((sc, lb, i))
+            if len(best) < k_fine:
+                heapq.heappush(best, -sc)
+            elif sc < -best[0]:
+                heapq.heapreplace(best, -sc)
         ranked.sort()
         top = [(-1.0, i) for sc, lb, i in ranked[:k_fine] if np.isfinite(sc)]
-        rest = [(float("inf"), i) for sc, lb, i in ranked if (-1.0, i) not in top]
+        sel = {i for _, i in top}
+        rest = [(float("inf"), i) for sc, lb, i in ranked if i not in sel]
         self.timing["coarse"] = self.timing.get("coarse", 0.0) + time.time() - t0
         return (top + rest) if top else todo
 
@@ -886,8 +1088,8 @@ def _attempt_worker(args):
     global FFT_WORKERS
     tdata, sdict, order, seed, fftw = args
     FFT_WORKERS = fftw
-    ts = [Template(name=d["name"], source=d["source"], mesh=d["mesh"], qty=d["qty"], rules=d["rules"], info=d["info"])
-          for d in tdata]
+    ts = [Template(name=d["name"], source=d["source"], mesh=d["mesh"], qty=d["qty"], rules=d["rules"], info=d["info"],
+                   pts=d["pts"], orients=d["orients"], penalty=d["penalty"]) for d in tdata]
     pk = Packer(Settings.from_dict(sdict), log=None, progress=_count)
     placed, unplaced = pk.run(ts, order, seed)
     idx = {id(t): k for k, t in enumerate(ts)}
@@ -946,7 +1148,10 @@ def run_attempts(pk, templates, settings, orders, log, progress, cancel):
         return out
     import concurrent.futures as cf, multiprocessing as mp
     fftw = max(1, ncpu // nproc)
-    tdata = [dict(name=t.name, source=t.source, mesh=t.mesh, qty=t.qty, rules=t.rules, info=t.info) for t in templates]
+    for t in templates:                     # surface samples, orientations and HP penalties once, not once per process
+        pk.prepare(t)
+    tdata = [dict(name=t.name, source=t.source, mesh=t.mesh, qty=t.qty, rules=t.rules, info=t.info,
+                  pts=t.pts, orients=t.orients, penalty=t.penalty) for t in templates]
     sdict = asdict(settings)
     log(f"  {len(orders)} attempts in {nproc} parallel processes ({fftw} FFT thread{'s' if fftw > 1 else ''} each)")
     results = [None] * len(orders)
@@ -1003,6 +1208,9 @@ def make_orders(templates, settings: Settings, attempts):
 def final_check(placed, near_mm=25.0):
     """exact pairwise distances; pairs whose bounding boxes are further apart than near_mm are bounded by the
     box distance (exact distance >= box distance), which keeps large jobs fast"""
+    # every pair that could be closer than its required gap is measured exactly (gaps above 25 mm were reported
+    # by their box distance, which can look like a violation)
+    near_mm = max(near_mm, max((p.gap_req for p in placed), default=0.0) + 5.0)
     dmin, pair = float("inf"), None
     near = [float("inf")] * len(placed)
     for i in range(len(placed)):
@@ -1136,7 +1344,7 @@ class CrossSectionOptimizer:
         self.lim_lo = np.array([s.wall_xy, s.wall_xy, s.wall_z]) + TESS_TOL
         self.lim_hi = pk.box - np.array([s.wall_xy, s.wall_xy, s.wall_z]) - TESS_TOL
         self.lim_hi[2] = min(self.lim_hi[2], self.Hlim)
-        self.kd_cache, self.vext = {}, {}
+        self.vext = {}
         self.C = np.array([self.contrib(p, float(p.lo[2])) for p in placed])
         self.A = self.C.sum(0)
         self.ref = float(self.A[:max(1, int(math.ceil(self.H0 / CS_DZ)))].mean()) + 1e-9   # fixed scale for the cost
@@ -1171,11 +1379,7 @@ class CrossSectionOptimizer:
         return self.vext[key]
 
     def kd(self, t, i, r):
-        key = (id(t), i, r)
-        if key not in self.kd_cache:
-            K = self.pk.kernel(t, i)[0]
-            self.kd_cache[key] = binary_dilation(np.pad(K, r), ball(r))
-        return self.kd_cache[key]
+        return self.pk.dilated(t, i, r)
 
     def _add(self, arr, K, a, v):
         lo = np.maximum(a, 0); hi = np.minimum(np.array(a) + K.shape, self.N)
@@ -1287,34 +1491,27 @@ class CrossSectionOptimizer:
                 break
         if not ois:
             return False
-        kmax = np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0) + 2 * p.r
-        fshape = [scipy.fft.next_fast_len(int(N[j] + kmax[j] - 1), real=True) for j in range(3)]
-        Focc = _rfftn((self.occ > 0).astype(np.float32), fshape)
-        Fraw = _rfftn((self.raw > 0).astype(np.float32), fshape) if p.r > self._other_r_min(k) else None
+        big_gap = p.r > self._other_r_min(k)
+        lo, hi = self.pk.in_lo, self.pk.in_hi
+        space = FreeSpace(self.occ, lo, hi, np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0),
+                          self.raw if big_gap else None, p.r, n_above=0, timing=self.pk.timing)
         cen0 = (np.array(p.lo) + np.array(p.hi)) / 2 / self.pk.pitch
         cands = []
         for i in ois:
             K, o, cen, h, prof = self.pk.kernel(t, i)
-            C = _irfftn(Focc * _rfftn(K[::-1, ::-1, ::-1].astype(np.float32), fshape), fshape)
-            C = C[K.shape[0] - 1:N[0], K.shape[1] - 1:N[1], K.shape[2] - 1:N[2]]
-            bad = C > 0.5
-            if Fraw is not None:
-                Kd = self.kd(t, i, p.r)[::-1, ::-1, ::-1].astype(np.float32)
-                C2 = _irfftn(Fraw * _rfftn(Kd, fshape), fshape)
-                off = np.array(K.shape) - 1 + p.r
-                C2 = C2[off[0]:off[0] + C.shape[0], off[1]:off[1] + C.shape[1], off[2]:off[2] + C.shape[2]]
-                if C2.shape == C.shape:
-                    bad |= C2 > 0.5
-            feas = np.argwhere(~bad)
-            if len(feas) == 0:
-                continue
+            feas = space.positions(K, self.kd(t, i, p.r) if big_gap else None)
             # per height level keep the free spot closest to where the part is now (keeps the layout calm)
-            dxy = (feas[:, 0] + cen[0] - cen0[0]) ** 2 + (feas[:, 1] + cen[1] - cen0[1]) ** 2
-            order = np.lexsort((dxy, feas[:, 2]))
-            fz = feas[order, 2]
-            first = np.r_[True, fz[1:] != fz[:-1]]
-            for b in order[first]:
-                cands.append((i, tuple(int(x) for x in feas[b])))
+            if len(feas):
+                dxy = (feas[:, 0] + cen[0] - cen0[0]) ** 2 + (feas[:, 1] + cen[1] - cen0[1]) ** 2
+                order = np.lexsort((dxy, feas[:, 2]))
+                fz = feas[order, 2]
+                first = np.r_[True, fz[1:] != fz[:-1]]
+                cands += [(i, tuple(int(x) for x in feas[b])) for b in order[first]]
+            # above the occupied height every interior spot is free: the closest one is the clamped current spot
+            pmax = hi - np.array(K.shape)
+            if np.all(pmax >= lo):
+                a, b = (int(np.clip(round(cen0[j] - cen[j]), lo[j], pmax[j])) for j in (0, 1))
+                cands += [(i, (a, b, c)) for c in range(max(space.zcut, int(lo[2])), int(pmax[2]) + 1)]
         return self._commit(k, self._evaluate(k, cands), cur)
 
     # ---- main loop
@@ -1384,7 +1581,6 @@ class FloorCompactor:
         s, N = self.s, self.N
         self.lim_lo = np.array([s.wall_xy, s.wall_xy, s.wall_z]) + TESS_TOL
         self.lim_hi = pk.box - np.array([s.wall_xy, s.wall_xy, s.wall_z]) - TESS_TOL
-        self.kd_cache = {}
         self.occ = np.zeros(N, np.int16)
         self.raw = np.zeros(N, np.int16)
         wxy = int(math.ceil(s.wall_xy / pk.pitch)); wz = int(math.ceil(s.wall_z / pk.pitch))
@@ -1398,10 +1594,7 @@ class FloorCompactor:
 
     # ---- grids
     def kd(self, t, i, r):
-        key = (id(t), i, r)
-        if key not in self.kd_cache:
-            self.kd_cache[key] = binary_dilation(np.pad(self.pk.kernel(t, i)[0], r), ball(r))
-        return self.kd_cache[key]
+        return self.pk.dilated(t, i, r)
 
     def _add(self, arr, K, a, v):
         lo = np.maximum(a, 0); hi = np.minimum(np.array(a) + K.shape, self.N)
@@ -1457,26 +1650,13 @@ class FloorCompactor:
         ois = [i for i in ois if not np.any(np.array(self.pk.kernel(t, i)[0].shape) > wall)]
         if not ois:
             return []
-        kmax = np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0) + 2 * r
-        fshape = [scipy.fft.next_fast_len(int(N[j] + kmax[j] - 1), real=True) for j in range(3)]
-        Focc = _rfftn((self.occ > 0).astype(np.float32), fshape)
         rmin = min([q.r for q in self.placed] or [r])
-        Fraw = _rfftn((self.raw > 0).astype(np.float32), fshape) if r > rmin and self.placed else None
+        big_gap = r > rmin and bool(self.placed)
+        space = FreeSpace(self.occ, self.pk.in_lo, self.pk.in_hi, np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0),
+                          self.raw if big_gap else None, r, timing=self.pk.timing)
         out = []
         for i in ois:
-            K = self.pk.kernel(t, i)[0]
-            C = _irfftn(Focc * _rfftn(K[::-1, ::-1, ::-1].astype(np.float32), fshape), fshape)
-            C = C[K.shape[0] - 1:N[0], K.shape[1] - 1:N[1], K.shape[2] - 1:N[2]]
-            bad = C > 0.5
-            if Fraw is not None:
-                Kd = self.kd(t, i, r)[::-1, ::-1, ::-1].astype(np.float32)
-                C2 = _irfftn(Fraw * _rfftn(Kd, fshape), fshape)
-                off = np.array(K.shape) - 1 + r
-                C2 = C2[off[0]:off[0] + C.shape[0], off[1]:off[1] + C.shape[1], off[2]:off[2] + C.shape[2]]
-                if C2.shape == C.shape:
-                    bad |= C2 > 0.5
-            self.pk.timing["fft_n"] = self.pk.timing.get("fft_n", 0) + 1
-            feas = np.argwhere(~bad)
+            feas = space.positions(self.pk.kernel(t, i)[0], self.kd(t, i, r) if big_gap else None)
             if len(feas):
                 out.append((i, feas))
         return out
