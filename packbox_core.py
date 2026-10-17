@@ -2936,6 +2936,10 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 log(f"  stagger: J {J_before:.2f} -> {J_after:.2f} would rise - moves undone")
             stages.append(dict(stage="stagger", J=round(min(J_before, J_after), 3)))
             log(f"  stagger: {stag['moves']} moves, violations {stag['violations_before']} -> {stag['violations_after']}")
+            if cs is not None and not stag.get("reverted"):   # the final profile includes the stagger moves
+                A = build_profile(placed, ctx.nz)
+                cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]],
+                          metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_stagger=True)
         pk.timing["stagger"] = time.time() - tsg
     J_final, J_terms = objective(placed, unplaced, ctx)
     groups = groups_summary(placed, ctx)
