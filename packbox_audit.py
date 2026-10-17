@@ -33,8 +33,10 @@ from packbox_geom import area_profile, surface_points, fill_holes
 
 STATUSES = ("FAIL", "ERROR", "WARN", "AMBIG", "PASS", "INFO")
 TOL = 1e-3                       # mm, geometric tolerance of the box and gap checks
+GAP_FLOOR, TPU_GAP = 3.0, 6.0    # mm, K13: never below 3 mm between parts, whatever the gap settings; TPU >= 6 mm
 CAGE_SOURCE = "(generated cage)"
 CS_DZ, CS_FINE = 1.0, 0.25       # mm, build profile resolution (DESIGN 3.4) and the per-part sampling below it
+J_ROUND, TERM_ROUND = 1e-3, 1e-4  # reporting precision of summary objective J and of its terms (packbox_core.objective)
 SPIN_DEG = (37.0, 113.0)         # INV-spin test rotations about Z
 SPIN_VARIANT = ("longy", "tiger")  # DESIGN 6: spin-dependent by definition (O-LONGY along Y, O-TIGER planes facing +-Y)
 
@@ -49,14 +51,16 @@ INVARIANTS = {
     "INV-count": ("Every requested copy is placed or reported as unplaced, exactly once", ["PB"]),
     "INV-box": ("Every placed part inside the box clearances, ceiling included (recomputed from the mesh)",
                 RULE_BY_ID["C-BOX"]["sources"]),
-    "INV-gap": ("Every pair >= max(gap_i, gap_j): exact FCL distance from the placements; no part inside another",
+    "INV-gap": ("Every pair >= max(gap_i, gap_j), never below 3 mm outside the cage (K13): exact FCL distance from "
+                "the placements; no part inside another",
                 RULE_BY_ID["C-GAP"]["sources"] + RULE_BY_ID["C-DENSEGAP"]["sources"][:1]),
     "INV-spin": ("Spin-invariant orientation terms unchanged by a rotation about Z (all but longy, tiger)", ["PB"]),
     "INV-summary": ("Summary keys consistent with the layout: counts, objective J, optimizer, templates",
                     ["PB", "DESIGN 3.4-3.8"]),
     "ORI-optimal": ("Final orientation within the quality tolerance of the rule-book optimum (two-stage, O-XSEC incl.)",
                     ["PB", "DESIGN 2 (orientation_penalties)"]),
-    "AMB": ("Orientation ties between physically different orientations; conflicts that applied", ["CONFLICTS K1-K30"]),
+    "AMB": ("Orientation ties between physically different orientations (AMBIG when a guide conflict spans the rules "
+            "pulling apart, INFO for a tie of the rule book's weights); conflicts that applied", ["CONFLICTS K1-K30"]),
     "JUMPS": ("Fused-area profile from the meshes vs. the SH limits; engine report and optimizer guarantee",
               RULE_BY_ID["P-JUMPS"]["sources"]),
     "GROUP": ("Grouped families: one orientation up to Z, one neighbourhood, one level, Z-stagger, shuffled XY",
@@ -67,6 +71,7 @@ INVARIANTS = {
                "penalty terms (hp_penalty)", ["PB", "packbox_rules.ISSUES"]),
 }
 CHECK_IDS = [r["id"] for r in RULES] + list(INVARIANTS)
+ORIENT_IDS = tuple(r["id"] for r in RULES if r["scope"] == "orientation")
 
 # face-level problems of packbox_rules.issue_map and the penalty terms that cost the same faces. Coloured faces imply
 # a term > 0 (forward); for the problems whose face set is the term's own (ISSUE_REVERSE) a term > 0 also implies
@@ -173,6 +178,35 @@ def _f(x, n=2):
     return f"{x:.{n}f}" if isinstance(x, (float, int, np.floating)) and np.isfinite(x) else str(x)
 
 
+# three skew ray directions (no axis, no face diagonal: a ray along a mesh edge or through a vertex is unlikely)
+RAY_DIRS = np.array([[0.5773, 0.3172, 0.7525], [-0.3341, 0.8125, -0.4777], [0.7071, -0.6033, -0.3687]])
+RAY_DIRS = RAY_DIRS / np.linalg.norm(RAY_DIRS, axis=1)[:, None]
+
+
+def _inside_solid(V, F, p, chunk=200000):
+    """point p inside the closed triangle mesh (V, F): ray parity (vectorised Moeller-Trumbore), majority of three
+    rays. Dependency-free; trimesh's mesh.contains needs rtree, which packbox does not require."""
+    p = np.asarray(p, float)
+    votes = 0
+    for d in RAY_DIRS:
+        n = 0
+        for a in range(0, len(F), chunk):
+            T = V[F[a:a + chunk]]
+            v0, e1, e2 = T[:, 0], T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+            h = np.cross(d, e2)
+            det = np.einsum("ij,ij->i", e1, h)
+            ok = np.abs(det) > 1e-12
+            inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+            sv = p - v0
+            u = np.einsum("ij,ij->i", sv, h) * inv
+            q = np.cross(sv, e1)
+            v = (q @ d) * inv
+            tt = np.einsum("ij,ij->i", e2, q) * inv
+            n += int(np.count_nonzero(ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (tt > 1e-9)))
+        votes += n % 2
+    return votes >= 2
+
+
 def _solid_points(mesh, pitch):
     """voxel centres inside a closed mesh (part coordinates). Own voxelisation: the surface samples are clamped to
     the grid (round-off below the origin must not wrap around) and the shell is filled."""
@@ -221,18 +255,33 @@ class _Audit:
     def na(self, rule, reason, part="-"):
         self.add(rule, part, "INFO", "not applicable", "", reason)
 
+    def guarded(self, rids, part, fn, *args):
+        """run a check that owns the rule ids rids. When it raises, rids[0] gets an ERROR row with the traceback and
+        every other owned rule it had not judged yet an ERROR row too: a crashed check must not read as 'not
+        applicable' (run() fills the ids without rows)."""
+        n0 = len(self.rows)
+        try:
+            fn(*args)
+        except Exception as ex:
+            done = {r["rule"] for r in self.rows[n0:]}
+            self.add(rids[0], part, "ERROR", f"{fn.__name__}: {type(ex).__name__}: {ex}", "check runs",
+                     traceback.format_exc()[-900:])
+            for rid in rids[1:]:
+                if rid not in done:
+                    self.add(rid, part, "ERROR", f"not judged: {fn.__name__} raised", "check runs",
+                             f"see the ERROR row of {rids[0]}")
+
     def run(self):
-        checks = [("INV-count", self.c_count), ("INV-box", self.c_box), ("INV-gap", self.c_gap),
-                  ("ORI-optimal", self.c_orientation), ("U-CRIT", self.c_critical), ("P-CENTER", self.c_center),
-                  ("P-EDGE", self.c_edge), ("P-LOW", self.c_low), ("P-HOMOG", self.c_homog), ("JUMPS", self.c_jumps),
-                  ("GROUP", self.c_group), ("FLOOR", self.c_floor), ("B-DENSITY", self.c_density),
-                  ("B-COOLING", self.c_advice), ("B-CAGE", self.c_cage), ("INV-summary", self.c_summary)]
-        for rid, fn in checks:
-            try:
-                fn()
-            except Exception as ex:
-                self.add(rid, "-", "ERROR", f"{fn.__name__}: {type(ex).__name__}: {ex}", "check runs",
-                         traceback.format_exc()[-900:])
+        checks = [(("INV-count",), self.c_count), (("INV-box", "C-BOX"), self.c_box),
+                  (("INV-gap", "C-GAP", "C-DENSEGAP", "C-PARALLEL"), self.c_gap),
+                  (("ORI-optimal", "AMB", "INV-spin", "ISSUES") + ORIENT_IDS, self.c_orientation),
+                  (("U-CRIT",), self.c_critical), (("P-CENTER",), self.c_center), (("P-EDGE",), self.c_edge),
+                  (("P-LOW",), self.c_low), (("P-HOMOG",), self.c_homog), (("JUMPS", "P-JUMPS"), self.c_jumps),
+                  (("GROUP", "U-GROUP", "P-ZSTAGGER", "P-NOARRAY"), self.c_group), (("FLOOR", "P-FLOOR"), self.c_floor),
+                  (("B-DENSITY",), self.c_density), (("B-COOLING", "B-PROFILE"), self.c_advice),
+                  (("B-CAGE",), self.c_cage), (("INV-summary",), self.c_summary)]
+        for rids, fn in checks:
+            self.guarded(rids, "-", fn)
         self.add("B-ENV", "-", "INFO", "not measurable from the layout", "20-30 deg C, 50-70 % RH (PA12), powder refresh",
                  "pre-print checklist item (report)")
         seen = {r["rule"] for r in self.rows}
@@ -268,24 +317,30 @@ class _Audit:
     def parallel(self, t):
         return bool(t.info.get("plate")) and int(getattr(t, "qty", 1)) >= 4 and pr.part_shares(t, self.s)["mechanical"] >= 0.5
 
+    def base_gap(self, t):
+        """C-GAP requirement of a part outside the cage: its own gap or the build gap, never below the K13 floor
+        (a part or build gap setting below 3 mm does not lower it); TPU >= 6 mm (SH 2.2.1, 6.2)"""
+        g = max(float((t.rules or {}).get("gap") or self.s.gap), GAP_FLOOR)
+        return max(g, TPU_GAP) if self.material == "TPU" else g
+
     def req_gap(self, k):
         t, s = self.placed[k].template, self.s
         if self.in_cage[k] or self.is_cage[k]:
             g = float(s.cage_gap)
+            if self.material == "TPU":
+                g = max(g, TPU_GAP)
         else:
-            g = float(t.rules.get("gap") or s.gap)
+            g = self.base_gap(t)
             if s.dense_gap and (t.info.get("dense") or self.parallel(t)):
                 g = max(g, float(s.dense_gap))
-        if self.material == "TPU":
-            g = max(g, 6.0)                                       # SH 2.2.1, 6.2: every gap >= 6 mm
         return g
 
     def pair_need(self, i, j):
         inside = (self.in_cage[i] or self.is_cage[i]) and (self.in_cage[j] or self.is_cage[j])
         if inside:                                                # cage contents among themselves and to the bars
             return max(float(self.s.cage_gap), 6.0 if self.material == "TPU" else 0.0)
-        return max(self.req_gap(i) if not self.in_cage[i] else float(self.s.gap),
-                   self.req_gap(j) if not self.in_cage[j] else float(self.s.gap))
+        out = max(float(self.s.gap), GAP_FLOOR)                  # cage contents to the parts outside: the build gap
+        return max(self.req_gap(i) if not self.in_cage[i] else out, self.req_gap(j) if not self.in_cage[j] else out)
 
     # =========================================================================== L0: count, box, gaps
     def c_count(self):
@@ -361,39 +416,56 @@ class _Audit:
             self._parallel_rows({})
             return
         near = np.full(n, np.inf)
-        worst, viol, inside = np.inf, [], []
+        worst, viol, inside, unsure = np.inf, [], [], []
         objs = [self.obj(k) for k in range(n)]
-        base_worst = np.inf
+        base_worst, base_viol = np.inf, []
         for i in range(n):
             for j in range(i + 1, n):
                 need = self.pair_need(i, j)
                 bd = _box_dist(G[i]["lo"], G[i]["hi"], G[j]["lo"], G[j]["hi"])
                 d = bd if bd >= need + 1.0 else self.dist(objs[i], objs[j])
                 if d > 0 and bd <= 0 and not (self.is_cage[i] or self.is_cage[j]):
-                    if self._inside(i, j) or self._inside(j, i):
-                        inside.append(f"{G[i]['name']}/{G[j]['name']}"); d = -1.0
+                    try:                                          # a failure here costs this pair's test only
+                        if self._inside(i, j) or self._inside(j, i):
+                            inside.append(f"{G[i]['name']}/{G[j]['name']}"); d = -1.0
+                    except Exception as ex:
+                        unsure.append(f"{G[i]['name']}/{G[j]['name']} ({type(ex).__name__}: {ex})")
                 near[i] = min(near[i], d); near[j] = min(near[j], d)
                 worst = min(worst, d - need)
                 if not ((self.in_cage[i] or self.is_cage[i]) and (self.in_cage[j] or self.is_cage[j])):
-                    base_need = max(float(P[i].template.rules.get("gap") or s.gap), float(P[j].template.rules.get("gap") or s.gap),
-                                    6.0 if self.material == "TPU" else 0.0)
+                    base_need = max(self.base_gap(P[i].template), self.base_gap(P[j].template))
                     base_worst = min(base_worst, d - base_need)
+                    if d < base_need - TOL:
+                        base_viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{base_need:g}")
                 if d < need - TOL:
                     viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{need:g}")
         self.add("INV-gap", "-", "FAIL" if viol else "PASS", f"min margin {_f(worst)} mm over {n * (n - 1) // 2} pairs",
                  ">= 0 (pair requirement max(gap_i, gap_j))", ("; ".join(viol[:6])) + (" - parts inside another: " + ", ".join(inside) if inside else ""))
+        if unsure:
+            self.add("INV-gap", "-", "WARN", f"{len(unsure)} pairs not tested for a part inside the other",
+                     "point-in-solid test runs", "surface distance only for: " + "; ".join(unsure[:4]))
         # the engine's own gap requirements must not be smaller than the rule's
         low = [f"{G[k]['name']} {P[k].gap_req:g}<{self.req_gap(k):g}" for k in range(n)
                if getattr(P[k], "gap_req", None) is not None and not self.in_cage[k] and not self.is_cage[k]
                and float(P[k].gap_req) < self.req_gap(k) - 1e-9]
         if low:
             self.add("INV-gap", "-", "FAIL", f"{len(low)} parts with a smaller engine gap requirement", "engine gap_req >= rule gap",
-                     "engine bookkeeping / DESIGN 3.1: " + ", ".join(low[:6]))
-        gmin = float(s.gap)
-        st = "FAIL" if base_worst < -TOL or gmin < 3.0 - 1e-9 else ("WARN" if gmin < 5.0 - 1e-9 else "PASS")
-        self.add("C-GAP", "-", st, f"min pair distance margin {_f(base_worst)} mm; build gap {gmin:g} mm"
-                 + (", TPU >= 6 mm" if self.material == "TPU" else ""), ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)",
-                 "K13, K14" + ("; gap below HP56's 5 mm, allowed by the settings (SH 6.2 allows 3 mm)" if st == "WARN" else ""))
+                     "engine bookkeeping / DESIGN 3.1 (K13 floor 3 mm, TPU 6 mm, dense gap): " + ", ".join(low[:6]))
+        # settings: the build gap and every part's own gap (a per-part gap below 3 mm breaks K13 as the build gap does)
+        own = {t.name: float(t.rules["gap"]) for t in self.templates if (t.rules or {}).get("gap")}
+        gmin = min([float(s.gap)] + list(own.values()))
+        small = [f"{n} {g:g}" for n, g in own.items() if g < 5.0 - 1e-9]
+        st = "FAIL" if base_worst < -TOL or gmin < GAP_FLOOR - 1e-9 else ("WARN" if gmin < 5.0 - 1e-9 else "PASS")
+        note = "K13, K14"
+        if base_viol:
+            note += "; closer than the pair's requirement (never < 3 mm): " + ", ".join(base_viol[:6])
+        if gmin < GAP_FLOOR - 1e-9:
+            note += "; a gap setting below the 3 mm floor (K13)"
+        elif st == "WARN":
+            note += "; gap below HP56's 5 mm, allowed by the settings (SH 6.2 allows 3 mm)"
+        self.add("C-GAP", "-", st, f"min pair distance margin {_f(base_worst)} mm; build gap {float(s.gap):g} mm"
+                 + (f", part gaps {', '.join(small[:4])} mm" if small else "") + (", TPU >= 6 mm" if self.material == "TPU" else ""),
+                 ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)", note)
         dense = [k for k in self.parts if P[k].template.info.get("dense") and not self.in_cage[k]]
         if not dense:
             self.na("C-DENSEGAP", "no dense part in this job")
@@ -415,8 +487,8 @@ class _Audit:
         mj = self.placed[j].template.mesh
         if not mj.is_watertight:
             return False
-        v = self.placed[i].template.mesh.vertices[:1] @ gi["R"].T + gi["t"]
-        return bool(mj.contains((v - gj["t"]) @ gj["R"])[0])
+        v = np.asarray(self.placed[i].template.mesh.vertices[0], float) @ gi["R"].T + gi["t"]
+        return _inside_solid(np.asarray(mj.vertices, float), np.asarray(mj.faces), (v - gj["t"]) @ gj["R"])
 
     def _parallel_rows(self, near):
         fam = {}
@@ -447,7 +519,15 @@ class _Audit:
             fit = [R for R in Rs if np.all(np.ptp(hv @ R.T, axis=0) <= inner)]
             Rs = fit or Rs
             tot, terms = pr.orientation_penalties(t, Rs, prio)
-            self._cand[key] = (Rs, np.asarray(tot, float), terms)
+            tot, terms = np.array(tot, float), list(terms)
+            # like with like: the final orientation is scored with its exact O-XSEC, so the best candidate must be
+            # too (orientation_penalties estimates it outside the 24 best); rescore until the minimum is exact
+            done = set()
+            while float(prio.get("xsec", 0.0)) > 0 and int(np.argmin(tot)) not in done:
+                i = int(np.argmin(tot))
+                tot[i], terms[i] = self.full_terms(t, Rs[i], prio)
+                done.add(i)
+            self._cand[key] = (Rs, tot, terms)
         return self._cand[key]
 
     def full_terms(self, t, R, prio):
@@ -459,7 +539,7 @@ class _Audit:
         for k in self.parts:
             by_t.setdefault(id(self.placed[k].template), []).append(k)
         if not by_t:
-            for rid in [r["id"] for r in RULES if r["scope"] == "orientation"] + ["ORI-optimal", "AMB", "INV-spin"]:
+            for rid in ORIENT_IDS + ("ORI-optimal", "AMB", "INV-spin"):
                 self.na(rid, "nothing placed")
             return
         for ks in by_t.values():
@@ -468,10 +548,7 @@ class _Audit:
             for k in ks:                                          # copies with the same up direction: one evaluation
                 groups.setdefault(tuple(np.round(self.geo[k]["R"][2], 3)), []).append(k)
             for gk in groups.values():
-                try:
-                    self._orient_part(t, gk)
-                except Exception as ex:
-                    self.add("ORI-optimal", t.name, "ERROR", f"{type(ex).__name__}: {ex}", "check runs", traceback.format_exc()[-900:])
+                self.guarded(("ORI-optimal", "INV-spin", "ISSUES") + ORIENT_IDS, t.name, self._orient_part, t, gk)
 
     def _orient_part(self, t, ks):
         s, info = self.s, t.info
@@ -507,9 +584,24 @@ class _Audit:
                 oi = int(self.placed[ks[0]].orient_index)
                 orients = getattr(t, "orients", None) or []
                 if 0 <= oi < len(t.penalty) and oi < len(orients) and np.abs(np.asarray(orients[oi]) - R).max() < 1e-6:
+                    # like with like: the engine's penalty = fast penalty + w_xsec x the O-XSEC it used for this index
+                    # (exact, or orientation_penalties' estimate for candidates outside the best 24)
                     pe = float(t.penalty[oi]); fast = pr.hp_penalty(t, R, prio)[0]
-                    if min(abs(pe - fast), abs(pe - tot)) > 0.01:
-                        self.add("ORI-optimal", label, "FAIL", f"engine penalty {pe:.3f}, rule book {fast:.3f} (with O-XSEC {tot:.3f})",
+                    w, x = float(prio.get("xsec", 0.0)), float(terms.get("xsec", 0.0))
+                    eterms = (getattr(t, "terms", None) or [])
+                    xe = (eterms[oi] or {}).get("xsec") if oi < len(eterms) and isinstance(eterms[oi], dict) else None
+                    used = fast + w * float(xe) if xe is not None else None
+                    if abs(pe - tot) <= 0.01:
+                        pass                                      # exact O-XSEC: the engine ranked R as the rule book does
+                    elif (used is not None and abs(pe - used) <= 0.01) or abs(pe - fast) <= 0.01:
+                        xu = float(xe) if used is not None and abs(pe - used) <= 0.01 else 0.0
+                        self.add("ORI-optimal", label, "INFO", f"engine penalty {pe:.3f} with O-XSEC {xu:.3f}, exact {x:.3f} "
+                                 f"(rule book {tot:.3f})", "engine ranks by the exact O-XSEC",
+                                 "estimated O-XSEC: orientation_penalties computes it for the 24 best candidates only and the "
+                                 "engine did not rescore the orientations it kept (box fit, quality filter)")
+                    else:
+                        self.add("ORI-optimal", label, "FAIL", f"engine penalty {pe:.3f}, rule book {fast:.3f} + {w:.2f} x O-XSEC "
+                                 f"(exact {x:.3f}: {tot:.3f}" + (f"; engine's {float(xe):.3f}: {used:.3f}" if used is not None else "") + ")",
                                  "equal", "engine bookkeeping: penalty of the orientation index does not match R")
             self._amb(t, label, Rs, ctot, cterms, prio, mode)
         # ---- INV-spin
@@ -555,11 +647,23 @@ class _Audit:
             dterm = sum(d for d, _ in diff)
             if ang > 25 and dterm > 0.05:
                 pull = [k for d, k in diff[:3] if d > 0.01]
-                ks = sorted({c for k in pull for c in RULE_BY_ID.get(TERM_RULE.get(k, ""), {}).get("conflicts", [])})
                 rids = sorted({TERM_RULE.get(k, k) for k in pull})
-                self.add("AMB", label, "AMBIG", f"cost {best:.3f} vs {tot[i]:.3f}, up axis {ang:.0f} deg apart",
-                         "one clear optimum", f"terms pulling apart: {', '.join(pull)} ({', '.join(rids)}); "
-                         + (f"conflicts {', '.join(ks)}" if ks else "no conflict recorded for them: a tie of the goal weights"))
+                # a guide conflict is at stake only when it spans the rules pulling apart (listed by two of them,
+                # e.g. K3 by O-FIRST and O-BLEED); a conflict of one rule alone (K24: O-XSEC thresholds) is resolved
+                # by the rule priority and says nothing about the tie: that is a tie of the rule book's weights
+                span = {}
+                for rid in rids:
+                    for c in RULE_BY_ID.get(rid, {}).get("conflicts", []):
+                        span.setdefault(c, set()).add(rid)
+                ks = sorted(c for c, rs in span.items() if len(rs) >= 2)
+                val = f"cost {best:.3f} vs {tot[i]:.3f}, up axis {ang:.0f} deg apart"
+                why = f"terms pulling apart: {', '.join(pull)} ({', '.join(rids)})"
+                if ks:
+                    self.add("AMB", label, "AMBIG", val, "one clear optimum", f"{why}; conflicts "
+                             + ", ".join(f"{c} ({CONFLICT_BY_ID[c]['title']})" if c in CONFLICT_BY_ID else c for c in ks))
+                else:
+                    self.add("AMB", label, "INFO", val, "one clear optimum", f"rule-book tie: {why}; no guide conflict "
+                             "between these rules, a tie of the rule book's weights (the goal mix or quality decides)")
                 return
 
     def _spin(self, t, R, label, prio, terms):
@@ -683,16 +787,28 @@ class _Audit:
         if not info.get("long_thin"):
             return self.na("O-LONG", "not thin & long", c.label)
         a = _from_vertical(c.R @ np.array(info["_long_axis"]))
-        big = info.get("length", 0) > float(self.s.big_part_mm)
-        horiz = self.mode == "shop" or big
-        ok = a >= 80.0 if horiz else a <= 10.0
-        self.judge("O-LONG", c, ok, f"long axis {a:.0f} deg from vertical, length {info.get('length', 0):.0f} mm",
-                   "horizontal (>= 80 deg)" if horiz else "vertical (<= 10 deg)", ("long",), "K2, K20")
-        if not big:
-            self.add("O-LONG", c.label, "AMBIG", f"{'horizontal' if a >= 80 else 'vertical' if a <= 10 else 'inclined'} ({a:.0f} deg)",
-                     "HP56 p18 vertical / SH 5.4 horizontal",
-                     f"K2: small thin & long part (<= {float(self.s.big_part_mm):g} mm, a size HP56 does not define); "
-                     f"rule priority '{self.mode}' decides")
+        big_mm = float(c.prio.get("_big_mm", self.s.big_part_mm))
+        big = info.get("length", 0) > big_mm
+        # K2 as the rule book resolves it: the long axis horizontal in both modes (HP56 p14 along Y, p18 'minimize Z',
+        # 'vertical (sideways)' = on its side, p15 / p17; SH 5.4). HP first, a strip (middle >= 1.5 x thin dimension)
+        # stands on its edge when small and lies flat when big; shop first, the other rules decide.
+        d = info.get("dims") or [1.0, 1.0, 1.0]
+        strip = d[1] >= 1.5 * d[2]
+        value = f"long axis {a:.0f} deg from vertical, length {info.get('length', 0):.0f} mm"
+        e = None
+        if strip:
+            e = _from_vertical(c.R @ np.array(info["_thin_axis" if big else "_mid_axis"]))
+            value += f", {'thin' if big else 'middle'} axis {e:.0f} deg from vertical"
+        edge = "flat (thin axis vertical)" if big else "on its edge (middle axis vertical)"
+        ok = a >= 80.0 and (self.mode == "shop" or e is None or e <= 10.0)
+        self.judge("O-LONG", c, ok, value, "long axis horizontal (>= 80 deg)" + (f", the strip {edge}" if strip and
+                                                                               self.mode != "shop" else ""), ("long",), "K2, K20")
+        if strip:                                                 # K2: where HP first and shop first still differ
+            other = "shop" if self.mode == "hp" else "hp"
+            self.add("O-LONG", c.label, "INFO", value, f"{other} variant: " + (f"strip {edge} (HP56 p14-18, size threshold "
+                     f"big_part_mm {big_mm:g} mm: HP56 defines none)" if other == "hp" else "horizontal, edge or flat as the "
+                     "other rules decide (SH 5.4)"), f"K2 resolved by rule priority '{self.mode}'; the {other} variant is "
+                     + ("met" if (a >= 80.0 and (other == "shop" or e <= 10.0)) else "not met"))
         if info.get("cylindrical") and (c.t.rules or {}).get("load_axis") is None:
             self.add("O-LONG", c.label, "INFO", f"long axis {a:.0f} deg from vertical", "-",
                      "K20: shaft-like part - the long rule decides over 'cylinders vertical'")
@@ -740,13 +856,20 @@ class _Audit:
         m = c.t.mesh; a = m.area_faces[tfi]
         nz = np.abs(m.face_normals[tfi] @ c.R[2])
         vert = float(a[nz < math.sin(math.radians(15))].sum() / a.sum())
-        horiz = float(a[nz > math.cos(math.radians(5))].sum() / a.sum())
-        self.judge("O-THINWALL", c, vert <= 0.25, f"{100 * vert:.0f} % of the thin walls within 15 deg of vertical "
-                   f"({100 * horiz:.0f} % horizontal)", "<= 25 % vertical", ("thinwall",), "K9")
-        if vert <= 0.25 and horiz < 0.75:
-            self.add("O-THINWALL", c.label, "AMBIG", f"{100 * horiz:.0f} % of the thin walls horizontal",
-                     "HP56 p32 inclined > 15 deg / SH 3.3 face-down",
-                     f"K9: inclined walls satisfy HP56, not SH; rule priority '{self.mode}' decides")
+        # horizontal as the rule book's issue map has it for shop first (packbox_rules.issue_map: thin faces more than
+        # 15 deg from horizontal are coloured); K1's 3-5 deg panel tilt stays horizontal
+        horiz = float(a[nz >= math.cos(math.radians(15)) - 1e-9].sum() / a.sum())
+        value = f"{100 * vert:.0f} % of the thin walls within 15 deg of vertical, {100 * horiz:.0f} % within 15 deg of horizontal"
+        # K9, resolved by the rule priority (packbox_rules: hp_penalty's thinwall term follows the same variant)
+        variants = {"hp": (vert <= 0.25, "<= 25 % within 15 deg of vertical (HP56 p32 / p34, HP first)"),
+                    "shop": (horiz >= 0.75, ">= 75 % horizontal, face-down rather than inclined (SH 3.3 / 10.6, shop first)")}
+        ok, expected = variants[self.mode]
+        self.judge("O-THINWALL", c, ok, value, expected, ("thinwall",),
+                   f"K9; thinwall term {c.terms.get('thinwall', 0.0):.3f}")
+        other = "shop" if self.mode == "hp" else "hp"
+        if variants[other][0] != ok:
+            self.add("O-THINWALL", c.label, "INFO", value, f"{other} variant: {variants[other][1]}",
+                     f"K9 resolved by rule priority '{self.mode}': the {other} variant is {'met' if variants[other][0] else 'not met'}")
 
     def o_ribs(self, c):
         ru = c.info.get("_rib_up")
@@ -874,14 +997,18 @@ class _Audit:
         if not crit:
             return self.na("U-CRIT", "no part marked critical")
         others = [k for k in self.parts if k not in crit]
-        mo = float(np.mean([self._dxy(k) for k in others])) if others else 1.0
-        zo = float(np.mean([self._zfrac(k) for k in others])) if others else 1.0
+        # no other part to compare with (all parts critical, or a single one): the absolute thresholds alone
+        mo = float(np.mean([self._dxy(k) for k in others])) if others else None
+        zo = float(np.mean([self._zfrac(k) for k in others])) if others else None
         for k in crit:
             d, z = self._dxy(k), self._zfrac(k)
-            ok = (d <= 0.35 or d <= mo) and (z <= 0.25 or z <= zo)
-            self.add("U-CRIT", self.geo[k]["name"], "PASS" if ok else "WARN",
-                     f"centre distance {d:.2f} (others {mo:.2f}), bottom at {100 * z:.0f} % of the build (others {100 * zo:.0f} %)",
-                     "centred and low (<= 0.35 or better than the others; lowest quarter or lower than the others)", "")
+            centred = d <= 0.35 or (mo is not None and d <= mo)
+            low = z <= 0.25 or self.geo[k]["lo"][2] <= self.lim_lo[2] + 5.0 or (zo is not None and z <= zo)
+            self.add("U-CRIT", self.geo[k]["name"], "PASS" if centred and low else "WARN",
+                     f"centre distance {d:.2f}" + (f" (others {mo:.2f})" if mo is not None else "")
+                     + f", bottom at {100 * z:.0f} % of the build" + (f" (others {100 * zo:.0f} %)" if zo is not None else ""),
+                     "centred and low (<= 0.35 or better than the others; lowest quarter, within 5 mm of the floor "
+                     "clearance or lower than the others)", "" if others else "no other part to compare with: absolute limits")
 
     def _wants_center(self, k):
         t = self.placed[k].template
@@ -1078,15 +1205,22 @@ class _Audit:
             self.add("JUMPS", "-", "INFO", f"audit: max {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm", "-",
                      "engine does not report jumps")
         else:
-            e1, e5, eok = jr.get("max_rel_1mm"), jr.get("max_rel_5mm"), jr.get("ok")
+            # like with like: the audit measures interior windows only. Newer engines report the interior figures
+            # (max_rel_*_interior, ok_interior; onset / end windows kind 'taper'); older ones only figures that
+            # include the jump from empty powder at the onset / end, which is no violation (SH 8.3.2)
+            inner = "max_rel_1mm_interior" in jr or "ok_interior" in jr
+            sfx = "_interior" if inner else ""
+            e1, e5 = jr.get("max_rel_1mm" + sfx, jr.get("max_rel_1mm")), jr.get("max_rel_5mm" + sfx, jr.get("max_rel_5mm"))
+            eok = jr.get("ok_interior", jr.get("ok"))
             off = [x for x, y in ((e1, m["max1"]), (e5, m["max5"])) if x is not None and abs(float(x) - y) > 0.15]
             contra = eok is True and m["worst"] > 0.10
             lim = (jr.get("limit_1mm"), jr.get("limit_5mm"))
             st = "FAIL" if (off and contra) else ("INFO" if off else "PASS")
-            self.add("JUMPS", "-", st, f"engine: {e1} / 1 mm, {e5} / 5 mm, ok={eok}, limits {lim}; audit: {m['max1']:.2f} / "
-                     f"{m['max5']:.2f}, {len(m['viol'])} violations", "engine report = the final layout",
-                     "engine reports no violation the meshes show" if st == "FAIL" else
-                     ("values differ (profile definition or the stagger pass after the report)" if off else ""))
+            self.add("JUMPS", "-", st, f"engine{' (interior)' if inner else ''}: {e1} / 1 mm, {e5} / 5 mm, ok={eok}, "
+                     f"limits {lim}; audit: {m['max1']:.2f} / {m['max5']:.2f}, {len(m['viol'])} violations",
+                     "engine report = the final layout", "engine reports no violation the meshes show" if st == "FAIL" else
+                     ("values differ (" + ("profile definition or the stagger pass after the report" if inner else
+                                           "the engine's figures include the onset / end of the build") + ")" if off else ""))
             if lim[0] is not None and abs(float(lim[0]) - m["L1"]) > 1e-6:
                 self.add("JUMPS", "-", "FAIL", f"engine 1 mm limit {lim[0]}", f"{m['L1']:.2f} ({self.profile})", "SH 8.3.3 / DESIGN 3.4")
         cs = self.summ.get("cross_section") or {}
@@ -1499,8 +1633,10 @@ class _Audit:
             neg = [k for k, v in terms.items() if v is not None and float(v) < -1e-9]
             tot = sum(float(v) for v in terms.values() if v is not None)
             bad = []
-            if J is not None and abs(float(J) - tot) > 1e-6 * max(1.0, abs(tot)) + 1e-6:
-                bad.append(f"J {J} != sum of terms {tot:.4f}")
+            # the engine reports J rounded to J_ROUND and every term to TERM_ROUND: half a unit of each may add up
+            tol = 0.5 * J_ROUND + 0.5 * TERM_ROUND * len(terms) + 1e-9 * max(1.0, abs(tot))
+            if J is not None and abs(float(J) - tot) > tol:
+                bad.append(f"J {J} != sum of terms {tot:.4f} (rounding allows {tol:.4f})")
             if neg:
                 bad.append("negative terms " + ", ".join(neg))
             u = terms.get("unplaced")

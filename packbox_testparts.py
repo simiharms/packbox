@@ -78,7 +78,7 @@ def _strokes(L, W, stroke, n=6):
 def shape_of(kind, p):
     """cadquery Workplane of a kind with parameters p"""
     cq = _cq()
-    if kind in ("plate", "flat_panel"):
+    if kind in ("plate", "flat_panel", "strip_panel"):
         return _box(p["L"], p["W"], p["T"])
     if kind == "ribbed_panel":
         w = _box(p["L"], p["W"], p["T"])
@@ -148,6 +148,7 @@ def shape_of(kind, p):
 KINDS = {
     "plate":         dict(L=80.0, W=60.0, T=4.0),
     "flat_panel":    dict(L=200.0, W=150.0, T=3.0),
+    "strip_panel":   dict(L=150.0, W=50.0, T=3.0),       # span 150 mm, face 75 cm2: a flat panel only by its span
     "ribbed_panel":  dict(L=160.0, W=120.0, T=3.0, ribs=4, rib_h=12.0, rib_t=3.0),
     "rod_short":     dict(D=10.0, L=150.0),
     "rod_long":      dict(D=12.0, L=260.0),
@@ -165,8 +166,9 @@ KINDS = {
 }
 # the rule each kind exercises first (for the report)
 KIND_RULES = {
-    "plate": "O-WARP, P-LOW", "flat_panel": "O-WARP (K1), C-PARALLEL", "ribbed_panel": "O-RIBS",
-    "rod_short": "O-LONG (K2, vertical in HP)", "rod_long": "O-LONG, O-LONGY", "tube": "O-HOLES",
+    "plate": "O-WARP, P-LOW", "flat_panel": "O-WARP (K1), C-PARALLEL", "strip_panel": "flat panel by its span (K1)",
+    "ribbed_panel": "O-RIBS",
+    "rod_short": "O-LONG (K2: on its side, along Y)", "rod_long": "O-LONG, O-LONGY", "tube": "O-HOLES",
     "bracket": "O-HOLES, U-HOLES", "dense_block": "C-DENSEGAP, O-DENSE", "hollow_box": "O-HOLLOW",
     "thinwall_box": "O-THINWALL (K9)", "pins_block": "O-SMALL", "cone": "O-STAIR, O-LAST", "sphere": "control",
     "mushroom": "O-BLEED / O-FIRST (K3)", "relief_emboss": "U-FACE text_embossed (K4)",
@@ -175,17 +177,20 @@ KIND_RULES = {
 SAMPLERS = {
     "plate":         lambda r: dict(L=r.uniform(60, 95), W=r.uniform(50, 58), T=r.uniform(3.0, 4.5)),
     "flat_panel":    lambda r: dict(L=r.uniform(160, 240), W=r.uniform(110, 150), T=r.uniform(2.5, 4.0)),
+    "strip_panel":   lambda r: dict(L=r.uniform(120, 150), W=r.uniform(40, 52), T=r.uniform(2.5, 3.5)),
     "ribbed_panel":  lambda r: dict(L=r.uniform(120, 180), W=r.uniform(100, 130), T=3.0, ribs=r.choice([3, 4, 5]),
                                     rib_h=r.uniform(8, 14), rib_t=3.0),
-    "rod_short":     lambda r: dict(D=r.uniform(8, 11), L=r.uniform(120, 180)),
-    "rod_long":      lambda r: dict(D=r.uniform(8, 12), L=r.uniform(220, 300)),
+    # rods: clear of the dense threshold (a solid rod is dense above dense_wall; its voxel core is unstable up to ~12 mm)
+    "rod_short":     lambda r: dict(D=r.uniform(6, 9), L=r.uniform(120, 180)),
+    "rod_long":      lambda r: dict(D=r.uniform(13, 15), L=r.uniform(220, 300)),
     "tube":          lambda r: (lambda D: dict(D=D, d=D - r.uniform(8, 14), H=r.uniform(25, 60)))(r.uniform(40, 80)),
     "bracket":       lambda r: dict(L=r.uniform(60, 100), W=r.uniform(30, 50), T=r.uniform(5, 8), H=r.uniform(35, 60),
                                     hole=r.uniform(6, 10)),
     "dense_block":   lambda r: dict(A=r.uniform(40, 80), B=r.uniform(40, 70), C=r.uniform(35, 60)),
     "hollow_box":    lambda r: dict(A=r.uniform(50, 80), B=r.uniform(40, 60), C=r.uniform(30, 50), wall=r.uniform(3, 5)),
     "thinwall_box":  lambda r: dict(A=r.uniform(40, 80), B=r.uniform(30, 50), C=r.uniform(20, 40), wall=r.uniform(1.2, 1.6)),
-    "pins_block":    lambda r: dict(A=30.0, B=30.0, C=r.uniform(6, 10), n=3, pin_d=r.uniform(1.2, 1.6), pin_h=8.0),
+    # block below dense_wall by more than the voxel pitch (a 9.9 mm slab already measures dense)
+    "pins_block":    lambda r: dict(A=30.0, B=30.0, C=r.uniform(6, 9), n=3, pin_d=r.uniform(1.2, 1.6), pin_h=8.0),
     "cone":          lambda r: dict(D=r.uniform(50, 90), H=r.uniform(40, 70), skirt=4.0, tip_d=8.0),
     "sphere":        lambda r: dict(D=r.uniform(35, 70)),
     "mushroom":      lambda r: dict(stem_d=12.0, stem_h=r.uniform(20, 40), cap_d1=40.0, cap_d2=r.uniform(60, 80), cap_h=24.0,
@@ -195,25 +200,31 @@ SAMPLERS = {
 }
 
 
+DENSE_WALL = 10.0                # mm, the rule book's default dense_wall (UNDEFINED_TERMS 'dense part')
+
+
 def _expect(kind, p):
-    """analysis the rule book must find, from the part's own dimensions and the rule-book definitions
-    (UNDEFINED_TERMS): flat & thin = middle / smallest >= 10, thin & long = longest / middle >= 10, flat panel =
-    flat & thin with span >= 100 mm or a planar face >= 80 cm2, dense = >= 10 % of the material deeper than
-    dense_wall / 2 below the surface, thin walls = >= 5 % of the surface on walls thinner than thin_wall_mm."""
+    """analysis the rule book must find, from the part's own dimensions and the definitions the rule book documents
+    (UNDEFINED_TERMS) read against the guides, not from its code: flat & thin = middle / smallest >= 10, thin & long =
+    longest / middle >= 10, flat panel = flat & thin with span >= 100 mm or a planar face >= 80 cm2 - the span is the
+    longest in-plane dimension (SH 5.1.3: span or diameter), dense = >= 10 % of the material inside walls thicker than
+    dense_wall (10 mm; a solid rod's wall is its diameter), thin walls = >= 5 % of the surface on walls thinner than
+    thin_wall_mm."""
     e = dict(classes=[], holes=(0, 0), cavities=0, watertight=True, thin_share=(0.0, 0.02))
-    if kind in ("plate", "flat_panel", "relief_emboss", "relief_deboss"):
+    if kind in ("plate", "flat_panel", "strip_panel", "relief_emboss", "relief_deboss"):
         h = p["T"] + (p.get("depth", 0) if kind == "relief_emboss" else 0)
         a, b = sorted((p["L"], p["W"]), reverse=True)
         cls = []
         if a / b < 10 and b / h >= 10:
             cls.append("plate")
-            if b >= 100 or a * b >= 8000:
+            if a >= 100 or a * b >= 8000:                    # span = the longest in-plane dimension
                 cls.append("flat_panel")
         e.update(classes=cls, thin_share=(0.0, 0.045) if kind == "relief_emboss" else (0.0, 0.02))
     elif kind == "ribbed_panel":
         e.update(classes=["ribbed"])
     elif kind in ("rod_short", "rod_long"):
-        e.update(classes=(["long_thin"] if p["L"] / p["D"] >= 10 else []) + ["cylindrical"])
+        e.update(classes=(["long_thin"] if p["L"] / p["D"] >= 10 else []) + ["cylindrical"]
+                 + (["dense"] if p["D"] > DENSE_WALL else []))
     elif kind == "tube":
         e.update(classes=["cylindrical"], holes=(1, 2))
     elif kind == "bracket":
@@ -343,7 +354,10 @@ def robust_parts(out_dir):
     add("robust_multibody_step", None, "two solids in one STEP (split into two parts)", dict(templates=2),
         shape=shape_of("multi_body", {}), formats=("step",))
     add("robust_tiny", T.box((2, 2, 2)), "2 mm cube: below the voxel size, goes into the small-parts cage")
-    add("robust_oversize", T.box((500, 40, 40)), "500 mm: cannot fit the 380 mm box in any orientation")
+    # longer than the space diagonal of the 5600's usable volume (360 x 264 x 365 mm: 577 mm), so no orientation fits;
+    # a 500 mm bar would fit diagonally
+    add("robust_oversize", T.box((700, 40, 40)), "700 mm: longer than the usable space diagonal of the 380 x 284 x 380 mm "
+        "box (577 mm), fits in no orientation")
     br = mesh_of(shape_of("bracket", KINDS["bracket"])); br.apply_scale(1 / 25.4)
     add("robust_inch_scale", br, "bracket exported in inches (25.4x too small when read as mm)")
     return out
@@ -478,6 +492,7 @@ def check_issue_part(tp, fmt, template=None):
 # =========================================================================== verification against the rule book
 # Mismatches found by this module (run 2026-10-17): the expectation stays (it follows the rule book's own
 # definitions); the note names the cause, so the testbench report shows the diagnosis next to the FAIL.
+# (kind, check): why the check fails until the owner of packbox_rules decides (status stays FAIL)
 KNOWN_FINDINGS = {
 }
 

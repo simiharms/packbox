@@ -11,6 +11,11 @@
 * done: docs/sample_report.pdf (+ docs/report_page1-9.png, 80 dpi) from a real short pack of test/job_rules.json
   (cosmetic face set on the ring, as picked in the part popup).
 * next (integrator): wire `--report-pdf` (ENGINE) and `POST /api/job/<id>/export/pdf` (UI) to write_report_pdf.
+* review fixes (v3-fix-audit_report): fused-area tiles, markers and checklist item 18 come from the interior windows
+  of the profile the chart shows; the engine's onset / end windows (kind 'taper', or older engines' windows touching
+  the first / last fused slice) are listed as the SH 8.3.2 taper and never count; without a profile the engine's
+  `*_interior` fields are used (REPORT-1). Min gap tile and checklist item 6 judge each placement's nearest distance
+  against its own requirement (cage contents: the cage gap, shown apart); Setup shows the effective TPU gap (REPORT-2).
 
 ## Interface
 `write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> str` (the path).

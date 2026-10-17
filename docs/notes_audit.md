@@ -2,6 +2,26 @@
 
 ## Progress log (newest first)
 
+* run 3 (v3-fix-audit_report, review findings)
+  * INV-gap: own point-in-solid test (ray parity, no rtree); a crashed check gives ERROR rows for every rule it owns
+    (never 'not applicable'); a failing containment test is a WARN for that pair only (AUDIT-2)
+  * C-GAP / INV-gap: 3 mm floor (K13) for every non-cage pair, per-part gaps included; settings test covers every
+    part's own gap (AUDIT-1)
+  * INV-summary: J = sum of terms within the engine's reporting precision (J 1e-3, terms 1e-4) (AUDIT-3)
+  * U-CRIT: absolute limits when no other part is there to compare with (AUDIT-4)
+  * O-THINWALL: judges the K9 variant of the active rule priority, K9 row INFO (AUDIT-5); O-LONG K2 row INFO
+    'resolved by rule priority'; AMB: AMBIG only when a conflict spans the rules pulling apart, else INFO
+    'rule-book tie' (AUDIT-7)
+  * ORI-optimal: engine penalty compared like with like (exact O-XSEC passes, the engine's estimate is INFO,
+    neither is FAIL); best candidate rescored exactly (AUDIT-6)
+  * JUMPS: engine interior fields (`*_interior`, `ok_interior`) when reported; older figures include the onset
+  * testbench: density_pct = used-height density (+ box_fill_pct); API 404 / 501 FAIL (--lenient skips);
+    robust_oversize 700 mm; test parts: flat-panel span = longest in-plane dimension, strip_panel kind
+  * rebased on v3 3ce47a0 (rule book RULES-1..9) and followed it: O-LONG judges K2 as now resolved (long axis
+    horizontal in both modes; HP first a small strip on its edge, a big one flat), O-THINWALL's shop variant counts
+    thin faces within 15 deg of horizontal (as issue_map colours them), test-part rods are dense above dense_wall
+    (RULES-6) with the random rod diameters clear of the threshold; the span reading now agrees (RULES-7)
+
 * run 2 (v3k-audit-cont, 2026-10-17)
   * done: merged v3 (issue_map); packbox_testparts self-test; audit smoke test (fixed a method / attribute clash in
     the jump check); issue_map coverage (ISSUE_CASES, ISSUES rows); testbench.py v3; TESTBENCH.md v3; scarcity
@@ -23,6 +43,15 @@ The four rule-book findings (voxelize_solid, _thickness, thin_faces, xsec_term) 
 | packbox_rules.py:1252 `xsec_term` | runs `area_profile` on open meshes; the slice polygons do not close, the shoelace sum depends on the position, so O-XSEC changes with a spin about Z (INV-spin FAIL on the open-mesh robustness part) | return 0 when `not t.mesh.is_watertight` |
 | packbox_core.py:162 `_mesh_from_shape` (engine) | STEP meshes are built with `process=True` but without `validate=True`; OCC's degenerate pole / apex triangles stay and a STEP sphere is not watertight | `trimesh.Trimesh(v, tris, process=True, validate=True)` |
 | packbox_core.py (v2.5 cross-section optimizer, engine) | accepts moves that raise the largest jump violation (robust job: 0.667 -> 0.728) - DESIGN 3.6 forbids it | expected to be fixed by the ENGINE workstream's new optimizer |
+
+Open after run 3 (owners: rule book / engine):
+
+| where | finding | proposed fix |
+|---|---|---|
+| packbox_core.py:724 `Packer.part_gap` | no lower clamp: a part gap of 1 mm is honoured (INV-gap / C-GAP FAIL now) | `max(g, 3.0)` (K13: the app never goes below 3 mm) |
+| packbox_core.py `orientations` | orientations kept after the fit / quality filters may carry orientation_penalties' estimated O-XSEC (ORI-optimal INFO 'estimated O-XSEC') | rescore O-XSEC exactly for the kept candidates (penalty and terms) |
+| packbox_optimizer.py trace | the trace mixes the exact greedy / final J with the coarse decoder's J, so 'best J' rises (INV-summary optimizer FAIL); DESIGN 3.5: trace = best J | one scale in the trace (exact J, or label the coarse entries) |
+| packbox_core.py cross-section pass | still accepts moves that raise the largest interior violation (JUMPS optimizer FAIL); its jump cost counts the zero-padded onset / end windows | judge moves on interior windows (as the engine's `*_interior` fields) |
 
 issue_map vs. hp_penalty: consistent on every test case (16 cases x 2 formats) and on every placed part of the test
 jobs. Two definitions differ by design and are checked one way only (coloured faces => term > 0): `bleed` / `first`
