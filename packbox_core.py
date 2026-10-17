@@ -2090,7 +2090,9 @@ def stagger_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
 
 def scarcity(work, settings, log=None, cancel=None):
     """P-FLOOR (USER 2026-10-17, DESIGN 3.3): how scarce the build volume is, from a quick compact pre-pack (pitch x2,
-    one attempt, floor first always, fast orientation search, voxel check only, no optimizers).
+    one attempt, floor first always, fast orientation search, voxel check only, no optimizers). Compact: the
+    orientations pass the job's quality filter, but the placement has no quality terms (centre pull, border band, P-LOW,
+    orientation penalty, ...) - a centred first part must not leave the others out of a box they fit in.
       s = H_min / H_usable (1 if a part did not fit), sc = clip((s - 0.4) / 0.4, 0, 1)
       floor weight: auto = floor_weight x max(sc, 0.05), always = floor_weight, off = 0
       height allowance = min(H_usable - H_min, max(10, 0.25 H_min)) x (1 - sc) (0 when scarce) + cs_extra_height
@@ -2103,6 +2105,9 @@ def scarcity(work, settings, log=None, cancel=None):
     clones = [clone_template(t, share=False) for t in work]
     pk = Packer(sub, log=None, cancel=cancel)
     pk.approx = pk0.pitch
+    pk.q = 0.0                                               # full corner bias, no quality terms while placing
+    for t in clones:
+        pk.ctx.part(t)["q"] = 0.0
     placed, unplaced = pk.run(clones, make_orders(clones, sub, 1)[0], exact=False)
     Hu = max(1.0, float(s.box[2]) - s.wall_z - s.wall_top)
     H_min = max((float(p.hi[2]) for p in placed), default=s.wall_z) - s.wall_z
