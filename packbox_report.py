@@ -302,7 +302,7 @@ class _Doc:
     def page(self, title=None, kicker=None, section=None, flow=0.0):
         """a new page with its heading; with flow > 0 the section starts on the current page instead when that page
         still has flow mm of room (short sections do not leave half-empty pages)"""
-        if flow > 0 and self.pages and self.cur.y + 14.0 + flow <= BOTTOM:
+        if flow > 0 and self.pages and not getattr(self.cur, "closed", False) and self.cur.y + 14.0 + flow <= BOTTOM:
             p = self.cur
             p.y += 8.0
             p.heading(title, kicker)
@@ -1011,7 +1011,11 @@ def page_cover(doc, job, views):
     p = doc.page()
     p.y = 22.0
     p.text(MX, p.y + 3.0, "BUILD REPORT", 7.4, doc.ty.semibold, ACCENT)
-    title_lines = doc.ty.wrap(job.name, CW, 24, "bold")[:2]
+    title_lines = doc.ty.wrap(job.name, CW, 24, "bold")
+    if len(title_lines) > 2:
+        title_lines = [title_lines[0], doc.ty.wrap(title_lines[1] + " ...", CW, 24, "bold")[0]]
+        if not title_lines[1].endswith("..."):
+            title_lines[1] = " ".join(title_lines[1].split(" ")[:-1]) + " ..."
     y = p.y + 14.0
     for ln in title_lines:
         p.text(MX, y, ln, 24, "bold", INK)
@@ -1111,6 +1115,7 @@ def page_cover(doc, job, views):
     else:
         p.note_box(f"All {job.n_req} requested parts are placed.", "PASS")
     doc.toc_y = p.y + 3.0                               # the contents go here once the page numbers are known
+    p.closed = True                                     # no section flows onto the cover
     return p
 
 
@@ -1129,7 +1134,7 @@ def cover_contents(doc):
 
 
 def page_views(doc, job, views):
-    p = doc.page("Build views", "Build", section="Build views")
+    p = doc.page("Build views", "Build", section="Build views", flow=0.0 if job.placed else 60.0)
     X, Y, Z = job.box
     p.intro(f"Orthographic views of the box ({X:g} × {Y:g} × {Z:g} mm) with the part colours of the app. Dashed: the "
             f"wall, floor and ceiling clearances. Blue in the front view: the build height ({_f(job.height, 1)} mm).")
@@ -1163,7 +1168,7 @@ def page_views(doc, job, views):
 
 
 def page_profile(doc, job):
-    p = doc.page("Fused area per height", "Build", section="Fused area per height")
+    p = doc.page("Fused area per height", "Build", section="Fused area per height", flow=0.0 if job.placed else 60.0)
     jm, pr = job.jumps, job.profile
     L1, L5 = jm["limit_1mm"], jm["limit_5mm"]
     p.intro(f"The fused area must change gradually (SH 5.1.4, 8.3.2-8.3.4; HP56 p6): at most {100 * L1:.0f} % within "
@@ -1299,7 +1304,7 @@ def page_profile(doc, job):
 
 
 def page_parts(doc, job, terms):
-    p = doc.page("Parts", "Parts", section="Parts")
+    p = doc.page("Parts", "Parts", section="Parts", flow=0.0 if job.placed or job.templates else 60.0)
     p.intro("One block per part: classes from the rule book, the part's own settings, then every copy with its position "
             "(centre x, y), Z range, orientation (Euler xyz), the rule-book penalty of that orientation and its largest "
             "weighted terms (rule ids as in the rule audit).")
@@ -1581,7 +1586,7 @@ def _issue_block(doc, job, e):
 
 
 def page_issues(doc, job, issues):
-    p = doc.page("Print-risk areas", "Parts", section="Print-risk areas")
+    p = doc.page("Print-risk areas", "Parts", section="Print-risk areas", flow=0.0 if issues else 60.0)
     p.intro("Each part type in the build orientation of its first copy, seen from above and from below. Faces are coloured "
             "by the problem they get when printed this way (packbox_rules.issue_map: the thresholds of the rule-book "
             "penalty), grey faces are fine; a face with several problems takes the colour that comes first in the key. "
@@ -1749,14 +1754,15 @@ def page_rules(doc, job):
         lab = rb.LEVELS[lv]
         ids = ", ".join(by_level.get(lv, [])) or "-"
         lines = doc.ty.wrap(ids, CW - 80.0, 6.6)
-        h = max(9.0, 4.0 + len(lines) * 6.6 * PT * 1.36 + 2.5)
+        lab_h = len(doc.ty.wrap(lab, 60.0, 7.2, doc.ty.semibold)) * 7.2 * PT * 1.38
+        h = max(9.0, 4.0 + len(lines) * 6.6 * PT * 1.36 + 2.5, lab_h + 4.0)
         doc.need(h + 1)
         p = doc.cur
         hl = (lv == 2 and mode == "hp") or (lv == 3 and mode == "shop")
         p.rect(MX, p.y, CW, h, fc=ACCENT_SOFT if hl else "#f7f8fa", r=1.4)
         p.rect(MX + 2.5, p.y + h / 2 - 2.6, 9.0, 5.2, fc=INK if lv <= 1 else (ACCENT if hl else SERIES_BASE), r=1.0)
         p.text(MX + 7.0, p.y + h / 2 + 1.0, f"L{lv}", 7.0, "bold", "white", ha="center")
-        p.para(MX + 14.0, p.y + 4.6, 60.0, lab, 7.2, doc.ty.semibold)
+        p.para(MX + 14.0, p.y + (h - lab_h) / 2 + 7.2 * PT * 0.95, 60.0, lab, 7.2, doc.ty.semibold)   # centred
         for j, ln in enumerate(lines):
             p.text(MX + 77.0, p.y + 4.4 + j * 6.6 * PT * 1.36, ln, 6.6, "normal", MUTED)
         p.y += h + 1.2
@@ -1847,7 +1853,7 @@ def page_optimizer(doc, job):
             jg, jf = _num(opt.get("J_greedy")), _num(opt.get("J_final")) or _num(obj.get("J"))
             p.para(x0, p.y + 18.0, 36.0, f"greedy {jg:.2f}" + (f" → final {jf:.2f} ({100 * (jf - jg) / jg:+.0f} %)"
                                                                if jf is not None and jg else ""), 6.6, color=MUTED)
-        p.y += h + 3.0
+        p.y += h + 6.0                                  # room for the axis labels
     elif obj and _num(obj.get("J")) is not None:
         p.text(MX, p.y + 4.0, f"J = {_f(obj.get('J'), 2)}", 9, "bold")
         p.y += 8.0
