@@ -517,7 +517,15 @@ class _Audit:
             fit = [R for R in Rs if np.all(np.ptp(hv @ R.T, axis=0) <= inner)]
             Rs = fit or Rs
             tot, terms = pr.orientation_penalties(t, Rs, prio)
-            self._cand[key] = (Rs, np.asarray(tot, float), terms)
+            tot, terms = np.array(tot, float), list(terms)
+            # like with like: the final orientation is scored with its exact O-XSEC, so the best candidate must be
+            # too (orientation_penalties estimates it outside the 24 best); rescore until the minimum is exact
+            done = set()
+            while float(prio.get("xsec", 0.0)) > 0 and int(np.argmin(tot)) not in done:
+                i = int(np.argmin(tot))
+                tot[i], terms[i] = self.full_terms(t, Rs[i], prio)
+                done.add(i)
+            self._cand[key] = (Rs, tot, terms)
         return self._cand[key]
 
     def full_terms(self, t, R, prio):
@@ -574,9 +582,24 @@ class _Audit:
                 oi = int(self.placed[ks[0]].orient_index)
                 orients = getattr(t, "orients", None) or []
                 if 0 <= oi < len(t.penalty) and oi < len(orients) and np.abs(np.asarray(orients[oi]) - R).max() < 1e-6:
+                    # like with like: the engine's penalty = fast penalty + w_xsec x the O-XSEC it used for this index
+                    # (exact, or orientation_penalties' estimate for candidates outside the best 24)
                     pe = float(t.penalty[oi]); fast = pr.hp_penalty(t, R, prio)[0]
-                    if min(abs(pe - fast), abs(pe - tot)) > 0.01:
-                        self.add("ORI-optimal", label, "FAIL", f"engine penalty {pe:.3f}, rule book {fast:.3f} (with O-XSEC {tot:.3f})",
+                    w, x = float(prio.get("xsec", 0.0)), float(terms.get("xsec", 0.0))
+                    eterms = (getattr(t, "terms", None) or [])
+                    xe = (eterms[oi] or {}).get("xsec") if oi < len(eterms) and isinstance(eterms[oi], dict) else None
+                    used = fast + w * float(xe) if xe is not None else None
+                    if abs(pe - tot) <= 0.01:
+                        pass                                      # exact O-XSEC: the engine ranked R as the rule book does
+                    elif (used is not None and abs(pe - used) <= 0.01) or abs(pe - fast) <= 0.01:
+                        xu = float(xe) if used is not None and abs(pe - used) <= 0.01 else 0.0
+                        self.add("ORI-optimal", label, "INFO", f"engine penalty {pe:.3f} with O-XSEC {xu:.3f}, exact {x:.3f} "
+                                 f"(rule book {tot:.3f})", "engine ranks by the exact O-XSEC",
+                                 "estimated O-XSEC: orientation_penalties computes it for the 24 best candidates only and the "
+                                 "engine did not rescore the orientations it kept (box fit, quality filter)")
+                    else:
+                        self.add("ORI-optimal", label, "FAIL", f"engine penalty {pe:.3f}, rule book {fast:.3f} + {w:.2f} x O-XSEC "
+                                 f"(exact {x:.3f}: {tot:.3f}" + (f"; engine's {float(xe):.3f}: {used:.3f}" if used is not None else "") + ")",
                                  "equal", "engine bookkeeping: penalty of the orientation index does not match R")
             self._amb(t, label, Rs, ctot, cterms, prio, mode)
         # ---- INV-spin
