@@ -479,17 +479,7 @@ def check_issue_part(tp, fmt, template=None):
 # Mismatches found by this module (run 2026-10-17): the expectation stays (it follows the rule book's own
 # definitions); the note names the cause, so the testbench report shows the diagnosis next to the FAIL.
 KNOWN_FINDINGS = {
-    ("dense_block", "classes"): "rule book: packbox_geom.py:94 voxelize_solid - surface samples a hair below the "
-                                "origin floor to index -1 and wrap to the far side, the shell gets a hole and the fill "
-                                "leaks, so a plain box gives only a shell (core share 0). Fix: clamp idx at 0",
-    ("hollow_box", "classes"): "rule book: packbox_rules.py:736 _thickness - voxelize_solid fills the enclosed cavity "
-                               "(fill_holes), so 4 mm walls measure as a solid block: dense. Fix: voxelize each body "
-                               "and combine by parity (inner shells subtract)",
-    ("pins_block", "classes"): "rule book: packbox_rules.py:752-771 thin_faces - samples are deduplicated per cell, "
-                               "sliver triangles of a finely tessellated pin keep no sample and get share 0 (only "
-                               "~20 % of the pin flanks flagged). Fix: share from all samples (np.unique inverse)",
-    ("pins_block", "thin_share"): "rule book: packbox_rules.py:752-771 thin_faces (see classes)",
-    ("sphere", "watertight"): "engine: packbox_core.py:162 _mesh_from_shape builds the STEP mesh without "
+    ("sphere", "watertight"): "engine: packbox_core.py _mesh_from_shape builds the STEP mesh without "
                               "validate=True; degenerate pole triangles leave it open. Fix: process=True, validate=True",
 }
 

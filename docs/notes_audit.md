@@ -11,7 +11,9 @@
   * next: standard / full profile on the integrated engine (integrator); nothing left open in this workstream
 * run 1 (v3k-audit): packbox_audit.py, packbox_testparts.py written (untested), stopped by the usage limit
 
-## Findings in files the audit does not own (proposed fixes, not applied)
+## Findings in files the audit does not own
+
+The four rule-book findings (voxelize_solid, _thickness, thin_faces, xsec_term) were fixed on v3 in commit a23ca4a with the proposed fixes; their KNOWN_FINDINGS entries are removed. The engine findings are handled when the engine branch is merged.
 
 | where | finding | proposed fix |
 |---|---|---|
