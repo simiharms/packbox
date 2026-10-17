@@ -3,13 +3,12 @@
 ## Progress log (newest first)
 
 * run 2 (v3k-audit-cont, 2026-10-17)
-  * done: merged v3 (issue_map); packbox_testparts self-test (245 checks, 13 FAIL = rule-book / engine findings,
-    below); audit smoke test on a 5-part job (fixed a method / attribute clash in the jump check); issue_map coverage
-    (ISSUE_CASES: 16 cases x STEP / STL, all PASS; ISSUES rows in the audit); testbench.py v3 (profiles, parts /
-    issue / region / single / holistic / trap / robust / random / api); TESTBENCH.md v3; scarcity ignores oversize
-    parts; engine profiles resampled by dz_mm
-  * in progress: final quick run (`--profile quick --random 4 --no-files --box 300 220 220 --api`)
-  * next (if time): standard profile run on the integrated engine
+  * done: merged v3 (issue_map); packbox_testparts self-test; audit smoke test (fixed a method / attribute clash in
+    the jump check); issue_map coverage (ISSUE_CASES, ISSUES rows); testbench.py v3; TESTBENCH.md v3; scarcity
+    ignores oversize parts; engine profiles resampled by dz_mm; traps run greedy-only (INFO) without the optimizer
+  * self-tests (v2.5 engine of this branch, see "Self-test results" below)
+  * in progress: standard-profile holistic + trap jobs on the v2.5 engine (extra coverage of GROUP / FLOOR paths)
+  * next: standard / full profile on the integrated engine (integrator)
 * run 1 (v3k-audit): packbox_audit.py, packbox_testparts.py written (untested), stopped by the usage limit
 
 ## Findings in files the audit does not own (proposed fixes, not applied)
@@ -43,3 +42,26 @@ is the height of thin regions above the part centre in `hp_penalty`, the facing 
   "not implemented: skipped"; `/api/config` has no `rulebook` yet (noted in the PASS row).
 * Testbench run time: single jobs ~10-20 s each with the v2.5 engine on a 300 x 220 x 220 box; the standard profile
   (96 single jobs, 7 holistic) takes about an hour on one worker - run it on the integrated engine, not in CI.
+
+## Self-test results (2026-10-17, v2.5 engine of this branch)
+
+* `python packbox_testparts.py --random 4`: 329 checks, 15 not PASS - all from the four findings above
+  (dense_block x3 voxelize_solid, hollow_box x3 + 1 random _thickness, pins_block x6 + 1 random thin_faces, sphere
+  STEP not watertight). Issue map: 16 cases x STEP / STL = 64 checks PASS; face regions 5 x 2 PASS.
+* `python testbench.py --profile quick --random 4 --no-files --box 300 220 220 --api` (97 s): 1254 checks,
+  FAIL 6, ERROR 0, WARN 89, AMBIG 14, PASS 500, INFO 645; exit code 1.
+  * FAIL ORI-optimal mushroom (single): engine - v2.5 scores candidates without O-XSEC (DESIGN 2:
+    orientation_penalties); with O-XSEC the chosen orientation is 1.06 above the best (tolerance 0.83).
+  * FAIL INV-gap tpu_shop: engine - gap requirement 5 mm for TPU parts (DESIGN 3.1: >= 6 mm); the measured gaps
+    themselves pass.
+  * FAIL FLOOR tpu_shop: engine - floor mode 'always' and a bracket 13 mm above a free spot (its bounding box fits
+    at the floor).
+  * FAIL INV-spin robust_open_mesh: rule book - xsec_term on an open mesh (packbox_rules.py:1252).
+  * FAIL PARTS rnd1_00_hollow_box.step / rnd1_03_pins_block.3mf: rule book - _thickness / thin_faces (above).
+  * AMBIG (genuine, cited conflicts): K2 small rod inclined 45 deg (x2), K4 embossed text down, K1 flat panel flat,
+    K26 thin cosmetic panel, K9 thin walls inclined, K24 / goal-weight ties between orientations 30-117 deg apart
+    (mushroom, cone, plates, embossed plate, open mesh, multi-body, pins block).
+  * traps (run separately with the optimizer check forced): the v2.5 engine places 1 of 2 (centre) and 1 of 4
+    (plates) - both instances are real traps for greedy + compaction.
+  * api: config, upload, part preview, rules, pack, job PASS; mesh.glb, region, frames, geom, export/pdf answer 404
+    on the v2 app (INFO); /api/config has no rulebook and the preview no X-Explain yet.
