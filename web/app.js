@@ -6,7 +6,7 @@ import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued 
 import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
 import { initRules, openRules } from './rulesview.js';
 import { initLearn, openLearn } from './learn.js';
-import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord } from './util.js';
+import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord, goalPercents, rebalanceGoals, goalFactor } from './util.js';
 
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
 const STEPS = ['parts', 'build', 'run', 'room', 'result'];
@@ -296,15 +296,17 @@ const RUNTIME_HINT = {
   quick: 'The automatic budgets of v3: the global optimizer gets about the time of the first placement (20–180 s), compaction a third of it (10–60 s).',
 };
 
+/* the three goal bars are one mix (shares add up to 100 %): moving one rebalances the other two (util.rebalanceGoals) */
+function setGoals(p) { GOALS.forEach((g) => ($(`g-${g}`).value = p[g])); }
+let goalStart = null;                                    // the mix when a drag began: the other two keep its ratio
 function syncGoals() {
   const pr = $('priority').value, locked = pr !== 'custom';
-  if (locked) { const e = CFG.emphasis_presets[pr]; GOALS.forEach((g) => ($(`g-${g}`).value = e[g])); }
+  if (locked) setGoals(goalPercents(CFG.emphasis_presets[pr]));
   GOALS.forEach((g) => ($(`g-${g}`).disabled = locked));
   $('goals').classList.toggle('locked', locked);
   $('unlock').classList.toggle('hidden', !locked);
   $('lock-state').textContent = locked ? '🔒 preset' : 'custom';
-  const v = GOALS.map((g) => +$(`g-${g}`).value), tot = v.reduce((a, b) => a + b, 0) || 1;
-  GOALS.forEach((g, i) => ($(`g-${g}-v`).textContent = `${v[i]} · ${Math.round((100 * v[i]) / tot)} %`));
+  GOALS.forEach((g) => ($(`g-${g}-v`).textContent = goalFactor(+$(`g-${g}`).value)));
   $('priority-hint').textContent = PRIORITY_HINT[pr] || '';
 }
 function syncOutputs() {
@@ -358,8 +360,9 @@ function changed(e) {
   const id = e?.target?.id || '';
   if (id === 'priority' && $('priority').value === 'custom') {
     const c = store.get('customEmph', null);
-    if (c) GOALS.forEach((g) => ($(`g-${g}`).value = c[g]));
+    if (c) setGoals(goalPercents(c));
   }
+  if (id.startsWith('g-') && GOALS.includes(id.slice(2))) setGoals(rebalanceGoals(goalStart || emphasis(), id.slice(2), $(id).value));
   if (id.startsWith('g-')) store.set('customEmph', emphasis());
   syncOutputs(); syncPreset(); drawBox(); saveSettings();
   if (['priority', 'material', 'profile', 'big-part', 'thin-wall', 'dense-wall'].includes(id) || id.startsWith('g-')) {
@@ -972,6 +975,13 @@ async function init() {
   const s = { ...def, ...(store.get('settings3', null) || {}) };
   if (!CFG.priorities[s.priority]) s.priority = 'balanced';
   SETTINGS_IDS.forEach((id) => { if (s[id] !== undefined && s[id] !== null) $(id).value = s[id]; });
+  setGoals(goalPercents(Object.fromEntries(GOALS.map((g) => [g, s[`g-${g}`]]))));   // older settings: free 0-100 bars
+  GOALS.forEach((g) => {
+    const el = $(`g-${g}`);
+    el.addEventListener('pointerdown', () => (goalStart = emphasis()));
+    el.addEventListener('focus', () => (goalStart = emphasis()));
+    el.addEventListener('change', () => (goalStart = emphasis()));
+  });
   CHECK_IDS.forEach((id) => ($(id).checked = !!s[id]));
   SEG_IDS.forEach((id) => setSegVal(id, s[id]));
   SEG_IDS.forEach((id) => document.querySelectorAll(`#${id} button`).forEach((b) => (b.onclick = () => {

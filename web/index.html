@@ -92,11 +92,13 @@
         </div>
         <div id="goals">
           <div class="slider goal"><div class="row between"><span><i class="gdot g-look"></i>Look &amp; feel</span><output id="g-look-v"></output></div>
-            <input id="g-look" type="range" min="0" max="100" step="5" aria-label="emphasis look and feel"></div>
+            <input id="g-look" type="range" min="0" max="100" step="1" aria-label="emphasis look and feel"></div>
           <div class="slider goal"><div class="row between"><span><i class="gdot g-accuracy"></i>Dimensional accuracy</span><output id="g-accuracy-v"></output></div>
-            <input id="g-accuracy" type="range" min="0" max="100" step="5" aria-label="emphasis dimensional accuracy"></div>
+            <input id="g-accuracy" type="range" min="0" max="100" step="1" aria-label="emphasis dimensional accuracy"></div>
           <div class="slider goal"><div class="row between"><span><i class="gdot g-mechanical"></i>Mechanical properties</span><output id="g-mechanical-v"></output></div>
-            <input id="g-mechanical" type="range" min="0" max="100" step="5" aria-label="emphasis mechanical properties"></div>
+            <input id="g-mechanical" type="range" min="0" max="100" step="1" aria-label="emphasis mechanical properties"></div>
+          <p class="hint small">One mix: the three shares add up to 100 % - moving one bar rebalances the other two. Each
+            share is the factor of that goal's rule weights (a term's weight = Σ share × goal weight).</p>
         </div>
         <p id="priority-hint" class="hint"></p>
         <div class="slider quality">

@@ -3,7 +3,7 @@
    server grows the smooth region around it up to sharp edges (knapsack_rules.segment_region) -> choose its role.
    Issues (I): the issue map of the part as imported and in the rule-book orientation, live with settings and faces. */
 import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
-import { $, esc, api, store, GOALS, fmt, penaltyWord } from './util.js';
+import { $, esc, api, store, GOALS, fmt, penaltyWord, goalPercents, rebalanceGoals, goalFactor } from './util.js';
 import { IssueLegend, issueGeometry, paint, decodeMask, faceTip, rotation4 } from './issues.js';
 
 let CFG = null, ctx = null, view = null, cur = null, legend = null;
@@ -56,13 +56,19 @@ export function initPopup(cfg, context) {
   $('pd-goal').onchange = (e) => {
     const r = cur.rules, v = e.target.value;
     if (v === 'build') { delete r.priority; delete r.emphasis; } else r.priority = v;
-    if (v === 'custom' && !r.emphasis) r.emphasis = { ...(ctx.buildSettings().emphasis || CFG.emphasis_presets.balanced) };
+    if (v === 'custom' && !r.emphasis) r.emphasis = goalPercents(ctx.buildSettings().emphasis || CFG.emphasis_presets.balanced);
     syncForm(); changed();
   };
-  $('pd-emph').innerHTML = GOALS.map((g) => `<label class="mini"><span>${esc(CFG.goals[g])}</span><input type="range" min="0" max="100" step="5" data-g="${g}"><output></output></label>`).join('');
+  $('pd-emph').innerHTML = GOALS.map((g) => `<label class="mini"><span>${esc(CFG.goals[g])}</span><input type="range" min="0" max="100" step="1" data-g="${g}" aria-label="share of ${esc(CFG.goals[g])}"><output></output></label>`).join('')
+    + '<p class="hint small">One mix: the three shares add up to 100 %; each is the factor of that goal\'s rule weights.</p>';
+  // the three bars are one mix (shares add up to 100 %): moving one rebalances the other two
+  const emphOf = () => Object.fromEntries([...$('pd-emph').querySelectorAll('input')].map((x) => [x.dataset.g, +x.value]));
+  const showEmph = (p) => $('pd-emph').querySelectorAll('input').forEach((x) => { x.value = p[x.dataset.g]; x.nextElementSibling.textContent = goalFactor(p[x.dataset.g]); });
+  let emphPrev = null;
   $('pd-emph').querySelectorAll('input').forEach((inp) => {
-    inp.oninput = () => { inp.nextElementSibling.textContent = inp.value; };
-    inp.onchange = () => { cur.rules.emphasis = Object.fromEntries([...$('pd-emph').querySelectorAll('input')].map((x) => [x.dataset.g, +x.value])); changed(); };
+    inp.onpointerdown = inp.onfocus = () => { emphPrev = goalPercents(cur.rules.emphasis || emphOf()); };
+    inp.oninput = () => showEmph(rebalanceGoals(emphPrev || emphOf(), inp.dataset.g, inp.value));
+    inp.onchange = () => { cur.rules.emphasis = emphOf(); emphPrev = cur.rules.emphasis; changed(); };
   });
   segment('pd-qmode', (v) => { if (v === 'build') delete cur.rules.quality; else cur.rules.quality = +$('pd-q').value / 100; syncForm(); changed(); });
   $('pd-q').oninput = () => { cur.rules.quality = +$('pd-q').value / 100; $('pd-q-v').textContent = `${$('pd-q').value} %`; };
@@ -323,7 +329,8 @@ function syncForm() {
   $('pd-qty').value = cur.qty;
   $('pd-goal').value = r.priority || 'build';
   $('pd-emph').classList.toggle('hidden', r.priority !== 'custom');
-  $('pd-emph').querySelectorAll('input').forEach((x) => { x.value = (r.emphasis || CFG.emphasis_presets.balanced)[x.dataset.g]; x.nextElementSibling.textContent = x.value; });
+  const ep = goalPercents(r.emphasis || CFG.emphasis_presets.balanced);
+  $('pd-emph').querySelectorAll('input').forEach((x) => { x.value = ep[x.dataset.g]; x.nextElementSibling.textContent = goalFactor(ep[x.dataset.g]); });
   setSeg('pd-qmode', r.quality != null ? 'own' : 'build');
   $('pd-q').classList.toggle('hidden', r.quality == null); $('pd-q-v').classList.toggle('hidden', r.quality == null);
   $('pd-q').value = Math.round(100 * (r.quality ?? ctx.buildSettings().quality ?? 0.5));

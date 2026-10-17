@@ -55,7 +55,8 @@ class Settings:
     wall_top: float = 10.0            # min distance below the maximum height (knapsack default: HP gives no number)
     quality: float = 0.5              # 0 = max quantity (pure packing) ... 1 = max quality (HP rules dominate)
     priority: str = "balanced"        # preset: balanced | look | accuracy | mechanical | custom
-    emphasis: dict = None             # custom goal emphasis {look, accuracy, mechanical} 0..100 (priority = custom)
+    emphasis: dict = None             # custom goal mix {look, accuracy, mechanical} in % of one mix (priority = custom;
+                                      # any non-negative numbers are normalised to shares, as the app's dependent bars)
     grouping: str = "scattered"       # default of parts without their own setting (v4: grouping is set per part)
     orient_level: str = "normal"      # fast | normal | thorough
     attempts: int = 4                 # chains of the global optimizer (v2: Monte Carlo restarts), parallel on all cores

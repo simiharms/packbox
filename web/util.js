@@ -33,5 +33,28 @@ export function goalShares(priority, emphasis, presets) {
   return tot > 0 ? Object.fromEntries(GOALS.map((g, i) => [g, v[i] / tot])) : { look: 1 / 3, accuracy: 1 / 3, mechanical: 1 / 3 };
 }
 
+/* The three goal bars are one mix: each shows its share in percent, and the three always add up to 100. The share
+   is the factor the goal's weight column is multiplied with (knapsack_rules.mix_weights: weight of a term = sum over
+   the goals of share x the goal's weight). */
+export function goalPercents(e) {
+  const v = GOALS.map((g) => Math.max(0, +(e || {})[g] || 0)), tot = v.reduce((a, b) => a + b, 0);
+  const raw = tot > 0 ? v.map((x) => (100 * x) / tot) : [100 / 3, 100 / 3, 100 / 3];
+  const out = raw.map(Math.floor);                       // largest remainder: integers that add up to exactly 100
+  const order = raw.map((x, i) => [x - out[i], i]).sort((a, b) => b[0] - a[0]);
+  for (let k = 0; k < 100 - out.reduce((a, b) => a + b, 0); k++) out[order[k][1]] += 1;
+  return Object.fromEntries(GOALS.map((g, i) => [g, out[i]]));
+}
+/* goal g set to v percent: the rest goes to the other two goals in proportion to their previous shares (equally if
+   both were 0) */
+export function rebalanceGoals(prev, g, v) {
+  const p = goalPercents(prev), others = GOALS.filter((x) => x !== g);
+  v = Math.max(0, Math.min(100, Math.round(+v || 0)));
+  const rest = 100 - v, base = others.reduce((a, x) => a + p[x], 0);
+  const out = { [g]: v };
+  others.forEach((x) => (out[x] = base > 0 ? (rest * p[x]) / base : rest / 2));
+  return goalPercents(out);
+}
+export const goalFactor = (pct) => `${pct} % · ×${(pct / 100).toFixed(2)}`;
+
 /* a penalty in words, the scale used in the part popup and the hover tips */
 export const penaltyWord = (p) => (p < 0.3 ? 'very good' : p < 1 ? 'compromise' : 'rules clearly violated');

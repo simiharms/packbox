@@ -169,7 +169,7 @@ python knapsack.py --job example_job.json -o out/build --report-pdf out/build.pd
 | `--material` / `--profile` | PA12 / balanced | material and print profile: stair-stepping limits, capillarity, porosity and advice |
 | `--run-time normal/quick` | normal | automatic time budgets: up to ~5 min, or v3's shorter ones |
 | `--jump-limits 1MM 5MM PEAK` | 0.40 0.25 1.5 | fused-area limits (knapsack defaults; HP gives no number) |
-| `--priority` / `--emphasis L A M` | balanced | goal preset or custom mix of look & feel, accuracy and mechanical |
+| `--priority` / `--emphasis L A M` | balanced | goal preset or custom mix of look & feel, accuracy and mechanical (normalised to shares that add up to 100 %; each share is the factor of that goal's rule weights) |
 | `--quality` | 0.5 | 0 = most parts per build … 1 = best orientation for every part |
 | `--grouping scattered/grouped` | scattered | default for parts without their own grouping (set it per part in the job file or the app) |
 | `--floor auto/always/off` | auto | floor first by scarcity / always / never |
