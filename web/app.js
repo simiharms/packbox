@@ -1,5 +1,5 @@
 /* packbox app: step flow Parts -> part popup -> Build -> Run (Execute) -> Build room (live part motion) -> Result */
-import { Viewer, THREE, VIEWS, Thumbnailer, fetchGLB, prepGeometry, firstGeometry } from './viewer.js';
+import { Viewer, THREE, VIEWS, Thumbnailer } from './viewer.js';
 import { Motion, Replay } from './motion.js';
 import { fusedAreaChart, densityGauge, sparkline, barRows, violText } from './charts.js';
 import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued } from './popup.js';
@@ -64,19 +64,11 @@ document.querySelectorAll('#frame button').forEach((b) => (b.onclick = () => { v
 view.boxGroup.visible = store.get('boxlines', true);
 
 /* ================================================================== issue map of the main view (Issues, key I)
-   Result and finished build room: every placed part in its build orientation (GET /api/job/<id>/issues with the job's
-   template meshes); parts step: the selected part in its rule-book orientation. Neutral grey = no problem. */
-let colorMode = store.get('colorMode', 'parts'), jobIss = null, partIss = null;
+   Parts step only: the selected part in its rule-book orientation (the popup shows it as imported too). The packer is
+   meant to fix what the map shows, so the build room and the result show the parts in their own colours (v4).
+   Neutral grey = no problem. */
+let colorMode = store.get('colorMode', 'parts'), partIss = null;
 const legend = new IssueLegend($('issue-legend'), () => recolorIssues(false));
-const prepOf = new Map();                       // geometry URL -> promise of the prepared geometry
-function loadPrep(url) {
-  if (!prepOf.has(url)) {
-    const p = fetchGLB(url).then(({ gltf }) => prepGeometry(firstGeometry(gltf)));
-    p.catch(() => prepOf.delete(url));
-    prepOf.set(url, p);
-  }
-  return prepOf.get(url);
-}
 document.querySelectorAll('#colormode button').forEach((b) => (b.onclick = () => setColorMode(b.dataset.v)));
 /* the legend sits right, just below the view toolbar (which wraps on narrow windows) */
 function placeLegend() {
@@ -87,91 +79,21 @@ window.addEventListener('resize', placeLegend);
 
 function setColorMode(m) {
   colorMode = m; store.set('colorMode', m); syncTools(); hideTip();
-  const kind = view.content.userData.kind;
+  if (step !== 'parts') return;
   if (m === 'issues') {
-    if (step === 'result' || (step === 'room' && !job && lastResult)) showJobIssues();
-    else if (step === 'room') { legend.hide(); setLabel('<b>Issue map</b> — shown when the job is done (the parts are still moving)'); }
-    else if (currentPreview && !currentPreview.loading) preview(currentPreview, true);
-    else setLabel('<b>Issue map</b> — select a part or pack a job to see where it may print badly');
+    if (currentPreview && !currentPreview.loading) preview(currentPreview, true);
+    else setLabel('<b>Issue map</b> — select a part to see where it may print badly in its rule-book orientation');
   } else {
     legend.hide();
-    if (kind === 'issues') loadResultModel();
-    else if (kind === 'issues-part' && currentPreview) preview(currentPreview, true);
+    if (view.content.userData.kind === 'issues-part' && currentPreview) preview(currentPreview, true);
   }
 }
 
 /* repaint after a legend toggle (theme: false) or a theme change (new colour set, legend swatches too) */
 function recolorIssues(theme = true) {
-  const hidden = legend.hidden;
-  for (const t of Object.values(jobIss?.data.templates || {})) for (const v of t.variants) if (v.prep) paint(v.prep.g.attributes.color, v.maskArr, hidden);
-  if (partIss?.prep) paint(partIss.prep.g.attributes.color, partIss.maskArr, hidden);
+  if (partIss?.prep) paint(partIss.prep.g.attributes.color, partIss.maskArr, legend.hidden);
   if (theme && !$('issue-legend').classList.contains('hidden')) legend.render();
   view.invalidate();
-}
-
-async function showJobIssues() {
-  const id = lastResult?.id;
-  if (!id) return;
-  const isCurrent = viewTicket();
-  try {
-    if (jobIss?.id !== id) {
-      setLabel('<b>Issue map</b> — computing the problems of the placed parts …');
-      const data = await api(`/api/job/${id}/issues`);
-      for (const t of Object.values(data.templates)) for (const v of t.variants) v.maskArr = decodeMask(v.mask);
-      for (const t of Object.values(jobIss?.data.templates || {})) for (const v of t.variants) v.prep?.g.dispose();
-      jobIss = { id, data };
-      for (const [url, p] of prepOf) {               // the meshes of earlier jobs' issue maps
-        if (!url.startsWith(`/api/job/${id}/`)) { prepOf.delete(url); p.then((c) => { c.g.dispose(); c.e?.dispose(); }, () => {}); }
-      }
-    }
-    const { data } = jobIss, keys = Object.keys(data.templates);
-    const preps = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await loadPrep(`/api/job/${id}/geom/${encodeURIComponent(k)}.glb`)])));
-    if (!isCurrent() || colorMode !== 'issues' || lastResult?.id !== id || !(step === 'result' || (step === 'room' && !job))) return;
-    const group = new THREE.Group(); group.name = 'issue map';
-    for (const c of data.placed) {
-      const t = data.templates[c.key], v = c.v == null ? null : t.variants[c.v];
-      const prep = v ? (v.prep ||= issueGeometry(preps[c.key], v.maskArr, legend.hidden)) : preps[c.key];
-      const mesh = view.dress(new THREE.Mesh(), prep, neutralColor());
-      mesh.name = c.name;
-      new THREE.Matrix4().set(...c.m).decompose(mesh.position, mesh.quaternion, mesh.scale);
-      group.add(mesh);
-    }
-    stopReplay(); motion.detach(); loadedResult = null;
-    const fresh = !['result', 'issues'].includes(view.content.userData.kind);   // same layout as the result: keep the camera
-    view.setContent(group, 'issues');
-    if (fresh) requestAnimationFrame(() => view.setView(['top', 'front', 'side'].includes(view.curView) ? view.curView : 'iso'));
-    legend.render(jobShares(data), jobProblems(data), { title: 'Printing issues', sub: `${data.placed.length} part${data.placed.length === 1 ? '' : 's'} in the build orientation`, place: placeLegend });
-    setLabel('<b>Issue map</b> — areas that may print badly, one colour per problem · grey: no problem · hover a face for details');
-    $('density-label').classList.add('hidden');
-  } catch (e) { setLabel('⚠ issue map: ' + esc(e.message)); }
-}
-
-/* area shares of the problems over all placed parts (each copy weighted by its surface) */
-function jobShares(data) {
-  const acc = {};
-  let tot = 0;
-  for (const c of data.placed) {
-    const t = data.templates[c.key];
-    tot += t.area || 0;
-    if (c.v != null) for (const r of t.variants[c.v].issues) acc[r.key] = (acc[r.key] || 0) + r.share * (t.area || 0);
-  }
-  return Object.fromEntries(Object.entries(acc).map(([k, v]) => [k, tot ? v / tot : 0]));
-}
-
-/* problems of whole parts, one row per problem: its largest contribution and the parts that have it */
-function jobProblems(data) {
-  const rows = new Map();
-  for (const [key, t] of Object.entries(data.templates)) {
-    const n = data.placed.filter((c) => c.key === key).length, who = `${t.name}${n > 1 ? ` ×${n}` : ''}`;
-    for (const v of t.variants) {
-      for (const p of v.part) {
-        const r = rows.get(p.term) || rows.set(p.term, { ...p, names: new Set() }).get(p.term);
-        r.contribution = Math.max(r.contribution, p.contribution); r.names.add(who);
-      }
-    }
-  }
-  return [...rows.values()].sort((a, b) => b.contribution - a.contribution)
-    .map((r) => ({ ...r, who: [...r.names].join(', '), what: `${r.what}\nparts: ${[...r.names].join(', ')}` }));
 }
 
 /* parts step: the selected part in its rule-book orientation, centred in the box */
@@ -180,7 +102,7 @@ async function showPartIssues(p, keepView) {
   setLabel(`<b>${esc(p.name)}</b> — issue map of the rule-book orientation …`);
   try {
     const [d, prep] = await Promise.all([api(`/api/part/${p.uid}/issues?orient=best&${previewQuery(p)}`), partGeometry(p.uid)]);
-    if (!isCurrent() || currentPreview !== p || colorMode !== 'issues') return;
+    if (!isCurrent() || currentPreview !== p || colorMode !== 'issues' || step !== 'parts') return;
     d.maskArr = decodeMask(d.mask);
     d.prep = issueGeometry(prep, d.maskArr, legend.hidden);
     partIss?.prep?.g.dispose();                   // the colour buffer of the previous map
@@ -215,7 +137,7 @@ function showTip(hit, ev) {
   if (!hit) return;
   const obj = hit.object, name = obj.name || obj.parent?.name || 'part', kind = view.content.userData.kind;
   const p = partOf(name); if (p?._el) p._el.classList.add('hot');
-  const row = lastResult && (kind === 'result' || kind === 'issues') ? (lastResult.s.parts || []).find((x) => x.part === name) : null;
+  const row = lastResult && kind === 'result' ? (lastResult.s.parts || []).find((x) => x.part === name) : null;
   let html = `<b>${esc(name)}</b>`;
   const near = row && (row.nearest_part_mm >= 1e5 ? 'none' : `${row.nearest_part_mm} mm`);   // 1e6: the part has no neighbour
   if (row) html += `<br><span class="k">HP penalty</span> ${row.hp_penalty} · <span class="k">nearest part</span> ${near}`
@@ -272,7 +194,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'x') toggleXray();
   else if (k === 'a') toggleAO();
   else if (k === 's') toggleSection();
-  else if (k === 'i') setColorMode(colorMode === 'issues' ? 'parts' : 'issues');
+  else if (k === 'i' && step === 'parts') setColorMode(colorMode === 'issues' ? 'parts' : 'issues');
   else if (k === 'escape') toggleSection(false);
   else if (view.section.pinned && (k === 'arrowup' || k === 'arrowdown')) {
     view.section.h = Math.max(0, Math.min(boxDims()[2], view.section.h + (k === 'arrowup' ? 1 : -1) * (e.shiftKey ? 10 : 1)));
@@ -295,11 +217,15 @@ function setStep(s) {
   });
   document.querySelectorAll('[data-panel]').forEach((el) => el.classList.toggle('hidden', el.dataset.panel !== s));
   $('room-hud').classList.toggle('hidden', s !== 'room');
-  if (s === 'run') renderJobSummary();
-  if (s === 'room' && prev !== 'room') {
-    stopReplay(); motion.attach(); legend.hide(); view.setView(view.curView, false);
-    if (colorMode === 'issues' && !job && lastResult) showJobIssues();
+  // issue colours belong to the Parts step: the other steps show the parts in their own colours
+  $('colormode-group').classList.toggle('hidden', s !== 'parts'); $('hint-i').classList.toggle('hidden', s !== 'parts');
+  if (s !== 'parts') { legend.hide(); hideTip(); }
+  if (s !== prev && currentPreview && !currentPreview.loading && colorMode === 'issues') {   // the part preview follows
+    const kind = view.content.userData.kind;
+    if (s === 'parts' ? kind === 'preview' : (s === 'build' || s === 'run') && kind === 'issues-part') preview(currentPreview, true);
   }
+  if (s === 'run') renderJobSummary();
+  if (s === 'room' && prev !== 'room') { stopReplay(); motion.attach(); view.setView(view.curView, false); }
   if (s === 'result' && lastResult && (view.content.userData.kind !== 'result' || loadedResult !== lastResult.id)) loadResultModel();
   if (s !== 'room' && s !== 'result' && (prev === 'room' || prev === 'result')) { stopReplay(); motion.detach(); }
   syncNav();
@@ -330,10 +256,10 @@ document.querySelectorAll('[data-goto-step]').forEach((b) => (b.onclick = () => 
 
 /* ================================================================== settings: build and run */
 const SETTINGS_IDS = ['bx', 'by', 'bz', 'material', 'profile', 'gap', 'wxy', 'wz', 'wtop', 'dense-gap', 'priority', 'g-look', 'g-accuracy',
-  'g-mechanical', 'quality', 'zstagger', 'diag-min', 'diag-max', 'cage-vol', 'cage-bar', 'cage-gap', 'dense-wall', 'big-part', 'thin-wall',
-  'orient', 'search', 'opt', 'attempts', 'workers', 'csx', 'meshstep'];
-const CHECK_IDS = ['dense', 'diag', 'cage', 'compact', 'cs'];
-const SEG_IDS = ['rprio', 'floormode', 'grouping'];
+  'g-mechanical', 'quality', 'cage-vol', 'cage-bar', 'cage-gap', 'dense-wall', 'big-part', 'thin-wall',
+  'orient', 'search', 'opt', 'attempts', 'workers', 'compact-time', 'csx', 'j1', 'j5', 'peakx', 'meshstep'];
+const CHECK_IDS = ['dense', 'cage', 'relax', 'compact', 'cs'];
+const SEG_IDS = ['floormode', 'runtime'];
 const segVal = (id) => document.querySelector(`#${id} .on`)?.dataset.v;
 const setSegVal = (id, v) => document.querySelectorAll(`#${id} button`).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
 const boxDims = () => [+$('bx').value || 380, +$('by').value || 284, +$('bz').value || 380];
@@ -348,21 +274,25 @@ const PRIORITY_HINT = {
   balanced: 'Equal weight on the three goals.',
   look: 'Stair-stepping, capillarity and the last fused area count most; tilt rather than lay flat (HP56 p7, p24).',
   accuracy: 'Holes and cylinders vertical, plates flat, warpage-prone parts low and centred (HP56 p11-18).',
-  mechanical: 'Short parts, gradual cross-sections, load axis in XY (HP56 p19, SH 5.1).',
+  mechanical: 'Short parts, gradual cross-sections, load axis in XY (HP56 p19-20).',
   custom: 'Custom mix: the weight tables of the three goals are blended by these shares (see Rules ▸ Weights).',
 };
 const MATERIAL_HINT = {
-  TPU: 'TPU: every gap at least 6 mm, one material per job (C-GAP, SH 2.2.1, K29).',
+  TPU: 'TPU is not covered by HP56: large horizontal cross-sections are avoided (O-MATSURF, Forward AM TPU01, K31).',
   PA12S: 'PA12 S: few planes facing front or rear against tiger stripes (O-TIGER, HP56 p31).',
   PA12W: 'PA12 W: no down-facing faces parallel to the bed, few planes facing front or rear (O-MATSURF, O-TIGER, HP56 p30-31).',
   PA12FR: 'PA12 FR: no horizontal top surfaces, no massive parts in the centre (O-MATSURF, K11, HP56 p30-31).',
 };
-const PROFILE_HINT = { fast: 'Fast: the per-layer jump limit is 50 % (SH 8.3.3).', standard: 'Standard: less porosity on thin walls, bubbles more likely (HP56 p33).',
+const PROFILE_HINT = { fast: 'Fast: the jump limit within 1 mm is 10 % higher (packbox default, K24).', standard: 'Standard: less porosity on thin walls, bubbles more likely (HP56 p33).',
   balanced: 'Balanced: tall parts centred (HP56 p14-15); stair-stepping below 25° up / 15° down for PA12.' };
 const FLOOR_HINT = {
   auto: 'The floor-first rule and the build height count only when the build volume is scarce (a quick compact pre-pack decides); with free volume parts may use a bit more height for quality (P-FLOOR, USER 2026-10-17, K7).',
-  always: 'Always fill the floor first and keep the build as low as possible (SH 6.3).',
+  always: 'Always fill the floor first and keep the build as low as possible (HP56 p18: minimise Z; p15 / p19: short buckets).',
   off: 'No floor preference: placement follows the part rules only (sensitive parts still low, P-LOW).',
+};
+const RUNTIME_HINT = {
+  normal: 'Automatic budgets: the global optimizer gets about twice the time of the first placement (60–240 s), compaction half of it (20–90 s); up to about 5 min in total.',
+  quick: 'The automatic budgets of v3: the global optimizer gets about the time of the first placement (20–180 s), compaction a third of it (10–60 s).',
 };
 
 function syncGoals() {
@@ -386,25 +316,16 @@ function syncOutputs() {
   $('quality-hint').textContent = QUALITY_HINT(q);
   $('csx-v').textContent = +$('csx').value ? `+${$('csx').value} mm` : 'only the allowance of a relaxed build';
   $('csx').disabled = !$('cs').checked; $('csx-wrap').classList.toggle('off', !$('cs').checked);
-  $('opt-v').textContent = +$('opt').value ? `${$('opt').value} s` : 'auto (20–180 s)';
-  ['diag-min', 'diag-max'].forEach((id) => ($(id).disabled = !$('diag').checked));
+  const rt = segVal('runtime') || 'normal';
+  $('opt-v').textContent = +$('opt').value ? `${$('opt').value} s` : `auto (${rt === 'quick' ? '20–180' : '60–240'} s)`;
+  $('runtime-hint').textContent = RUNTIME_HINT[rt] || '';
+  $('compact-time').disabled = !$('compact').checked; $('ct-wrap').classList.toggle('off', !$('compact').checked);
+  $('cs-hint').textContent = `Its only goal: no large jumps of the fused area per layer (P-JUMPS, HP56 p6): ≤ ${+$('j1').value || 40} % within 1 mm, `
+    + `≤ ${+$('j5').value || 25} % within 5 mm, peaks ≤ ${+$('peakx').value || 1.5}× the reference area (packbox defaults, see Advanced run settings).`;
   $('dense-gap').disabled = !$('dense').checked;
   $('material-hint').textContent = [MATERIAL_HINT[$('material').value], PROFILE_HINT[$('profile').value]].filter(Boolean).join(' ');
   $('floor-hint').textContent = FLOOR_HINT[segVal('floormode')] || '';
-  const g = segVal('grouping');
-  $('grouping-hint').textContent = g === 'grouped'
-    ? 'Copies of a part stay in one neighbourhood in the same orientation (up to a Z rotation), on nearly the same level, Z-staggered between neighbours (U-GROUP, P-ZSTAGGER). Each part can override this in its popup.'
-    : 'Copies go wherever they fit best and fill gaps. Each part can override this in its popup.';
-  syncGoals(); syncPriority();
-}
-function syncPriority() {
-  const mode = segVal('rprio') || 'hp', rb = CFG.rulebook;
-  const diff = rb.conflicts.filter((c) => c.resolution.hp !== c.resolution.shop);
-  $('rprio-hint').textContent = mode === 'shop'
-    ? `The shop handbook (L3) wins over the HP guide (L2) on exactly the listed conflicts (${diff.map((c) => c.id).join(', ')}).`
-    : 'The official HP guide (L2) wins over the shop handbook (L3) where they contradict; the handbook applies where HP is silent.';
-  $('rprio-n').textContent = `(${diff.length})`;
-  $('rprio-body').innerHTML = diff.map((c) => `<div class="cmini"><b>${esc(c.id)}</b> ${esc(c.title)}<br><span class="muted">→ ${esc(c.resolution[mode])}</span></div>`).join('');
+  syncGoals();
 }
 function saveSettings() {
   const s = {};
@@ -419,15 +340,16 @@ function gatherSettings() {
     box: boxDims(), gap: +$('gap').value, wall_xy: +$('wxy').value, wall_z: +$('wz').value, wall_top: +$('wtop').value,
     material: $('material').value, print_profile: $('profile').value,
     quality: +$('quality').value / 100, priority: $('priority').value, emphasis: emphasis(),
-    rule_priority: segVal('rprio') || 'hp', floor_mode: fm, floor_first: fm !== 'off',
-    grouping: segVal('grouping') || 'scattered', zstagger_mm: +$('zstagger').value,
+    floor_mode: fm, floor_first: fm !== 'off',
     dense_gap: $('dense').checked ? +$('dense-gap').value : 0, dense_wall: +$('dense-wall').value,
     big_part_mm: +$('big-part').value, thin_wall_mm: +$('thin-wall').value,
-    diag_finish: $('diag').checked, diag_min: Math.min(+$('diag-min').value, +$('diag-max').value), diag_max: Math.max(+$('diag-min').value, +$('diag-max').value),
     cage_small: $('cage').checked, cage_volume: +$('cage-vol').value, cage_bar: +$('cage-bar').value, cage_gap: +$('cage-gap').value,
+    run_time: segVal('runtime') || 'normal', relax_orientation: $('relax').checked,
     orient_level: $('orient').value, search: $('search').value, optimizer_time: +$('opt').value,
     attempts: Math.max(1, +$('attempts').value || 1), workers: Math.max(0, +$('workers').value || 0),
-    compact: $('compact').checked, cross_section: $('cs').checked, cs_extra_height: +$('csx').value,
+    compact: $('compact').checked, compact_time: Math.max(0, +$('compact-time').value || 0),
+    cross_section: $('cs').checked, cs_extra_height: +$('csx').value,
+    jump_1mm: (+$('j1').value || 40) / 100, jump_5mm: (+$('j5').value || 25) / 100, peak_x: +$('peakx').value || 1.5,
   };
 }
 let prevTimer = null;
@@ -439,7 +361,7 @@ function changed(e) {
   }
   if (id.startsWith('g-')) store.set('customEmph', emphasis());
   syncOutputs(); syncPreset(); drawBox(); saveSettings();
-  if (['priority', 'material', 'profile', 'rprio', 'diag', 'diag-min', 'diag-max', 'big-part', 'thin-wall', 'dense-wall'].includes(id) || id.startsWith('g-')) {
+  if (['priority', 'material', 'profile', 'big-part', 'thin-wall', 'dense-wall'].includes(id) || id.startsWith('g-')) {
     if (currentPreview && view.content.userData.kind === 'preview') { clearTimeout(prevTimer); prevTimer = setTimeout(() => preview(currentPreview, true), 300); }
   }
   if (step === 'run') renderJobSummary();
@@ -455,19 +377,20 @@ function drawBox() {
   view.drawBox(boxDims(), { xy: +$('wxy').value, floor: +$('wz').value, top: +$('wtop').value });
   $('section').max = boxDims()[2];
 }
-$('conf-open').onclick = () => openRules('conflicts');
 $('rules-btn').onclick = () => openRules();
 
 function renderJobSummary() {
   const s = gatherSettings(), used = parts.filter((p) => !p.loading && p.qty > 0);
   const pcs = used.reduce((a, p) => a + p.qty, 0), sh = goalShares(s.priority, s.emphasis, CFG.emphasis_presets);
-  const own = used.filter((p) => ownSettings(p)).length;
+  const own = used.filter((p) => ownSettings(p)).length, grouped = used.filter((p) => p.rules?.grouping === 'grouped').length;
   const rows = [
     ['Parts', used.length ? `${used.length} types, <b>${pcs}</b> pieces${own ? ` · ${own} with own settings` : ''}` : '<span class="bad">no parts with a quantity &gt; 0</span>'],
     ['Box', `${s.box.join(' × ')} mm · ${esc(CFG.rulebook.materials[s.material] || s.material)} · ${esc(s.print_profile)}`],
     ['Distances', `gap ${s.gap} mm · walls ${s.wall_xy} / floor ${s.wall_z} / ceiling ${s.wall_top} mm${s.dense_gap ? ` · dense ${s.dense_gap} mm` : ''}`],
     ['Goals', `${esc(CFG.priorities[s.priority])}: ${GOALS.map((g) => `${Math.round(100 * sh[g])} %`).join(' / ')} · quality ${Math.round(100 * s.quality)} %`],
-    ['Rules', `${s.rule_priority === 'shop' ? 'shop handbook first' : 'HP guide first'} · floor ${s.floor_mode} · copies ${s.grouping}${s.grouping === 'grouped' ? ` (Z-stagger ${s.zstagger_mm} mm)` : ''}`],
+    ['Rules', `floor ${s.floor_mode} · copies ${grouped ? `grouped for ${grouped} part type${grouped > 1 ? 's' : ''}, the others scattered` : 'scattered'}`],
+    ['Run', `${esc(CFG.run_times?.[s.run_time] || s.run_time)} · relaxed orientation ${s.relax_orientation ? 'when a part does not fit' : 'off'}`
+      + ` · fused-area limits ${Math.round(100 * s.jump_1mm)} % / 1 mm, ${Math.round(100 * s.jump_5mm)} % / 5 mm, peak ${s.peak_x}×`],
   ];
   $('job-summary').innerHTML = `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
 }
@@ -475,7 +398,7 @@ function renderJobSummary() {
 /* ================================================================== parts */
 const CLASS_LABEL = { long_thin: 'thin & long', plate: 'flat & thin', flat_panel: 'flat panel', cylindrical: 'cylindrical', dense: 'dense',
   hollow: 'hollow', ribbed: 'ribbed', thin_walls: 'thin walls' };
-const ROLE_LABEL = { cosmetic: 'Cosmetic face (down)', datum: 'Datum / sealing face (down)', text_embossed: 'Embossed text', text_debossed: 'Debossed text (up)', groove: 'O-ring groove (up)' };
+const ROLE_LABEL = { cosmetic: 'Cosmetic face (down)', datum: 'Datum / sealing face (down)', text_embossed: 'Embossed text (down)', text_debossed: 'Debossed text (up)' };
 const badges = (p) => {
   const i = p.info || {};
   return [...(i.classes || []).map((c) => `<span class="badge ${c}">${CLASS_LABEL[c] || c}</span>`),
@@ -484,7 +407,7 @@ const badges = (p) => {
 };
 function ownSettings(p) {
   const r = p.rules || {};
-  return !!(r.priority || r.quality != null || r.gap || r.holes_critical || r.critical || r.grouping || r.load_axis || (r.faces || []).length
+  return !!(r.priority || r.quality != null || r.gap || r.holes_critical || r.critical || r.grouping === 'grouped' || r.load_axis || (r.faces || []).length
     || (r.orientation && r.orientation !== 'auto') || (r.cosmetic || []).length);
 }
 function ruleSummary(p) {
@@ -493,7 +416,7 @@ function ruleSummary(p) {
   if (r.priority) out.push(esc(CFG.priorities[r.priority] || r.priority));
   if (r.quality != null) out.push(`quality ${Math.round(100 * r.quality)} %`);
   if (r.gap) out.push(`gap ${r.gap} mm`);
-  if (r.grouping) out.push(r.grouping);
+  if (r.grouping === 'grouped') out.push('copies grouped');
   if ((r.faces || []).length) out.push(`${r.faces.length} face role${r.faces.length > 1 ? 's' : ''}`);
   if (r.load_axis) out.push('load axis');
   if (r.holes_critical) out.push('holes critical');
@@ -603,7 +526,7 @@ async function preview(p, keepView) {
   if (currentPreview !== p || view.content.userData.kind !== 'preview') keepView = false;
   currentPreview = p;
   document.querySelectorAll('.pcard.sel').forEach((e) => e.classList.remove('sel')); p._el?.classList.add('sel');
-  if (colorMode === 'issues') return showPartIssues(p, keepView);
+  if (colorMode === 'issues' && step === 'parts') return showPartIssues(p, keepView);
   legend.hide();
   const [X, Y] = boxDims();
   const url = `/api/part/${p.uid}/glb?${previewQuery(p)}`;
@@ -861,7 +784,6 @@ async function showResult(id, s, go) {
 let loadedResult = null;
 async function loadResultModel() {
   if (!lastResult) return;
-  if (colorMode === 'issues') return showJobIssues();
   legend.hide();
   const { id, s } = lastResult;
   motion.detach(); loadedResult = id;
@@ -981,16 +903,16 @@ async function init() {
   $('priority').innerHTML = Object.entries(CFG.priorities).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
   $('material').innerHTML = Object.entries(rb.materials).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
   $('profile').innerHTML = Object.entries(rb.profiles).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
-  $('rprio').innerHTML = Object.entries(CFG.rule_priorities).map(([k, v]) => `<button data-v="${k}">${esc(v)}</button>`).join('');
+  $('runtime').innerHTML = Object.entries(CFG.run_times || { normal: 'Normal', quick: 'Quick' }).map(([k, v]) => `<button data-v="${k}">${esc(v)}</button>`).join('');
   $('floormode').innerHTML = Object.keys(CFG.floor_modes).map((k) => `<button data-v="${k}" title="${esc(CFG.floor_modes[k])}">${{ auto: 'Auto (when scarce)', always: 'Always', off: 'Off' }[k] || k}</button>`).join('');
   const d = CFG.defaults, e0 = CFG.emphasis_presets.balanced;
   const def = { bx: d.box[0], by: d.box[1], bz: d.box[2], material: d.material, profile: d.print_profile, gap: d.gap, wxy: d.wall_xy, wz: d.wall_z,
     wtop: d.wall_top, 'dense-gap': d.dense_gap || 10, dense: d.dense_gap > 0, priority: d.priority, 'g-look': e0.look, 'g-accuracy': e0.accuracy,
-    'g-mechanical': e0.mechanical, quality: Math.round(d.quality * 100), zstagger: d.zstagger_mm, diag: d.diag_finish, 'diag-min': d.diag_min,
-    'diag-max': d.diag_max, cage: d.cage_small, 'cage-vol': d.cage_volume, 'cage-bar': d.cage_bar, 'cage-gap': d.cage_gap,
-    'dense-wall': d.dense_wall, 'big-part': d.big_part_mm, 'thin-wall': d.thin_wall_mm, orient: d.orient_level, search: d.search,
-    opt: d.optimizer_time, attempts: d.attempts, workers: d.workers, compact: d.compact, cs: d.cross_section, csx: d.cs_extra_height,
-    meshstep: 'tessellated', rprio: d.rule_priority, floormode: d.floor_mode, grouping: d.grouping === 'grouped' ? 'grouped' : 'scattered' };
+    'g-mechanical': e0.mechanical, quality: Math.round(d.quality * 100), cage: d.cage_small, 'cage-vol': d.cage_volume, 'cage-bar': d.cage_bar,
+    'cage-gap': d.cage_gap, 'dense-wall': d.dense_wall, 'big-part': d.big_part_mm, 'thin-wall': d.thin_wall_mm, orient: d.orient_level,
+    search: d.search, opt: d.optimizer_time, attempts: d.attempts, workers: d.workers, compact: d.compact, 'compact-time': d.compact_time,
+    cs: d.cross_section, csx: d.cs_extra_height, j1: Math.round(100 * (d.jump_1mm ?? 0.4)), j5: Math.round(100 * (d.jump_5mm ?? 0.25)),
+    peakx: d.peak_x ?? 1.5, relax: d.relax_orientation ?? true, runtime: d.run_time || 'normal', meshstep: 'tessellated', floormode: d.floor_mode };
   const s = { ...def, ...(store.get('settings3', null) || {}) };
   if (!CFG.priorities[s.priority]) s.priority = 'balanced';
   SETTINGS_IDS.forEach((id) => { if (s[id] !== undefined && s[id] !== null) $(id).value = s[id]; });
@@ -1000,11 +922,7 @@ async function init() {
     setSegVal(id, b.dataset.v); changed({ target: { id } });
   })));
   [...SETTINGS_IDS, ...CHECK_IDS].forEach((id) => $(id).addEventListener('input', changed));
-  initRules(rb, {
-    priority: () => segVal('rprio') || 'hp',
-    shares: () => goalShares($('priority').value, emphasis(), CFG.emphasis_presets),
-    onPriority: (m) => { setSegVal('rprio', m); changed({ target: { id: 'rprio' } }); },
-  });
+  initRules(rb, { shares: () => goalShares($('priority').value, emphasis(), CFG.emphasis_presets) });
   initIssues(rb);
   initPopup(CFG, { buildSettings: gatherSettings, badges, roleLabel: (k) => ROLE_LABEL[k] || k, openRules });
   syncOutputs(); syncPreset(); drawBox(); syncTools();

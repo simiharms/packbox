@@ -56,6 +56,7 @@ h3 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacin
 h4 { margin: 10px 0 6px; font-size: 13px; font-weight: 650; }
 .row { display: flex; gap: 8px; align-items: center; }
 .col { display: flex; flex-direction: column; gap: 2px; }
+.col.start { align-items: flex-start; gap: 4px; }
 .between { justify-content: space-between; }
 .grow { flex: 1; }
 .two > *, .three > * { flex: 1; min-width: 0; }
@@ -123,7 +124,8 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
 .slider.quality { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
 input[type=range] { width: 100%; accent-color: var(--accent); margin: 6px 0 2px; }
 input[type=range]:disabled { opacity: .45; cursor: not-allowed; }
-#csx-wrap.off { opacity: .45; }
+#csx-wrap.off, #ct-wrap.off { opacity: .45; }
+.lbl { display: block; font-size: 12.5px; color: var(--muted); margin: 6px 0 4px; }
 #goals.locked .goal span, #goals.locked .goal output { color: var(--muted); }
 .gdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
 .g-look { background: var(--g-look); } .g-accuracy { background: var(--g-accuracy); } .g-mechanical { background: var(--g-mechanical); }
@@ -422,10 +424,11 @@ a.rchip:hover { background: var(--accent-soft); color: var(--accent); }
 .prio-row { margin: 4px 0 12px; flex-wrap: wrap; }
 .conflicts { display: flex; flex-direction: column; gap: 8px; }
 .conf { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-.conf.differs { border-left: 4px solid var(--g-accuracy); }
-.conf header { font-size: 13.5px; margin-bottom: 6px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.conf.user { border-left: 4px solid var(--g-accuracy); }
+.conf header { height: auto; padding: 0; background: none; border-bottom: none; font-size: 13.5px; margin-bottom: 6px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .conf .tag { font-size: 10.5px; background: var(--warn-soft); color: var(--warn); border-radius: 99px; padding: 1px 8px; }
 .conf .sides, .conf .res { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12.5px; }
+.conf .res { grid-template-columns: 1fr; }
 .conf .sides { color: var(--muted); margin-bottom: 6px; }
 .conf small { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 2px; }
 .conf .res > div { padding: 6px 8px; border-radius: 7px; background: var(--bg); }

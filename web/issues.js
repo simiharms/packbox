@@ -1,8 +1,7 @@
 /* the issue map: areas of a part that may print badly, one colour per problem (packbox_rules.ISSUES, issue_map).
-   The server sends a bit mask per mesh face (base64 of uint16, bit i = ISSUES[i]) in the face order of mesh.glb and
-   of the job's geom glb; prepGeometry keeps the triangle order, so triangle k of a prepared geometry is face k of the
-   mask. Colours come from ISSUES (light / dark theme); a face with several problems takes the first shown one of
-   ISSUE_PRECEDENCE. Identity never by colour alone: the legend names every colour, the hover tip lists the problems. */
+   The server sends a bit mask per mesh face (base64 of uint16, bit i = ISSUES[i]) in the face order of mesh.glb;
+   prepGeometry keeps the triangle order, so triangle k of a prepared geometry is face k of the mask. Colours come from
+   ISSUES (light / dark theme); a face with several problems takes the first shown one of ISSUE_PRECEDENCE. Identity never by colour alone: the legend names every colour, the hover tip lists the problems. */
 import { THREE } from './viewer.js';
 import { esc, fmt } from './util.js';
 

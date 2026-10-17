@@ -34,24 +34,27 @@ FRAME_PAGE = 200                 # frames per response of /frames
 FRAME_LAYOUT_CAP = 600           # stored "layout" frames per job; older ones are thinned out (replay keeps the shape)
 LOG_KEEP = 400                   # log lines kept per job; older ones are dropped (job["log0"] counts them)
 KEEP_JOBS = 3                    # finished jobs that keep placement, templates, frames and geometry in memory
+# the engine's log lines around a relaxed orientation search (copies that fit in no allowed orientation)
+RELAX_START = re.compile(r"(\d+) copies did not fit - searching again with orientation tolerance ([\d.]+) for (.+)$")
+RELAX_END = re.compile(r"relaxed orientations (kept|not better)")
 # requests from other web sites (DESIGN 4.1): a POST / DELETE carries this header (web/util.js api(), the uploader) or
 # a JSON / binary Content-Type; a cross-site page can send neither without a CORS preflight, which is never answered
 CLIENT_HEADER = "X-Packbox"
 SIMPLE_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
 JSON_CAP = 32_000_000            # largest JSON request body (face roles with their face ids included)
 UPLOAD_CAP = 1_000_000_000       # largest part file of an upload
-FACE_ROLE_COLORS = {"cosmetic": "#ec4899", "datum": "#22c55e", "text_embossed": "#f59e0b", "text_debossed": "#8b5cf6",
-                    "groove": "#06b6d4"}
+FACE_ROLE_COLORS = {"cosmetic": "#ec4899", "datum": "#22c55e", "text_embossed": "#f59e0b", "text_debossed": "#8b5cf6"}
 FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
                "off": "Off: no floor preference"}
-RULE_PRIORITIES = {"hp": "HP guide first (HP56)", "shop": "Shop handbook first (SH)"}
-# which settings belong to which step / block of the browser flow (DESIGN 4.2)
+RUN_TIMES = {"normal": "Normal (up to ~5 min)", "quick": "Quick"}
+# which settings belong to which step / block of the browser flow (DESIGN 4.2). v4: grouping is set per part only
 SETTINGS_GROUPS = {
     "build": ["box", "material", "print_profile", "gap", "wall_xy", "wall_z", "wall_top", "dense_gap", "priority",
-              "emphasis", "rule_priority", "floor_mode", "quality", "grouping", "zstagger_mm", "diag_finish", "diag_min",
-              "diag_max", "cage_small", "cage_volume", "cage_bar", "cage_gap", "dense_wall", "big_part_mm", "thin_wall_mm"],
-    "run": ["orient_level", "search", "attempts", "optimizer_time", "compact", "compact_time", "cross_section",
-            "cs_extra_height", "cs_time", "workers", "mesh_in_step"],
+              "emphasis", "floor_mode", "quality", "cage_small", "cage_volume", "cage_bar", "cage_gap", "dense_wall",
+              "big_part_mm", "thin_wall_mm"],
+    "run": ["run_time", "relax_orientation", "orient_level", "search", "attempts", "optimizer_time", "compact",
+            "compact_time", "cross_section", "cs_extra_height", "cs_time", "jump_1mm", "jump_5mm", "peak_x", "workers",
+            "mesh_in_step"],
     "part": ["qty", "priority", "emphasis", "quality", "gap", "orientation", "grouping", "critical", "holes_critical",
              "load_axis", "faces"],
 }
@@ -263,11 +266,11 @@ def add_frame(job, d):
 
 def evict_old_jobs():
     """only the newest KEEP_JOBS finished jobs keep their heavy data (placement, templates with their kernels, frames,
-    geometry, issue map); older ones keep summary, log and files, like a job restored from disk"""
+    geometry); older ones keep summary, log and files, like a job restored from disk"""
     done = sorted((j for j in list(STATE.jobs.values()) if j["status"] != "running"), key=lambda j: j["t0"])
     for j in done[:-KEEP_JOBS]:
-        with j.get("export_lock") or threading.Lock():      # an export or issue map being made finishes first
-            for k in ("placed", "unplaced", "templates", "out", "issues"):
+        with j.get("export_lock") or threading.Lock():      # an export being made finishes first
+            for k in ("placed", "unplaced", "templates", "out"):
                 j.pop(k, None)
             j["tmap"], j["geom"] = {}, {}
         with j["flock"]:
@@ -296,7 +299,17 @@ def run_job(job_id, payload):
         register_templates(job, templates)
         out = STATE.work / "jobs" / job_id / job["name"]
 
+        relax = {}                     # the relaxed orientation search running now (from the engine's log lines)
+
         def log(msg):
+            m = RELAX_START.search(msg)
+            if m:
+                delta = float(m.group(2))
+                steps = list(getattr(pc, "RELAX_STEPS", (0.35, 0.9)))
+                relax.update(delta=delta, copies=int(m.group(1)), parts=m.group(3).strip(),
+                             step=steps.index(delta) + 1 if delta in steps else len(steps), steps=len(steps))
+            elif RELAX_END.search(msg):
+                relax.clear()
             with job["flock"]:
                 job["log"].append(msg)
                 if len(job["log"]) > LOG_KEEP:
@@ -304,6 +317,9 @@ def run_job(job_id, payload):
                     del job["log"][:-LOG_KEEP]
 
         def progress(d):
+            # the greedy placement and the optimizer run again for a relaxed search: the browser says so
+            if relax and "relaxed" not in d and d.get("stage") in ("placing", "optimizing"):
+                d = dict(d, relaxed=dict(relax))
             job["progress"] = d
 
         mis = payload.get("mesh_in_step", "tessellated")
@@ -368,7 +384,8 @@ def cached_orientation(t, settings, ckey, orient="best"):
 
 
 # ---------- issue map (packbox_rules.issue_map): a bit per problem and face. The face order is the one of the part's
-# mesh, i.e. of /api/part/<uid>/mesh.glb and /api/job/<id>/geom/<key>.glb; the mask travels as base64 of uint16 (LE).
+# mesh, i.e. of /api/part/<uid>/mesh.glb; the mask travels as base64 of uint16 (LE). v4: the map is shown in the Parts
+# step only (popup and part preview) - the packer is meant to fix what it shows, so build room and result go without.
 FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")   # terms the map colours
 
 
@@ -395,34 +412,6 @@ def issue_json(t, R, settings):
                 R=np.round(np.asarray(R, float), 6).tolist())
 
 
-def job_issues(job):
-    """the issue map of every placed part in its build orientation: per template key the distinct orientations
-    (variants: mask, problem shares, part problems), per copy {name, key, v, m}; the cage stays neutral (no variants)"""
-    s = job["settings"]
-    tmpl, copies = {}, []
-    for p in job["placed"]:
-        t = p.template
-        key = t.uid or t.name
-        e = tmpl.setdefault(key, dict(name=t.name, faces=int(len(t.mesh.faces)), area=round(float(t.mesh.area), 2), variants=[],
-                                      _idx={}))
-        m = np.eye(4); m[:3, :3] = p.R; m[:3, 3] = p.t
-        v = None
-        if "cage" not in (t.info.get("classes") or []):
-            rk = np.round(np.asarray(p.R, float), 3).tobytes()
-            v = e["_idx"].get(rk)
-            if v is None:
-                prio = pc.part_weights(t, s)
-                pen, terms = pc.hp_penalty(t, p.R, prio, with_xsec=True)
-                d = issue_json(t, p.R, s)
-                d.update(penalty=round(float(pen), 4), part=part_problems(pc.explain_terms(terms, prio)))
-                v = e["_idx"][rk] = len(e["variants"])
-                e["variants"].append(d)
-        copies.append(dict(name=p.name, key=key, v=v, m=_round_m(m)))
-    for e in tmpl.values():
-        e.pop("_idx")
-    return dict(templates=tmpl, placed=copies)
-
-
 class Refused(Exception):
     """a request answered with an HTTP error code (bad Host / origin, body too large ...) instead of a 500"""
     def __init__(self, code, msg):
@@ -431,7 +420,7 @@ class Refused(Exception):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "packbox/3"
+    server_version = "packbox/4"
 
     def log_message(self, fmt, *args):
         pass
@@ -568,7 +557,7 @@ class Handler(BaseHTTPRequestHandler):
                                    defaults=dataclasses.asdict(pc.Settings()), work=str(STATE.work),
                                    rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
                                    face_role_colors=FACE_ROLE_COLORS, floor_modes=FLOOR_MODES,
-                                   rule_priorities=RULE_PRIORITIES, frames=FRAMES, upload_cap=UPLOAD_CAP,
+                                   run_times=RUN_TIMES, frames=FRAMES, upload_cap=UPLOAD_CAP,
                                    pdf=importlib.util.find_spec("packbox_report") is not None))
         if p == "/api/parts":
             return self._json([STATE.part_json(STATE.parts[u_]) for u_ in STATE.order])
@@ -611,9 +600,6 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/job/([\w-]+)/frames$", p)
         if m:
             return self._frames(m.group(1), qs)
-        m = re.match(r"^/api/job/([\w-]+)/issues$", p)
-        if m:
-            return self._job_issues(m.group(1))
         m = re.match(r"^/api/job/([\w-]+)/geom/([^/]+)\.glb$", p)
         if m:
             job = STATE.jobs.get(m.group(1)); key = unquote(m.group(2))
@@ -711,19 +697,6 @@ class Handler(BaseHTTPRequestHandler):
                 t.rules = saved
         d.update(orient=orient, penalty=round(float(pen), 4), part=part_problems(explain))
         return self._json(d)
-
-    def _job_issues(self, job_id):
-        """GET /api/job/<id>/issues -> job_issues of the finished job (computed once, on the first request)"""
-        job = STATE.jobs.get(job_id)
-        if job is None or not job.get("summary"):
-            return self._json({"error": "no result"}, 404)
-        if "placed" not in job:                         # restored jobs keep no placement (a live one may place none)
-            return self._json({"error": "this result is no longer in memory (restored from disk or an older job) - "
-                                        "pack again to see its issue map"}, 410)
-        with job["export_lock"]:
-            if job.get("issues") is None:
-                job["issues"] = json.dumps(clean(job_issues(job)), separators=(",", ":")).encode()
-        return self._send(job["issues"], "application/json")
 
     def _frames(self, job_id, qs):
         """GET /api/job/<id>/frames?since=N -> {frames, next, more, status, supported}; N = the "next" of the last call"""
