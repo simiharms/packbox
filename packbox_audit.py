@@ -58,7 +58,8 @@ INVARIANTS = {
                     ["PB", "DESIGN 3.4-3.8"]),
     "ORI-optimal": ("Final orientation within the quality tolerance of the rule-book optimum (two-stage, O-XSEC incl.)",
                     ["PB", "DESIGN 2 (orientation_penalties)"]),
-    "AMB": ("Orientation ties between physically different orientations; conflicts that applied", ["CONFLICTS K1-K30"]),
+    "AMB": ("Orientation ties between physically different orientations (AMBIG when a guide conflict spans the rules "
+            "pulling apart, INFO for a tie of the rule book's weights); conflicts that applied", ["CONFLICTS K1-K30"]),
     "JUMPS": ("Fused-area profile from the meshes vs. the SH limits; engine report and optimizer guarantee",
               RULE_BY_ID["P-JUMPS"]["sources"]),
     "GROUP": ("Grouped families: one orientation up to Z, one neighbourhood, one level, Z-stagger, shuffled XY",
@@ -645,11 +646,23 @@ class _Audit:
             dterm = sum(d for d, _ in diff)
             if ang > 25 and dterm > 0.05:
                 pull = [k for d, k in diff[:3] if d > 0.01]
-                ks = sorted({c for k in pull for c in RULE_BY_ID.get(TERM_RULE.get(k, ""), {}).get("conflicts", [])})
                 rids = sorted({TERM_RULE.get(k, k) for k in pull})
-                self.add("AMB", label, "AMBIG", f"cost {best:.3f} vs {tot[i]:.3f}, up axis {ang:.0f} deg apart",
-                         "one clear optimum", f"terms pulling apart: {', '.join(pull)} ({', '.join(rids)}); "
-                         + (f"conflicts {', '.join(ks)}" if ks else "no conflict recorded for them: a tie of the goal weights"))
+                # a guide conflict is at stake only when it spans the rules pulling apart (listed by two of them,
+                # e.g. K3 by O-FIRST and O-BLEED); a conflict of one rule alone (K24: O-XSEC thresholds) is resolved
+                # by the rule priority and says nothing about the tie: that is a tie of the rule book's weights
+                span = {}
+                for rid in rids:
+                    for c in RULE_BY_ID.get(rid, {}).get("conflicts", []):
+                        span.setdefault(c, set()).add(rid)
+                ks = sorted(c for c, rs in span.items() if len(rs) >= 2)
+                val = f"cost {best:.3f} vs {tot[i]:.3f}, up axis {ang:.0f} deg apart"
+                why = f"terms pulling apart: {', '.join(pull)} ({', '.join(rids)})"
+                if ks:
+                    self.add("AMB", label, "AMBIG", val, "one clear optimum", f"{why}; conflicts "
+                             + ", ".join(f"{c} ({CONFLICT_BY_ID[c]['title']})" if c in CONFLICT_BY_ID else c for c in ks))
+                else:
+                    self.add("AMB", label, "INFO", val, "one clear optimum", f"rule-book tie: {why}; no guide conflict "
+                             "between these rules, a tie of the rule book's weights (the goal mix or quality decides)")
                 return
 
     def _spin(self, t, R, label, prio, terms):
@@ -778,11 +791,13 @@ class _Audit:
         ok = a >= 80.0 if horiz else a <= 10.0
         self.judge("O-LONG", c, ok, f"long axis {a:.0f} deg from vertical, length {info.get('length', 0):.0f} mm",
                    "horizontal (>= 80 deg)" if horiz else "vertical (<= 10 deg)", ("long",), "K2, K20")
-        if not big:
-            self.add("O-LONG", c.label, "AMBIG", f"{'horizontal' if a >= 80 else 'vertical' if a <= 10 else 'inclined'} ({a:.0f} deg)",
-                     "HP56 p18 vertical / SH 5.4 horizontal",
-                     f"K2: small thin & long part (<= {float(self.s.big_part_mm):g} mm, a size HP56 does not define); "
-                     f"rule priority '{self.mode}' decides")
+        if not big:                                               # K2: HP56 vertical, SH horizontal; the priority decides
+            other_ok = a <= 10.0 if self.mode == "shop" else a >= 80.0
+            self.add("O-LONG", c.label, "INFO", f"{'horizontal' if a >= 80 else 'vertical' if a <= 10 else 'inclined'} ({a:.0f} deg)",
+                     f"{'hp' if self.mode == 'shop' else 'shop'} variant: " + ("vertical (HP56 p18)" if self.mode == "shop" else
+                                                                             "horizontal (SH 5.4)"),
+                     f"K2 resolved by rule priority '{self.mode}' for a small thin & long part (<= {float(self.s.big_part_mm):g} mm, "
+                     f"the rule book's size threshold: HP56 defines none); the other variant is {'met' if other_ok else 'not met'}")
         if info.get("cylindrical") and (c.t.rules or {}).get("load_axis") is None:
             self.add("O-LONG", c.label, "INFO", f"long axis {a:.0f} deg from vertical", "-",
                      "K20: shaft-like part - the long rule decides over 'cylinders vertical'")

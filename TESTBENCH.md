@@ -30,9 +30,9 @@ and the report use it, `box_fill_pct` the part volume over the whole box). Exit 
 | status | meaning |
 |---|---|
 | FAIL | a hard rule (L0) is broken, or a bug: engine bookkeeping that contradicts the layout, a rule-book function that contradicts itself, an optimizer guarantee that does not hold, a test part the rule book misclassifies |
-| ERROR | a check or a packing job raised an exception (traceback in the note) |
+| ERROR | a check or a packing job raised an exception (traceback in the note); every rule the crashed check owns and had not judged yet gets an ERROR row too (never 'not applicable') |
 | WARN | a rule is not met, but the settings allow it (goal mix, quality slider, a rule switched off, the trade-off against a heavier term is named in the note) |
-| AMBIG | the guides do not decide: the conflict id (K1-K30) is cited and the active `rule_priority` decided |
+| AMBIG | the guides do not decide: the conflict id (K1-K30) is cited. A conflict the active `rule_priority` resolves (K2, K9) and a tie of the rule book's own weights are INFO |
 | PASS | the rule is met |
 | INFO | a measurement, a rule that does not apply to this job (with the reason), or a summary key the engine does not report yet |
 
@@ -88,12 +88,12 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 | INV-count | placed copies (cage excluded) + unplaced vs. requested; summary `placed` / `requested` | equal, no copy twice | - | a copy missing, duplicated or both placed and unplaced; summary disagrees | PB |
 | INV-box | bounds of every placed mesh from R, t (ceiling included); det(R); engine lo / hi | all inside `wall_xy` / `wall_z` / `wall_top` (+-0.001 mm) | - | a part outside; R not a rotation; stale lo / hi | SH 6.2 p19, HP56 p39, HP56 p28 |
 | C-BOX | same, per clearance; the clearance settings | inside | a clearance below the guides (10 / 5 / 10 mm) | outside | SH 6.2 p19, HP56 p39, HP56 p28 |
-| INV-gap | exact mesh distance (FCL on the audit's own BVH models) of every pair vs. max(gap_i, gap_j); containment | every pair >= its requirement | - | a pair too close or one part inside another; engine gap requirement below the rule's | HP56 p5, SH 6.2 |
-| C-GAP | the same minimum without the dense rule; the build gap | >= 5 mm | build gap 3-5 mm (K13) | below 3 mm or a pair below the build gap | HP56 p5, SH 6.2 p19 |
+| INV-gap | exact mesh distance (FCL on the audit's own BVH models) of every pair vs. max(gap_i, gap_j), each never below 3 mm (K13); containment (own ray-parity test, no rtree) | every pair >= its requirement | - | a pair too close or one part inside another; engine gap requirement below the rule's | HP56 p5, SH 6.2 |
+| C-GAP | the same minimum without the dense rule (part gap or build gap, never below 3 mm, TPU 6 mm); the build gap and every part's own gap | >= 5 mm | a gap setting 3-5 mm (K13) | a pair below its requirement, or a gap setting below 3 mm | HP56 p5, SH 6.2 p19 |
 | C-DENSEGAP | nearest neighbour of every dense part (TPU: 6 mm everywhere) | >= dense_gap | dense gap switched off | < dense_gap | HP56 p5 / p7 / p15 / p27, SH 10.2 |
 | C-PARALLEL | flat & thin parts, qty >= 4, mechanical share >= 0.5: nearest copy | >= dense_gap | - | closer | HP56 p19 |
 | INV-spin | spin-invariant terms of `hp_penalty` (all but longy, tiger; warp for small plates) after 37 / 113 deg about Z | unchanged (+-0.002) | - | changed: bug in the rule book | PB |
-| INV-summary | objective J = sum of its terms; J_final <= J_greedy; monotone best-J trace; templates list complete; J consistent | consistent | - | inconsistent | PB, DESIGN 3.4-3.8 |
+| INV-summary | objective J = sum of its terms (within the reporting precision: J 1e-3, terms 1e-4); J_final <= J_greedy; monotone best-J trace; templates list complete; J consistent | consistent | - | inconsistent | PB, DESIGN 3.4-3.8 |
 | ISSUES | `issue_map` of every placed part in its final R (INFO: share per problem); consistency with `hp_penalty` | coloured faces (share >= 0.002) imply the term > 0; stair, tiger, top (and thinwall with HP first) > 0 imply coloured faces | - | the two disagree: bug in the rule book | PB, packbox_rules.ISSUES |
 
 ### L1 explicit part requirements
@@ -103,15 +103,15 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 | U-FACE | every face role region (`face_role_regions`) in the final R: wrong-facing share and stepping band | region faces the right way, outside the band | otherwise | AMBIG K4 (embossed text), K22 (groove + sealing face), K26 (thin cosmetic panel) | HP56 p7-8, HP56 p10, SH 5.2.1, SH 5.4, SH 12 |
 | U-HOLES | hole axes of parts with "holes critical" | <= 10 deg from vertical | otherwise | INFO no holes detected | HP56 p11, SH 5.2.4, SH 5.4 |
 | U-LOAD | load axis out of the XY plane | <= 10 deg | otherwise | - | SH 5.1.1, SH 2.2.1, SH 5.4 |
-| U-CRIT | XY centre distance (0 = centre, 1 = wall) and bottom height of critical parts | <= 0.35 or better than the others, and lowest quarter or lower than the others | otherwise | - | HP56 p11-12 |
+| U-CRIT | XY centre distance (0 = centre, 1 = wall) and bottom height of critical parts | <= 0.35 or better than the others, and lowest quarter, within 5 mm of the floor clearance or lower than the others (no other part: the absolute limits only) | otherwise | - | HP56 p11-12 |
 | U-GROUP | grouped families: same up direction, one cluster of neighbours; scattered: spread (INFO) | both | otherwise | - | USER 2026-10-17, HP56 p11 / p17, SH 5.5 |
 
 ### L2 / L3 orientation (per template and up direction)
 
 | id | measured on the final R (`hp_penalty` term) | PASS when | AMBIG | sources |
 |---|---|---|---|---|
-| ORI-optimal | penalty with O-XSEC vs. the best allowed candidate that fits the box (`orientation_penalties`, two-stage) | regret <= quality tolerance 3 (1 - q)^2 + 0.08 (+0.03); FAIL otherwise (note: whether the engine skipped O-XSEC); FAIL when the engine's stored penalty of the orientation index differs | - | PB, DESIGN 2 |
-| AMB | candidates within 0.03 (2 %) of the best with up axes > 25 deg apart and different terms | one clear optimum | tie: the terms pulling apart and their conflicts | CONFLICTS |
+| ORI-optimal | penalty with O-XSEC vs. the best allowed candidate that fits the box (`orientation_penalties`, two-stage) | regret <= quality tolerance 3 (1 - q)^2 + 0.08 (+0.03); FAIL otherwise (note: whether the engine skipped O-XSEC); FAIL when the engine's stored penalty of the orientation index matches neither the exact O-XSEC nor the one the engine used; INFO 'estimated O-XSEC' when it ranked by orientation_penalties' estimate | - | PB, DESIGN 2 |
+| AMB | candidates within 0.03 (2 %) of the best with up axes > 25 deg apart and different terms | one clear optimum | AMBIG: tie, the terms pulling apart and a conflict listed by two of their rules; INFO 'rule-book tie' otherwise | CONFLICTS |
 | O-STAIR | stair (shallow up x1, down x0.3, 0-1 deg x2) | <= 5 % | - (K12 noted for flat panels) | HP56 p7, p24, SH 5.1.2, 5.2.4 |
 | O-CAPIL | top (near-horizontal up-facing area) | <= 10 % | - | HP56 p28, SH 5.2.2, 10.4 |
 | O-LAST | last (planar up faces in the top 3 mm) | <= 8 % | - | HP56 p7, p10, p18, p28, p33, SH 5.2.2 / 5.2.5 / 10.5 |
@@ -120,11 +120,11 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 | O-BLEED | bleed (flat overhang above the base) | <= 5 % | (K3, see O-FIRST) | HP56 p26 |
 | O-HEIGHT | height / length | <= lowest candidate + 0.05 | - | HP56 p18-20, SH 5.3 |
 | O-WARP | tilt of the thin axis of flat & thin parts | flat (<= 3 deg); small parts also sideways along Y; shop first + flat panel: 3-5 deg | K1 (HP flat vs. SH 3-5 deg) for flat panels, K17 (small thin parts with thin walls) | HP56 p11, p14-17, SH 2.1.1, 5.1.3, 5.4, 11 |
-| O-LONG | long axis of thin & long parts | horizontal (>= 80 deg) when big or shop first, else vertical (<= 10 deg) | K2 for parts <= big_part_mm; INFO K20 for shafts | HP56 p13, p18, SH 5.4, HP17 |
+| O-LONG | long axis of thin & long parts | horizontal (>= 80 deg) when big or shop first, else vertical (<= 10 deg) | INFO K2 'resolved by rule priority' for parts <= big_part_mm (other variant met or not); INFO K20 for shafts | HP56 p13, p18, SH 5.4, HP17 |
 | O-LONGY | share of the long axis along X (every copy) | <= sin 15 deg | - | HP56 p14 |
 | O-HOLES | every cylinder / hole cluster axis | <= 10 deg from vertical | (K18 noted) | HP56 p11, p16, SH 5.2.4, 5.4 |
 | O-SMALL | area-weighted height of thin regions from the part centre | <= 0 (pointing down) | - | HP56 p7, p10-11, p33 |
-| O-THINWALL | thin-wall area within 15 deg of vertical | <= 25 % | K9 when the walls are inclined (HP) but not horizontal (SH) | HP56 p32, p34, SH 3.3, 10.6 |
+| O-THINWALL | thin-wall area within 15 deg of vertical / within 5 deg of horizontal | HP first: <= 25 % vertical; shop first: >= 75 % horizontal (K9 resolution) | INFO K9 when the other variant disagrees | HP56 p32, p34, SH 3.3, 10.6 |
 | O-RIBS | normal of the big flat face of ribbed parts | z >= 0.87 (face up, ribs down) | - | HP56 p14 |
 | O-HOLLOW | horizontal area of parts with an enclosed cavity | <= 5 % | - | HP56 p35-36 |
 | O-DENSE | angle of the closest box axis to vertical | >= 20 deg | - | HP56 p15, SH 10.3 |
@@ -141,7 +141,7 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 | P-LOW | bottom height of warpage-prone, critical and accuracy parts (fraction of the build height) | lowest quarter or lower than the others | otherwise | INFO other parts | HP56 p11, p14, p17-18 |
 | P-HOMOG | fused volume per 4 x 3 XY cell (solid voxels of the placed meshes): coefficient of variation | INFO | CV > 0.75 with >= 6 parts | - | HP56 p5-6, p9, SH 10.1 |
 | P-JUMPS | fused-area profile per 1 mm from the meshes: rel. change per 1 mm and per 5 mm, near-zero gaps (> 5 mm under 2 % of the mean) | <= 0.40 (0.50 Fast) / 1 mm, <= 0.25 / 5 mm, no gap | violations (K24); INFO the start / end taper | - | HP56 p6, SH 5.1.4, 8.3.2-8.3.4 |
-| JUMPS | engine `jumps` vs. the audit's profile; engine limits; cross-section optimizer before / after | consistent; largest violation not raised | - | FAIL: engine reports ok but the meshes violate by > 0.10; wrong limit; the optimizer raised the largest violation. INFO: key missing | SH 5.1.4, 8.3, DESIGN 3.6 |
+| JUMPS | engine `jumps` (its interior figures `*_interior` / `ok_interior` when reported; older engines' figures include the onset / end) vs. the audit's profile; engine limits; cross-section optimizer before / after | consistent; largest violation not raised | - | FAIL: engine reports ok but the meshes violate by > 0.10; wrong limit; the optimizer raised the largest violation. INFO: key missing | SH 5.1.4, 8.3, DESIGN 3.6 |
 | GROUP | grouped families: up direction spread, long warpage-prone parts along Y, neighbour clusters, bottoms span, engine `groups` | <= 2 deg; along Y; one cluster; span <= 2 zstagger + 2 mm | otherwise | INFO engine values / key missing | USER, HP56 p11 / p17, SH 5.5 |
 | P-ZSTAGGER | bottom-height difference of XY-neighbouring grouped copies | >= zstagger_mm - 0.5 | otherwise | INFO off / no neighbours / scattered | SH 5.5, 6.3, 11, HP56 p17 |
 | P-NOARRAY | copies whose centre x or y lies within 3 mm of another's; stacked copies offset in XY | none (grouped) | aligned grouped copies; dense scattered rows of >= 3 | INFO scattered | HP56 p9, p15, p17 |
