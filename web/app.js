@@ -11,7 +11,7 @@ let CFG = null, parts = [], step = 'parts', job = null, lastResult = null, curre
 const STEPS = ['parts', 'build', 'run', 'room', 'result'];
 const STAGES = [['placing', 'Placing'], ['optimizing', 'Global optimizer'], ['compaction', 'Compaction'],
   ['cross-section', 'Cross-section'], ['stagger', 'Z-stagger'], ['final', 'Final check & files']];
-const STAGE_ALIAS = { cage: 'placing', writing: 'final' };
+const STAGE_ALIAS = { cage: 'placing', orienting: 'placing', prepare: 'placing', writing: 'final' };
 
 /* ------------------------------------------------------------------ theme */
 const applyTheme = (t) => { if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; };
