@@ -1,7 +1,39 @@
-# packbox 3 — UI workstream notes
+# packbox — UI workstream notes
 
 ## Progress log (newest first)
 
+* **v4 run (v4-ui)** — the browser app for rule book 4.0 (HP documents and HP partners only) and the owner's v3 feedback.
+  * Grouping per part only: the build-level "Identical parts" control and the Z-stagger input are gone. The part popup
+    has "scattered" (default, no key in the rules) / "grouped" with the HP56 p17 explanation (copies side by side in
+    one neighbourhood, bottoms in one plane, same orientation up to a Z rotation, shuffled off common XY lines).
+  * Issue colours (key I, legend, hover list) in the Parts step only: part popup and the part preview of the main view.
+    The Colours / Issues toggle is hidden in Build, Run, Build room and Result, key I does nothing there, and an issue
+    preview turns back into the plain preview when the step changes. `GET /api/job/<id>/issues` and `job_issues` are
+    removed. The PDF report keeps its print-risk section.
+  * Removed: rule priority segment and its conflict list, the diagonal-finish settings, the "groove" face role, the
+    Z-stagger progress stage, all shop-handbook references (hints, chart limits, density band). `SETTINGS_GROUPS` and
+    `/api/config` follow Settings v4 (`run_times` instead of `rule_priorities`).
+  * Advanced run settings: Run time "Normal (up to ~5 min)" / "Quick", "Relax orientation only when a part does not
+    fit" (`relax_orientation`), the fused-area limits `jump_1mm` / `jump_5mm` / `peak_x` (packbox defaults, K24), and a
+    compaction time field.
+  * Relaxed searches: the app reads the engine's log lines ("... searching again with orientation tolerance X for ..."
+    / "relaxed orientations kept | not better") and adds `progress.relaxed = {step, steps, delta, copies, parts}` while
+    the placement or the optimizer runs again; the build room says "relaxed orientation search 1/2 (tolerance 0.35): N
+    copies did not fit – parts · placing …" and tags the stage. The result names `relaxed_orientation` parts and lists
+    the stages with their J (e.g. "greedy (relaxed 0.35)").
+  * Result: density against HP56 only (8–12 %, dense 8–10 %, > 20 % discouraged); fused-area chart with the
+    configurable limits, the peak limit line (peak_x × reference area) and the kinds peak / onset / finish in the
+    violation list; grouped parts with bottoms (levels_mm), copies per level, Z spins and "lined up" pairs; conflicts
+    applied with the engine's resolution. The chart ⟷ section link is unchanged (hover cuts the 3D view, click pins
+    the section, the section slider moves the chart's pin line).
+  * Rules view: conflicts as HP56 / other HP and partner documents / packbox (owner's decisions tagged), level 3 =
+    other HP / partner documents, sources of rule book 4.0.
+  * Self-tests: Playwright flow (upload clamp ring STL + F_upper STEP, popup issues imported / rule-book / isolate, face
+    pick, grouped, confirm, parts preview issues, build, rules, run Quick with short budgets, Execute by double click,
+    build room with an injected relaxed progress, result, chart hover and click, section slider, hover tip, X-ray,
+    replay) at 1280x800 / 1440x900 / 1920x1080, light and dark, no console errors; run_job with a stubbed engine for
+    the relaxed progress. Screenshots refreshed: docs/ui_1..9, ui_issues_1..3b, ui_issues_6 (result hover, no issue
+    map); ui_issues_4 / 5 / 7 (job issue map) removed.
 * **review fix run (v3-fix-app)** — findings APP-1 .. APP-12 of the v3 review.
   * Requests (APP-1): the Host must be `127.0.0.1` / `localhost:<port>` (or the `--host` address; any IPv4 address
     when bound to all interfaces), else 403 (DNS rebinding). POST / DELETE need `X-Packbox: 1` (sent by `api()` in
@@ -54,32 +86,31 @@
 |---|---|---|
 | 1 Parts | drop zone, part cards | thumbnail, qty, classes, settings summary, edit, remove |
 | 2 Part popup | `web/popup.js` | 3D view as imported / rule-book orientation (penalty + X-Explain bars), settings, face roles (pick -> `POST /region` -> role), load axis, Confirm / Cancel ("Keep defaults" after an upload), queue with "Defaults for the other N" |
-| 3 Build | side panel | preset / box, material, profile, distances, goal mix, rule priority (with conflicts), floor mode, quality, grouping, advanced build settings |
-| 4 Run | side panel | orientation search, search, attempts, optimizer time, compaction, cross-section + extra height, workers, mesh in STEP; big Execute bottom right |
+| 3 Build | side panel | preset / box, material, profile, distances, goal mix, floor mode, quality, small-parts cage, class thresholds (v4: no rule priority, no build-level grouping) |
+| 4 Run | side panel | advanced run settings: run time (Normal / Quick), relax orientation, orientation search, search, attempts, optimizer time, workers, fused-area limits; compaction (+ time), cross-section + extra height, mesh in STEP; big Execute bottom right |
 | 5 Build room | `web/motion.js` | frames polled from `/frames`, parts glide (lerp / slerp), "show part motion" switch, stage list and progress |
-| 6 Result | `web/charts.js` | stats, density vs targets, fused area per height with the SH limits (hover = section), conflicts applied, advice, downloads incl. PDF, motion replay |
-| Rules | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts with the active priority highlighted, catalogue |
+| 6 Result | `web/charts.js` | stats, relaxed-orientation note, density vs the HP56 targets, fused area per height with the jump / peak limits (hover = section), grouped parts, conflicts applied, advice, downloads incl. PDF, motion replay |
+| Rules | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts (HP56 / other HP and partner documents / packbox), catalogue |
 
 Viewer: views 1-4, ortho O, fit F, section S (caps, arrow keys), edges E, X-ray X (edges stay visible), outline B,
-depth shading A (GTAO, drawn once the camera rests), Issues I, hover tooltip, double-click focus, dark mode.
+depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only), hover tooltip, double-click focus, dark mode.
 
 ## Issue map (owner's UX requirement)
 
 * `GET /api/part/<uid>/issues?orient=best|imported&settings=<json>&rules=<json>` -> `{faces, mask, issues, precedence,
   R, penalty, part}`. `mask` = base64 of little-endian uint16, one per face of `mesh.glb` (bit i = `ISSUES[i]`);
   `issues` = the ISSUES rows with `share` and `faces`; `part` = problems of the whole part (explain_terms rows whose
-  term has no face in the map: warpage, long & thin, dense, cross-section jumps, height, last layer, diagonal ...).
+  term has no face in the map: warpage, long & thin, dense, cross-section jumps, height, last layer ...).
   Same query as the preview glb, so the popup shows the state before Confirm. The rule-book orientation is cached
   per (part, settings, rules) and shared with the preview glb (`cached_orientation`).
-* `GET /api/job/<id>/issues` -> per template key `{name, faces, area, variants: [{mask, issues, penalty, part, R}]}`
-  (one variant per distinct orientation of its copies) and per copy `{name, key, v, m}`; computed on the first
-  request and kept with the job; the cage has no variants (drawn neutral).
+* v4: the job issue map (`GET /api/job/<id>/issues`) is removed; the owner wants the colours in the Parts step only
+  (the packer is meant to fix what they show).
 * Colours: `ISSUES[i].color` (light theme) / `.dark` (dark theme); a face with several problems takes the first
   shown problem of `ISSUE_PRECEDENCE`; faces without (shown) problems are neutral grey. Section caps stay neutral.
 * Popup: "Issues" (I) colours the part as imported and in the rule-book orientation; changes of settings or face
   roles refresh both maps (debounced). Face-role regions are drawn as outlines over the issue colours.
-* Main view: "Colours | Issues" (I). Result / finished build room: every placed part in its build orientation; parts
-  step: the selected part in its rule-book orientation. X-ray, section and edges work in the issue view.
+* Main view: "Colours | Issues" (I), Parts step only: the selected part in its rule-book orientation. X-ray, section
+  and edges work in the issue view.
 * Legend: colour, label, rule id, area share (job: weighted by part surface); click toggles a problem, double-click
   isolates it (again: all); checks without findings are folded away; "Whole part" lists the part-level problems.
   Hover a face: every problem of that face with `what`, `fix` and rule id.
@@ -101,6 +132,9 @@ depth shading A (GTAO, drawn once the camera rests), Issues I, hover tooltip, do
   1920x1080 light + dark: no console errors.
 
 ## Open points / for the integrator
+
+* v4 engine wish: the progress dicts of a relaxed search could carry `relaxed=dict(step, steps, delta, copies, parts)`
+  themselves; the app then stops reading the engine's log lines (it already prefers an engine-given `relaxed`).
 
 * `testbench.py` `api_smoke` `call()`: send `X-Packbox: 1` with every request. Its JSON and binary POSTs pass by
   their Content-Type, but the body-less `POST /api/job/<id>/export/pdf` is refused with 403 without the header.

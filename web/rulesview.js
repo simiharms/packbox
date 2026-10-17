@@ -1,12 +1,13 @@
 /* the "Rules" view: the rule book of packbox_rules (config.rulebook) - hierarchy, goal weights of the orientation and
-   placement terms, the conflicts with the active rule priority highlighted, and the rule catalogue. */
+   placement terms, the conflicts (what HP56 says, what other HP / HP-partner documents say, what packbox does) and
+   the rule catalogue. Rule book 4: HP documents and HP partners only, so there is no rule priority to choose. */
 import { $, esc, GOALS } from './util.js';
 
 let RB = null, ctx = null, tab = 'hierarchy', query = '';
 
-const LEVEL_SHORT = { 0: 'hard constraint', 1: 'part requirement', 2: 'HP guide', 3: 'shop handbook', 4: 'thermal / fused area', 5: 'productivity' };
+const LEVEL_SHORT = { 0: 'hard constraint', 1: 'part requirement', 2: 'HP guide (HP56)', 3: 'other HP / partner docs', 4: 'thermal / fused area', 5: 'productivity' };
 
-/* ctx: { priority(): 'hp' | 'shop', shares(): {look, accuracy, mechanical}, onPriority(mode) } */
+/* ctx: { shares(): {look, accuracy, mechanical} } */
 export function initRules(rulebook, context) {
   RB = rulebook; ctx = context;
   document.querySelectorAll('#rules-tabs button').forEach((b) => (b.onclick = () => show(b.dataset.tab)));
@@ -30,11 +31,10 @@ function show(t) { tab = t; render(); }
 function render() {
   document.querySelectorAll('#rules-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('rules-q').classList.toggle('hidden', tab !== 'catalogue' && tab !== 'conflicts');
-  $('rules-meta').textContent = `rule book ${RB.version} · ${RB.rules.length} rules · ${RB.conflicts.length} conflicts · active priority: ${ctx.priority() === 'shop' ? 'shop handbook first' : 'HP guide first'}`;
+  $('rules-meta').textContent = `rule book ${RB.version} · ${RB.rules.length} rules · ${RB.conflicts.length} conflicts · sources: HP documents and HP partners`;
   const body = $('rules-body');
   body.innerHTML = tab === 'hierarchy' ? hierarchy() : tab === 'weights' ? weights() : tab === 'conflicts' ? conflicts() : catalogue();
   body.querySelectorAll('[data-goto]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); openRules('catalogue', a.dataset.goto); }));
-  body.querySelectorAll('[data-prio]').forEach((b) => (b.onclick = () => { ctx.onPriority(b.dataset.prio); render(); }));
 }
 
 const ruleChip = (r) => `<a href="#" class="rchip lvl${r.level}" data-goto="${esc(r.id)}" title="${esc(r.title)}">${esc(r.id)}</a>`;
@@ -42,7 +42,8 @@ const ruleChip = (r) => `<a href="#" class="rchip lvl${r.level}" data-goto="${es
 function hierarchy() {
   const lv = Object.entries(RB.levels).sort((a, b) => +a[0] - +b[0]);
   return `<p class="muted">What wins when two rules pull a part in different directions: a lower level always wins over a higher one. Within the
-    HP guide (L2) and the shop handbook (L3) the terms are weighted by the part's goal mix (see Weights); explicit part requirements (L1) carry a fixed weight of ${RB.l1_weight}.</p>
+    HP guide (L2) and the other HP / HP-partner documents (L3, only where HP56 is silent) the terms are weighted by the part's goal mix (see Weights);
+    explicit part requirements (L1) carry a fixed weight of ${RB.l1_weight}.</p>
     <ol class="levels">${lv.map(([k, text]) => {
       const rs = RB.rules.filter((r) => String(r.level) === k);
       return `<li class="lvl lvl${k}" style="--w:${100 - 7 * +k}%"><div class="lvh"><b>L${k}</b><span>${esc(text)}</span><em>${rs.length} rules</em></div>
@@ -73,19 +74,16 @@ function weights() {
       <section><h4>Placement and build terms</h4>${place.map(row).join('')}</section></div>`;
 }
 
+/* a conflict: what HP56 says, what the other HP / HP-partner documents say ('-': nothing), what packbox does */
 function conflicts() {
-  const mode = ctx.priority();
   const list = RB.conflicts.filter((c) => !query || JSON.stringify(c).toLowerCase().includes(query));
-  return `<div class="row prio-row"><span class="muted">Rule priority of this build:</span>
-      <span class="seg small">${['hp', 'shop'].map((m) => `<button data-prio="${m}" class="${m === mode ? 'on' : ''}">${m === 'hp' ? 'HP guide first' : 'Shop handbook first'}</button>`).join('')}</span>
-      <span class="muted">${RB.conflicts.filter((c) => c.resolution.hp !== c.resolution.shop).length} of ${RB.conflicts.length} conflicts resolve differently</span></div>
-    <div class="conflicts">${list.map((c) => {
-      const differs = c.resolution.hp !== c.resolution.shop;
-      return `<article class="conf ${differs ? 'differs' : ''}" data-id="${esc(c.id)}"><header><b>${esc(c.id)}</b> ${esc(c.title)}${differs ? '<span class="tag">depends on the priority</span>' : ''}</header>
-        <div class="sides"><div><small>HP guide</small>${esc(c.hp)}</div><div><small>Shop handbook</small>${esc(c.shop)}</div></div>
-        <div class="res"><div class="${mode === 'hp' ? 'active' : ''}"><small>packbox, HP first</small>${esc(c.resolution.hp)}</div>
-          <div class="${mode === 'shop' ? 'active' : ''}"><small>packbox, shop first</small>${esc(c.resolution.shop)}</div></div></article>`;
-    }).join('') || '<p class="muted">no conflict matches</p>'}</div>`;
+  const user = (c) => /\bUSER\b/.test(c.resolution?.hp || '');
+  return `<p class="muted prio-row">Where the rules pull in different directions or a document is unclear, and how packbox resolves it.
+      HP56 is the 5600 guide; the other HP and HP-partner documents count only where HP56 is silent (L3). "USER" marks the owner's decisions.</p>
+    <div class="conflicts">${list.map((c) => `<article class="conf ${user(c) ? 'user' : ''}" data-id="${esc(c.id)}"><header><b>${esc(c.id)}</b> ${esc(c.title)}${user(c) ? '<span class="tag">owner\'s decision</span>' : ''}</header>
+        <div class="sides"><div><small>HP guide (HP56)</small>${esc(c.hp)}</div><div><small>Other HP / partner documents</small>${c.other && c.other !== '-' ? esc(c.other) : '<span class="muted">–</span>'}</div></div>
+        <div class="res"><div class="active"><small>packbox</small>${esc(c.resolution?.hp || '')}</div></div></article>`).join('')
+      || '<p class="muted">no conflict matches</p>'}</div>`;
 }
 
 function catalogue() {

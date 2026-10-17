@@ -10,6 +10,9 @@ let CFG = null, ctx = null, view = null, cur = null, legend = null;
 let issuesOn = store.get('pdIssues', true);
 const geoCache = new Map();          // uid -> promise of the prepared geometry of mesh.glb (part coordinates)
 const AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+const GROUPED_HINT = 'Copies side by side in one neighbourhood, bottoms in one plane, same orientation up to a Z rotation, '
+  + 'shuffled so they do not line up on the same XY coordinates (U-GROUP, HP56 p17).';
+const SCATTERED_HINT = 'Copies go wherever they fit best and fill the gaps (default).';
 
 /* creased geometry of a part in its own coordinates (shared with the card thumbnails) */
 export function partGeometry(uid) {
@@ -67,7 +70,8 @@ export function initPopup(cfg, context) {
   $('pd-gap').onchange = (e) => { const v = parseFloat(e.target.value); if (v > 0) cur.rules.gap = v; else delete cur.rules.gap; };
   $('pd-orient').innerHTML = Object.entries(CFG.orient_rules).map(([k, v]) => `<button data-v="${k}" title="${esc(v)}">${esc(v.split(' (')[0].replace(' only', ''))}</button>`).join('');
   segment('pd-orient', (v) => { cur.rules.orientation = v; syncForm(); changed(); });
-  segment('pd-group', (v) => { if (v === 'build') delete cur.rules.grouping; else cur.rules.grouping = v; syncForm(); });
+  // copies of this part: scattered (default, no key) or grouped (U-GROUP); v4 has no build-level default any more
+  segment('pd-group', (v) => { if (v === 'grouped') cur.rules.grouping = v; else delete cur.rules.grouping; syncForm(); });
   $('pd-crit').onchange = (e) => { cur.rules.critical = e.target.checked; };
   $('pd-holes').onchange = (e) => { if (e.target.checked) cur.rules.holes_critical = true; else delete cur.rules.holes_critical; changed(); };
   $('pd-axis').onchange = (e) => {
@@ -76,7 +80,7 @@ export function initPopup(cfg, context) {
     syncForm(); drawOverlays(); changed();
   };
   $('pd-role').innerHTML = Object.entries(CFG.rulebook.face_roles).map(([k, v]) => `<option value="${k}" title="${esc(v)}">${esc(ctx.roleLabel(k))}</option>`).join('');
-  $('pd-role').value = store.get('faceRole', 'cosmetic');
+  $('pd-role').value = CFG.rulebook.face_roles[store.get('faceRole', 'cosmetic')] ? store.get('faceRole', 'cosmetic') : 'cosmetic';
   $('pd-role').onchange = (e) => store.set('faceRole', e.target.value);
 }
 
@@ -327,8 +331,8 @@ function syncForm() {
   const bs = ctx.buildSettings();
   $('pd-gap').value = r.gap ?? ''; $('pd-gap').placeholder = `as build (${bs.gap} mm)`;
   setSeg('pd-orient', r.orientation || 'auto');
-  setSeg('pd-group', r.grouping || 'build');
-  $('pd-group-hint').textContent = `as build = ${bs.grouping === 'grouped' ? 'grouped' : 'scattered'}`;
+  setSeg('pd-group', r.grouping === 'grouped' ? 'grouped' : 'scattered');
+  $('pd-group-hint').textContent = r.grouping === 'grouped' ? GROUPED_HINT : SCATTERED_HINT;
   $('pd-crit').checked = !!r.critical; $('pd-holes').checked = !!r.holes_critical;
   const la = r.load_axis, key = !la ? 'none' : Object.keys(AXES).find((k) => AXES[k].every((x, i) => Math.abs(x - la[i]) < 1e-6)) || 'custom';
   $('pd-axis').querySelector('option[value="custom"]').hidden = key !== 'custom';
@@ -387,7 +391,7 @@ function renderFaces() {
       <span class="finfo">${f.face_ids ? `${f.face_ids.length} tri.` : '–'}${f._info ? ` · ${fmt(f._info.area_mm2 / 100, 1)} cm²${f._info.planar ? ' · planar' : ''}` : ''}</span>
       <label class="fcrease" title="edges sharper than this bound the region (dihedral angle)">edge ≥ <input type="number" min="1" max="89" step="1" value="${Math.round(f.crease_deg ?? 25)}">°</label>
       <button class="icon fdel" title="remove this face">×</button></div>`).join('')
-    : '<p class="muted small">No face roles. Visible, datum and sealing faces face down; debossed text and O-ring grooves face up (rule U-FACE, weight 3).</p>';
+    : '<p class="muted small">No face roles. Visible, datum and sealing faces and embossed text face down; debossed text faces up (rule U-FACE, weight 3).</p>';
   $('pd-faces').querySelectorAll('.face').forEach((el) => {
     const f = faces[+el.dataset.i];
     el.querySelector('.frole').onchange = (e) => { f.role = e.target.value; renderFaces(); drawOverlays(); changed(); };
