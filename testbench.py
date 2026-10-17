@@ -164,7 +164,9 @@ def run_job(name, templates, settings, outdir, log, write_files=False, kind="sin
               unplaced_parts=", ".join(sorted({t.name for t, _ in unplaced})),
               height_mm=round(float(summ.get("used_height_mm") or 0.0), 1),
               min_gap_mm=round(float(mg), 2) if mg is not None and np.isfinite(mg) else "",
-              density_pct=round(100 * float(summ.get("fill_ratio") or 0.0), 2), J=ob.get("J", ""),
+              # packing density as B-DENSITY, the report and the HP56 / SH targets use it: of the used build height
+              density_pct=round(100 * float((summ.get("density") or {}).get("used") or 0.0), 2),
+              box_fill_pct=round(100 * float(summ.get("fill_ratio") or 0.0), 2), J=ob.get("J", ""),
               optimizer=f"{op.get('method', '')} {op.get('evaluations', '')}".strip(), seconds=round(time.time() - t0, 1),
               fail=cnt["FAIL"] + cnt["ERROR"], warn=cnt["WARN"], ambig=cnt["AMBIG"], settings=settings_text(settings),
               preview=(summ.get("files") or {}).get("png", ""))

@@ -22,7 +22,8 @@ and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps 
 Output in `-o` (default `testbench_out`): **report.html** (status tiles, the rule x status matrix with level, what is
 checked and the sources, every FAIL / ERROR / WARN / AMBIG row sorted by severity with its diagnosis, the job table),
 **results.csv** / **results.json** (one row per check: job, part, rule, status, value, expected, note, source),
-**jobs.csv** (one row per packing job). Exit code 1 when any row is FAIL or ERROR.
+**jobs.csv** (one row per packing job; `density_pct` is the packing density of the used build height as B-DENSITY
+and the report use it, `box_fill_pct` the part volume over the whole box). Exit code 1 when any row is FAIL or ERROR.
 
 ## Statuses
 
