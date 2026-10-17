@@ -19,7 +19,7 @@ orientations with a fast placement decoder. packbox does the same:
             are kept.
   finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the lowest J
             wins, the greedy layout is kept if none is better. Compaction (LNS), the cross-section optimizer and the
-            stagger pass follow in packbox_core.pack.
+            settle pass follow in packbox_core.pack.
 For a seed and an evaluation budget (Settings.optimizer_evals) the result is deterministic on any machine, under any
 load and for any number of worker processes. With the time budget (the default) the machine's speed and load decide
 how many rounds run; info['evaluations'] of such a run replays it as an evaluation budget.
@@ -43,8 +43,10 @@ OBJECTIVE_DOC = [
     ("quality", f"{OBJ_W['quality']:g} x sum of q x penalty",
      "every part's orientation penalty (rule book, incl. face roles and load axis) times its quality", "O-*, U-FACE, U-LOAD, U-HOLES"),
     ("jumps", f"{OBJ_W['jumps']:g}",
-     "fused area per 1 mm: (rel1 - 0.40)^2 above 40 % per layer (0.50 Fast) + (rel5 - 0.25)^2 above 25 % per 5 mm "
-     "+ 1 per near-zero gap; zero area below and above the build (taper at both ends)", "P-JUMPS, K24"),
+     "fused area per 1 mm against the reference area (part volume / compact height): (rel1 - 0.40)^2 above 40 % "
+     "within 1 mm (0.50 Fast) + (rel5 - 0.25)^2 above 25 % within 5 mm inside the build, + 0.25 x peaks above 1.5x "
+     "the reference, + 0.25 x the first and last 3 mm above 1x (start and finish small), + 1 per near-zero gap; "
+     "limits adjustable (packbox defaults)", "P-JUMPS, K24, K25"),
     ("homog", f"{OBJ_W['homog']:g}", f"coefficient of variation of the part volume over a {pc.HOMOG_GRID[0]} x {pc.HOMOG_GRID[1]} "
      f"XY grid of the usable floor, the variation along Y x{pc.HOMOG_Y:g}", "P-HOMOG"),
     ("center", f"{OBJ_W['center']:g} x q x part weight 'center'",
@@ -54,14 +56,17 @@ OBJECTIVE_DOC = [
      "height of warpage-prone, critical and accurate parts, flat parts above the lowest quarter of the build (x2), "
      "volume-weighted mean height of all parts", "P-LOW, U-CRIT, K10"),
     ("group", f"{OBJ_W['group']:g} x (" + ", ".join(f"{k} {v:g}" for k, v in GROUP_W.items()) + ")",
-     "grouped families: spread around the family centre, base level beyond zstagger_mm, Z-stagger violations between "
-     "XY neighbours, centres on common x / y lines, stacked copies without XY offset, copies not sharing the "
-     "orientation up to a Z spin", "U-GROUP, P-ZSTAGGER, P-NOARRAY, K6, K19"),
+     "grouped families: spread around the family centre, every base level beyond the first, uneven numbers of "
+     "copies per level, centres on common x / y lines, stacked copies without XY offset, copies not sharing the "
+     "orientation up to a Z spin", "U-GROUP, P-NOARRAY, K6, K19"),
 ]
 
-# strategy genes: (floor-weight multiplier, corner bias x, corner bias y); 0 = the greedy run's
-STRATEGIES = [(1.0, 0.04, 0.02), (0.4, 0.04, 0.02), (0.7, 0.02, 0.04), (1.5, 0.04, 0.02), (2.5, 0.012, 0.006),
-              (1.0, 0.08, 0.01), (1.0, 0.01, 0.08), (0.7, 0.0, 0.0)]
+# strategy genes: (floor-weight multiplier, corner bias x, corner bias y, thermal multiplier); 0 = the greedy run's.
+# The thermal multiplier scales the thermal term while placing (P-JUMPS; None = the greedy default, weaker while the
+# volume is scarce); J decides which strength wins, so a smooth profile never costs a part that would otherwise fit.
+STRATEGIES = [(1.0, 0.04, 0.02, None), (0.4, 0.04, 0.02, 1.0), (0.7, 0.02, 0.04, 1.0), (1.5, 0.04, 0.02, 1.0),
+              (2.5, 0.012, 0.006, 1.0), (1.0, 0.08, 0.01, 1.0), (1.0, 0.01, 0.08, 1.0), (0.7, 0.0, 0.0, 1.0),
+              (1.0, 0.04, 0.02, 0.3), (1.0, 0.04, 0.02, 0.0), (0.7, 0.02, 0.04, 2.0), (1.5, 0.04, 0.02, 0.3)]
 MOVES = (("swap", 0.26), ("insert", 0.26), ("gene", 0.20), ("geneswap", 0.05), ("policy", 0.15), ("strategy", 0.08))
 NP = len(pc.PLACE_POLICIES)
 BEST_K = 3                          # distinct solutions kept per chain and decoded at full resolution

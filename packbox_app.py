@@ -342,7 +342,7 @@ def rule_book_orientation(t, settings):
     penalty, the terms and their explanation (rule ids, weights, contributions)"""
     prio = pc.part_weights(t, settings)
     if t.rules.get("orientation", "auto") in ("auto", "upright"):
-        R, (pen, terms) = pc.best_orientation(t, settings)
+        R, pen, terms = pc.Packer(settings).best_orientation(t)
     else:
         R = np.eye(3)
         pen, terms = pc.hp_penalty(t, R, prio, with_xsec=True)

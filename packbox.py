@@ -21,19 +21,18 @@ def main(argv=None):
                                         "(--report-pdf) was asked for but not written")
     ap.add_argument("inputs", nargs="*", help="files or folders, optional quantity suffix  part.step:4")
     ap.add_argument("--job", help="job file (JSON): any build setting (box, gap, wall_xy, wall_z, wall_top, quality, priority, "
-                                  "emphasis, grouping, material, print_profile, rule_priority, floor_mode, ...), items[...] "
+                                  "emphasis, grouping, material, print_profile, floor_mode, ...), items[...] "
                                   "with file, qty, name and the part rules")
     ap.add_argument("--box", nargs=3, type=float, metavar=("X", "Y", "Z"), help="box size in mm (Z = build height)")
     ap.add_argument("--gap", type=float, help=f"min distance between parts, mm (default {d.gap:g}, at least {pc.GAP_MIN:g})")
     ap.add_argument("--wall", type=float, help="shortcut: same distance to all walls")
-    ap.add_argument("--wall-xy", type=float, help=f"min distance to the side walls, mm (default {d.wall_xy:g}, SH 6.2)")
+    ap.add_argument("--wall-xy", type=float, help=f"min distance to the side walls, mm (default {d.wall_xy:g}, HP56 p39)")
     ap.add_argument("--wall-z", type=float, help=f"min distance to the floor, mm (default {d.wall_z:g}; v2: also the top if "
                                                  "--wall-top is not given)")
-    ap.add_argument("--wall-top", type=float, help=f"min distance below the maximum build height, mm (default {d.wall_top:g}, SH 6.2)")
+    ap.add_argument("--wall-top", type=float, help=f"min distance below the maximum build height, mm (default {d.wall_top:g}, packbox default)")
     ap.add_argument("--material", choices=sorted(pc.MATERIALS), type=str.upper, help="material (TPU: every gap >= 6 mm; default PA12)")
     ap.add_argument("--profile", choices=sorted(pc.PRINT_PROFILES), type=str.lower,
                     help="print profile: stair-stepping limits and advice (default balanced)")
-    ap.add_argument("--rule-priority", choices=("hp", "shop"), help="which rule wins on conflicts: HP guide or Slicing Handbook (default hp)")
     ap.add_argument("--quality", type=float, help="0 = max quantity (pure packing) ... 1 = max quality (HP rules), default 0.5")
     ap.add_argument("--priority", choices=list(pc.EMPHASIS_PRESETS) + ["custom"], help="goal preset for the HP rules (default balanced)")
     ap.add_argument("--emphasis", nargs=3, type=float, metavar=("LOOK", "ACCURACY", "MECHANICAL"),
@@ -43,13 +42,16 @@ def main(argv=None):
     ap.add_argument("--cs-time", type=float, help="time budget of the cross-section optimizer in s (default automatic)")
     ap.add_argument("--grouping", choices=("scattered", "grouped", "mixed"),
                     help="build default for parts without their own grouping rule: scattered (fill gaps) or grouped")
-    ap.add_argument("--zstagger", type=float, help="Z offset between neighbouring grouped copies in mm, 0 = off (default 5, SH 5.5)")
+    ap.add_argument("--jump-limits", type=float, nargs=3, metavar=("1MM", "5MM", "PEAK"),
+                    help="fused-area limits (packbox defaults, HP gives no number): relative change within 1 mm and "
+                         "5 mm, peak ratio (default 0.40 0.25 1.5)")
     ap.add_argument("--big-part", type=float, help="parts longer than this (mm) count as big (default 200)")
     ap.add_argument("--thin-wall", type=float, help="walls thinner than this (mm) count as thin (default 2)")
     ap.add_argument("--orient", choices=("fast", "normal", "thorough"), help="orientation search depth")
     ap.add_argument("--attempts", type=int, help="chains of the global optimizer (with --optimizer off: part orders to try)")
     ap.add_argument("--optimizer", choices=("on", "off"), help="global optimizer: parallel tempering over order and orientations (default on)")
     ap.add_argument("--optimizer-time", type=float, help="time budget of the global optimizer in s (default 0 = automatic)")
+    ap.add_argument("--run-time", choices=["normal", "quick"], help="automatic time budgets: normal (default, up to ~5 min) or quick")
     ap.add_argument("--optimizer-evals", type=int, help="stop the global optimizer after this many evaluations instead of the "
                                                          "time budget: the same seed gives the same layout on any machine and "
                                                          "load (default 0 = off; the time budget is then only a safety cap)")
@@ -69,10 +71,6 @@ def main(argv=None):
     ap.add_argument("--floor-weight", type=float, help="cost of growing the build when the volume is scarce, x gravity (default 6)")
     ap.add_argument("--compact", choices=("on", "off"), help="Monte Carlo compaction after packing (default on)")
     ap.add_argument("--compact-time", type=float, help="time budget of the compaction in s (default automatic)")
-    ap.add_argument("--diag", choices=("on", "off"), help=f"diagonal finish: big planar faces {d.diag_min:g}-{d.diag_max:g} deg to "
-                                                          "the base plate (look & feel, default on)")
-    ap.add_argument("--diag-range", type=float, nargs=2, metavar=("MIN", "MAX"),
-                    help=f"angle band of the diagonal finish in deg (default {d.diag_min:g} {d.diag_max:g})")
     ap.add_argument("--formats", default="step,3mf,png", help="output files besides GLB/CSV/JSON, e.g. 3mf or step,3mf (default step,3mf,png)")
     ap.add_argument("--step-mode", choices=("solid", "file"), default="solid")
     ap.add_argument("--mesh-in-step", choices=("tessellated", "brep", "none"), default="tessellated")
@@ -94,8 +92,9 @@ def main(argv=None):
                dense_wall=a.dense_wall, dense_gap=a.dense_gap,
                cage_volume=a.cage_volume, cage_bar=a.cage_bar, cage_gap=a.cage_gap,
                floor_weight=a.floor_weight, compact_time=a.compact_time, wall_top=a.wall_top, material=a.material,
-               print_profile=a.profile, rule_priority=a.rule_priority, zstagger_mm=a.zstagger, big_part_mm=a.big_part,
+               print_profile=a.profile, big_part_mm=a.big_part,
                thin_wall_mm=a.thin_wall, optimizer_time=a.optimizer_time, optimizer_evals=a.optimizer_evals, seed=a.seed,
+               run_time=a.run_time,
                wall_xy=a.wall_xy if a.wall_xy is not None else a.wall, wall_z=a.wall_z if a.wall_z is not None else a.wall)
     cfg.update({k: v for k, v in cli.items() if v is not None})
     if a.emphasis:
@@ -106,11 +105,11 @@ def main(argv=None):
         cfg["cage_small"] = a.cage == "on"
     if a.floor:
         cfg["floor_mode"] = "always" if a.floor == "on" else a.floor
-    for flag, key in ((a.compact, "compact"), (a.diag, "diag_finish"), (a.optimizer, "optimize")):
+    for flag, key in ((a.compact, "compact"), (a.optimizer, "optimize")):
         if flag:
             cfg[key] = flag == "on"
-    if a.diag_range:
-        cfg["diag_min"], cfg["diag_max"] = sorted(a.diag_range)
+    if a.jump_limits:
+        cfg["jump_1mm"], cfg["jump_5mm"], cfg["peak_x"] = a.jump_limits
     if a.cs_extra_height is not None:
         cfg["cs_extra_height"] = a.cs_extra_height
     if a.cs_time is not None:

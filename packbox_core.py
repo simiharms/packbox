@@ -9,7 +9,7 @@ Pipeline of pack() (docs/DESIGN_v3.md section 3):
   2. scarcity: a quick compact pre-pack decides how much the build height matters (P-FLOOR)
   3. greedy floor-first placement (voxel FFT correlation, exact FCL gap check) -> the greedy layout
   4. global optimizer (packbox_optimizer): parallel tempering over part order, orientations and strategy
-  5. large neighbourhood search (ruin & recreate compaction), cross-section optimizer, Z-stagger pass
+  5. large neighbourhood search (ruin & recreate compaction), cross-section optimizer
 Every layout is judged by one holistic objective J (objective(), section "holistic objective").
 """
 from __future__ import annotations
@@ -40,8 +40,7 @@ from packbox_rules import (                                          # the rule 
 from packbox_geom import pool2, ball, dilate, fill_holes, surface_points, surface_samples, area_profile
 
 HP_RULES = RULES                                                     # v2 name
-TPU_GAP = 6.0                       # mm, every gap in a TPU build (SH 2.2.1, 6.2)
-GAP_MIN = 3.0                       # mm, L0 C-GAP floor of every gap: build, part and cage gaps (K13; SH 6.2)
+GAP_MIN = 3.0                       # mm, L0 C-GAP floor of every gap: build, part and cage gaps (K13; HPDG 3 mm)
 FLOOR_MODES = ("auto", "always", "off")
 
 
@@ -49,20 +48,20 @@ FLOOR_MODES = ("auto", "always", "off")
 class Settings:
     box: tuple = (380.0, 284.0, 380.0)
     gap: float = 5.0                  # min distance between parts
-    wall_xy: float = 10.0             # min distance to the side walls (SH 6.2; HP56 p39: 10-15 mm edge)
-    wall_z: float = 5.0               # min distance to the floor (SH 6.2: 5 mm)
-    wall_top: float = 10.0            # min distance below the maximum height (SH 6.2: 10 mm)
+    wall_xy: float = 10.0             # min distance to the side walls (HP56 p39: avoid the 10-15 mm edge)
+    wall_z: float = 5.0               # min distance to the floor (packbox default: HP gives no number)
+    wall_top: float = 10.0            # min distance below the maximum height (packbox default: HP gives no number)
     quality: float = 0.5              # 0 = max quantity (pure packing) ... 1 = max quality (HP rules dominate)
     priority: str = "balanced"        # preset: balanced | look | accuracy | mechanical | custom
     emphasis: dict = None             # custom goal emphasis {look, accuracy, mechanical} 0..100 (priority = custom)
-    grouping: str = "scattered"       # build default for parts set to "build": scattered | grouped (per part: rules.grouping)
+    grouping: str = "scattered"       # default of parts without their own setting (v4: grouping is set per part)
     orient_level: str = "normal"      # fast | normal | thorough
     attempts: int = 4                 # chains of the global optimizer (v2: Monte Carlo restarts), parallel on all cores
     pitch: float | None = None        # voxel size, default box/150
     dense_gap: float = 10.0           # HP: >= 10 mm between dense parts (elephant skin), 0 = off
     dense_wall: float = 10.0          # mm: dense = >= half of the material inside walls thicker than this (HP56 flowcharts: > 10 mm)
     cross_section: bool = True        # HP p10: cross-section optimizer (balance the fused area over the height)
-    cs_extra_height: float = 0.0      # mm the optimizer may add to the build height to stagger parts
+    cs_extra_height: float = 0.0      # mm the cross-section optimizer may add to the build height
     cs_time: float = 0.0              # s time budget of the optimizer, 0 = automatic
     search: str = "fast"              # fast: coarse pre-selection of orientations | exact: full search
     cage_small: bool = True           # parts below cage_volume go into a printed grid cage (do not get lost)
@@ -71,9 +70,10 @@ class Settings:
     cage_gap: float = 3.0             # mm between the small parts and to the cage bars
     cage_opening: float = 0.0         # mm grid opening, 0 = automatic (smaller than the parts, >= 1.5 mm)
     fine_k: int = 6                   # fast search: orientations evaluated at full resolution per part
-    diag_finish: bool = True          # look & feel: big planar faces diag_min-diag_max deg to the base plate
-    diag_min: float = 20.0            # deg (SH 5.2.5: 20-45 deg; HP56 p8: > 20 deg)
-    diag_max: float = 45.0            # deg
+    jump_1mm: float = 0.40            # fused-area jump limits (packbox defaults, HP gives no number - K24): within 1 mm
+                                      # (+0.10 in the Fast profile) ...
+    jump_5mm: float = 0.25            # ... and within 5 mm
+    peak_x: float = 1.5               # a layer above peak_x x the reference area is a peak
     floor_first: bool = True          # v2 switch; False = floor_mode "off"
     floor_weight: float = 6.0         # cost of growing the build (x gravity) when the volume is scarce; higher = flatter
     compact: bool = True              # Monte Carlo compaction after packing (lower build, more parts)
@@ -81,12 +81,14 @@ class Settings:
     workers: int = 0                  # parallel processes for attempts (0 = automatic)
     material: str = "PA12"            # PA12 | PA12S | PA12W | PA12GB | PA12FR | TPU
     print_profile: str = "balanced"   # balanced | standard | fast (stair-stepping limits, advice)
-    rule_priority: str = "hp"         # hp: official HP guide first on conflicts | shop: Slicing Handbook first
+    rule_priority: str = "hp"         # v3 only (shop handbook first): ignored since v4 - HP documents only
     big_part_mm: float = 200.0        # "big part" (HP56 p18 flowchart does not define it; HP17 used 200 mm)
     thin_wall_mm: float = 2.0         # thin walls / small features (HP56 p33: ~2 mm or less)
-    zstagger_mm: float = 5.0          # Z offset between neighbouring grouped identical parts (SH 5.5), 0 = off
+    zstagger_mm: float = 0.0          # v3 only (Z-stagger of grouped copies, a shop-handbook rule): ignored since v4
     floor_mode: str = "auto"          # auto: floor first only when the volume is scarce (USER) | always | off
-    optimizer_time: float = 0.0       # s budget of the global optimizer, 0 = automatic
+    run_time: str = "normal"          # automatic budgets: normal (about 2x the greedy time, up to ~5 min) | quick
+    relax_orientation: bool = True    # copies that fit in no allowed orientation: search again (RELAX_STEPS)
+    optimizer_time: float = 0.0       # s budget of the global optimizer, 0 = automatic (run_time)
     optimizer_evals: int = 0          # > 0: the optimizer stops after this many evaluations instead (same seed = same layout
                                       # on any machine and load; the time budget is then only a safety cap)
     optimize: bool = True             # global optimizer (packbox_optimizer); off = v2 restarts ('attempts')
@@ -117,9 +119,13 @@ class Settings:
         s.floor_mode = fm if fm in FLOOR_MODES else "auto"
         s.material = str(s.material).upper() if str(s.material).upper() in MATERIALS else "PA12"
         s.print_profile = str(s.print_profile).lower() if str(s.print_profile).lower() in PRINT_PROFILES else "balanced"
-        s.rule_priority = "shop" if str(s.rule_priority).lower() == "shop" else "hp"
-        s.zstagger_mm = max(0.0, float(s.zstagger_mm or 0))
+        s.rule_priority = "hp"
+        s.jump_1mm = float(np.clip(float(s.jump_1mm), 0.05, 1.0))
+        s.jump_5mm = float(np.clip(float(s.jump_5mm), 0.05, 1.0))
+        s.peak_x = float(np.clip(float(s.peak_x), 1.05, 5.0))
+        s.zstagger_mm = 0.0                                         # v4: grouped copies share one level (HP56 p17)
         s.optimizer_time = float(s.optimizer_time or 0)
+        s.run_time = "quick" if str(s.run_time).lower() == "quick" else "normal"
         s.optimizer_evals = max(0, int(s.optimizer_evals or 0))
         s.optimize, s.seed = bool(s.optimize), int(s.seed or 0)
         s.clamped = []                                              # L0 C-GAP: no gap below GAP_MIN (pack() logs it)
@@ -168,6 +174,8 @@ class Template:
     spins: dict = None                # orientation index -> indices of its Z spins (grouped families, K19)
     spin_base: dict = None            # orientation index -> the candidate it is a spin of
     ext: dict = field(default_factory=dict)          # orientation index -> (min, max) of the rotated vertices
+    reserve: list = field(default_factory=list)      # (R, penalty, terms) the quality filter rejected (best 8)
+    pen_lock: float = float("inf")    # best penalty + the quality filter's tolerance (orient_cost; relaxed search)
 
 
 @dataclass
@@ -217,6 +225,7 @@ def clone_template(t, share=True):
     if share:
         c.orients, c.penalty, c.terms, c.n_free, c.spins, c.spin_base = (t.orients, t.penalty, t.terms, t.n_free,
                                                                          t.spins, t.spin_base)
+        c.reserve, c.pen_lock = t.reserve, t.pen_lock
         c.profiles, c.ext, c.bvh = t.profiles, t.ext, t.bvh
     return c
 
@@ -365,10 +374,19 @@ TALL_MM = 100.0      # P-CENTER: "tall in Z" in the Balanced profile (HP56 p14-1
 ALIGN_MM = 3.0       # P-NOARRAY: centres of grouped copies closer than this in x or y are "aligned" (HP56 p17)
 HOMOG_GRID = (4, 3)  # P-HOMOG: XY cells of the usable floor (X x Y)
 HOMOG_Y = 1.5        # P-HOMOG: variation along Y counts 1.5x (HP56 p5: more noticeable in Y)
+# thermal quality of the fused-area profile (jump_terms). HP56 p5 / p6 Fig 2 ask for a homogeneous fused area over
+# the height and no large changes of the cross-section, without numbers: these limits are packbox defaults.
+JUMP_5MM = 0.25      # default of Settings.jump_5mm: largest relative change of the fused area within 5 mm
+PEAK_X = 1.5         # default of Settings.peak_x: a slice above 1.5 x the reference area is a peak
+PEAK_W = 0.25        # weight of the squared peak excess (per mm) in the jump cost
+ONSET_MM = 3.0       # the start and the end of the build ...
+ONSET_X = 1.0        # ... should not carry more than the reference area (start and finish small, HP56 p6, HP17)
+ONSET_W = 0.25
 LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted mean height, 0..1)
 # weights of the terms of J (DESIGN_v3 3.4). packbox_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
 OBJ_W = dict(unplaced=1000.0, height=100.0, quality=1.0, jumps=20.0, homog=5.0, center=2.0, low=2.0, group=2.0)
-GROUP_W = dict(spread=1.0, level=0.5, stagger=1.0, align=0.25, stack=0.5, orient=3.0)   # inside the 'group' term
+GROUP_W = dict(spread=1.0, level=3.0, balance=0.5, align=0.25, stack=0.5, orient=3.0)   # inside the 'group' term
+LEVEL_TOL = 1.0                     # mm: grouped copies whose bottoms differ by less share one level (plane)
 
 
 @dataclass
@@ -381,7 +399,8 @@ class JobContext:
     H_min: float = 0.0                # mm above the floor clearance needed by a compact pre-pack
     pre_unplaced: int = 0
     floor_weight: float = 6.0         # effective weight of growing the build (floor_mode x scarcity)
-    allowance: float = 0.0            # mm the cross-section optimizer and the stagger pass may add to the height
+    allowance: float = 0.0            # mm the cross-section optimizer may add to the height
+    A_ref: float = 0.0                # mm² per mm: the parts' volume over the compact height (jump_terms reference)
     classes: dict = field(default_factory=dict)
 
     @staticmethod
@@ -404,7 +423,13 @@ class JobContext:
 
     @property
     def L1(self):
-        return 0.5 if self.settings.print_profile == "fast" else 0.4      # SH 8.3.3: 40 % per layer (50 % Fast)
+        """jump limit within 1 mm: Settings.jump_1mm, +0.10 in the Fast profile (packbox defaults, K24)"""
+        return float(self.settings.jump_1mm) + (0.10 if self.settings.print_profile == "fast" else 0.0)
+
+    @property
+    def jt_kw(self):
+        """the job's jump_terms limits besides L1"""
+        return dict(A_ref=self.A_ref, L5=float(self.settings.jump_5mm), PX=float(self.settings.peak_x))
 
     @property
     def nz(self):
@@ -487,16 +512,22 @@ def build_profile(placed, nz):
     return A
 
 
-def jump_terms(A, L1=0.40):
-    """P-JUMPS (SH 5.1.4, 8.3.3, 8.3.4): relative change of the fused area within 1 mm and within 5 mm,
-        rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k), 0.25 * mean(A)),
-    and near-zero gaps between parts (more than 5 mm below 2 % of the mean area). The area is zero below and above
-    the build, so the profile has to taper at both ends (SH 8.3.2).
-    cost = sum(max(0, rel1 - L1)^2) + sum(max(0, rel5 - 0.25)^2) + number of gaps; worst = largest violation;
-    rss = root-sum-square of rel1 (tie-breaker of the cross-section optimizer).
-    A window that reaches into the zero padding is a taper window (in1 / in5 = False): it gives rel5 = 1 on almost every
-    build, so the largest violation is also reported for the interior windows (worst_in, max1_in, max5_in) and for the
-    taper windows (worst_end) - the 'never raise the largest violation' guard has to look at both separately."""
+def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
+    """P-JUMPS / P-HOMOG in Z (HP56 p5, p6 Fig 2: homogeneous fused area over the height, no large changes of the
+    cross-section): the thermal quality of the build's fused-area profile A (mm² per CS_DZ slice).
+      * jumps: relative change within 1 mm and within 5 mm inside the build,
+            rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k), 0.25 * A_ref),
+        over the limits L1 (per 1 mm) and L5 (per 5 mm) - packbox defaults, HP gives no number;
+      * peaks: slices with more than PX x the reference area (many big cross-sections in the same layers);
+      * onset / finish: the first / last ONSET_MM of the build carrying more than ONSET_X x the reference area
+        (start and finish small, HP56 p6 Fig 2c, HP17);
+      * gaps: more than 5 mm of near-zero area between parts.
+    A_ref is the reference area per slice: the parts' volume over the compact height of the pre-pack (the same for
+    every layout of a job), else the mean of the profile.
+    cost = sum(max(0, rel1 - L1)^2) + sum(max(0, rel5 - L5)^2) + PEAK_W x peak + ONSET_W x (onset + finish) + gaps.
+    The windows that reach into the empty powder below / above the build (taper windows, in1 / in5 = False) are no
+    jumps: the onset term judges the start instead. worst_in = largest interior violation, peak_max = largest
+    A / A_ref (the 'never raise' guards of the cross-section pass); worst_end is kept for the taper windows."""
     A = np.asarray(A, float)
     nzs = np.flatnonzero(A > 1e-6)
     if not len(nzs):
@@ -505,14 +536,14 @@ def jump_terms(A, L1=0.40):
                     max5_in=0.0, r1=e, r5=e, in1=e.astype(bool), in5=e.astype(bool), gaps=[], z0=0, n=0, L1=L1)
     z0, z1 = int(nzs[0]), int(nzs[-1]) + 1
     a = A[z0:z1]
-    m = float(a.mean())
+    m = float(A_ref) if A_ref else float(a.mean())
 
     def rel(k):
         p = np.r_[np.zeros(k), a, np.zeros(k)]
         x0, x1 = p[:-k], p[k:]
         return np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), 0.25 * m)
     r1, r5 = rel(1), rel(5)
-    v1, v5 = np.maximum(r1 - L1, 0.0), np.maximum(r5 - 0.25, 0.0)
+    v1, v5 = np.maximum(r1 - L1, 0.0), np.maximum(r5 - L5, 0.0)
     n = len(a)
     in1, in5 = np.zeros(len(r1), bool), np.zeros(len(r5), bool)       # window j compares a[j - k] and a[j]
     in1[1:n] = True
@@ -522,21 +553,32 @@ def jump_terms(A, L1=0.40):
     d = np.diff(low.astype(int))
     starts, ends = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
     gaps = [(z0 + int(s0), int(e0 - s0)) for s0, e0 in zip(starts, ends) if (e0 - s0) * CS_DZ > 5.0]
-    return dict(cost=float((v1 * v1).sum() + (v5 * v5).sum() + len(gaps)), rss=float(np.sqrt((r1 * r1).sum())),
+    ratio = a / max(m, 1e-9)
+    peak = float((np.maximum(ratio - PX, 0.0) ** 2).sum() * CS_DZ)
+    k_on = max(1, int(round(ONSET_MM / CS_DZ)))
+    onset = float((np.maximum(ratio[:k_on] - ONSET_X, 0.0) ** 2).sum() * CS_DZ)
+    finish = float((np.maximum(ratio[-k_on:] - ONSET_X, 0.0) ** 2).sum() * CS_DZ)
+    vi1, vi5 = v1[in1], v5[in5]
+    cost = float((vi1 * vi1).sum() + (vi5 * vi5).sum() + PEAK_W * peak + ONSET_W * (onset + finish) + len(gaps))
+    return dict(cost=cost, rss=float(np.sqrt((r1[in1] ** 2).sum())), jumps=float((vi1 * vi1).sum() + (vi5 * vi5).sum()),
+                peak=peak, onset=onset, finish=finish, peak_max=float(ratio.max()), onset_max=float(ratio[:k_on].max()),
+                finish_max=float(ratio[-k_on:].max()), L5=L5, PX=PX,
                 worst=float(max(v1.max(), v5.max())), worst_in=max(mx(v1, in1), mx(v5, in5)),
                 worst_end=max(mx(v1, ~in1), mx(v5, ~in5)), max1=float(r1.max()), max5=float(r5.max()),
-                max1_in=mx(r1, in1), max5_in=mx(r5, in5), r1=r1, r5=r5, in1=in1, in5=in5, gaps=gaps, z0=z0, n=n, L1=L1)
+                max1_in=mx(r1, in1), max5_in=mx(r5, in5), r1=r1, r5=r5, in1=in1, in5=in5, gaps=gaps, z0=z0, n=n, L1=L1,
+                A_ref=m)
 
 
-def jumps_summary(A, L1):
-    """summary key 'jumps': the SH limits and every run of layers that breaks them. Runs of windows that reach into
-    the empty powder below or above the build are the onset / end taper (SH 8.3.2): kind 'taper' with the window
-    ('1mm' / '5mm'); ok and max_rel_*_interior describe the interior windows and the gaps only (max_rel_1mm / 5mm:
-    all windows, as before)."""
-    jt = jump_terms(A, L1)
+def jumps_summary(A, L1, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
+    """summary key 'jumps': the limits of jump_terms and every run of slices that breaks them - kind '1mm' / '5mm'
+    (interior jumps), 'peak' (more than PX x the reference area), 'onset' / 'finish' (the first / last ONSET_MM above
+    ONSET_X x the reference area), 'gap'. Runs of windows that reach into the empty powder below or above the build are kind 'taper'
+    (window '1mm' / '5mm') and no violation: the onset run judges the start. ok and max_rel_*_interior describe the
+    interior; max_rel_1mm / 5mm include the taper windows, as before."""
+    jt = jump_terms(A, L1, A_ref, L5, PX)
     viol = []
     zlo, zhi = jt["z0"] * CS_DZ, (jt["z0"] + jt["n"]) * CS_DZ
-    for kind, r, k, lim, inner in (("1mm", jt["r1"], 1, L1, jt["in1"]), ("5mm", jt["r5"], 5, 0.25, jt["in5"])):
+    for kind, r, k, lim, inner in (("1mm", jt["r1"], 1, L1, jt["in1"]), ("5mm", jt["r5"], 5, L5, jt["in5"])):
         for tag, sel in ((kind, inner), ("taper", ~inner)):
             bad = np.r_[False, (r > lim + 1e-9) & sel, False]
             d = np.diff(bad.astype(int))
@@ -550,9 +592,26 @@ def jumps_summary(A, L1):
                 viol.append(v)
     for z, n in jt["gaps"]:
         viol.append(dict(z_mm=round(z * CS_DZ, 1), kind="gap", value=round(n * CS_DZ, 1), limit=5.0, length_mm=round(n * CS_DZ, 1)))
+    if jt["n"]:
+        a = np.asarray(A, float)[jt["z0"]:jt["z0"] + jt["n"]] / max(jt["A_ref"], 1e-9)
+        k_on = max(1, int(round(ONSET_MM / CS_DZ)))
+        end = np.zeros(len(a), bool)
+        end[-k_on:] = a[-k_on:] > ONSET_X + 1e-9
+        for kind, sel, lim in (("peak", a > PX + 1e-9, PX),
+                               ("onset", np.r_[a[:k_on] > ONSET_X + 1e-9, np.zeros(max(0, len(a) - k_on), bool)], ONSET_X),
+                               ("finish", end, ONSET_X)):
+            d = np.diff(np.r_[False, sel, False].astype(int))
+            for s0, e0 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+                j = s0 + int(np.argmax(a[s0:e0]))
+                viol.append(dict(z_mm=round((jt["z0"] + j + 0.5) * CS_DZ, 1), kind=kind, value=round(float(a[j]), 3),
+                                 limit=lim, length_mm=round((e0 - s0) * CS_DZ, 1)))
     viol.sort(key=lambda v: v["z_mm"])
-    return dict(limit_1mm=L1, limit_5mm=0.25, max_rel_1mm=round(jt["max1"], 3), max_rel_5mm=round(jt["max5"], 3),
+    return dict(limit_1mm=L1, limit_5mm=L5, limit_peak=PX, limit_onset=ONSET_X, limit_finish=ONSET_X,
+                area_ref_cm2=round(jt.get("A_ref", 0.0) / 100.0, 2) if jt["n"] else None,
+                max_rel_1mm=round(jt["max1"], 3), max_rel_5mm=round(jt["max5"], 3),
                 max_rel_1mm_interior=round(jt["max1_in"], 3), max_rel_5mm_interior=round(jt["max5_in"], 3),
+                peak_max=round(jt.get("peak_max", 0.0), 3), onset_max=round(jt.get("onset_max", 0.0), 3),
+                finish_max=round(jt.get("finish_max", 0.0), 3),
                 cost=round(jt["cost"], 4), violations=viol, ok=not any(v["kind"] != "taper" for v in viol))
 
 
@@ -619,13 +678,22 @@ def placement_terms(placed, ctx):
     return center, low
 
 
+def family_levels(zb, tol=LEVEL_TOL):
+    """base levels of a grouped family: the copies' bottoms, sorted and split where they differ by more than tol.
+    Returns the level index of every copy and the level heights (mm)."""
+    zb = np.asarray(zb, float)
+    o = np.argsort(zb)
+    lab = np.zeros(len(zb), int)
+    lab[o] = np.r_[0, np.cumsum(np.diff(zb[o]) > tol)] if len(zb) else []
+    return lab, [float(np.median(zb[lab == k])) for k in range(int(lab.max()) + 1 if len(zb) else 0)]
+
+
 def group_terms(placed, ctx):
-    """'group' of J for every grouped family (U-GROUP, P-ZSTAGGER, P-NOARRAY): spread around the family centre,
-    distance from the family's base level beyond zstagger_mm, Z-stagger violations between XY neighbours, aligned
-    centres, stacked copies without XY offset, copies not sharing the orientation up to a Z rotation.
-    Returns (cost, {template: detail})."""
-    s = ctx.settings
-    zst = float(s.zstagger_mm)
+    """'group' of J for every grouped family (U-GROUP, P-NOARRAY; HP56 p17: a similar number of identical parts at
+    each level, shuffled so they do not line up along the same XY coordinates; p11: same orientation): spread around
+    the family centre, every base level beyond the first (copies whose bottoms differ by more than LEVEL_TOL), uneven
+    numbers of copies per level, aligned centres, stacked copies without XY offset, copies not sharing the orientation
+    up to a Z rotation. Returns (cost, {template: detail})."""
     fams = {}
     for p in placed:
         if ctx.part(p.template)["grouped"]:
@@ -641,12 +709,12 @@ def group_terms(placed, ctx):
         r = float(np.linalg.norm(mid[:, :2] - mid[:, :2].mean(0), axis=1).mean())
         r0 = 0.5 * math.sqrt(n * float((fp[:, 0] * fp[:, 1]).mean()))
         spread = max(0.0, r / max(r0, 1.0) - 1.0)
-        zb = lo[:, 2]
-        base = float(np.median(zb))
-        level = float(np.clip((np.abs(zb - base) - zst) / max(zst, 1.0), 0.0, 3.0).sum())
+        lab, lv = family_levels(lo[:, 2])
+        level = float(len(lv) - 1)
+        cnt = np.bincount(lab)
+        balance = float(cnt.max() - cnt.min()) if len(cnt) > 1 else 0.0
         gxy, dz, neigh = family_pairs(lo, hi)
         iu = np.triu_indices(n, 1)
-        stag = float(np.clip(1.0 - dz[iu] / zst, 0.0, 1.0)[neigh[iu]].sum()) if zst > 0 else 0.0
         dm = np.abs(mid[:, None, :2] - mid[None, :, :2])
         align = float((dm[iu][:, 0] < ALIGN_MM).sum() + (dm[iu][:, 1] < ALIGN_MM).sum())
         zdis = (lo[:, None, 2] >= hi[None, :, 2] - 1e-6) | (lo[None, :, 2] >= hi[:, None, 2] - 1e-6)
@@ -655,13 +723,12 @@ def group_terms(placed, ctx):
         stack = float((np.clip(1.0 - off / st_off, 0.0, 1.0) * ((gxy < 0) & zdis))[iu].sum())
         z0 = ps[0].R[2]
         ori = sum(1 for p in ps[1:] if np.abs(p.R[2] - z0).max() > 1e-3)
-        cost = (GROUP_W["spread"] * spread + GROUP_W["level"] * level + GROUP_W["stagger"] * stag
+        cost = (GROUP_W["spread"] * spread + GROUP_W["level"] * level + GROUP_W["balance"] * balance
                 + GROUP_W["align"] * align + GROUP_W["stack"] * stack + GROUP_W["orient"] * ori)
         total += cost
-        md = dz[iu][neigh[iu]]
-        out[name] = dict(members=n, orientation_same=ori == 0, base_mm=round(base, 1),
-                         min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
-                         stagger_violations=round(stag, 2), aligned=int(align), spread=round(spread, 3), cost=round(cost, 3))
+        out[name] = dict(members=n, orientation_same=ori == 0, base_mm=round(lv[0], 1) if lv else None,
+                         levels=len(lv), levels_mm=[round(z, 1) for z in lv], per_level=cnt.tolist(), aligned=int(align),
+                         spread=round(spread, 3), cost=round(cost, 3))
     return total, out
 
 
@@ -696,10 +763,9 @@ def objective(placed, unplaced, ctx):
         H = max(float(p.hi[2]) for p in placed) - s.wall_z
         sc = 1.0 if s.floor_mode == "always" else ctx.sc         # floor first always: the height counts as scarce
         terms["height"] = OBJ_W["height"] * (H * (0.2 + 0.8 * sc) + 0.8 * (1 - sc) * max(0.0, H - ctx.H_cap)) / ctx.H_usable
-        terms["quality"] = OBJ_W["quality"] * sum(
-            ctx.part(p.template)["q"] * (float(p.template.penalty[p.orient_index]) if p.template.penalty is not None
-                                          and p.orient_index < len(p.template.penalty) else 0.0) for p in placed)
-        terms["jumps"] = OBJ_W["jumps"] * jump_terms(build_profile(placed, ctx.nz), ctx.L1)["cost"]
+        terms["quality"] = OBJ_W["quality"] * sum(orient_cost(p.template, p.orient_index, ctx.part(p.template)["q"],
+                                                              RELAX_J) for p in placed)
+        terms["jumps"] = OBJ_W["jumps"] * jump_terms(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw)["cost"]
         terms["homog"] = OBJ_W["homog"] * xy_inhomogeneity(placed, ctx)
         c, lw = placement_terms(placed, ctx)
         terms["center"], terms["low"] = OBJ_W["center"] * c, OBJ_W["low"] * lw
@@ -708,8 +774,38 @@ def objective(placed, unplaced, ctx):
 
 
 # =========================================================================== packer
-PLACE_GROUP_W = dict(near=1.5, level=0.15, stagger=0.3, align=0.04, stack=0.1)   # grouped copies while placing
+PLACE_GROUP_W = dict(near=1.5, level=0.6, align=0.04, stack=0.1)   # grouped copies while placing
 HOMOG_PLACE_W = 0.1                 # P-HOMOG while placing: crowding of the XY cell
+TH_PLACE_W = 0.3                    # P-JUMPS while placing: weight of the peak / onset increase (thermal())
+ORIENT_TIE = 0.05                   # orientations within this penalty of the best count as equally good
+ORIENT_RELAX = 1.5                  # quality 0: tolerance above the best orientation (falls to 0 at quality 0.5)
+RELAX_STEPS = (0.35, 0.9)           # tolerances of the relaxed searches (copies that fit in no allowed orientation)
+RELAX_W = 3.0                       # placement cost per unit of penalty above the quality filter's limit (pen_lock) ...
+RELAX_J = 10.0                      # ... and in J: a relaxed orientation only where it makes a copy fit
+ORIENT_STATE = ("orients", "penalty", "terms", "n_free", "spins", "spin_base", "kernels", "ext", "profiles", "reserve",
+                "pen_lock")
+
+
+def orient_cost(t, i, q, w=RELAX_W):
+    """orientation cost of copy orientation i: q x penalty, plus w per unit above the quality filter's limit (only
+    orientations of a relaxed search are above it)"""
+    if t.penalty is None or i >= len(t.penalty):
+        return 0.0
+    p = float(t.penalty[i])
+    return q * p + w * max(0.0, p - t.pen_lock)
+
+
+def orient_state(t, state=None):
+    """save (state None) or restore the orientation list of t and everything indexed by it"""
+    if state is None:
+        return {k: getattr(t, k) for k in ORIENT_STATE}
+    for k, v in state.items():
+        setattr(t, k, v)
+
+
+def orient_delta(q):
+    """quality filter: how much worse than the rule-book best an orientation may be (O-*, HP56 p11-18)"""
+    return ORIENT_TIE + ORIENT_RELAX * max(0.0, 1.0 - 2.0 * float(q)) ** 2
 # placement policies of the decoder, one optimizer gene per copy: (multiplier of the P-CENTER pull and the P-EDGE band,
 # anchor corner of the free floor as (sign x, sign y) or None). A policy only changes where the decoder puts a copy - J
 # always charges the full centre / band cost. Without it identical copies are degenerate: every decode puts the first
@@ -758,8 +854,6 @@ class Packer:
     # ---- per template
     def part_gap(self, t: Template):
         g = max(float(t.rules.get("gap") or self.s.gap), GAP_MIN)   # L0 C-GAP (K13): the floor holds per part too
-        if self.s.material == "TPU":
-            g = max(g, TPU_GAP)                              # SH 2.2.1, 6.2: TPU at least 6 mm everywhere
         if (t.info.get("dense") or self.parallel(t)) and self.s.dense_gap:
             g = max(g, float(self.s.dense_gap))              # HP56 p5, p7, p15: massive parts >= 10 mm apart
         return g
@@ -793,10 +887,20 @@ class Packer:
         if t.orients is None:
             self.orientations(t)
 
-    def orientations(self, t: Template):
+    def best_orientation(self, t: Template):
+        """the orientation the Parts step shows: the best one of the packer's own pipeline (refinement, box fit, real
+        O-XSEC), so the preview and the build agree. Returns (R, penalty, terms); t is not changed."""
+        Rs, pen, terms, prio, mode = self.rulebook_candidates(t, 0.0)
+        if mode != "auto":                                   # upright / fixed: the part as imported
+            p, tm = hp_penalty(t, Rs[0], prio, with_xsec=True)
+            return Rs[0], float(p), tm
+        i = int(np.argmin(pen))
+        return Rs[i], float(pen[i]), terms[i]
+
+    def rulebook_candidates(self, t: Template, delta):
         """candidate orientations and their rule-book penalties (orientation_penalties: the slow cross-section term
-        for the best 24 only), Monte Carlo refinement, box fit, the real cross-section term of every candidate that can
-        pass the quality filter, quality filter and the Z spins of grouped families"""
+        for the best 24 only), Monte Carlo refinement, box fit and the real cross-section term of every candidate
+        within delta of the best"""
         s = self.s
         mode = t.rules.get("orientation", "auto")
         Rs = [R for R in candidate_orientations(t, s.orient_level) if allowed_orientation(R, t.rules)] or [np.eye(3)]
@@ -813,17 +917,42 @@ class Packer:
                 self.log(f"packbox:   {t.name}: HP-best orientation does not fit the box - using the best one that fits")
             keep_i = np.flatnonzero(fits)
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
-        # quality filter: the higher the quality, the closer to the HP-best (fitting) orientation a candidate must be
-        delta = 3.0 * (1 - part_quality(t, s)) ** 2 + 0.08
         if mode == "auto":
             pen, terms = self._real_xsec(t, Rs, pen, terms, prio, delta)
+        return Rs, np.asarray(pen, float), terms, prio, mode
+
+    def orientations(self, t: Template, delta=None):
+        """the candidates of rulebook_candidates, the quality filter (tolerance delta, default orient_delta) and the
+        Z spins"""
+        s = self.s
+        # quality filter: from quality 0.5 up a part keeps the rule-book best orientation (the one the Parts step
+        # shows) and its near-ties; the packer then varies only its Z spins. Below 0.5 worse orientations may help
+        # the packing. t.reserve: the best rejected ones (a relaxed search is worth trying only if there are any).
+        d0 = orient_delta(part_quality(t, s))
+        delta = d0 if delta is None else max(d0, float(delta))
+        Rs, pen, terms, prio, mode = self.rulebook_candidates(t, delta)
+        t.pen_lock = float(np.min(pen)) + d0 if mode == "auto" and len(pen) else float("inf")
+        t.reserve = []
         if mode == "auto" and len(Rs) > 1:
             keep_i = [i for i in range(len(Rs)) if pen[i] <= pen.min() + delta]
+            t.reserve = [(Rs[i], float(pen[i]), terms[i]) for i in np.argsort(pen, kind="stable") if i not in keep_i][:8]
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
         t.orients, t.penalty, t.terms, t.n_free = list(Rs), np.asarray(pen, float), list(terms), len(Rs)
         t.spins, t.spin_base, t.ext, t.profiles = {}, {}, {}, {}
-        if part_grouping(t, s) == "grouped" and t.source != CAGE_SRC:
+        if t.source == CAGE_SRC or mode == "fixed":
+            return
+        if part_grouping(t, s) == "grouped":
             self._add_spins(t, prio, mode)
+        else:                                       # free copies: the Z spins of the kept orientations are candidates
+            self._add_spins(t, prio, mode)
+            keep_i = [i for i in range(len(t.orients)) if t.penalty[i] <= float(t.penalty.min()) + delta]
+            t.orients, t.terms = [t.orients[i] for i in keep_i], [t.terms[i] for i in keep_i]
+            t.penalty, t.n_free, t.spins, t.spin_base = t.penalty[keep_i], len(keep_i), {}, {}
+
+    def reorient(self, t, delta):
+        """the orientation list of t again with the quality tolerance delta (the relaxed search); caches reset"""
+        t.orients, t.kernels, t.ext, t.profiles = None, {}, {}, {}
+        self.orientations(t, delta)
 
     def _real_xsec(self, t, Rs, pen, terms, prio, delta):
         """the real O-XSEC term of every candidate that can pass the quality filter: orientation_penalties computes it
@@ -946,7 +1075,8 @@ class Packer:
         lo = np.array([p.lo for p in same]); hi = np.array([p.hi for p in same])
         mid = (lo + hi) / 2.0
         size = np.min(hi[:, :2] - lo[:, :2], axis=1)
-        return dict(c=mid.mean(0)[:2] / self.pitch, base=float(np.median(lo[:, 2])), lo=lo, hi=hi, mid=mid, size=size)
+        return dict(c=mid.mean(0)[:2] / self.pitch, base=float(np.median(lo[:, 2])), levels=family_levels(lo[:, 2])[1],
+                    lo=lo, hi=hi, mid=mid, size=size)
 
     # ---- main loop
     def run(self, templates, order, seed=0, max_verify=300, topk=12, forced=None, state=None, snapshots=None,
@@ -958,7 +1088,8 @@ class Packer:
           state      PackState to resume from (the first state.n positions are taken from it)
           snapshots  dict that receives the PackState after every position (prefix cache)
           exact      False: voxel check only (coarse decoder); every final layout is decoded with the exact check
-          strategy   (floor-weight multiplier, corner bias x, corner bias y) instead of the seed's
+          strategy   (floor-weight multiplier, corner bias x, corner bias y[, thermal multiplier]) instead of the
+                     seed's
           policy     index into PLACE_POLICIES per position (an optimizer gene); None = the full pull, no anchor
           on_place   callback(placement) after each placed copy (live frames)"""
         s, N, q, ctx = self.s, self.N, self.q, self.ctx
@@ -966,8 +1097,12 @@ class Packer:
         if strategy is None:
             wx, wy = (0.04, 0.02) if seed == 0 else (rnd.uniform(0, 0.08), rnd.uniform(0, 0.08))
             wmul = rnd.choice([0.4, 0.7, 1.0, 1.5]) if seed >= 2 and ctx.floor_weight else 1.0
+            # thermal strength: weaker while the volume is scarce (fitting every part comes first, L0 / J)
+            tmul = (1.0 - 0.7 * ctx.sc, 0.3, 0.0)[seed] if seed < 3 else rnd.choice([0.0, 0.3, 1.0, 2.0])
         else:
-            wmul, wx, wy = strategy
+            wmul, wx, wy, tmul = (tuple(strategy) + (None,))[:4]
+            if tmul is None:
+                tmul = 1.0 - 0.7 * ctx.sc
         wx, wy = wx * (1 - q), wy * (1 - q)                       # quality: less corner bias
         W_RAISE = float(ctx.floor_weight) * wmul                 # growing the build costs W x gravity (P-FLOOR)
         # a relaxed build may grow up to H_cap; above it growing costs the full floor weight, as in a scarce build
@@ -984,9 +1119,29 @@ class Packer:
         cen_box = (N - 1) / 2.0
         wz = int(self.w_lo[2])
         span = np.maximum(self.in_hi - self.in_lo, 1)
-        zst = float(s.zstagger_mm)
         band_w = max(BAND_MM - s.wall_xy, 1.0)
         H_ref = wz + ctx.H_min / self.pitch                       # expected build top (voxels): P-LOW lowest quarter
+        # thermal term (jump_terms in the voxel grid): reference area per layer in voxel cells, onset layers
+        T_vox = float(ctx.A_ref) / self.pitch ** 2 if ctx.A_ref else 0.0
+        k_on = max(1, int(round(ONSET_MM / self.pitch)))
+
+        def thermal(prof):
+            """increase of the thermal cost of the layer profile for every bottom layer z of a part: peak / onset
+            (mm units) and the interior jumps between neighbouring layers over L1 (the layer below the part to the
+            layer above it; a window into empty powder is the build's start or end, not a jump)"""
+            L, Z = len(prof), int(N[2])
+            idx = np.arange(Z)[:, None] + np.arange(-1, L + 1)[None, :]
+            base = np.where(idx >= 0, np.r_[layer, np.zeros(L + 1)][np.maximum(idx, 0)], 0.0)
+            new = base + np.r_[0.0, prof, 0.0][None, :]
+            th = np.where((idx >= wz) & (idx < wz + k_on), ONSET_X, float(s.peak_x))
+            f = lambda x: np.maximum(x / T_vox - th, 0.0) ** 2
+            inner = idx[:, 1:] > wz
+
+            def jc(x):
+                x0, x1 = x[:, :-1], x[:, 1:]
+                r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), 0.25 * T_vox)
+                return (np.maximum(r - ctx.L1, 0.0) ** 2 * ((x0 > 1e-6) & (x1 > 1e-6) & inner)).sum(1)
+            return (f(new) - f(base)).sum(1) * self.pitch + jc(new) - jc(base)
         H_cap = wz + ctx.H_cap / self.pitch if math.isfinite(ctx.H_cap) else float("inf")
         if not math.isfinite(H_cap):
             W_CAP = 0.0
@@ -1025,7 +1180,7 @@ class Packer:
                 if h in seen or np.any(np.array(K.shape) > self.in_hi - self.in_lo):
                     return None
                 seen.add(h)
-                lb = gw * (cen[2] + wx * cen[0] + wy * cen[1]) / N[2] + q_t * float(t.penalty[i])
+                lb = gw * (cen[2] + wx * cen[0] + wy * cen[1]) / N[2] + orient_cost(t, i, q_t)
                 lb = lb + W_RAISE * max(0, wz + K.shape[2] - top_cur) / N[2]         # lower bound of the raise term
                 return lb + W_CAP * max(0, wz + K.shape[2] - max(top_cur, H_cap)) / N[2] if W_CAP else lb
             if primary is not None:
@@ -1043,7 +1198,7 @@ class Packer:
             def score(feas, i, cen, prof):
                 K = self.kernel(t, i)[0]
                 cx, cy, cz = (feas[:, 0] + cen[0]), (feas[:, 1] + cen[1]), (feas[:, 2] + cen[2])
-                sc = gw * (cz + wx * cx + wy * cy) / N[2] + q_t * float(t.penalty[i])
+                sc = gw * (cz + wx * cx + wy * cy) / N[2] + orient_cost(t, i, q_t)
                 if W_RAISE:                                  # floor first: do not grow the build while there is room
                     sc = sc + W_RAISE * np.maximum(0, feas[:, 2] + K.shape[2] - top_cur) / N[2]
                 if W_CAP:
@@ -1070,12 +1225,11 @@ class Packer:
                         ix = np.clip(((cx - self.in_lo[0]) * HOMOG_GRID[0] / span[0]).astype(int), 0, HOMOG_GRID[0] - 1)
                         iy = np.clip(((cy - self.in_lo[1]) * HOMOG_GRID[1] / span[1]).astype(int), 0, HOMOG_GRID[1] - 1)
                         sc = sc + q_t * prio["homog"] * HOMOG_PLACE_W * np.minimum(cells[ix, iy] / (cells.mean() + 1e-9), 3.0)
-                    if s.cross_section and layer.any():      # P-JUMPS: big cross-sections not in crowded layers
-                        corr = np.correlate(np.pad(layer, (0, len(prof))), prof, mode="valid")[:N[2]]
-                        norm = float(prof.sum()) * float(layer.max()) + 1e-9
-                        sc = sc + q_t * prio["layer"] * 0.3 * corr[np.clip(feas[:, 2], 0, len(corr) - 1)] / norm
-                if fam is not None:                          # grouped family: neighbourhood, level, stagger, no array
-                    sc = sc + self._group_score(t, i, fam, feas, cx, cy, zst)
+                    if T_vox > 0:                            # P-JUMPS / P-HOMOG in Z: no peaks, start small
+                        g = thermal(prof)
+                        sc = sc + q_t * prio["layer"] * TH_PLACE_W * tmul * g[np.clip(feas[:, 2], 0, len(g) - 1)]
+                if fam is not None:                          # grouped family: neighbourhood, one level, no array
+                    sc = sc + self._group_score(t, i, fam, feas, cx, cy)
                 return sc
 
             if s.search == "fast" and primary is None and len(todo) > max(1, s.fine_k) and placed:
@@ -1083,9 +1237,8 @@ class Packer:
             space = None
             if todo:
                 big_gap = g_t > base_gap + 1e-9 and placed          # this part needs a larger gap than its neighbours
-                n_above = 2 + (int(math.ceil(zst / self.pitch)) if fam is not None else 0)
                 space = FreeSpace(occ, self.in_lo, self.in_hi, np.max([self.kernel(t, i)[0].shape for _, i in todo], axis=0),
-                                  raw if big_gap else None, r_t, n_above=n_above, timing=self.timing,
+                                  raw if big_gap else None, r_t, n_above=2, timing=self.timing,
                                   zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)))
             heap, verified = [], 0
             for oi in range(len(todo) + 1):
@@ -1138,9 +1291,10 @@ class Packer:
                                              list(unplaced), dict(copies), top_cur, top_occ)
         return placed, unplaced
 
-    def _group_score(self, t, i, fam, feas, cx, cy, zst):
-        """placement cost of a grouped copy (U-GROUP, P-ZSTAGGER, P-NOARRAY): attraction to the family centre, base
-        level within +-zstagger_mm, Z-stagger against XY neighbours, no common x / y lines, stacked copies offset"""
+    def _group_score(self, t, i, fam, feas, cx, cy):
+        """placement cost of a grouped copy (U-GROUP, P-NOARRAY; HP56 p17): attraction to the family centre, its
+        bottom on one of the family's levels (a new level costs as much as 3 x LEVEL_TOL off), no common x / y
+        lines, stacked copies offset"""
         W, p = PLACE_GROUP_W, self.pitch
         elo, ehi = orient_ext(t, i)
         K, o = self.kernel(t, i)[:2]
@@ -1150,15 +1304,14 @@ class Packer:
         mx, my = (lo[:, 0] + hi[:, 0]) / 2, (lo[:, 1] + hi[:, 1]) / 2
         sc = W["near"] * np.hypot(cx - fam["c"][0], cy - fam["c"][1]) / float(np.hypot(self.N[0], self.N[1]))
         zb = lo[:, 2]
-        sc = sc + W["level"] * np.clip((np.abs(zb - fam["base"]) - zst) / max(zst, 1.0), 0, 3)
+        tol = max(LEVEL_TOL, 0.5 * p)
+        dl = np.min(np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :]), axis=1)
+        sc = sc + W["level"] * np.clip(dl / tol, 0, 3)
         own = min(size[0], size[1])
         st_off = max(5.0, 0.1 * min(own, float(fam["size"].min())))
         for j in range(len(fam["lo"])):
             ljo, ljh, mj = fam["lo"][j], fam["hi"][j], fam["mid"][j]
             g = np.maximum(np.maximum(ljo[0] - hi[:, 0], lo[:, 0] - ljh[0]), np.maximum(ljo[1] - hi[:, 1], lo[:, 1] - ljh[1]))
-            if zst > 0:
-                neigh = g < min(own, float(fam["size"][j]))
-                sc = sc + W["stagger"] * neigh * np.clip(1.0 - np.abs(zb - ljo[2]) / zst, 0, 1)
             sc = sc + W["align"] * ((np.abs(mx - mj[0]) < ALIGN_MM).astype(float) + (np.abs(my - mj[1]) < ALIGN_MM))
             stacked = (g < 0) & ((zb >= ljh[2] - 1e-6) | (hi[:, 2] <= ljo[2] + 1e-6))
             sc = sc + W["stack"] * stacked * np.clip(1.0 - np.hypot(mx - mj[0], my - mj[1]) / st_off, 0, 1)
@@ -1267,13 +1420,14 @@ def template_data(t, pts=True):
     """what a worker process needs of a prepared template (no CAD shape, no FCL model)"""
     return dict(name=t.name, source=t.source, mesh=t.mesh, qty=t.qty, rules=t.rules, info=t.info, uid=t.uid,
                 pts=t.pts if pts else None, orients=t.orients, penalty=t.penalty, terms=t.terms, n_free=t.n_free,
-                spins=t.spins, spin_base=t.spin_base)
+                spins=t.spins, spin_base=t.spin_base, pen_lock=t.pen_lock)
 
 
 def template_from_data(d):
     t = Template(name=d["name"], source=d["source"], mesh=d["mesh"], qty=d["qty"], rules=d["rules"], info=d["info"],
                  pts=d["pts"], orients=d["orients"], penalty=d["penalty"], uid=d.get("uid", ""))
     t.terms, t.n_free, t.spins, t.spin_base = d.get("terms"), d.get("n_free") or len(d["orients"]), d.get("spins"), d.get("spin_base")
+    t.pen_lock = d.get("pen_lock", float("inf"))
     return t
 
 
@@ -1313,14 +1467,16 @@ def estimate_time(pk, templates, settings, orders, nproc, optimizer_s=0.0):
     except Exception:
         t_pair = 0.2
     n_or = dict(fast=24, normal=100, thorough=200).get(settings.orient_level, 100)
-    keep = min(1.0, 0.3 + 0.7 * (1 - settings.quality))        # quality filter keeps fewer orientations
+    keep = min(1.0, 0.25 + 0.75 * max(0.0, 1 - 2 * settings.quality) ** 2)   # quality filter (orient_delta) + Z spins
     n_or = max(1.0, n_or * keep)
     per_part = (n_or * t_pair / 8 + min(settings.fine_k, n_or) * t_pair) if settings.search == "fast" else n_or * t_pair * 0.6
     parts = sum(len(o) for o in orders)
     place = parts * per_part / max(1, min(nproc, len(orders)))
     prep = 1.5 * len(templates)
     cs = float(np.clip(0.5 * place, 15, 120)) if settings.cross_section else 0.0
-    return round(place + prep + cs + optimizer_s + 3, 1)
+    comp = auto_budget("compaction", place, settings) if settings.compact and not settings.compact_time else \
+        float(settings.compact_time or 0) if settings.compact else 0.0
+    return round(place + prep + cs + comp + optimizer_s + 3, 1)
 
 
 def run_attempts(pk, templates, settings, orders, log, progress, cancel):
@@ -1455,14 +1611,15 @@ def cs_metrics(A, top):
 
 
 class CrossSectionOptimizer:
-    """P-JUMPS (requirement 7): local search after packing whose only objective is the jump cost of the build's
-    fused-area profile (jump_terms: SH 5.1.4, 8.3.3, 8.3.4) plus 0.1 x the root-sum-square of the relative 1 mm jumps
-    as a tie-breaker. No peak and no height term: the height is only a limit, H0 + the scarcity allowance.
+    """P-JUMPS (requirement 7): local search after packing whose only objective is the thermal cost of the build's
+    fused-area profile (jump_terms: interior jumps, peaks, onset, gaps; HP56 p5, p6) plus 0.1 x the root-sum-square of
+    the relative 1 mm jumps as a tie-breaker. No height term: the height is only a limit, H0 + the scarcity allowance.
       * vertical shift: same XY and orientation, any free height
       * relocate: anywhere in the box, current orientation or an equally good one (not for grouped/critical parts)
+      * family: a grouped family only as a whole, every copy by the same number of layers (U-GROUP)
     A move is kept only if it lowers the cost, does not raise the largest violation, passes the exact mesh-distance
     check, stays below the height limit and does not worsen the part's HP orientation penalty. Warpage-prone parts
-    never move up (HP56 p11, p14)."""
+    move up only within the lowest quarter of the build (P-LOW, HP56 p11, p14)."""
 
     def __init__(self, pk, templates, placed, log=None, progress=None, cancel=None, ctx=None):
         self.pk, self.s, self.placed = pk, pk.s, placed
@@ -1473,6 +1630,7 @@ class CrossSectionOptimizer:
         s, N = self.s, pk.N
         self.N = N
         self.H0 = max(float(p.hi[2]) for p in placed)
+        self.low_top = s.wall_z + 0.25 * (self.H0 - s.wall_z)            # P-LOW: top of the lowest quarter
         self.Hlim = min(float(pk.lim_hi[2]), self.H0 + float(self.ctx.allowance))
         self.nz = int(math.ceil(pk.box[2] / CS_DZ))
         self.n_use = int(math.ceil(self.Hlim / CS_DZ))
@@ -1524,9 +1682,9 @@ class CrossSectionOptimizer:
         self._add(self.occ, self.kd(t, i, p.r), np.array(p.abc) - p.r, v)
 
     def cost(self, A):
-        """(jump cost + 0.1 x rss of the relative 1 mm jumps, (largest interior violation, largest taper violation))"""
-        jt = jump_terms(A, self.L1)
-        return jt["cost"] + 0.1 * jt["rss"], (jt["worst_in"], jt["worst_end"])
+        """(thermal cost + 0.1 x rss of the relative 1 mm jumps, (largest interior jump violation, largest peak))"""
+        jt = jump_terms(A, self.L1, **self.ctx.jt_kw)
+        return jt["cost"] + 0.1 * jt["rss"], (jt["worst_in"], jt["peak_max"])
 
     def _slab(self, arr, x0, y0, sx, sy, zpad):
         """arr[x0:x0+sx, y0:y0+sy, :] > 0 as float, zero outside the grid, padded by zpad in z"""
@@ -1544,8 +1702,7 @@ class CrossSectionOptimizer:
     # ---- moves (part k is removed from the grids by the caller)
     def _evaluate(self, k, cands):
         """cands: list of (i, abc). Returns [(cost, i, abc)] sorted, only moves that raise neither the largest interior
-        violation of the jump limits nor the largest one of the onset / end taper (so the reported numbers can only
-        improve; one 'worst' over both would be pinned at the taper's 0.75 on almost every build)."""
+        jump violation nor the largest peak of the fused area, so the reported numbers can only improve."""
         p = self.placed[k]
         A_wo = self.A - self.C[k]
         w0 = self.cost(self.A)[1]
@@ -1556,9 +1713,9 @@ class CrossSectionOptimizer:
             zmin, zmax = self.ext(p.template, i)
             zb = abc[2] * self.pk.pitch + zmin
             zb = max(zb, self.lim_lo[2])
-            if low and zb > z_now + 1e-6:              # HP56 p11, p14: thin & long / flat parts stay low (warpage)
-                continue
             top = zb + (zmax - zmin)
+            if low and zb > z_now + 1e-6 and top > self.low_top + 1e-6:   # HP56 p11, p14: stay in the lowest quarter
+                continue
             if top > self.lim_hi[2] + 1e-6:
                 continue
             key = (i, round(zb / (CS_DZ / 4)))
@@ -1590,19 +1747,73 @@ class CrossSectionOptimizer:
         return False
 
     def vertical(self, k, cur):
+        p = self.placed[k]
+        ax, ay, _ = p.abc
+        cands = [(p.orient_index, (ax, ay, int(az))) for az in np.nonzero(self._free_z(k))[0] if az != p.abc[2]]
+        return self._commit(k, self._evaluate(k, cands), cur)
+
+    def _free_z(self, k):
+        """layers az at which part k (removed from the grids) fits in its XY column"""
         p = self.placed[k]; t, i = p.template, p.orient_index
         K = self.pk.kernel(t, i)[0]
         ax, ay, _ = p.abc
         S = self._slab(self.occ, ax, ay, K.shape[0], K.shape[1], 0)
-        ov = scipy.signal.fftconvolve(S, K[::-1, ::-1, ::-1].astype(np.float32), mode="valid")[0, 0, :]
-        ok = ov < 0.5
+        ok = scipy.signal.fftconvolve(S, K[::-1, ::-1, ::-1].astype(np.float32), mode="valid")[0, 0, :] < 0.5
         if p.r > self._other_r_min(k):                      # this part needs more gap than (some of) its neighbours
             Kd = self.kd(t, i, p.r)
             S2 = self._slab(self.raw, ax - p.r, ay - p.r, Kd.shape[0], Kd.shape[1], p.r)
             ov2 = scipy.signal.fftconvolve(S2, Kd[::-1, ::-1, ::-1].astype(np.float32), mode="valid")[0, 0, :]
-            n = min(len(ov), len(ov2)); ok = ok[:n] & (ov2[:n] < 0.5)
-        cands = [(i, (ax, ay, int(az))) for az in np.nonzero(ok)[0] if az != p.abc[2]]
-        return self._commit(k, self._evaluate(k, cands), cur)
+            n = min(len(ok), len(ov2)); ok = ok[:n] & (ov2[:n] < 0.5)
+        return ok
+
+    def family_vertical(self, ks, cur):
+        """U-GROUP: a grouped family moves only as a whole - every copy by the same number of layers, so the copies
+        keep their common plane and their neighbourhood. The copies are removed from the grids by the caller."""
+        P = self.pk.pitch
+        dz = None
+        for k in ks:
+            d = set((np.flatnonzero(self._free_z(k)) - int(self.placed[k].abc[2])).tolist())
+            dz = d if dz is None else dz & d
+        dz = sorted(d for d in (dz or ()) if d != 0)
+        if not dz:
+            return False
+        A_wo = self.A - self.C[ks].sum(0)
+        w0 = self.cost(self.A)[1]
+        low = any(self.placed[k].template.info.get("long_thin") or self.placed[k].template.info.get("plate") for k in ks)
+        cands = []
+        for d in dz:
+            A, ok = A_wo.copy(), True
+            for k in ks:
+                p = self.placed[k]
+                zmin, zmax = self.ext(p.template, p.orient_index)
+                zb = max((p.abc[2] + d) * P + zmin, self.lim_lo[2]); top = zb + zmax - zmin
+                if top > self.lim_hi[2] + 1e-6 or (low and d > 0 and top > self.low_top + 1e-6):
+                    ok = False; break
+                A += profile_at(self.prof(p.template, p.orient_index), zb, self.nz)
+            if ok:
+                c, w = self.cost(A)
+                if w[0] <= w0[0] + 1e-9 and w[1] <= w0[1] + 1e-9 and c < cur - 1e-4:
+                    cands.append((c, d))
+        others = [q for j, q in enumerate(self.placed) if j not in ks]
+        for c, d in sorted(cands)[:4]:
+            res = []
+            for k in ks:
+                p = self.placed[k]
+                abc = (p.abc[0], p.abc[1], int(p.abc[2]) + d)
+                r = self.pk._try(p.template, p.orient_index, abc, others, self.lim_lo, self.lim_hi, p.gap_req)
+                if r is None:
+                    break
+                res.append((k, abc, r))
+            if len(res) < len(ks):
+                continue
+            for k, abc, (R, tr, dd, obj, vlo, vhi, K) in res:
+                p = self.placed[k]
+                p.R, p.t, p.obj, p.lo, p.hi, p.abc, p.gap = R, tr, obj, vlo, vhi, tuple(int(x) for x in abc), dd
+                self.C[k] = self.contrib(p, float(vlo[2]))
+                self.tops[k] = float(vhi[2])
+            self.A = self.C.sum(0)
+            return True
+        return False
 
     def relocate(self, k, cur):
         p = self.placed[k]; t = p.template
@@ -1648,9 +1859,9 @@ class CrossSectionOptimizer:
         t0 = time.time()
         n = len(self.placed)
         c0 = cur = self.cost(self.A)[0]
-        moves = dict(vertical=0, relocate=0)
+        moves = dict(vertical=0, relocate=0, family=0)
         for pas in range(8):
-            improved = False
+            improved, fam_done = False, set()
             # parts whose cross-sections sit in the worst layers first
             a = self.A[:self.n_use]; m = a.mean() + 1e-9
             d = np.abs(np.diff(np.r_[0.0, a, 0.0]))
@@ -1666,12 +1877,23 @@ class CrossSectionOptimizer:
                 self.progress(dict(stage="cross-section", index=nk, total=n, part=p.name, pass_=pas + 1,
                                    cost0=round(c0, 4), cost=round(cur, 4), budget_s=round(budget, 1),
                                    elapsed_s=round(time.time() - t0, 1)))
-                self.stamp(p, -1)
-                ok = self.vertical(k, cur)
-                kind = "vertical"
-                if not ok and not self.ctx.part(p.template)["grouped"] and not p.template.rules.get("critical"):
-                    ok = self.relocate(k, cur); kind = "relocate"
-                self.stamp(p, +1)
+                if self.ctx.part(p.template)["grouped"]:
+                    if p.template.name in fam_done:
+                        continue
+                    fam_done.add(p.template.name)
+                    ks = [j for j, q in enumerate(self.placed) if q.template is p.template]
+                    for j in ks:
+                        self.stamp(self.placed[j], -1)
+                    ok = self.family_vertical(ks, cur); kind = "family"
+                    for j in ks:
+                        self.stamp(self.placed[j], +1)
+                else:
+                    self.stamp(p, -1)
+                    ok = self.vertical(k, cur)
+                    kind = "vertical"
+                    if not ok and not p.template.rules.get("critical"):
+                        ok = self.relocate(k, cur); kind = "relocate"
+                    self.stamp(p, +1)
                 if ok:
                     new = self.cost(self.A)[0]
                     moves[kind] += 1; improved = True
@@ -1870,7 +2092,7 @@ class FloorCompactor:
         def f(t_, i, feas, K):
             cen = self.pk.kernel(t_, i)[2]
             top = feas[:, 2] + K.shape[2]
-            sc = grav * (feas[:, 2] + cen[2]) / Nz + W * np.maximum(0, top - H) / Nz + q_t * float(t_.penalty[i])
+            sc = grav * (feas[:, 2] + cen[2]) / Nz + W * np.maximum(0, top - H) / Nz + orient_cost(t_, i, q_t)
             if g is not None:
                 sc = sc + 1.5 * np.linalg.norm(feas + cen - g, axis=1) / np.linalg.norm(self.N)
             return sc
@@ -2019,78 +2241,10 @@ class FloorCompactor:
                     stopped_by=stopped)
 
 
-# =========================================================================== Z-stagger pass, scarcity, job summary helpers
-def stagger_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
-    """P-ZSTAGGER (SH 5.5) final pass: XY-neighbouring copies of a grouped family whose bottoms are closer than
-    zstagger_mm are pulled apart vertically - the upper copy is lifted by the missing distance, else the lower one is
-    lowered, else lifted above the other - where the exact check passes and the build stays below H0 + the height
-    allowance (DESIGN 3.3). A move must reduce the family's stagger violations."""
-    s = ctx.settings
-    zst = float(s.zstagger_mm)
-    log = log or (lambda *a: None)
-    res = dict(moves=0, violations_before=0.0, violations_after=0.0, limit_mm=None, skipped=0)
-    fams = {}
-    for k, p in enumerate(placed):
-        if ctx.part(p.template)["grouped"]:
-            fams.setdefault(p.template.name, []).append(k)
-    fams = {n: ks for n, ks in fams.items() if len(ks) > 1}
-    if zst <= 0 or not fams:
-        return res
-    H0 = max(float(p.hi[2]) for p in placed)
-    limit = min(float(pk.lim_hi[2]), H0 + float(ctx.allowance))
-    res["limit_mm"] = round(limit, 1)
-
-    def viol(ks, moved=None, dz=0.0):
-        lo = np.array([placed[k].lo for k in ks]); hi = np.array([placed[k].hi for k in ks])
-        if moved is not None:
-            j = ks.index(moved); lo[j, 2] += dz; hi[j, 2] += dz
-        gxy, d, neigh = family_pairs(lo, hi)
-        iu = np.triu_indices(len(ks), 1)
-        v = np.clip(1.0 - d[iu] / zst, 0.0, 1.0) * neigh[iu]
-        pairs = [(ks[a], ks[b]) for a, b, x in zip(iu[0], iu[1], v) if x > 1e-6]
-        return float(v.sum()), pairs
-
-    res["violations_before"] = round(sum(viol(ks)[0] for ks in fams.values()), 3)
-    for name, ks in fams.items():
-        skip = set()
-        for _ in range(4 * len(ks)):
-            if cancel and cancel():
-                raise Cancelled()
-            cur, pairs = viol(ks)
-            pairs = [pr for pr in pairs if pr not in skip]
-            if not pairs:
-                break
-            a, b = pairs[0]
-            up, dn = (placed[a], placed[b]) if placed[a].lo[2] >= placed[b].lo[2] else (placed[b], placed[a])
-            gap = float(up.lo[2] - dn.lo[2])
-            done = False
-            for p, d in ((up, zst - gap), (dn, -(zst - gap)), (dn, zst + gap)):
-                if p.lo[2] + d < pk.lim_lo[2] - 1e-9 or p.hi[2] + d > limit + 1e-9:
-                    continue
-                k = placed.index(p)
-                if viol(ks, k, d)[0] >= cur - 1e-6:
-                    continue
-                tr = p.t + np.array([0.0, 0.0, d])
-                lo, hi = p.lo + np.array([0.0, 0.0, d]), p.hi + np.array([0.0, 0.0, d])
-                chk = pk.check(p.template, p.R, tr, lo, hi, [q for q in placed if q is not p], p.gap_req)
-                if chk is None:
-                    continue
-                p.t, p.lo, p.hi, p.gap, p.obj = tr, lo, hi, chk[0], chk[1]
-                p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(d / pk.pitch))) if p.abc else p.abc
-                res["moves"] += 1; done = True
-                log(f"    stagger: {p.name:28s} {d:+5.1f} mm -> bottom {p.lo[2]:6.1f} mm")
-                if on_move is not None:
-                    on_move(placed)
-                break
-            if not done:
-                skip.add((a, b)); res["skipped"] += 1
-    res["violations_after"] = round(sum(viol(ks)[0] for ks in fams.values()), 3)
-    return res
-
-
+# =========================================================================== settle pass, scarcity, job summary helpers
 def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
     """P-FLOOR with floor mode 'always' (floor first, whatever the scarcity): every part that is not a copy of a
-    grouped family (their base levels belong to the Z-stagger) is lowered straight down as far as the exact check
+    grouped family (a family keeps its common levels, U-GROUP) is lowered straight down as far as the exact check
     allows, bottom parts first. The objective has no gravity term, so the optimizer may leave a small part floating
     where it smooths the fused-area profile; with 'always' the floor wins."""
     log = log or (lambda *a: None)
@@ -2159,9 +2313,15 @@ def scarcity(work, settings, log=None, cancel=None):
     fw = {"auto": float(s.floor_weight) * max(sc, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
     allow = 0.0 if (sc >= 1.0 or s.floor_mode == "always") else max(0.0, min(Hu - H_min, max(10.0, 0.25 * H_min)) * (1.0 - sc))
     allow += float(s.cs_extra_height or 0)
-    ctx = JobContext(s, sc=sc, s=ratio, H_min=H_min, pre_unplaced=len(unplaced), floor_weight=fw, allowance=allow)
+    vol = sum(t.qty * (1000.0 * float(t.info["volume_cm3"]) if (t.info or {}).get("volume_cm3")
+                       else abs(float(t.mesh.volume)) if t.mesh.is_watertight else float(t.mesh.convex_hull.volume))
+              for t in work)
+    A_ref = vol / max(H_min, 1.0)                            # mean fused area per mm of the compact pack
+    ctx = JobContext(s, sc=sc, s=ratio, H_min=H_min, pre_unplaced=len(unplaced), floor_weight=fw, allowance=allow,
+                     A_ref=A_ref)
     info = dict(s=round(ratio, 3), sc=round(sc, 3), mode=s.floor_mode, H_min_mm=round(H_min, 1), H_usable_mm=round(Hu, 1),
                 floor_weight=round(fw, 3), allowance_mm=round(allow, 1), pre_unplaced=len(unplaced),
+                area_ref_cm2=round(A_ref / 100.0, 2),
                 runtime_s=round(time.time() - t0, 1))
     if log:
         log(f"  scarcity: a compact pre-pack needs {H_min:.0f} of {Hu:.0f} mm{f', {len(unplaced)} parts left out' if unplaced else ''}"
@@ -2171,8 +2331,7 @@ def scarcity(work, settings, log=None, cancel=None):
 
 
 def groups_summary(placed, ctx):
-    """summary key 'groups': one row per part with placed copies (grouping, orientation, base level, Z-stagger)"""
-    zst = float(ctx.settings.zstagger_mm)
+    """summary key 'groups': one row per part with placed copies (grouping, orientation, base levels, neighbours)"""
     fams = {}
     for p in placed:
         if p.template.source != CAGE_SRC and not p.template.info.get("in_cage"):
@@ -2188,18 +2347,18 @@ def groups_summary(placed, ctx):
         spins = sorted({int(round(math.degrees(math.atan2(*(p.R @ np.linalg.inv(ps[0].R))[[1, 0], 0])))) % 360 for p in ps})
         row = dict(template=name, grouping="grouped" if ctx.part(ps[0].template)["grouped"] else "scattered", members=len(ps),
                    orientation_same=all(np.abs(p.R[2] - z0).max() <= 1e-3 for p in ps), base_mm=round(float(np.median(lo[:, 2])), 1),
-                   stagger_mm=zst, min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
+                   levels_mm=family_levels(lo[:, 2])[1], min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
                    neighbour_pairs=int(len(md)), z_spins_deg=spins)
         if name in gt:
-            row.update(stagger_violations=gt[name]["stagger_violations"], aligned=gt[name]["aligned"], spread=gt[name]["spread"])
+            row.update(per_level=gt[name]["per_level"], aligned=gt[name]["aligned"], spread=gt[name]["spread"])
         rows.append(row)
     return rows
 
 
 def conflicts_applied(placed, settings, advice=()):
     """summary key 'conflicts_applied': the conflicts of the rule book (packbox_rules.CONFLICTS) that affected this
-    job, with the resolution of the active rule priority and the parts concerned ([] = the whole job)"""
-    mode = settings.rule_priority
+    job, with packbox's resolution and the parts concerned ([] = the whole job)"""
+    mode = "hp"
     used = []
     for p in placed:
         if p.template.source != CAGE_SRC and p.template not in used:
@@ -2227,13 +2386,11 @@ def conflicts_applied(placed, settings, advice=()):
         K2=names(lambda t: I(t).get("long_thin")),
         K3=names(lambda t: any(x.get("first", 0) > 0 and x.get("bleed", 0) > 0 for x in chosen_terms(t))),
         K4=names(lambda t: "text_embossed" in roles(t)),
-        K5=[], K7=[], K15=[], K24=[],
-        K6=grouped if settings.zstagger_mm > 0 else None,
+        K5=[], K7=[], K15=[], K24=[], K25=[],
+        K6=grouped,
         K8=names(lambda t: "cosmetic" in roles(t)),
-        K9=names(lambda t: I(t).get("thin_share", 0) >= 0.05),
         K10=names(lambda t: I(t).get("dense")),
         K11=names(lambda t: I(t).get("dense")),
-        K12=names(lambda t: I(t).get("flat_panel")),
         K13=names(lambda t: float((t.rules or {}).get("gap") or settings.gap) < 5.0),
         K14=sorted(stacked),
         K16=names(lambda t: ctx.part(t)["pull"] > 0) if len(names(lambda t: ctx.part(t)["pull"] > 0)) > 1 else None,
@@ -2242,17 +2399,15 @@ def conflicts_applied(placed, settings, advice=()):
         K19=grouped,
         K20=names(lambda t: I(t).get("long_thin") and (I(t).get("_cyl") or (t.rules or {}).get("holes_critical")
                                                         or (t.rules or {}).get("load_axis"))),
-        K22=names(lambda t: {"groove", "datum"} <= roles(t)),
         K23=names(lambda t: "cosmetic" in roles(t)) if settings.material == "PA12W" else None,
-        K26=names(lambda t: I(t).get("plate") and part_shares(t, settings)["look"] > 0),
         K27=[] if any("CONFLICT" in a for a in advice) else None,
-        K29=[] if settings.material == "TPU" else None,
         K30=names(lambda t: I(t).get("dense")),
+        K31=[] if settings.material == "TPU" else None,
     )
     out = []
     for c in CONFLICTS:
         parts = trig.get(c["id"])
-        if parts is None or (parts == [] and c["id"] not in ("K5", "K7", "K15", "K24", "K27", "K29")):
+        if parts is None or (parts == [] and c["id"] not in ("K5", "K7", "K15", "K24", "K25", "K27", "K31")):
             continue
         out.append(dict(id=c["id"], title=c["title"], mode=mode, resolution=c["resolution"].get(mode, ""), parts=parts))
     return out
@@ -2382,7 +2537,7 @@ def build_cage(small, settings, log=print):
     """Pack the small parts tightly, build a cage around them. Returns (composite template, cage template,
     sub-placements) or None."""
     s = settings
-    gap = max(float(s.cage_gap), TPU_GAP) if s.material == "TPU" else float(s.cage_gap)
+    gap = float(s.cage_gap)
     exts = [np.sort(t.mesh.extents) for t in small]
     mid = min(e[1] for e in exts)                        # 2nd-smallest size of the smallest part
     opening = float(s.cage_opening) if s.cage_opening else float(np.clip(mid / 1.5, 1.5, 6.0))
@@ -2802,6 +2957,16 @@ def _restore_states(placed, states):
         p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap = st
 
 
+# automatic time budgets (s) per run-time preset, from the greedy time t: (factor, min, max)
+AUTO_BUDGET = dict(quick=dict(optimizer=(1.0, 20, 180), compaction=(0.3, 10, 60)),
+                   normal=dict(optimizer=(2.0, 60, 240), compaction=(0.5, 20, 90)))
+
+
+def auto_budget(stage, t, settings):
+    f, lo, hi = AUTO_BUDGET[settings.run_time][stage]
+    return float(np.clip(f * t, lo, hi))
+
+
 def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
          formats=("step", "3mf", "png"), frames=None):
     pk = Packer(settings, log, progress, cancel)
@@ -2820,15 +2985,15 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 seen[base] += 1; t.name = f"{base}_{seen[base]}"
         seen.setdefault(t.name, 1)
     for c in getattr(settings, "clamped", None) or []:
-        log(f"packbox: {c}: no gap below {GAP_MIN:g} mm (C-GAP, SH 6.2)")
+        log(f"packbox: {c}: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
     if float(settings.gap) < GAP_MIN:                       # Settings not made by from_dict
-        log(f"packbox: gap {settings.gap:g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, SH 6.2)")
+        log(f"packbox: gap {settings.gap:g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
     for t in templates:
         t.pts = None; t.kernels = {}; t.profiles = {}; t.orients = None; t.ext = {}   # settings may have changed
         reclassify(t, settings)
         g_req = (t.rules or {}).get("gap")
         if g_req and float(g_req) < GAP_MIN:
-            log(f"packbox: {t.name}: part gap {float(g_req):g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, SH 6.2)")
+            log(f"packbox: {t.name}: part gap {float(g_req):g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
         log(f"  {t.name:28s} x{t.qty:<3d} {t.info['dims']} mm  classes: {', '.join(t.info['classes']) or '-'}  "
             f"gap {pk.part_gap(t):g} mm  {part_grouping(t, settings)}")
     t0 = time.time()
@@ -2865,73 +3030,105 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     pk.ctx = ctx
     pk.timing["scarcity"] = time.time() - ts
     stages = []
-    # ---- greedy placement (one run), or the v2 restarts when the optimizer is off
-    t_run = time.time()
-    orders = make_orders(work, settings, 1 if settings.optimize else settings.attempts)
-    live = dict(placed=0, height_mm=0.0)
+    def search(scale=1.0, tag=""):
+        """greedy placement (one run, or the v2 restarts when the optimizer is off) and the global optimizer"""
+        # ---- greedy placement (one run), or the v2 restarts when the optimizer is off
+        t_run = time.time()
+        orders = make_orders(work, settings, 1 if settings.optimize else settings.attempts)
+        live = dict(placed=0, height_mm=0.0)
 
-    def on_place(p):                                          # live frames; J is only known for whole layouts
-        live.update(placed=live["placed"] + 1, height_mm=round(max(live["height_mm"], float(p.hi[2])), 1))
-        fr.place("placing", [p], dict(J=None, **live))
-    if settings.optimize or len(orders) == 1:
-        pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=0.0)
-        if settings.optimize:                                 # the optimizer's budget (auto: about the greedy run)
-            pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=settings.optimizer_time
-                                          if settings.optimizer_time > 0 else float(np.clip(pk.estimate_s, 20, 180)))
-        if progress:
-            progress(dict(stage="placing", index=0, total=len(orders[0]), done=0, total_all=len(orders[0]),
-                          estimate_s=pk.estimate_s, part=""))
-        pk.total_all = len(orders[0])
-        results = [pk.run(work, orders[0], seed=0, on_place=on_place if fr else None)]
-    else:
-        results = run_attempts(pk, work, settings, orders, log, progress, cancel)
-    pk.timing["placement_wall"] = time.time() - t_run
-    best = None
-    for a, (placed, unplaced) in enumerate(results):
-        J, _ = objective(placed, unplaced, ctx)
-        top = max((float(p.hi[2]) for p in placed), default=0.0)
-        pen = float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else 0.0
-        log(f"  attempt {a+1}: {len(placed)}/{len(orders[a])} placed, used height {top:.1f} mm, mean HP penalty {pen:.2f}, J {J:.2f}")
-        if best is None or J < best[0]:
-            best = (J, placed, unplaced, a)
-    J_greedy, placed, unplaced, _ = best
-    stages.append(dict(stage="greedy", J=round(J_greedy, 3)))
-    t_pack = time.time() - t_run
-    if fr:
-        fr.layout("placing", placed, best_info(placed, unplaced, ctx, J_greedy), force=True)
-    # ---- global optimizer (parallel tempering over order, orientations and strategy)
-    opt_res = None
-    if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
-        tg = time.time()
-        budget = settings.optimizer_time if settings.optimizer_time > 0 else float(np.clip(t_pack, 20, 180))
-        # a full-resolution decode with forced orientations: about the greedy run without its orientation ranking
-        t_full = max(0.0, t_pack - pk.timing.get("coarse", 0.0))
-        try:
-            import packbox_optimizer as po
-            placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
-                                                    progress=progress, cancel=cancel, frames=fr, seed=settings.seed,
-                                                    evals=settings.optimizer_evals, t_full=t_full)
-        except Cancelled:
-            raise
-        except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
-            import traceback
-            err = f"{type(ex).__name__}: {ex}"
-            log(f"  optimizer failed ({err}) - the greedy layout is kept")
-            for line in traceback.format_exc(limit=-3).rstrip().splitlines():
-                log(f"    {line}")
-            opt_res = dict(method="none", error=err, chains=0, processes=0, evaluations=0, rounds=0,
-                           runtime_s=round(time.time() - tg, 1), J_greedy=round(J_greedy, 3), J_optimizer=round(J_greedy, 3),
-                           J_final=round(J_greedy, 3), improved=False, moves_accepted={}, budget_s=round(budget, 1),
-                           seed=settings.seed, stopped_by="error", trace_coarse=[],
-                           trace=[[0.0, round(J_greedy, 3), round(max((float(p.hi[2]) for p in placed), default=0.0), 1),
-                                   sum(ctx.part(p.template)["count"] for p in placed)]])
-        pk.timing["optimizer"] = time.time() - tg
-        stages.append(dict(stage="optimizer", J=round(opt_res["J_optimizer"], 3)))
+        def on_place(p):                                          # live frames; J is only known for whole layouts
+            live.update(placed=live["placed"] + 1, height_mm=round(max(live["height_mm"], float(p.hi[2])), 1))
+            fr.place("placing", [p], dict(J=None, **live))
+        if settings.optimize or len(orders) == 1:
+            pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=0.0)
+            if settings.optimize:                                 # the optimizer's budget (auto: about the greedy run)
+                pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=settings.optimizer_time
+                                              if settings.optimizer_time > 0 else auto_budget("optimizer", pk.estimate_s, settings))
+            if progress:
+                progress(dict(stage="placing", index=0, total=len(orders[0]), done=0, total_all=len(orders[0]),
+                              estimate_s=pk.estimate_s, part=""))
+            pk.total_all = len(orders[0])
+            results = [pk.run(work, orders[0], seed=0, on_place=on_place if fr else None)]
+        else:
+            results = run_attempts(pk, work, settings, orders, log, progress, cancel)
+        pk.timing["placement_wall"] = time.time() - t_run
+        best = None
+        for a, (placed, unplaced) in enumerate(results):
+            J, _ = objective(placed, unplaced, ctx)
+            top = max((float(p.hi[2]) for p in placed), default=0.0)
+            pen = float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else 0.0
+            log(f"  attempt {a+1}: {len(placed)}/{len(orders[a])} placed, used height {top:.1f} mm, mean HP penalty {pen:.2f}, J {J:.2f}")
+            if best is None or J < best[0]:
+                best = (J, placed, unplaced, a)
+        J_greedy, placed, unplaced, _ = best
+        stages.append(dict(stage="greedy" + tag, J=round(J_greedy, 3)))
+        t_pack = time.time() - t_run
+        if fr:
+            fr.layout("placing", placed, best_info(placed, unplaced, ctx, J_greedy), force=True)
+        # ---- global optimizer (parallel tempering over order, orientations and strategy)
+        opt_res = None
+        if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
+            tg = time.time()
+            budget = scale * (settings.optimizer_time if settings.optimizer_time > 0 else auto_budget("optimizer", t_pack, settings))
+            # a full-resolution decode with forced orientations: about the greedy run without its orientation ranking
+            t_full = max(0.0, t_pack - pk.timing.get("coarse", 0.0))
+            try:
+                import packbox_optimizer as po
+                placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
+                                                        progress=progress, cancel=cancel, frames=fr, seed=settings.seed,
+                                                        evals=settings.optimizer_evals, t_full=t_full)
+            except Cancelled:
+                raise
+            except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
+                import traceback
+                err = f"{type(ex).__name__}: {ex}"
+                log(f"  optimizer failed ({err}) - the greedy layout is kept")
+                for line in traceback.format_exc(limit=-3).rstrip().splitlines():
+                    log(f"    {line}")
+                opt_res = dict(method="none", error=err, chains=0, processes=0, evaluations=0, rounds=0,
+                               runtime_s=round(time.time() - tg, 1), J_greedy=round(J_greedy, 3), J_optimizer=round(J_greedy, 3),
+                               J_final=round(J_greedy, 3), improved=False, moves_accepted={}, budget_s=round(budget, 1),
+                               seed=settings.seed, stopped_by="error", trace_coarse=[],
+                               trace=[[0.0, round(J_greedy, 3), round(max((float(p.hi[2]) for p in placed), default=0.0), 1),
+                                       sum(ctx.part(p.template)["count"] for p in placed)]])
+            pk.timing["optimizer"] = time.time() - tg
+            stages.append(dict(stage="optimizer" + tag, J=round(opt_res["J_optimizer"], 3)))
+        return placed, unplaced, J_greedy, opt_res, t_pack, orders, results
+
+    placed, unplaced, J_greedy, opt_res, t_pack, orders, results = search()
+    # ---- relaxed orientations (L0 before O-*): copies that fit in no orientation the quality filter allows. Step 1:
+    # the parts with unplaced copies get the tolerance RELAX_STEPS[0]; step 2 (copies still left over): every part
+    # gets RELAX_STEPS[1]. Each step runs the search again with half the budget; J keeps the better layout.
+    relaxed = []
+    for step, delta in enumerate(RELAX_STEPS if settings.relax_orientation else ()):
+        if not unplaced:
+            break
+        pool = [t for t, _ in unplaced] if step == 0 else work
+        tight = [t for t in {id(t): t for t in pool}.values() if t.reserve]
+        if not tight:
+            continue
+        J_a = objective(placed, unplaced, ctx)[0]
+        prev = {id(t): orient_state(t) for t in tight}
+        for t in tight:
+            pk.reorient(t, max(orient_delta(part_quality(t, settings)), delta))
+        log(f"  {len(unplaced)} copies did not fit - searching again with orientation tolerance {delta:g} for "
+            f"{', '.join(t.name for t in tight)}")
+        res_b = search(0.4, f" (relaxed {delta:g})")
+        J_b = objective(res_b[0], res_b[1], ctx)[0]
+        if J_b < J_a - 1e-6:
+            placed, unplaced, J_greedy, opt_res, t_pack, orders, results = res_b
+            relaxed = sorted(set(relaxed) | {t.name for t in tight})
+            log(f"  relaxed orientations kept: J {J_a:.2f} -> {J_b:.2f}, {len(placed)} placed")
+        else:
+            for t in tight:
+                orient_state(t, prev[id(t)])
+            log(f"  relaxed orientations not better (J {J_b:.2f} vs {J_a:.2f}) - layout kept")
     # ---- large neighbourhood search: ruin & recreate compaction judged by J
     comp_res = None
     if settings.compact and placed and (len(placed) > 1 or unplaced):
         tcm = time.time()
-        budget = settings.compact_time if settings.compact_time and settings.compact_time > 0 else float(np.clip(0.3 * t_pack, 10, 60))
+        budget = settings.compact_time if settings.compact_time and settings.compact_time > 0 else auto_budget("compaction", t_pack, settings)
         log(f"  compaction (large neighbourhood search, budget {budget:.0f} s) ...")
         on_move = (lambda pl: fr.layout("compaction", pl, best_info(pl, fc.unplaced, ctx))) if fr else None
         fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel, seed=settings.seed, ctx=ctx, on_move=on_move)
@@ -2968,7 +3165,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         top = float(opt.tops.max())
         cs.update(after=[round(float(x) / 100, 3) for x in opt.A[:opt.nz]], metrics_after=cs_metrics(opt.A, top),
                   height_limit_mm=round(opt.Hlim, 2))
-        cs["after_pass"] = cs["after"]       # the pass's own result; 'after' follows the later stagger / settle moves
+        cs["after_pass"] = cs["after"]       # the pass's own result; 'after' follows the later settle moves
         mb, ma = cs["metrics_before"], cs["metrics_after"]
         if mb:
             log(f"  cross-section: largest jump {mb['max_jump_cm2']:.1f} -> {ma['max_jump_cm2']:.1f} cm², peak {mb['peak_cm2']:.1f} -> "
@@ -2977,27 +3174,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         else:
             log(f"  cross-section: largest jump {ma['max_jump_cm2']:.1f} cm² at {ma['critical_height_mm']:.0f} mm, "
                 f"peak {ma['peak_cm2']:.1f} cm² (optimizer off)")
-    # ---- Z-stagger pass (P-ZSTAGGER) of grouped families
-    stag = None
-    if placed:
-        tsg = time.time()
-        J_before = objective(placed, unplaced, ctx)[0]
-        saved = _states(placed)
-        on_move = (lambda pl: fr.layout("stagger", pl, best_info(pl, unplaced, ctx))) if fr else None
-        stag = stagger_pass(pk, placed, ctx, log, cancel, on_move)
-        if stag["moves"]:
-            J_after = objective(placed, unplaced, ctx)[0]
-            if J_after > J_before + 1e-6:
-                _restore_states(placed, saved)
-                stag.update(reverted=True, violations_after=stag["violations_before"])
-                log(f"  stagger: J {J_before:.2f} -> {J_after:.2f} would rise - moves undone")
-            stages.append(dict(stage="stagger", J=round(min(J_before, J_after), 3)))
-            log(f"  stagger: {stag['moves']} moves, violations {stag['violations_before']} -> {stag['violations_after']}")
-            if cs is not None and not stag.get("reverted"):   # the final profile includes the stagger moves
-                A = build_profile(placed, ctx.nz)
-                cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]],
-                          metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_stagger=True)
-        pk.timing["stagger"] = time.time() - tsg
+    stag = None                                   # v3's Z-stagger pass (shop handbook) is gone in v4
     # ---- floor mode 'always': settle every free part onto what is below it
     settle = None
     if placed and settings.floor_mode == "always":
@@ -3014,7 +3191,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         pk.timing["settle"] = time.time() - tst
     J_final, J_terms = objective(placed, unplaced, ctx)
     groups = groups_summary(placed, ctx)
-    jumps = jumps_summary(build_profile(placed, ctx.nz), ctx.L1) if placed else None
+    jumps = jumps_summary(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw) if placed else None
     if opt_res is not None:
         opt_res["J_final"] = round(J_final, 3)
     optimizer = opt_res or dict(method="restarts" if not settings.optimize else "none", chains=len(orders),
@@ -3056,7 +3233,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    envelope_mm=[lo.tolist(), hi.tolist()] if placed else None,
                    used_height_mm=float(hi[2]) if placed else 0.0,
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
-                   compaction=comp_res,
+                   compaction=comp_res, relaxed_orientation=relaxed,
                    mean_hp_penalty=float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else None,
                    advice=advice, runtime_s=round(time.time() - t0, 1),
                    priority_text=settings.priority_text(), goal_shares=settings.shares(), cross_section=cs,
