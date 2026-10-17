@@ -5,12 +5,14 @@ packbox app - local browser interface for packbox.
     python packbox_app.py            -> opens http://127.0.0.1:8765 in your browser
     python packbox_app.py --port 9000 --no-browser
 
-Drop STEP / STL / 3MF files, set quantities and sliders, press "Pack". Everything runs locally on this PC;
-uploaded parts and results live in a temporary work folder (shown in the console).
+Step flow: drop STEP / STL / 3MF files (each part opens its settings popup), set up the build, press Execute. While the
+engine packs, the build room shows the parts moving (live frames); the result has the downloads incl. the PDF report.
+Everything runs locally on this PC; uploaded parts and results live in a temporary work folder (shown in the console).
 """
 from __future__ import annotations
 
-import argparse, errno, json, math, mimetypes, os, re, shutil, tempfile, threading, time, traceback, uuid, webbrowser
+import argparse, base64, bisect, dataclasses, errno, importlib, importlib.util, inspect, json, math, mimetypes, re, tempfile, \
+    threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -18,12 +20,33 @@ from urllib.parse import urlparse, parse_qs, unquote
 import numpy as np
 import trimesh
 import packbox_core as pc
+import packbox_rules as pr
 
 WEB = Path(__file__).parent / "web"
 VERSION = pc.__version__
 SERVER = None
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("model/gltf-binary", ".glb")
+
+# the engine gets a frames callback (live part motion) only if its pack() takes one (DESIGN 3.8)
+FRAMES = "frames" in inspect.signature(pc.pack).parameters
+FRAME_PAGE = 200                 # frames per response of /frames
+FRAME_LAYOUT_CAP = 600           # stored "layout" frames per job; older ones are thinned out (replay keeps the shape)
+FACE_ROLE_COLORS = {"cosmetic": "#ec4899", "datum": "#22c55e", "text_embossed": "#f59e0b", "text_debossed": "#8b5cf6",
+                    "groove": "#06b6d4"}
+FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
+               "off": "Off: no floor preference"}
+RULE_PRIORITIES = {"hp": "HP guide first (HP56)", "shop": "Shop handbook first (SH)"}
+# which settings belong to which step / block of the browser flow (DESIGN 4.2)
+SETTINGS_GROUPS = {
+    "build": ["box", "material", "print_profile", "gap", "wall_xy", "wall_z", "wall_top", "dense_gap", "priority",
+              "emphasis", "rule_priority", "floor_mode", "quality", "grouping", "zstagger_mm", "diag_finish", "diag_min",
+              "diag_max", "cage_small", "cage_volume", "cage_bar", "cage_gap", "dense_wall", "big_part_mm", "thin_wall_mm"],
+    "run": ["orient_level", "search", "attempts", "optimizer_time", "compact", "compact_time", "cross_section",
+            "cs_extra_height", "cs_time", "workers", "mesh_in_step"],
+    "part": ["qty", "priority", "emphasis", "quality", "gap", "orientation", "grouping", "critical", "holes_critical",
+             "load_axis", "faces"],
+}
 
 
 class State:
@@ -34,7 +57,10 @@ class State:
         self.parts: dict[str, pc.Template] = {}
         self.order: list[str] = []
         self.jobs: dict[str, dict] = {}
+        self.glb: dict[str, bytes] = {}                  # uid -> mesh.glb of the part in its own coordinates
         self.lock = threading.Lock()
+        self.preview_lock = threading.Lock()             # previews set a part's rules for a moment
+        self.orient_cache: dict[tuple, tuple] = {}       # (uid, orient, settings + rules) -> orientation, penalty, terms
         self.busy = None
         self.load_jobs()
 
@@ -47,9 +73,10 @@ class State:
                 d = rep.parent
                 files = {k: str(d / f) for k, f in (("step", stem + ".step"), ("3mf", stem + ".3mf"), ("glb", stem + "_view.glb"),
                                                      ("csv", stem + "_report.csv"), ("json", stem + "_report.json"),
-                                                     ("png", stem + "_preview.png")) if (d / f).exists()}
+                                                     ("png", stem + "_preview.png"), ("pdf", stem + "_report.pdf"))
+                         if (d / f).exists()}
                 summ["files"] = files
-                self.jobs[d.name] = dict(status="done", log=[], cancel=False, t0=rep.stat().st_mtime, summary=summ)
+                self.jobs[d.name] = new_job(status="done", t0=rep.stat().st_mtime, summary=summ, name=stem)
             except Exception:
                 pass
 
@@ -60,27 +87,73 @@ class State:
 
     def color_of(self, uid):
         idx = self.order.index(uid) if uid in self.order else 0
-        c = pc.PALETTE[idx % len(pc.PALETTE)]
-        return "#%02x%02x%02x" % tuple(int(255 * x) for x in c)
+        return hex_color(pc.PALETTE[idx % len(pc.PALETTE)])
 
 
 STATE: State = None
-PART_RULE_KEYS = ("orientation", "critical", "priority", "emphasis", "quality", "gap", "holes_critical", "cosmetic")
+PART_RULE_KEYS = ("orientation", "critical", "priority", "emphasis", "quality", "gap", "holes_critical", "grouping",
+                  "faces", "load_axis", "cosmetic")
+
+
+def hex_color(c):
+    return "#%02x%02x%02x" % tuple(int(255 * x) for x in c)
+
+
+def new_job(**kw):
+    job = dict(status="running", log=[], cancel=False, t0=time.time(), frames=[], fseq=0, n_layout=0,
+               flock=threading.Lock(), tmap={}, tmeta=[], geom={}, name="build")
+    job.update(kw)
+    return job
+
+
+def _vec(v, unit=False):
+    """three finite floats (a unit vector with unit=True), else None"""
+    try:
+        a = np.asarray(v, float).reshape(3)
+    except Exception:
+        return None
+    if not np.all(np.isfinite(a)):
+        return None
+    if unit:
+        n = float(np.linalg.norm(a))
+        if n < 1e-9:
+            return None
+        a = a / n
+    return [round(float(x), 6) for x in a]
 
 
 def part_rules(p):
     """per-part settings from the browser; empty / 'build' values fall back to the build settings"""
     r = dict(orientation=p.get("orientation", "auto") or "auto", critical=bool(p.get("critical", False)))
+    if r["orientation"] not in pc.ORIENT_RULES:
+        r["orientation"] = "auto"
     if p.get("priority") and p["priority"] != "build":
         r["priority"] = p["priority"]
         if p["priority"] == "custom" and isinstance(p.get("emphasis"), dict):
             r["emphasis"] = {g: float(p["emphasis"].get(g, 0)) for g in pc.GOALS}
     if p.get("quality") not in (None, "", "build"):
-        r["quality"] = float(p["quality"])
+        r["quality"] = float(np.clip(float(p["quality"]), 0, 1))
     if p.get("gap") not in (None, "", 0, "0"):
         r["gap"] = float(p["gap"])
     if p.get("holes_critical"):
         r["holes_critical"] = True
+    if p.get("grouping") in ("grouped", "scattered"):
+        r["grouping"] = p["grouping"]
+    faces = []
+    for f in (p.get("faces") or [])[:12]:                    # face roles picked in the part popup (rule U-FACE)
+        if not isinstance(f, dict) or f.get("role") not in pr.FACE_ROLES or _vec(f.get("point")) is None:
+            continue
+        e = dict(role=f["role"], point=_vec(f["point"]), normal=_vec(f.get("normal"), unit=True) or [0.0, 0.0, -1.0],
+                 crease_deg=float(np.clip(float(f.get("crease_deg") or 25.0), 1.0, 89.0)),
+                 drift_deg=float(np.clip(float(f.get("drift_deg") or 70.0), 5.0, 180.0)))
+        if f.get("face_ids"):
+            e["face_ids"] = [int(i) for i in f["face_ids"]]
+        faces.append(e)
+    if faces:
+        r["faces"] = faces
+    la = _vec(p.get("load_axis"), unit=True) if p.get("load_axis") else None
+    if la:
+        r["load_axis"] = la
     if p.get("cosmetic"):
         r["cosmetic"] = [[float(x) for x in n] for n in p["cosmetic"]][:6]
     return r
@@ -94,9 +167,66 @@ def clean(o):
         return {k: clean(v) for k, v in o.items()}
     if isinstance(o, (list, tuple)):
         return [clean(v) for v in o]
-    if isinstance(o, (np.floating, np.integer)):
+    if isinstance(o, np.ndarray):
+        return clean(o.tolist())
+    if isinstance(o, (np.floating, np.integer, np.bool_)):
         return clean(o.item())
     return o
+
+
+def glb_bytes(mesh, color=None):
+    m = mesh
+    if color is not None:
+        m = mesh.copy()
+        m.visual = trimesh.visual.ColorVisuals(m, face_colors=np.tile(color, (len(m.faces), 1)))
+    return trimesh.Scene(m).export(file_type="glb")
+
+
+def job_template(t, p):
+    """the job's own copy of an uploaded part: edits of the part while the job runs do not reach the engine"""
+    return dataclasses.replace(t, qty=int(p["qty"]), rules=part_rules(p), info=dict(t.info), pts=None, bvh=None,
+                               orients=None, penalty=None, kernels={}, profiles={})
+
+
+def register_templates(job, templates):
+    """template keys of the job (DESIGN 3.8: t.uid or t.name) -> template, and the colours of the viewer file"""
+    meta = []
+    for i, t in enumerate(templates):
+        key = t.uid or t.name
+        job["tmap"][key] = t
+        meta.append(dict(key=key, name=t.name, color=hex_color(pc.PALETTE[i % len(pc.PALETTE)])))
+    job["tmeta"] = meta
+    return meta
+
+
+def _round_m(m):
+    """4x4 row-major transform, rounded: rotation 1e-5, translation 1e-3 mm"""
+    a = [float(x) for x in np.asarray(m, float).reshape(16)]
+    return [round(x, 3) if i in (3, 7, 11) else round(x, 5) for i, x in enumerate(a)]
+
+
+def add_frame(job, d):
+    """frames callback of the engine (DESIGN 3.8). Frames are kept as compact JSON; when a job has many "layout" frames
+    every other one of the older half is dropped, so a long run keeps its shape for the replay at bounded memory."""
+    try:
+        f = dict(seq=int(d.get("seq", 0)), t=round(float(d.get("t", time.time() - job["t0"])), 2), stage=str(d.get("stage", "")),
+                 kind=str(d.get("kind", "layout")), best=clean(d.get("best") or {}),
+                 items=[dict(name=str(i["name"]), key=str(i["key"]), m=_round_m(i["m"])) for i in d.get("items") or []])
+    except Exception as ex:
+        job["log"].append(f"(frame skipped: {type(ex).__name__}: {ex})")
+        return
+    with job["flock"]:
+        job["fseq"] += 1
+        f["n"] = job["fseq"]
+        job["frames"].append((f["n"], f["kind"], json.dumps(f, separators=(",", ":"), allow_nan=False)))
+        if f["kind"] == "layout":
+            job["n_layout"] += 1
+            if job["n_layout"] > FRAME_LAYOUT_CAP:
+                fr = job["frames"]
+                lay = [k for k, x in enumerate(fr[:-1]) if x[1] == "layout"]
+                drop = set(lay[:len(lay) // 2:2])
+                job["frames"] = [x for k, x in enumerate(fr) if k not in drop]
+                job["n_layout"] -= len(drop)
 
 
 def run_job(job_id, payload):
@@ -105,17 +235,17 @@ def run_job(job_id, payload):
         settings = pc.Settings.from_dict(payload.get("settings", {}))
         templates = []
         for p in payload.get("parts", []):
-            t = STATE.parts.get(p["uid"])
+            t = STATE.parts.get(p.get("uid"))
             if t is None or int(p.get("qty", 0)) <= 0:
                 continue
-            t.qty = int(p["qty"])
-            t.rules = part_rules(p)
-            templates.append(t)
+            t.qty, t.rules = int(p["qty"]), part_rules(p)          # remembered for the next page load
+            templates.append(job_template(t, p))
         # palette order = table order, so viewer colours match the table
-        templates.sort(key=lambda t: STATE.order.index(t.uid))
+        templates.sort(key=lambda t: STATE.order.index(t.uid) if t.uid in STATE.order else len(STATE.order))
         if not templates:
             raise ValueError("no parts with quantity > 0")
-        out = STATE.work / "jobs" / job_id / payload.get("name", "build")
+        register_templates(job, templates)
+        out = STATE.work / "jobs" / job_id / job["name"]
 
         def log(msg):
             job["log"].append(msg)
@@ -125,17 +255,20 @@ def run_job(job_id, payload):
             job["progress"] = d
 
         mis = payload.get("mesh_in_step", "tessellated")
-        # only the 3D view and the reports now; STEP / 3MF / preview image are made when their download is pressed
+        kw = dict(frames=lambda d: add_frame(job, d)) if FRAMES else {}
+        # only the 3D view and the reports now; STEP / 3MF / preview image / PDF are made when their download is pressed
         summary, placed, unplaced = pc.pack(templates, settings, out, mis, preview=False, log=log, progress=progress,
-                                            cancel=lambda: job["cancel"], formats=())
+                                            cancel=lambda: job["cancel"], formats=(), **kw)
         tlist, ids = [], set()
         for t in list(templates) + [p.template for p in placed]:   # table order first, then e.g. the generated cage
             if id(t) not in ids:
                 ids.add(id(t)); tlist.append(t)
-        job.update(placed=placed, templates=tlist, settings=settings, out=out, mesh_in_step=mis, export_lock=threading.Lock())
-        # keep colours consistent with the parts table
-        summary["colors"] = {t.name: STATE.color_of(t.uid) for t in templates}
-        job["summary"] = json.loads(json.dumps(summary, default=float))
+        meta = register_templates(job, tlist)
+        job.update(placed=placed, unplaced=unplaced, templates=tlist, settings=settings, out=out, mesh_in_step=mis,
+                   export_lock=threading.Lock())
+        summary["colors"] = {m["name"]: m["color"] for m in meta}      # the colours of the viewer file (write_glb)
+        summary.setdefault("templates", meta)
+        job["summary"] = json.loads(json.dumps(clean(summary), default=float))
         job["status"] = "done"
     except pc.Cancelled:
         job["status"] = "cancelled"
@@ -147,8 +280,94 @@ def run_job(job_id, payload):
         STATE.busy = None
 
 
+def rule_book_orientation(t, settings):
+    """orientation of the part preview: the rule book's best one (auto / upright), else as imported; with its
+    penalty, the terms and their explanation (rule ids, weights, contributions)"""
+    prio = pc.part_weights(t, settings)
+    if t.rules.get("orientation", "auto") in ("auto", "upright"):
+        R, (pen, terms) = pc.best_orientation(t, settings)
+    else:
+        R = np.eye(3)
+        pen, terms = pc.hp_penalty(t, R, prio, with_xsec=True)
+    return R, pen, terms, pc.explain_terms(terms, prio)
+
+
+def cached_orientation(t, settings, ckey, orient="best"):
+    """rule_book_orientation (orient "best") or the imported orientation with its terms, cached per part, settings and
+    rules: the popup asks for the preview and for the issue map of the same state. Call with t.rules set."""
+    key = (t.uid, orient, ckey)
+    hit = STATE.orient_cache.get(key)
+    if hit is None:
+        if orient == "best":
+            hit = rule_book_orientation(t, settings)
+        else:
+            prio = pc.part_weights(t, settings)
+            pen, terms = pc.hp_penalty(t, np.eye(3), prio, with_xsec=True)
+            hit = (np.eye(3), pen, terms, pc.explain_terms(terms, prio))
+        STATE.orient_cache[key] = hit
+        while len(STATE.orient_cache) > 64:
+            STATE.orient_cache.pop(next(iter(STATE.orient_cache)))
+    return hit
+
+
+# ---------- issue map (packbox_rules.issue_map): a bit per problem and face. The face order is the one of the part's
+# mesh, i.e. of /api/part/<uid>/mesh.glb and /api/job/<id>/geom/<key>.glb; the mask travels as base64 of uint16 (LE).
+FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")   # terms the map colours
+
+
+def mask_b64(mask):
+    return base64.b64encode(np.ascontiguousarray(mask, dtype="<u2").tobytes()).decode("ascii")
+
+
+def part_problems(explain):
+    """problems of the whole part (warpage, long & thin, dense, cross-section jumps, height ...): the explain_terms rows
+    that cost something and have no face in the issue map"""
+    out = []
+    for k, rid, v, w, c in explain:
+        if k in FACE_TERMS or c <= 0.004:
+            continue
+        r = pr.RULE_BY_ID.get(rid, {})
+        out.append(dict(term=k, rule=rid, title=r.get("title", k), what=r.get("rule", ""), value=round(float(v), 3),
+                        weight=round(float(w), 3), contribution=round(float(c), 3)))
+    return out
+
+
+def issue_json(t, R, settings):
+    d = pr.issue_map(t, R, settings)
+    return dict(faces=int(len(d["mask"])), mask=mask_b64(d["mask"]), issues=clean(d["issues"]), precedence=d["precedence"],
+                R=np.round(np.asarray(R, float), 6).tolist())
+
+
+def job_issues(job):
+    """the issue map of every placed part in its build orientation: per template key the distinct orientations
+    (variants: mask, problem shares, part problems), per copy {name, key, v, m}; the cage stays neutral (no variants)"""
+    s = job["settings"]
+    tmpl, copies = {}, []
+    for p in job["placed"]:
+        t = p.template
+        key = t.uid or t.name
+        e = tmpl.setdefault(key, dict(name=t.name, faces=int(len(t.mesh.faces)), area=round(float(t.mesh.area), 2), variants=[],
+                                      _idx={}))
+        m = np.eye(4); m[:3, :3] = p.R; m[:3, 3] = p.t
+        v = None
+        if "cage" not in (t.info.get("classes") or []):
+            rk = np.round(np.asarray(p.R, float), 3).tobytes()
+            v = e["_idx"].get(rk)
+            if v is None:
+                prio = pc.part_weights(t, s)
+                pen, terms = pc.hp_penalty(t, p.R, prio, with_xsec=True)
+                d = issue_json(t, p.R, s)
+                d.update(penalty=round(float(pen), 4), part=part_problems(pc.explain_terms(terms, prio)))
+                v = e["_idx"][rk] = len(e["variants"])
+                e["variants"].append(d)
+        copies.append(dict(name=p.name, key=key, v=v, m=_round_m(m)))
+    for e in tmpl.values():
+        e.pop("_idx")
+    return dict(templates=tmpl, placed=copies)
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "packbox/2"
+    server_version = "packbox/3"
 
     def log_message(self, fmt, *args):
         pass
@@ -156,32 +375,59 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- helpers
     def _json(self, obj, code=200):
         body = json.dumps(clean(obj), default=float).encode()
+        self._send(body, "application/json", code)
+
+    def _send(self, body, ctype, code=200, headers=None):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
     def _file(self, path: Path, download_name=None):
-        if not path.exists():
+        if not path.exists() or not path.is_file():
             return self._json({"error": "not found"}, 404)
         data = path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", mimetypes.guess_type(str(path))[0] or "application/octet-stream")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        if download_name:
-            self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
-        self.end_headers()
-        self.wfile.write(data)
+        hd = {"Content-Disposition": f'attachment; filename="{download_name}"'} if download_name else None
+        self._send(data, mimetypes.guess_type(str(path))[0] or "application/octet-stream", 200, hd)
 
     def _body(self):
         n = int(self.headers.get("Content-Length", 0))
         return self.rfile.read(n) if n else b""
 
-    # ---------- routes
+    def _jbody(self):
+        d = json.loads(self._body() or b"{}")
+        if not isinstance(d, dict):
+            raise ValueError("JSON object expected")
+        return d
+
+    def _guard(self, fn):
+        """a failing request answers with a JSON error instead of a dropped connection"""
+        try:
+            return fn()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as ex:
+            traceback.print_exc()
+            try:
+                self._json({"error": f"{type(ex).__name__}: {ex}"}, 500)
+            except Exception:
+                pass
+
     def do_GET(self):
+        self._guard(self._get)
+
+    def do_POST(self):
+        self._guard(self._post)
+
+    def do_DELETE(self):
+        self._guard(self._delete)
+
+    # ---------- routes
+    def _get(self):
         u = urlparse(self.path); p = u.path; qs = parse_qs(u.query)
         if p in ("/", "/index.html"):
             return self._file(WEB / "index.html")
@@ -191,53 +437,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(f)
             return self._json({"error": "forbidden"}, 403)
         if p == "/api/config":
-            return self._json(dict(app="packbox", version=VERSION, busy=bool(STATE.busy), presets=pc.BOX_PRESETS, priorities=pc.PRIORITY_LABELS, orient_rules=pc.ORIENT_RULES, rules=pc.HP_RULES,
+            return self._json(dict(app="packbox", version=VERSION, busy=bool(STATE.busy), job=STATE.busy, presets=pc.BOX_PRESETS,
+                                   priorities=pc.PRIORITY_LABELS, orient_rules=pc.ORIENT_RULES, rules=pc.HP_RULES,
                                    goals=pc.GOAL_LABELS, emphasis_presets=pc.EMPHASIS_PRESETS,
-                                   defaults=pc.Settings().__dict__, work=str(STATE.work)))
+                                   defaults=dataclasses.asdict(pc.Settings()), work=str(STATE.work),
+                                   rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
+                                   face_role_colors=FACE_ROLE_COLORS, floor_modes=FLOOR_MODES,
+                                   rule_priorities=RULE_PRIORITIES, frames=FRAMES,
+                                   pdf=importlib.util.find_spec("packbox_report") is not None))
         if p == "/api/parts":
             return self._json([STATE.part_json(STATE.parts[u_]) for u_ in STATE.order])
-        m = re.match(r"^/api/part/([\w-]+)/glb$", p)
+        m = re.match(r"^/api/part/([\w-]+)/mesh\.glb$", p)
         if m:
             t = STATE.parts.get(m.group(1))
             if t is None:
                 return self._json({"error": "unknown part"}, 404)
-            prio = qs.get("priority", ["balanced"])[0]
-            emph = {g: float(qs.get(g, [50])[0]) for g in pc.GOALS}
-            pr = json.loads(qs.get("rules", ["{}"])[0] or "{}")
-            t.rules = part_rules(pr) if pr else dict(t.rules, orientation=qs.get("orientation", ["auto"])[0])
-            rule = t.rules.get("orientation", "auto")
-            s = pc.Settings.from_dict(dict(priority=prio, emphasis=emph, orient_level="normal"))
-            if rule in ("auto", "upright"):
-                R, (pen, terms) = pc.best_orientation(t, s)
-            else:
-                R = np.eye(3); pen, terms = pc.hp_penalty(t, R, pc.part_weights(t, s))
-            mm = t.mesh.copy(); T = np.eye(4); T[:3, :3] = R; mm.apply_transform(T)
-            mm.apply_translation(-np.array([*(mm.bounds[0][:2] + mm.bounds[1][:2]) / 2, mm.bounds[0][2]]))
-            c = tuple(int(255 * x) for x in pc.PALETTE[STATE.order.index(t.uid) % len(pc.PALETTE)]) + (255,)
-            fc = np.tile(c, (len(mm.faces), 1))
-            if t.rules.get("cosmetic"):
-                mm.unmerge_vertices()                     # crisp face colours (no bleeding onto neighbours)
-            for n in t.rules.get("cosmetic") or []:            # marked cosmetic faces in a highlight colour
-                nn = np.array(n, float) / np.linalg.norm(n)
-                fc[(t.mesh.face_normals @ nn) > 0.985] = (236, 72, 153, 255)
-            mm.visual = trimesh.visual.ColorVisuals(mm, face_colors=fc)
-            data = trimesh.Scene(mm).export(file_type="glb")
-            self.send_response(200)
-            self.send_header("Content-Type", "model/gltf-binary")
-            self.send_header("X-HP-Penalty", f"{pen:.3f}")
-            self.send_header("X-HP-Terms", json.dumps(terms))
-            self.send_header("X-Extents", json.dumps([round(float(x), 1) for x in mm.extents]))
-            self.send_header("X-Rotation", json.dumps(np.round(R, 6).tolist()))
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            return self.wfile.write(data)
+            data = STATE.glb.get(t.uid)
+            if data is None:
+                data = STATE.glb[t.uid] = glb_bytes(t.mesh)
+            return self._send(data, "model/gltf-binary", 200, {"X-Faces": str(len(t.mesh.faces))})
+        m = re.match(r"^/api/part/([\w-]+)/glb$", p)
+        if m:
+            return self._part_preview(m.group(1), qs)
+        m = re.match(r"^/api/part/([\w-]+)/issues$", p)
+        if m:
+            return self._part_issues(m.group(1), qs)
         if p == "/api/jobs/latest":
             done = [(k, j) for k, j in STATE.jobs.items() if j.get("status") == "done" and j.get("summary")]
             if not done:
                 return self._json(dict(id=None, summary=None))
             k, j = max(done, key=lambda kj: kj[1]["t0"])
-            return self._json(dict(id=k, summary=j["summary"]))
+            return self._json(dict(id=k, summary=j["summary"], frames=len(j["frames"])))
         m = re.match(r"^/api/job/([\w-]+)$", p)
         if m:
             job = STATE.jobs.get(m.group(1))
@@ -246,19 +476,142 @@ class Handler(BaseHTTPRequestHandler):
             since = int(qs.get("since", ["0"])[0])
             return self._json(dict(id=m.group(1), status=job["status"], progress=job.get("progress"), t_start=job["t0"],
                                    log=job["log"][since:], log_len=len(job["log"]), summary=job.get("summary"),
-                                   error=job.get("error"), elapsed=round(time.time() - job["t0"], 1)))
+                                   error=job.get("error"), elapsed=round(time.time() - job["t0"], 1), name=job["name"],
+                                   templates=job["tmeta"], frames=job["fseq"], frames_supported=FRAMES))
+        m = re.match(r"^/api/job/([\w-]+)/frames$", p)
+        if m:
+            return self._frames(m.group(1), qs)
+        m = re.match(r"^/api/job/([\w-]+)/issues$", p)
+        if m:
+            return self._job_issues(m.group(1))
+        m = re.match(r"^/api/job/([\w-]+)/geom/([^/]+)\.glb$", p)
+        if m:
+            job = STATE.jobs.get(m.group(1)); key = unquote(m.group(2))
+            if job is None:
+                return self._json({"error": "unknown job"}, 404)
+            t = job["tmap"].get(key)
+            if t is None:                    # e.g. the small-parts cage while the job runs: known when it is done
+                return self._json({"error": f"unknown template {key}"}, 404)
+            data = job["geom"].get(key)
+            if data is None:
+                data = job["geom"][key] = glb_bytes(t.mesh)
+            return self._send(data, "model/gltf-binary")
         m = re.match(r"^/api/job/([\w-]+)/file/(\w+)$", p)
         if m:
             job = STATE.jobs.get(m.group(1))
             if job is None or not job.get("summary"):
                 return self._json({"error": "no result"}, 404)
-            f = job["summary"]["files"].get(m.group(2))
+            f = job["summary"].get("files", {}).get(m.group(2))
             if not f:
                 return self._json({"error": "no such file"}, 404)
             return self._file(Path(f), None if m.group(2) == "glb" else Path(f).name)
         return self._json({"error": "not found"}, 404)
 
-    def do_POST(self):
+    def _part_preview(self, uid, qs):
+        """GET /api/part/<uid>/glb?settings=<json>&rules=<json>: the part in its rule-book orientation, centred on the
+        floor; X-Explain = explain_terms of that orientation. The rules of the query are used for this preview only
+        (the part popup previews before Confirm); v2 queries (priority, look, accuracy, mechanical) still work."""
+        t = STATE.parts.get(uid)
+        if t is None:
+            return self._json({"error": "unknown part"}, 404)
+        s, rules, ckey = self._preview_args(t, qs)
+        with STATE.preview_lock:
+            saved = t.rules
+            try:
+                t.rules = rules
+                pc.reclassify(t, s)
+                R, pen, terms, explain = cached_orientation(t, s, ckey)
+                regions = pr.face_role_regions(t)
+            finally:
+                t.rules = saved
+        mm = t.mesh.copy(); T = np.eye(4); T[:3, :3] = R; mm.apply_transform(T)
+        shift = -np.array([*(mm.bounds[0][:2] + mm.bounds[1][:2]) / 2, mm.bounds[0][2]])
+        mm.apply_translation(shift)
+        c = tuple(int(255 * x) for x in pc.PALETTE[STATE.order.index(t.uid) % len(pc.PALETTE)]) + (255,)
+        fc = np.tile(c, (len(mm.faces), 1))
+        cos = [n for n in rules.get("cosmetic") or []]
+        if regions or cos:
+            mm.unmerge_vertices()                         # crisp face colours (no bleeding onto neighbours)
+        for role, f in regions:                           # face roles in their colour (as in the part popup)
+            h = FACE_ROLE_COLORS.get(role, "#ec4899")
+            fc[f] = (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16), 255)
+        for n in cos:                                     # v2 cosmetic normals
+            nn = np.array(n, float) / (np.linalg.norm(n) + 1e-12)
+            fc[(t.mesh.face_normals @ nn) > 0.985] = (236, 72, 153, 255)
+        mm.visual = trimesh.visual.ColorVisuals(mm, face_colors=fc)
+        data = trimesh.Scene(mm).export(file_type="glb")
+        ex = [[k, rid, round(v, 3), round(w, 3), round(c_, 3)] for k, rid, v, w, c_ in explain]
+        return self._send(data, "model/gltf-binary", 200, {
+            "X-HP-Penalty": f"{pen:.3f}", "X-HP-Terms": json.dumps(clean(terms)), "X-Explain": json.dumps(clean(ex)),
+            "X-Extents": json.dumps([round(float(x), 1) for x in mm.extents]),
+            "X-Rotation": json.dumps(np.round(R, 6).tolist()), "X-Translation": json.dumps(np.round(shift, 4).tolist()),
+            "X-Classes": json.dumps(t.info.get("classes", []))})
+
+    @staticmethod
+    def _preview_args(t, qs):
+        """settings and part rules of a preview query (settings=<json>&rules=<json>; v2: priority, look, accuracy,
+        mechanical, orientation) and their cache key"""
+        sd = json.loads(qs.get("settings", ["{}"])[0] or "{}")
+        if not sd:
+            sd = dict(priority=qs.get("priority", ["balanced"])[0], emphasis={g: float(qs.get(g, [50])[0]) for g in pc.GOALS})
+        sd.setdefault("orient_level", "normal")
+        rq = json.loads(qs.get("rules", ["null"])[0] or "null")
+        rules = part_rules(rq) if isinstance(rq, dict) else dict(t.rules, orientation=qs.get("orientation", [t.rules.get("orientation", "auto")])[0])
+        return pc.Settings.from_dict(sd), rules, json.dumps([sd, rules], sort_keys=True, default=str)
+
+    def _part_issues(self, uid, qs):
+        """GET /api/part/<uid>/issues?orient=best|imported&settings=<json>&rules=<json> -> the issue map of the part in
+        the rule-book orientation or as imported (mask: base64 uint16 per face of mesh.glb, R), its penalty and the
+        problems of the whole part. Same query as the preview: the popup shows the state before Confirm."""
+        t = STATE.parts.get(uid)
+        if t is None:
+            return self._json({"error": "unknown part"}, 404)
+        orient = qs.get("orient", ["best"])[0]
+        if orient not in ("best", "imported"):
+            return self._json({"error": "orient must be best or imported"}, 400)
+        s, rules, ckey = self._preview_args(t, qs)
+        with STATE.preview_lock:
+            saved = t.rules
+            try:
+                t.rules = rules
+                pc.reclassify(t, s)
+                R, pen, terms, explain = cached_orientation(t, s, ckey, orient)
+                d = issue_json(t, R, s)
+            finally:
+                t.rules = saved
+        d.update(orient=orient, penalty=round(float(pen), 4), part=part_problems(explain))
+        return self._json(d)
+
+    def _job_issues(self, job_id):
+        """GET /api/job/<id>/issues -> job_issues of the finished job (computed once, on the first request)"""
+        job = STATE.jobs.get(job_id)
+        if job is None or not job.get("summary"):
+            return self._json({"error": "no result"}, 404)
+        if not job.get("placed"):
+            return self._json({"error": "this result was restored from disk - pack again to see its issue map"}, 410)
+        with job["export_lock"]:
+            if job.get("issues") is None:
+                job["issues"] = json.dumps(clean(job_issues(job)), separators=(",", ":")).encode()
+        return self._send(job["issues"], "application/json")
+
+    def _frames(self, job_id, qs):
+        """GET /api/job/<id>/frames?since=N -> {frames, next, more, status, supported}; N = the "next" of the last call"""
+        job = STATE.jobs.get(job_id)
+        if job is None:
+            return self._json({"error": "unknown job"}, 404)
+        since = int(qs.get("since", ["0"])[0])
+        limit = int(np.clip(int(qs.get("limit", [FRAME_PAGE])[0]), 1, 2000))
+        with job["flock"]:
+            fr = job["frames"]
+            i = bisect.bisect_right(fr, since, key=lambda x: x[0])
+            chunk = fr[i:i + limit]
+            more = i + limit < len(fr)
+        nxt = chunk[-1][0] if chunk else max(since, 0)
+        body = ('{"frames":[' + ",".join(x[2] for x in chunk) + f'],"next":{nxt},"more":{json.dumps(more)},'
+                f'"status":{json.dumps(job["status"])},"supported":{json.dumps(FRAMES)}}}').encode()
+        return self._send(body, "application/json")
+
+    def _post(self):
         u = urlparse(self.path); p = u.path; qs = parse_qs(u.query)
         if p == "/api/shutdown":                       # a newer start of packbox takes over the port
             if STATE.busy:
@@ -291,45 +644,84 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/pack":
             if STATE.busy:
                 return self._json({"error": "a packing job is already running"}, 409)
-            payload = json.loads(self._body() or b"{}")
+            payload = self._jbody()
             job_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:4]
-            STATE.jobs[job_id] = dict(status="running", log=[], cancel=False, t0=time.time())
+            name = re.sub(r"[^\w.-]+", "_", str(payload.get("name") or "build"))[:80] or "build"
+            STATE.jobs[job_id] = new_job(name=name)
             STATE.busy = job_id
             threading.Thread(target=run_job, args=(job_id, payload), daemon=True).start()
-            return self._json(dict(id=job_id))
-        m = re.match(r"^/api/job/([\w-]+)/export/(step|3mf|png)$", p)
+            return self._json(dict(id=job_id, frames_supported=FRAMES))
+        m = re.match(r"^/api/job/([\w-]+)/export/(step|3mf|png|pdf)$", p)
         if m:
-            job = STATE.jobs.get(m.group(1)); kind = m.group(2)
-            if job is None or not job.get("summary"):
-                return self._json({"error": "no result"}, 404)
-            files = job["summary"].setdefault("files", {})
-            if files.get(kind) and Path(files[kind]).exists():
-                return self._json(dict(ok=True, url=f"/api/job/{m.group(1)}/file/{kind}", seconds=0))
-            if not job.get("placed"):
-                return self._json({"error": "this result was restored from disk - pack again to export"}, 410)
-            with job["export_lock"]:
-                t0 = time.time()
-                f = pc.export_files(job["placed"], job["templates"], job["settings"], job["out"], job["summary"], [kind],
-                                    job["mesh_in_step"], log=lambda m: job["log"].append(m))
-                if not f.get(kind):
-                    return self._json({"error": f"{kind} could not be written (see log)"}, 500)
-                files.update(f)
-            return self._json(dict(ok=True, url=f"/api/job/{m.group(1)}/file/{kind}", seconds=round(time.time() - t0, 1)))
+            return self._export(m.group(1), m.group(2))
         m = re.match(r"^/api/part/([\w-]+)/rules$", p)
         if m and m.group(1) in STATE.parts:
-            STATE.parts[m.group(1)].rules = part_rules(json.loads(self._body() or b"{}"))
+            STATE.parts[m.group(1)].rules = part_rules(self._jbody())
             return self._json(dict(ok=True, rules=STATE.parts[m.group(1)].rules))
+        m = re.match(r"^/api/part/([\w-]+)/region$", p)
+        if m:
+            return self._region(m.group(1))
         m = re.match(r"^/api/job/([\w-]+)/cancel$", p)
         if m and m.group(1) in STATE.jobs:
             STATE.jobs[m.group(1)]["cancel"] = True
             return self._json(dict(ok=True))
         return self._json({"error": "not found"}, 404)
 
-    def do_DELETE(self):
+    def _region(self, uid):
+        """POST /api/part/<uid>/region {point, normal, crease_deg?, drift_deg?} -> {face_ids, info}: the smooth surface
+        around the picked point, bounded by sharp edges (rule book: seed_face, segment_region, region_info)"""
+        t = STATE.parts.get(uid)
+        if t is None:
+            return self._json({"error": "unknown part"}, 404)
+        d = self._jbody()
+        point, normal = _vec(d.get("point")), _vec(d.get("normal"), unit=True)
+        if point is None:
+            return self._json({"error": "point [x, y, z] in part coordinates expected"}, 400)
+        crease = float(np.clip(float(d.get("crease_deg") or 25.0), 1.0, 89.0))
+        drift = float(np.clip(float(d.get("drift_deg") or 70.0), 5.0, 180.0))
+        sf = pr.seed_face(t.mesh, point, normal)
+        f = pr.segment_region(t.mesh, sf, crease, drift)
+        return self._json(dict(face_ids=np.asarray(f).tolist(), info=pr.region_info(t.mesh, f), seed_face=sf,
+                               crease_deg=crease, drift_deg=drift, faces_total=len(t.mesh.faces)))
+
+    def _export(self, job_id, kind):
+        job = STATE.jobs.get(job_id)
+        if job is None or not job.get("summary"):
+            return self._json({"error": "no result"}, 404)
+        files = job["summary"].setdefault("files", {})
+        if files.get(kind) and Path(files[kind]).exists():
+            return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=0))
+        if not job.get("placed"):
+            return self._json({"error": "this result was restored from disk - pack again to export"}, 410)
+        if kind == "pdf":
+            try:
+                write_pdf = importlib.import_module("packbox_report").write_report_pdf
+            except Exception as ex:
+                return self._json({"error": f"PDF report not available: packbox_report could not be loaded "
+                                            f"({type(ex).__name__}: {ex})"}, 501)
+        with job["export_lock"]:
+            t0 = time.time()
+            if kind == "pdf":
+                path = Path(job["out"]).parent / (Path(job["out"]).stem + "_report.pdf")
+                try:
+                    f = {"pdf": write_pdf(job["summary"], job["placed"], job["unplaced"], job["templates"], job["settings"],
+                                          str(path), title=job["name"]) or str(path)}
+                except Exception as ex:
+                    job["log"].append(traceback.format_exc())
+                    return self._json({"error": f"PDF report failed: {type(ex).__name__}: {ex}"}, 500)
+            else:
+                f = pc.export_files(job["placed"], job["templates"], job["settings"], job["out"], job["summary"], [kind],
+                                    job["mesh_in_step"], log=lambda m: job["log"].append(m))
+            if not f.get(kind) or not Path(f[kind]).exists():
+                return self._json({"error": f"{kind} could not be written (see log)"}, 500)
+            files.update(f)
+        return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=round(time.time() - t0, 1)))
+
+    def _delete(self):
         m = re.match(r"^/api/part/([\w-]+)$", urlparse(self.path).path)
         if m and m.group(1) in STATE.parts:
             with STATE.lock:
-                STATE.parts.pop(m.group(1)); STATE.order.remove(m.group(1))
+                STATE.parts.pop(m.group(1)); STATE.order.remove(m.group(1)); STATE.glb.pop(m.group(1), None)
             return self._json(dict(ok=True))
         return self._json({"error": "not found"}, 404)
 
@@ -376,21 +768,30 @@ def bind(host, port):
     raise SystemExit(f"packbox: no free port between {port} and {port + 19}")
 
 
+def serve(work=None, host="127.0.0.1", port=8765):
+    """set up the app state and bind the server: (server, port). The caller runs server.serve_forever() (the testbench
+    uses this for its in-process API test; port 0 = any free port)."""
+    global STATE, SERVER
+    work = Path(work) if work else Path(tempfile.mkdtemp(prefix="packbox_"))
+    STATE = State(work)
+    if port == 0:
+        srv = ThreadingHTTPServer((host, 0), Handler); port = srv.server_address[1]
+    else:
+        srv, port = bind(host, port)
+    SERVER = srv
+    return srv, port
+
+
 def main():
-    global STATE
     ap = argparse.ArgumentParser(description="packbox browser interface")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--work", help="work folder for uploads and results (default: a temp folder)")
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
-    work = Path(a.work) if a.work else Path(tempfile.mkdtemp(prefix="packbox_"))
-    STATE = State(work)
-    global SERVER
-    srv, port = bind(a.host, a.port)
-    SERVER = srv
+    srv, port = serve(a.work, a.host, a.port)
     url = f"http://{a.host}:{port}/"
-    print(f"packbox {VERSION} running at {url}   (work folder: {work})   Ctrl+C or close this window to stop")
+    print(f"packbox {VERSION} running at {url}   (work folder: {STATE.work})   Ctrl+C or close this window to stop")
     if not a.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

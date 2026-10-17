@@ -1,0 +1,31 @@
+/* small helpers shared by the modules of the packbox app */
+export const $ = (id) => document.getElementById(id);
+export const store = {
+  get(k, d) { try { const v = localStorage.getItem('packbox.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('packbox.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+};
+export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+export const GOALS = ['look', 'accuracy', 'mechanical'];
+export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+export const fmt = (v, d = 1, unit = '') => (v === null || v === undefined || !isFinite(v) ? '–' : `${(+v).toFixed(d)}${unit}`);
+export const mmss = (x) => `${Math.floor(x / 60)}:${String(Math.round(x % 60)).padStart(2, '0')}`;
+
+export async function api(path, opt = {}) {
+  const init = { method: opt.method || (opt.body !== undefined ? 'POST' : 'GET') };
+  if (opt.body !== undefined) init.body = opt.body instanceof Blob || opt.body instanceof ArrayBuffer ? opt.body : JSON.stringify(opt.body);
+  const r = await fetch(path, init);
+  let d = null;
+  try { d = await r.json(); } catch { /* empty or non-JSON body */ }
+  if (!r.ok) throw new Error((d && d.error) || `${r.status} ${r.statusText}`);
+  return d;
+}
+
+/* goal shares (sum 1) as packbox_rules.goal_shares: a preset or a custom mix */
+export function goalShares(priority, emphasis, presets) {
+  const e = (priority !== 'custom' && presets[priority]) || emphasis || presets.balanced;
+  const v = GOALS.map((g) => Math.max(0, +e[g] || 0)), tot = v.reduce((a, b) => a + b, 0);
+  return tot > 0 ? Object.fromEntries(GOALS.map((g, i) => [g, v[i] / tot])) : { look: 1 / 3, accuracy: 1 / 3, mechanical: 1 / 3 };
+}
+
+/* a penalty in words, the scale used in the part popup and the hover tips */
+export const penaltyWord = (p) => (p < 0.3 ? 'very good' : p < 1 ? 'compromise' : 'rules clearly violated');
