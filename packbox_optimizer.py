@@ -605,7 +605,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         J = objective(pl, un, ctx)[0]
         t_dec = time.time() - td
         H = max((float(p.hi[2]) for p in pl), default=0.0)
-        log(f"    candidate {k + 1}: coarse J {b[0]:.2f} -> full resolution J {J:.2f} ({len(pl)} placed, height {H:.1f} mm)")
+        log(f"    candidate {k + 1}: coarse J {b[0]:.2f} -> full resolution J {J:.2f} ({len(pl)} placed, height {H:.1f} mm, "
+            f"{t_dec:.1f} s)")
         if J < out[0] - 1e-9:
             out = (J, pl, un)
             info["trace"].append([round(time.time() - t0, 2), round(J, 3), round(H, 1), sum(ctx.part(p.template)["count"] for p in pl)])

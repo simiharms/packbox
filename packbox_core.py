@@ -2850,11 +2850,13 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
         tg = time.time()
         budget = settings.optimizer_time if settings.optimizer_time > 0 else float(np.clip(t_pack, 20, 180))
+        # a full-resolution decode with forced orientations: about the greedy run without its orientation ranking
+        t_full = max(0.0, t_pack - pk.timing.get("coarse", 0.0))
         try:
             import packbox_optimizer as po
             placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
                                                     progress=progress, cancel=cancel, frames=fr, seed=settings.seed,
-                                                    evals=settings.optimizer_evals, t_full=t_pack)
+                                                    evals=settings.optimizer_evals, t_full=t_full)
         except Cancelled:
             raise
         except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
