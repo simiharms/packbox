@@ -324,6 +324,21 @@ Each orientation and placement term costs 0 (ideal) to about 1. A part's weight 
 
 Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x1.4 (HP56 p28, p30); Standard profile: small features up x1.5 (bubbles), Balanced: vertical thin walls x1.5 (porosity) (HP56 p33). Tiger stripes only for PA12S / PA12W; PA12W bottom faces and PA12FR tops only for those materials. Stair-stepping limits: PA12 balanced: 25/15 deg, PA12 fast: 20/10 deg, PA12W balanced: 20/10 deg (up/down, HP56 p24).
 
+## Printing problems shown in colour
+
+`issue_map(part, R)` marks every face that costs penalty in orientation R, with the thresholds of the terms above. The app and the report colour these faces, one colour per problem; a face with several problems shows the first in this order: face, hole, thinwall, smallup, bleed, capil, stair, tiger. Problems of the whole part (warpage, long & thin, dense, cross-section jumps, height) have no face and are listed per part.
+
+| key | problem | rule | colour light / dark | what | fix |
+|---|---|---|---|---|---|
+| stair | Stair-stepping | O-STAIR | `#2a78d6` / `#3987e5` | shallow slope: visible layer steps (worst at 0-1 deg) | tilt it above the stair limit or make it exactly flat |
+| capil | Flat top / first layer | O-CAPIL | `#eb6834` / `#d95926` | horizontal top, or flat bottom in the first 3 mm: capillarity, sinks | angle the face or start / finish with a small area |
+| bleed | Flat overhang | O-BLEED | `#1baf7a` / `#199e70` | down-facing flat area above the part's base: thermal bleed, rough | turn the bulk to the bottom or tilt the overhang |
+| thinwall | Thin vertical wall | O-THINWALL | `#eda100` / `#c98500` | wall under the thin-wall limit standing within 15 deg of vertical: porosity | tilt the wall more than 15 deg |
+| smallup | Fine feature facing up | O-SMALL | `#e87ba4` / `#d55181` | thin detail facing up: bubbles, sinks, abrasion | turn the detail face down |
+| hole | Hole / pin not vertical | O-HOLES | `#008300` / `#008300` | cylinder axis more than 15 deg from Z: oval holes, faceted pins | stand the axis upright |
+| face | Required face wrong way | U-FACE | `#6250d6` / `#9085e9` | a face role picked on the part points the wrong way or lies in the stair band | re-orient or change the face role |
+| tiger | Tiger stripes | O-TIGER | `#e34948` / `#e66767` | PA12S / PA12W: plane facing the front or rear (Y) | turn the plane away from Y |
+
 ## Conflicts and how they are resolved
 
 **K1 — Large thin flat panels: flat or tilted 3-5 deg**  

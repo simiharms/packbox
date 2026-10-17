@@ -59,6 +59,14 @@ def main():
              "materials. Stair-stepping limits: " + ", ".join(
                  f"{m} {p}: {pr.stair_limits(m, p)[0]:g}/{pr.stair_limits(m, p)[1]:g} deg"
                  for m, p in (("PA12", "balanced"), ("PA12", "fast"), ("PA12W", "balanced"))) + " (up/down, HP56 p24).\n")
+    L.append("## Printing problems shown in colour\n")
+    L.append("`issue_map(part, R)` marks every face that costs penalty in orientation R, with the thresholds of the terms "
+             "above. The app and the report colour these faces, one colour per problem; a face with several problems "
+             "shows the first in this order: " + ", ".join(pr.ISSUE_PRECEDENCE) + ". Problems of the whole part "
+             "(warpage, long & thin, dense, cross-section jumps, height) have no face and are listed per part.\n")
+    L.append(table([(d["key"], d["label"], d["rule"], f"`{d['color']}` / `{d['dark']}`", d["what"], d["fix"])
+                    for d in pr.ISSUES], ["key", "problem", "rule", "colour light / dark", "what", "fix"]))
+    L.append("")
     L.append("## Conflicts and how they are resolved\n")
     for c in pr.CONFLICTS:
         L.append(f"**{c['id']} — {c['title']}**  ")
