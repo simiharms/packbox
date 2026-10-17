@@ -2,6 +2,39 @@
 
 ## Progress log (newest first)
 
+* **review fix run (v3-fix-app)** — findings APP-1 .. APP-12 of the v3 review.
+  * Requests (APP-1): the Host must be `127.0.0.1` / `localhost:<port>` (or the `--host` address; any IPv4 address
+    when bound to all interfaces), else 403 (DNS rebinding). POST / DELETE need `X-Packbox: 1` (sent by `api()` in
+    `web/util.js`, the uploader and the port takeover) or a non-simple Content-Type such as `application/json`, and
+    an `Origin`, if any, of this server: a cross-site page cannot send either without a CORS preflight, which is
+    never answered. Content-Length: not a number or negative 400; JSON above 32 MB or an upload above 1 GB 413
+    (`upload_cap` in `/api/config`, checked by the client first); uploads go to disk in 1 MB chunks; bad JSON 400.
+  * `POST /api/pack` (APP-2, APP-10): part entries `{uid, qty, rules}` (DESIGN 4.1) or the flat browser form (rule
+    keys next to uid / qty; the nested object wins); an entry without rules uses the part's stored rules and keeps
+    them. One job at a time, also for concurrent requests (busy is checked and claimed under the state lock);
+    Execute is disabled while the request is on its way.
+  * `POST /api/part/<uid>/rules` takes `qty` (APP-9): quantities survive a page reload.
+  * Job log (APP-5): lines are numbered from the job start (`log0` counts the dropped ones), `since` / `log_len`
+    use that numbering; a client that fell behind gets a "lines dropped" note.
+  * Memory (APP-11): the newest `KEEP_JOBS` = 3 finished jobs keep placement, templates, frames, geometry and issue
+    map; older ones keep summary, log and files like a restored job (410 for a new export or issue map). The
+    browser disposes the issue-map meshes of earlier jobs and clears the build-room mesh cache on another job (it
+    is keyed by template key: a later job showed the first job's small-parts cage).
+  * Live summary (APP-3) carries the per-copy rows (`parts`) like a restored one: hover tip with HP penalty /
+    nearest part ("none" without neighbours) / classes, dense density targets.
+  * Colours (APP-4): a part keeps its card colour when other parts are removed; job templates carry it in
+    `info['color']` and the job's colours come from the engine's `template_colors` (see Open points).
+  * UI: a slow preview / issue map / result load no longer covers a newer one (APP-8: one ticket per main-view
+    load, voided by a newer load or a step change); polling stops on a 404 and says the job is lost (APP-12);
+    "Defaults for the other N" confirms the open part (APP-7); a job that placed nothing exports its PDF and shows
+    its issue map, STEP / 3MF / PNG answer 409 with the reason (APP-6).
+  * Self-tests: curl checks of Host / Origin / header / Content-Length / interrupted upload / port takeover;
+    `run_job` with a stubbed engine for the rule forms; a 1000-line log polled like `poll()`; concurrent packs;
+    5 jobs in-process for the eviction; card / job / viewer-file colours; Playwright: popup rest + reload, preview
+    race (delayed glb, pixel compare), server restart during a job, and the full flow (upload, popup, face pick,
+    confirm, build, run, double-click Execute = one job, build room, result hover, issues, PDF, replay) with no
+    console errors. `testbench.api_smoke`: all pass except the body-less export POST (see Open points).
+    Screenshot refreshed: `docs/ui_issues_6_result_hover_dark.png` (hover tip with HP penalty).
 * **continuation run (v3k-ui-cont)** — merged v3 (issue map in the rule book).
   * done: issue map endpoints and views (part popup, main view "Issues" mode, legend, hover); popup queue count
     updates while uploads arrive; PDF button says "not available" without a failing request when packbox_report is
@@ -68,6 +101,15 @@ depth shading A (GTAO, drawn once the camera rests), Issues I, hover tooltip, do
   1920x1080 light + dark: no console errors.
 
 ## Open points / for the integrator
+
+* `testbench.py` `api_smoke` `call()`: send `X-Packbox: 1` with every request. Its JSON and binary POSTs pass by
+  their Content-Type, but the body-less `POST /api/job/<id>/export/pdf` is refused with 403 without the header.
+* Colours (APP-4): `packbox_core.template_colors` should use `t.info['color']` (an RGB tuple of the palette, set by
+  the app to the part-card colour) when a template has one, and give the others (the generated cage) the next
+  palette colours no template of the job uses; without `info['color']` this is today's palette order. Until then
+  the job stays self-consistent (build room, replay, PDF and the viewer / STEP / 3MF / PNG files all use the
+  palette order of the packed templates), but a part's colour there differs from its card when an earlier card
+  has quantity 0.
 
 * The issue view is shown when a job is done (result, or the build room after the job). While the engine still
   moves parts, the build room keeps the part colours: frames carry only transforms, and an issue map per frame
