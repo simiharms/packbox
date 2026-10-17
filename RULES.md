@@ -44,7 +44,7 @@ The build setting **rule priority** decides the listed conflicts: `hp` (default)
 *packbox:* Exact mesh-to-mesh distance (FCL) for every pair >= max(gap_i, gap_j); TPU raises the build gap to 6 mm.
 
 **C-DENSEGAP — Dense / big / sink-prone parts further apart** (L0)  
-*Sources:* HP56 p5 (>10 mm); HP56 p7 (sinks, bubbles: >10 mm, esp. above); HP56 p15 (10-15 mm); HP56 p27 (big parts >10 mm); SH 10.2 p28  
+*Sources:* HP56 p5 (>10 mm); HP56 p7 (sinks, bubbles: >10 mm, esp. above); HP56 p16 (10-15 mm); HP56 p27 (big parts >10 mm); SH 10.2 p28  
 *Rule:* Dense parts (walls thicker than ~10 mm) at least 10 mm from any neighbour.  
 *packbox:* dense_gap (default 10 mm) for parts classed dense; the pair rule applies it to all their neighbours.
 
@@ -56,7 +56,7 @@ The build setting **rule priority** decides the listed conflicts: `hp` (default)
 ### Orientation (per part)
 
 **U-FACE — Face roles picked on the part** (L1)  
-*Sources:* HP56 p7 (visible part upside down); HP56 p7-8 Fig 4 (embossed down, debossed up); HP56 p10 look flowchart; SH 5.2.1 p14; SH 5.4 p16 (text); SH 12 step 5  
+*Sources:* HP56 p7 (visible part upside down); HP56 p7-8 Fig 4 (embossed down, debossed up); HP56 p10 look flowchart; SH 5.2.1 p14; SH 5.4 p17 (text); SH 12 step 5  
 *Rule:* Cosmetic, datum, sealing and mating faces face down (smoothest, Ra 8-14 um); debossed text faces up; embossed text faces down (HP56; SH says up - conflict K4). A down-facing face should be exactly horizontal or tilted more than 10 deg (15 deg in Balanced) to avoid stepping.  
 *packbox:* Face regions grown from the picked point over smooth edges (sharp edges are boundaries). Penalty = area-weighted 'wrong-facing' share of the region + stepping band; weight 3, any goal.  
 *Terms:* faces  
@@ -65,8 +65,8 @@ The build setting **rule priority** decides the listed conflicts: `hp` (default)
 **U-HOLES — Holes / threads critical** (L1)  
 *Sources:* HP56 p11 Fig 7; SH 5.2.4 tip; SH 5.4 (threads, bores, gears vertical)  
 *Rule:* Precision bores, threads, gears: axis vertical (round in the XY plane).  
-*packbox:* Per part 'holes / threads critical' triples the hole term.  
-*Terms:* cyl
+*packbox:* Per part 'holes / threads critical' adds an L1 term with weight 3 whatever the goal: the share of hole axes (all cylinder axes if no hole is found) tilted from Z, full from 10 deg on.  
+*Terms:* holes
 
 **U-LOAD — Main load axis in the XY plane** (L1)  
 *Sources:* SH 5.1.1 p11 (primary load axis rule); SH 2.2.1 (TPU flex direction in XY); SH 5.4 (snap fits)  
@@ -127,9 +127,9 @@ The build setting **rule priority** decides the listed conflicts: `hp` (default)
 *Conflicts:* K1
 
 **O-LONG — Thin & long parts** (L2)  
-*Sources:* HP56 p13 (aspect > 10:1); HP56 p18 accuracy flowchart (big: horizontal, small: vertical/sideways); SH 5.4 (rods horizontal); HP17 (200 mm)  
-*Rule:* HP56: big -> horizontal, small -> vertical; natural cooling +50 %, bottom of the bucket. SH: always horizontal (vertical rods whip above 10:1).  
-*packbox:* 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17; HP56 does not define it).  
+*Sources:* HP56 p13 (aspect > 10:1); HP56 p18 accuracy flowchart (minimize Z; big: horizontal, small: vertical (sideways)); HP56 p14 (along Y); HP56 p15 / p17 (small thin parts on their side); SH 5.4 (rods horizontal); HP17 (200 mm)  
+*Rule:* HP56: minimize Z, long parts along Y; big -> horizontal (flat), small -> 'vertical (sideways)', i.e. on its side; natural cooling +50 %, bottom of the bucket. SH: always horizontal (vertical rods whip above 10:1).  
+*packbox:* Long axis horizontal in both modes. HP first: a strip (mid >= 1.5 x thin dimension) stands on its edge when small and lies flat when big. 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17; HP56 does not define it).  
 *Terms:* long  
 *Conflicts:* K2
 
@@ -191,7 +191,7 @@ The build setting **rule priority** decides the listed conflicts: `hp` (default)
 **O-MATSURF — Material-specific horizontal faces** (L2)  
 *Sources:* HP56 p30  
 *Rule:* PA12W: avoid down-facing surfaces parallel to the bed. PA12FR: avoid horizontal top surfaces.  
-*packbox:* PA12W: horizontal down-facing area; PA12FR: capillarity term doubled.  
+*packbox:* PA12W: horizontal down-facing area; PA12FR: capillarity term x1.4.  
 *Terms:* matsurf, top
 
 ### Placement (per part)
@@ -266,7 +266,7 @@ The build setting **rule priority** decides the listed conflicts: `hp` (default)
 ### Process advice
 
 **B-DENSITY — Packing density** (L5)  
-*Sources:* HP56 p5 (8-12 %); HP56 p15 (dense: 8-10 %, > 20 % strongly discouraged); HP56 p19 (mechanical 8-10 %); SH 6.1 (12 % min, 15-22 % optimal, > 30 % risk)  
+*Sources:* HP56 p5 (8-12 %); HP56 p16 (dense: 8-10 %, > 20 % strongly discouraged); HP56 p19 (mechanical 8-10 %); SH 6.1 (12 % min, 15-22 % optimal, > 30 % risk)  
 *Rule:* Target density depends on the source (conflict K5).  
 *packbox:* Report and advice.  
 *Conflicts:* K5
@@ -293,7 +293,7 @@ The build setting **rule priority** decides the listed conflicts: `hp` (default)
 
 ## Weights per goal
 
-Each orientation and placement term costs 0 (ideal) to about 1. A part's weight for a term is the share-weighted mix of the three goal columns (Balanced = 1/3 each). Explicit part requirements (face roles, load axis) weigh 3 whatever the goal; 'holes / threads critical' multiplies the hole term by 3.
+Each orientation and placement term costs 0 (ideal) to about 1. A part's weight for a term is the share-weighted mix of the three goal columns (Balanced = 1/3 each). Explicit part requirements (face roles, load axis, holes / threads critical) weigh 3 whatever the goal; a critical hole costs the full weight from 10 deg of tilt on.
 
 | term | rule | look & feel | accuracy | mechanical |
 |---|---|---|---|---|
@@ -331,9 +331,9 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 | key | problem | rule | colour light / dark | what | fix |
 |---|---|---|---|---|---|
 | stair | Stair-stepping | O-STAIR | `#2a78d6` / `#3987e5` | shallow slope: visible layer steps (worst at 0-1 deg) | tilt it above the stair limit or make it exactly flat |
-| capil | Flat top / first layer | O-CAPIL | `#eb6834` / `#d95926` | horizontal top, or flat bottom in the first 3 mm: capillarity, sinks | angle the face or start / finish with a small area |
+| capil | Flat top / first layer | O-CAPIL | `#eb6834` / `#d95926` | horizontal top (capillarity, sinks) or flat bottom in the first 3 mm (start with a small area) | angle the face or start / finish with a small area |
 | bleed | Flat overhang | O-BLEED | `#1baf7a` / `#199e70` | down-facing flat area above the part's base: thermal bleed, rough | turn the bulk to the bottom or tilt the overhang |
-| thinwall | Thin vertical wall | O-THINWALL | `#eda100` / `#c98500` | wall under the thin-wall limit standing within 15 deg of vertical: porosity | tilt the wall more than 15 deg |
+| thinwall | Thin vertical wall | O-THINWALL | `#eda100` / `#c98500` | wall under the thin-wall limit standing within 15 deg of vertical: porosity (HP first) | tilt the wall more than 15 deg |
 | smallup | Fine feature facing up | O-SMALL | `#e87ba4` / `#d55181` | thin detail facing up: bubbles, sinks, abrasion | turn the detail face down |
 | hole | Hole / pin not vertical | O-HOLES | `#008300` / `#008300` | cylinder axis more than 15 deg from Z: oval holes, faceted pins | stand the axis upright |
 | face | Required face wrong way | U-FACE | `#6250d6` / `#9085e9` | a face role picked on the part points the wrong way or lies in the stair band | re-orient or change the face role |
@@ -347,11 +347,11 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 *HP first:* Accuracy / warpage: flat. Look & feel: >= 20-25 deg (stepping, capillarity).  
 *Shop first:* Flat panels tilted 3-5 deg for accuracy; look & feel still >= 20-25 deg.
 
-**K2 — Thin & long parts: vertical or horizontal**  
-*HP:* HP56 p18 flowchart: big part horizontal, small part vertical (sideways); p14: along Y.  
+**K2 — Thin & long parts: on the side or flat**  
+*HP:* HP56 p18 flowchart: minimize Z; big part horizontal, small part 'vertical (sideways)' - on its side, as p15 / p17 explain for small thin parts; p14: along Y.  
 *Shop:* SH 5.4: long thin rods / bars horizontal, vertical rods whip above 10:1.  
-*HP first:* Longest dimension > big_part_mm (200): horizontal along Y; smaller: vertical.  
-*Shop first:* Always horizontal along Y.
+*HP first:* Long axis horizontal along Y; a small strip stands on its edge, a big one (> big_part_mm) lies flat. (Earlier packbox versions stood small parts on end - a misreading.)  
+*Shop first:* Long axis horizontal along Y; strips as the other rules decide.
 
 **K3 — Start small vs. bulk at the bottom**  
 *HP:* HP56 p28-29 Fig 27: start and finish with small areas (capillarity); p26 Fig 23: a big section above a narrow base causes thermal bleed - bulk at the bottom. HP56 holds both.  

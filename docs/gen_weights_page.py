@@ -96,7 +96,7 @@ def data():
     return dict(version=pr.RULEBOOK_VERSION, date=date.today().isoformat(), goals=goals,
                 goal_labels={"balanced": "Balanced", **pr.GOAL_LABELS}, materials=pr.MATERIALS,
                 profiles=pr.PRINT_PROFILES, keys=keys, terms=terms, order=order, combos=combos, stair=stair,
-                levels=levels, l1=pr.L1_WEIGHT, holes_x=pr.HOLES_CRITICAL_X, n_conflicts=len(pr.CONFLICTS),
+                levels=levels, l1=pr.L1_WEIGHT, n_conflicts=len(pr.CONFLICTS),
                 objective=[dict(term=a, weight=b, what=c, rule=d) for a, b, c, d in objective_rows()],
                 h_usable=380.0 - 5.0 - 10.0, floor_weight=6.0)
 

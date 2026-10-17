@@ -171,7 +171,7 @@ footer { color: var(--muted); font-size: 13px; margin-top: 24px; }
   <section class="card" aria-labelledby="h-or">
     <h2 id="h-or">Orientation terms, per part</h2>
     <p class="sub">Weight of each term for the selection above, ordered by the Balanced weight. The dashed line is an
-      explicit part requirement (face roles, load axis): <span id="l1txt"></span> whatever the goal, so it outweighs
+      explicit part requirement (face roles, load axis, critical holes): <span id="l1txt"></span> whatever the goal, so it outweighs
       any single term. Hover or focus a bar for its rule and source.</p>
     <div class="bars" id="orient"></div>
   </section>
@@ -359,8 +359,7 @@ function heat() {
   const rows = (keys, sep) => keys.map((k, i) => { const t = term[k];
     return `<tr${sep && !i ? ' class="sep"' : ""}><td>${esc(t.label)}</td><td class="dim">${esc(t.rule)}</td>${t.goals.map(cell).join("")}${cell(w[idx[k]])}<td class="dim">${esc(t.factor)}</td></tr>`; }).join("");
   $("#heat tbody").innerHTML = rows(D.order.orient, false) + rows(D.order.place, true) +
-    `<tr class="sep"><td>Face roles, load axis</td><td class="dim">U-FACE, U-LOAD</td>${[D.l1, D.l1, D.l1, D.l1].map(cell).join("")}<td class="dim">L1, any goal</td></tr>` +
-    `<tr><td>Holes / threads critical</td><td class="dim">U-HOLES</td><td class="n" colspan="4">hole term ×${fmt(D.holes_x)}</td><td class="dim">L1</td></tr>`;
+    `<tr class="sep"><td>Face roles, load axis, critical holes</td><td class="dim">U-FACE, U-LOAD, U-HOLES</td>${[D.l1, D.l1, D.l1, D.l1].map(cell).join("")}<td class="dim">L1, any goal; a critical hole costs the full weight from 10° of tilt</td></tr>`;
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", heat);
 

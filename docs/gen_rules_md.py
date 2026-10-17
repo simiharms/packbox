@@ -49,8 +49,8 @@ def main():
     L.append("## Weights per goal\n")
     L.append("Each orientation and placement term costs 0 (ideal) to about 1. A part's weight for a term is the "
              "share-weighted mix of the three goal columns (Balanced = 1/3 each). Explicit part requirements (face "
-             f"roles, load axis) weigh {pr.L1_WEIGHT:g} whatever the goal; 'holes / threads critical' multiplies the "
-             f"hole term by {pr.HOLES_CRITICAL_X:g}.\n")
+             f"roles, load axis, holes / threads critical) weigh {pr.L1_WEIGHT:g} whatever the goal; a critical hole "
+             f"costs the full weight from 10 deg of tilt on.\n")
     rows = [(k, pr.TERM_RULE.get(k, ""), *[f"{w:g}" for w in pr.TERM_WEIGHTS[k]]) for k in pr.TERM_WEIGHTS]
     L.append(table(rows, ["term", "rule", "look & feel", "accuracy", "mechanical"]))
     L.append("\nMaterial and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x1.4 (HP56 p28, p30); "

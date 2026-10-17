@@ -90,7 +90,7 @@ RULES = [
          impl="Exact mesh-to-mesh distance (FCL) for every pair >= max(gap_i, gap_j); TPU raises the build gap to 6 mm.",
          terms=[], conflicts=[]),
     dict(id="C-DENSEGAP", level=0, scope="constraint", title="Dense / big / sink-prone parts further apart",
-         sources=["HP56 p5 (>10 mm)", "HP56 p7 (sinks, bubbles: >10 mm, esp. above)", "HP56 p15 (10-15 mm)",
+         sources=["HP56 p5 (>10 mm)", "HP56 p7 (sinks, bubbles: >10 mm, esp. above)", "HP56 p16 (10-15 mm)",
                   "HP56 p27 (big parts >10 mm)", "SH 10.2 p28"],
          rule="Dense parts (walls thicker than ~10 mm) at least 10 mm from any neighbour.",
          impl="dense_gap (default 10 mm) for parts classed dense; the pair rule applies it to all their neighbours.",
@@ -104,7 +104,7 @@ RULES = [
     # ---- L1 explicit part requirements
     dict(id="U-FACE", level=1, scope="orientation", title="Face roles picked on the part",
          sources=["HP56 p7 (visible part upside down)", "HP56 p7-8 Fig 4 (embossed down, debossed up)",
-                  "HP56 p10 look flowchart", "SH 5.2.1 p14", "SH 5.4 p16 (text)", "SH 12 step 5"],
+                  "HP56 p10 look flowchart", "SH 5.2.1 p14", "SH 5.4 p17 (text)", "SH 12 step 5"],
          rule="Cosmetic, datum, sealing and mating faces face down (smoothest, Ra 8-14 um); debossed text faces up; "
               "embossed text faces down (HP56; SH says up - conflict K4). A down-facing face should be exactly "
               "horizontal or tilted more than 10 deg (15 deg in Balanced) to avoid stepping.",
@@ -114,7 +114,8 @@ RULES = [
     dict(id="U-HOLES", level=1, scope="orientation", title="Holes / threads critical",
          sources=["HP56 p11 Fig 7", "SH 5.2.4 tip", "SH 5.4 (threads, bores, gears vertical)"],
          rule="Precision bores, threads, gears: axis vertical (round in the XY plane).",
-         impl="Per part 'holes / threads critical' triples the hole term.", terms=["cyl"], conflicts=[]),
+         impl="Per part 'holes / threads critical' adds an L1 term with weight 3 whatever the goal: the share of hole "
+              "axes (all cylinder axes if no hole is found) tilted from Z, full from 10 deg on.", terms=["holes"], conflicts=[]),
     dict(id="U-LOAD", level=1, scope="orientation", title="Main load axis in the XY plane",
          sources=["SH 5.1.1 p11 (primary load axis rule)", "SH 2.2.1 (TPU flex direction in XY)", "SH 5.4 (snap fits)"],
          rule="The direction of highest service stress (or flex) lies in the XY plane; Z is 5-15 % weaker.",
@@ -179,11 +180,15 @@ RULES = [
          impl="Distance of the orientation from the rule's target(s): flat or sideways (HP first) / 3-5 deg tilt for "
               "flat panels (shop first).", terms=["warp"], conflicts=["K1"]),
     dict(id="O-LONG", level=2, scope="orientation", title="Thin & long parts",
-         sources=["HP56 p13 (aspect > 10:1)", "HP56 p18 accuracy flowchart (big: horizontal, small: vertical/sideways)",
+         sources=["HP56 p13 (aspect > 10:1)", "HP56 p18 accuracy flowchart (minimize Z; big: horizontal, small: vertical "
+                  "(sideways))", "HP56 p14 (along Y)", "HP56 p15 / p17 (small thin parts on their side)",
                   "SH 5.4 (rods horizontal)", "HP17 (200 mm)"],
-         rule="HP56: big -> horizontal, small -> vertical; natural cooling +50 %, bottom of the bucket. SH: always "
-              "horizontal (vertical rods whip above 10:1).",
-         impl="'Big' = longest dimension > big_part_mm (default 200 mm, from HP17; HP56 does not define it).",
+         rule="HP56: minimize Z, long parts along Y; big -> horizontal (flat), small -> 'vertical (sideways)', i.e. on "
+              "its side; natural cooling +50 %, bottom of the bucket. SH: always horizontal (vertical rods whip above "
+              "10:1).",
+         impl="Long axis horizontal in both modes. HP first: a strip (mid >= 1.5 x thin dimension) stands on its edge "
+              "when small and lies flat when big. 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17; "
+              "HP56 does not define it).",
          terms=["long"], conflicts=["K2"]),
     dict(id="O-LONGY", level=2, scope="orientation", title="Long parts along Y",
          sources=["HP56 p14"],
@@ -224,7 +229,7 @@ RULES = [
     dict(id="O-MATSURF", level=2, scope="orientation", title="Material-specific horizontal faces",
          sources=["HP56 p30"],
          rule="PA12W: avoid down-facing surfaces parallel to the bed. PA12FR: avoid horizontal top surfaces.",
-         impl="PA12W: horizontal down-facing area; PA12FR: capillarity term doubled.", terms=["matsurf", "top"], conflicts=[]),
+         impl="PA12W: horizontal down-facing area; PA12FR: capillarity term x1.4.", terms=["matsurf", "top"], conflicts=[]),
     # ---- placement / holistic
     dict(id="P-CENTER", level=2, scope="placement", title="Centre of the platform for sensitive parts",
          sources=["HP56 p7", "HP56 p9", "HP56 p11", "HP56 p14", "HP56 p17", "HP56 p19", "HP56 p28", "HP56 p34", "SH 3.3", "SH 10.2"],
@@ -270,7 +275,7 @@ RULES = [
               "cross-section optimizer's height allowance.", terms=["floor"], conflicts=["K7"]),
     # ---- build / process advice
     dict(id="B-DENSITY", level=5, scope="process", title="Packing density",
-         sources=["HP56 p5 (8-12 %)", "HP56 p15 (dense: 8-10 %, > 20 % strongly discouraged)", "HP56 p19 (mechanical 8-10 %)",
+         sources=["HP56 p5 (8-12 %)", "HP56 p16 (dense: 8-10 %, > 20 % strongly discouraged)", "HP56 p19 (mechanical 8-10 %)",
                   "SH 6.1 (12 % min, 15-22 % optimal, > 30 % risk)"],
          rule="Target density depends on the source (conflict K5).", impl="Report and advice.", terms=[], conflicts=["K5"]),
     dict(id="B-COOLING", level=2, scope="process", title="Cooling profile",
@@ -303,11 +308,13 @@ CONFLICTS = [
               "3-5 deg, 'do not lay flat'.",
          resolution={"hp": "Accuracy / warpage: flat. Look & feel: >= 20-25 deg (stepping, capillarity).",
                      "shop": "Flat panels tilted 3-5 deg for accuracy; look & feel still >= 20-25 deg."}),
-    dict(id="K2", title="Thin & long parts: vertical or horizontal",
-         hp="HP56 p18 flowchart: big part horizontal, small part vertical (sideways); p14: along Y.",
+    dict(id="K2", title="Thin & long parts: on the side or flat",
+         hp="HP56 p18 flowchart: minimize Z; big part horizontal, small part 'vertical (sideways)' - on its side, as "
+            "p15 / p17 explain for small thin parts; p14: along Y.",
          shop="SH 5.4: long thin rods / bars horizontal, vertical rods whip above 10:1.",
-         resolution={"hp": "Longest dimension > big_part_mm (200): horizontal along Y; smaller: vertical.",
-                     "shop": "Always horizontal along Y."}),
+         resolution={"hp": "Long axis horizontal along Y; a small strip stands on its edge, a big one (> big_part_mm) "
+                           "lies flat. (Earlier packbox versions stood small parts on end - a misreading.)",
+                     "shop": "Long axis horizontal along Y; strips as the other rules decide."}),
     dict(id="K3", title="Start small vs. bulk at the bottom",
          hp="HP56 p28-29 Fig 27: start and finish with small areas (capillarity); p26 Fig 23: a big section above a "
             "narrow base causes thermal bleed - bulk at the bottom. HP56 holds both.",
@@ -493,12 +500,13 @@ TERM_WEIGHTS = {
 TERM_RULE = {"xsec": "O-XSEC", "stair": "O-STAIR", "top": "O-CAPIL", "last": "O-LAST", "first": "O-FIRST", "bleed": "O-BLEED",
              "height": "O-HEIGHT", "warp": "O-WARP", "long": "O-LONG", "longy": "O-LONGY", "cyl": "O-HOLES",
              "smallup": "O-SMALL", "thinwall": "O-THINWALL", "ribs": "O-RIBS", "hollow": "O-HOLLOW", "dense": "O-DENSE",
-             "diag": "O-DIAG", "tiger": "O-TIGER", "matsurf": "O-MATSURF", "faces": "U-FACE", "load": "U-LOAD",
+             "diag": "O-DIAG", "tiger": "O-TIGER", "matsurf": "O-MATSURF", "faces": "U-FACE", "load": "U-LOAD", "holes": "U-HOLES",
              "center": "P-CENTER", "low": "P-LOW", "layer": "P-JUMPS", "homog": "P-HOMOG", "jobh": "P-FLOOR"}
 ORIENT_TERMS = ("stair", "top", "last", "first", "xsec", "bleed", "height", "warp", "long", "longy", "cyl", "smallup",
                 "thinwall", "ribs", "hollow", "dense", "diag", "tiger", "matsurf")
 L1_WEIGHT = 3.0               # faces, load axis: explicit requirements, any goal
-HOLES_CRITICAL_X = 3.0        # "holes / threads critical": hole term x3
+L1_TERMS = ("faces", "load", "holes")   # explicit part requirements: face roles, load axis, holes / threads critical
+HOLES_CRITICAL_X = L1_WEIGHT  # v2 name: "holes / threads critical" now adds the hole tilt as an L1 term (weight 3)
 COSMETIC_W = L1_WEIGHT        # name kept for v2 callers
 PRIORITIES = {g: {k: w[i] for k, w in TERM_WEIGHTS.items()} for i, g in enumerate(GOALS)}
 EMPHASIS_PRESETS = {
@@ -721,10 +729,20 @@ def _mesh_cylinder_body(mesh):
     C = (n * a[:, None]).T @ n / a.sum()
     w, v = np.linalg.eigh(C)                      # ascending
     axis = v[:, 0]
-    lateral = a[np.abs(n @ axis) < 0.26].sum() / a.sum()
-    if w[0] < 0.2 and w[1] / max(w[2], 1e-9) > 0.55 and lateral > 0.55:
-        return [dict(ax=axis, w=lateral * a.sum(), holes=0)]
-    return []
+    lat = np.abs(n @ axis) < 0.26
+    lateral = a[lat].sum() / a.sum()
+    if not (w[0] < 0.2 and w[1] / max(w[2], 1e-9) > 0.55 and lateral > 0.55):
+        return []
+    # a square bar has the same normal covariance as a cylinder: require lateral normals all around the axis
+    # (>= 12 of 36 ten-degree directions carry area, no gap above 50 deg)
+    u1 = np.cross(axis, [1.0, 0, 0] if abs(axis[0]) < 0.9 else [0, 1.0, 0]); u1 /= np.linalg.norm(u1)
+    u2 = np.cross(axis, u1)
+    th = np.degrees(np.arctan2(n[lat] @ u2, n[lat] @ u1)) % 360.0
+    hist = np.bincount((th // 10).astype(int) % 36, a[lat], minlength=36)
+    used = np.flatnonzero(hist > 0.005 * a[lat].sum())
+    if len(used) < 12 or np.max(np.diff(np.r_[used, used[0] + 36])) * 10 > 50:
+        return []
+    return [dict(ax=axis, w=lateral * a.sum(), holes=0)]
 
 
 def _thickness(mesh, dense_wall):
@@ -737,8 +755,15 @@ def _thickness(mesh, dense_wall):
         if S.sum() < 8:
             return 0.0, 0.0
         D = distance_transform_edt(np.pad(S, 1))[1:-1, 1:-1, 1:-1]
-        depth = np.maximum(D[S] - 0.5, 0.0) * p                 # distance of each voxel centre to the surface
-        return float((depth >= dense_wall / 2.0).mean()), float(2.0 * depth.max() + p)
+        depth = np.maximum(D - 0.5, 0.0) * p                    # distance of each voxel centre to the surface
+        # material inside walls thicker than dense_wall = the part of the solid covered by balls of that diameter
+        # (morphological opening): centres deeper than r, grown back by r
+        r = dense_wall / 2.0
+        core = S & (depth >= r)
+        if not core.any():
+            return 0.0, float(2.0 * depth[S].max() + p)
+        thick = S & (distance_transform_edt(~core) * p <= r + 0.5 * p)
+        return float(thick.sum() / S.sum()), float(2.0 * depth[S].max() + p)
     except Exception:
         return 0.0, 0.0
 
@@ -841,7 +866,7 @@ def analyze(t, settings=None):
     except Exception:
         fa, fn = np.zeros(0), np.zeros((0, 3))
     big_face = float(fa.max()) if len(fa) else 0.0
-    flat_panel = plate and (b >= 100.0 or big_face >= 8000.0)     # SH 5.1.3
+    flat_panel = plate and (a >= 100.0 or big_face >= 8000.0)     # SH 2.1.1 / 5.1.3: span (longest) > 100 mm
     core, tmax = _thickness(m, dense_wall)
     dense = core >= 0.10
     cyl = _brep_cylinder_axes(t.shape) if t.shape is not None else _mesh_cylinder_axes(m)
@@ -973,11 +998,13 @@ ISSUES = [
     dict(key="stair", label="Stair-stepping", rule="O-STAIR", color="#2a78d6", dark="#3987e5",
          what="shallow slope: visible layer steps (worst at 0-1 deg)", fix="tilt it above the stair limit or make it exactly flat"),
     dict(key="capil", label="Flat top / first layer", rule="O-CAPIL", color="#eb6834", dark="#d95926",
-         what="horizontal top, or flat bottom in the first 3 mm: capillarity, sinks", fix="angle the face or start / finish with a small area"),
+         what="horizontal top (capillarity, sinks) or flat bottom in the first 3 mm (start with a small area)",
+         fix="angle the face or start / finish with a small area"),
     dict(key="bleed", label="Flat overhang", rule="O-BLEED", color="#1baf7a", dark="#199e70",
          what="down-facing flat area above the part's base: thermal bleed, rough", fix="turn the bulk to the bottom or tilt the overhang"),
     dict(key="thinwall", label="Thin vertical wall", rule="O-THINWALL", color="#eda100", dark="#c98500",
-         what="wall under the thin-wall limit standing within 15 deg of vertical: porosity", fix="tilt the wall more than 15 deg"),
+         what="wall under the thin-wall limit standing within 15 deg of vertical: porosity (HP first)",
+         fix="tilt the wall more than 15 deg"),
     dict(key="smallup", label="Fine feature facing up", rule="O-SMALL", color="#e87ba4", dark="#d55181",
          what="thin detail facing up: bubbles, sinks, abrasion", fix="turn the detail face down"),
     dict(key="hole", label="Hole / pin not vertical", rule="O-HOLES", color="#008300", dark="#008300",
@@ -1028,14 +1055,21 @@ def issue_map(t, R=None, settings=None, prio=None):
     sin15 = math.sin(math.radians(15.0))
     hit = {}
     hit["stair"] = tilted & ((up & (ang < th_up)) | (down & (ang < th_dn)))
-    hit["capil"] = (up & flat) | (down & flat & (zf.min(1) <= zmin + band))
-    hit["bleed"] = down & flat & (zf.min(1) > zmin + band)
+    # the first / overhang split by planar face, as hp_penalty does: a ~1 deg tilt must not split a flat bottom
+    order, starts, grp = _planar_groups(t)
+    gmin = np.minimum.reduceat(zf.min(1)[order], starts)[grp]
+    hit["capil"] = (up & flat) | (down & flat & (gmin <= zmin + band))
+    hit["bleed"] = down & flat & (gmin > zmin + band)
     thin = np.zeros(len(a), bool)
     tf = info.get("_thin_faces")
     if tf is not None and len(tf):
         thin[np.asarray(tf, int)] = True
-    hit["thinwall"] = thin & (np.abs(nz) < sin15)
-    hit["smallup"] = thin & (nz > sin15)
+    if info.get("plate"):                                    # a plate's own big faces are not fine features
+        thin &= np.abs(n @ np.asarray(info["_thin_axis"], float)) < 0.9
+    shop = prio.get("_mode", "hp") == "shop"
+    hit["thinwall"] = thin & ((np.abs(nz) < math.cos(math.radians(15.0))) if shop else (np.abs(nz) < sin15))
+    zc = m.triangles_center @ R[2]
+    hit["smallup"] = thin & (nz > sin15) & (zc > float((zc * a).sum() / A))   # high and facing up, as in hp_penalty
     hole = np.zeros(len(a), bool)
     for ax, f, concave in cylinder_patches(t):
         if info.get("long_thin") and not concave:             # thin & long: O-LONG decides the body's axis
@@ -1044,7 +1078,7 @@ def issue_map(t, R=None, settings=None, prio=None):
             hole[f] = True
     hit["hole"] = hole
     face = np.zeros(len(a), bool)
-    mode = prio.get("_mode", "hp")
+    mode = "shop" if shop else "hp"
     for role, f in face_role_regions(t):
         want_up = role in ("text_debossed", "groove") or (role == "text_embossed" and mode == "shop")
         nzf, angf = nz[f], ang[f]
@@ -1063,7 +1097,10 @@ def issue_map(t, R=None, settings=None, prio=None):
     for i, d in enumerate(ISSUES):
         h = hit[d["key"]]
         mask |= (h.astype(np.uint16) << np.uint16(i))
-        rows.append(dict(d, share=round(float(a[h].sum() / A), 4), faces=int(h.sum())))
+        row = dict(d, share=round(float(a[h].sum() / A), 4), faces=int(h.sum()))
+        if shop and d["key"] == "thinwall":
+            row.update(what="thin wall not lying flat (shop rule: face-down rather than inclined)", fix="lay the wall flat")
+        rows.append(row)
     return dict(mask=mask, issues=rows, precedence=list(ISSUE_PRECEDENCE))
 
 
@@ -1344,7 +1381,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     height = H / length                                                # own longest dimension: spin-invariant
     terms = dict(stair=stair, top=top, last=last, first=first, xsec=0.0, bleed=bleed, height=height, warp=0.0, long=0.0,
                  longy=0.0, cyl=0.0, smallup=0.0, thinwall=0.0, ribs=0.0, hollow=0.0, dense=0.0, diag=0.0, tiger=0.0,
-                 matsurf=0.0, faces=0.0, load=0.0)
+                 matsurf=0.0, faces=0.0, load=0.0, holes=0.0)
     # O-DIAG: big planar faces between diag_min and diag_max
     pl = info.get("_planes") or []
     if pl:
@@ -1371,10 +1408,14 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
                 terms["warp"] = min(flat_pen, side_pen)
     # O-LONG / O-LONGY: thin & long parts
     if info.get("long_thin"):
-        lv = R @ np.array(info["_long_axis"])
-        cz = abs(lv[2])
-        horizontal = mode == "shop" or info.get("length", 0) > prio.get("_big_mm", 200.0)
-        terms["long"] = cz if horizontal else (1.0 - cz)
+        # long axis horizontal (HP56 p14 along Y, p18 starts with 'minimize Z'; 'vertical (sideways)' for small parts
+        # means on its side, p15 / p17); a strip stands on its edge when small (p15 / p17), lies flat when big (p14).
+        # SH 5.4: always horizontal.
+        terms["long"] = abs((R @ np.array(info["_long_axis"]))[2])
+        d = info.get("dims") or [1.0, 1.0, 1.0]
+        if mode != "shop" and d[1] >= 1.5 * d[2]:
+            ax = "_thin_axis" if info.get("length", 0) > prio.get("_big_mm", 200.0) else "_mid_axis"
+            terms["long"] = min(1.0, terms["long"] + 0.5 * (1.0 - abs((R @ np.array(info[ax]))[2])))
     if info.get("long_thin") or (info.get("plate") and info.get("big")):
         lv = R @ np.array(info["_long_axis"])
         hxy = math.hypot(lv[0], lv[1])
@@ -1385,10 +1426,13 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
         body = 0.0 if info.get("long_thin") else 1.0             # thin & long: O-LONG decides the axis (specific rule)
         terms["cyl"] = body * info["_cyl_frac"] * sum(c["w"] * (1 - abs((R @ np.array(c["ax"]))[2])) for c in info["_cyl"])
         nh = sum(c["holes"] for c in info["_cyl"])
+        tilt = lambda c: np.degrees(np.arccos(min(1.0, abs((R @ np.array(c["ax"]))[2])))) / 90.0
         if nh:
-            hx = HOLES_CRITICAL_X if (t.rules or {}).get("holes_critical") else 1.0
-            terms["cyl"] += hx * sum(c["holes"] / nh * np.degrees(np.arccos(min(1.0, abs((R @ np.array(c["ax"]))[2])))) / 90.0
-                                     for c in info["_cyl"])
+            terms["cyl"] += sum(c["holes"] / nh * tilt(c) for c in info["_cyl"])
+        if (t.rules or {}).get("holes_critical"):                 # U-HOLES is L1: weight 3 whatever the goal
+            ws = [c["holes"] for c in info["_cyl"]] if nh else [c["w"] for c in info["_cyl"]]
+            # full L1 cost from 10 deg of tilt on: a critical bore is vertical, not 'rather vertical'
+            terms["holes"] = float(sum(w * min(1.0, 9.0 * tilt(c)) for w, c in zip(ws, info["_cyl"])) / max(sum(ws), 1e-12))
     # O-SMALL / O-THINWALL: thin regions
     tfi = info.get("_thin_faces")
     if tfi is not None and len(tfi):
@@ -1441,7 +1485,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
         terms["load"] = abs(float((R @ (v / (np.linalg.norm(v) + 1e-12)))[2]))
     if with_xsec and prio.get("xsec", 0.0) > 0:
         terms["xsec"] = xsec_term(t, R, prio)
-    total = sum(prio.get(k, 0.0) * terms[k] for k in ORIENT_TERMS) + L1_WEIGHT * (terms["faces"] + terms["load"])
+    total = sum(prio.get(k, 0.0) * terms[k] for k in ORIENT_TERMS) + L1_WEIGHT * (terms["faces"] + terms["load"] + terms["holes"])
     return float(total), {k: round(float(v), 3) for k, v in terms.items()}
 
 
@@ -1457,7 +1501,7 @@ def explain_terms(terms, prio):
     """[(term, rule id, value, weight, contribution)] sorted by contribution - for the UI and the report"""
     out = []
     for k, v in terms.items():
-        w = L1_WEIGHT if k in ("faces", "load") else float(prio.get(k, 0.0))
+        w = L1_WEIGHT if k in L1_TERMS else float(prio.get(k, 0.0))
         out.append((k, TERM_RULE.get(k, ""), float(v), w, float(v) * w))
     return sorted(out, key=lambda x: -x[4])
 
@@ -1493,11 +1537,19 @@ def process_advice(templates, placed, settings, density=None):
         adv.append("Cooling: natural cooling (recommended for all materials for look & feel). [HP56 p9]")
     adv.append("Cooling profile 'Extract' if the job is cooled in the natural cooling unit. [HP56 p43]")
     # print profile (HP56 p14-16, p33-34; SH 7)
-    if dense and material == "PA12" and not acc:
+    fast = bool(dense and material == "PA12" and not acc)
+    if fast and thin:
+        adv.append(f"CONFLICT print profile: Fast helps dense parts ({short(dense)}), but thin walls ({short(thin)}) need "
+                   f"Standard / not Fast against porosity. Choose by the more critical parts or split the job. "
+                   f"[HP56 p16, p33-34; SH 10.6]")
+    elif fast:
         adv.append(f"Print profile: Fast helps dense parts ({short(dense)}) against sinks and heat; short bucket. [HP56 p16, SH 10.3]")
-    if any(t.info.get("length", 0) > 150 for t in used) and str(_sget(settings, "print_profile", "balanced")) == "balanced":
-        adv.append("Balanced profile: parts that are long in Z belong in the centre; Standard reduces lateral warpage. [HP56 p14-15]")
-    if thin and material in ("PA12", "PA12W"):
+    tall = sorted({p.template.name for p in placed if p.R is not None
+                   and float(np.ptp(p.template.mesh.vertices @ np.asarray(p.R)[2])) > 100.0})
+    if tall and str(_sget(settings, "print_profile", "balanced")) == "balanced":
+        adv.append(f"Balanced profile: parts taller than 100 mm in Z ({short(tall)}) belong in the centre; Standard "
+                   f"reduces lateral warpage. [HP56 p14-15]")
+    if thin and material in ("PA12", "PA12W") and not fast:
         adv.append(f"Porosity on thin walls ({short(thin)}): keep RH well above 50 %, small features in the centre, "
                    f"Standard profile for PA12, recoater delay in Balanced. [HP56 p33-34, SH 3.3]")
     # density (K5)
@@ -1507,8 +1559,8 @@ def process_advice(templates, placed, settings, density=None):
             lo, hi = (0.08, 0.10) if mode != "shop" else (0.12, 0.22)
         d = float(density)
         src = "HP56 p5, p15, p19" if mode != "shop" else "SH 6.1"
-        if d > 0.20 and (dense or mode != "shop"):
-            adv.append(f"Packing density {100 * d:.1f} % - above 20 % is strongly discouraged for dense parts. [HP56 p15]")
+        if d > 0.20 and dense:
+            adv.append(f"Packing density {100 * d:.1f} % - above 20 % is strongly discouraged for dense parts. [HP56 p16]")
         elif d < lo:
             adv.append(f"Packing density {100 * d:.1f} % is below the target {100 * lo:.0f}-{100 * hi:.0f} %: add parts or use a shorter bucket. [{src}]")
         elif d > hi:
@@ -1535,7 +1587,8 @@ def process_advice(templates, placed, settings, density=None):
                    f"fresh powder ratio as specified. [HP56 p4, SH 3.1]")
     adv.append("Repeat jobs: keep the orientation and print configuration constant for repeatability. [HP56 p11]")
     if mode == "shop":
-        adv.append("Rule priority: shop handbook first on the listed conflicts (K1-K11).")
+        ks = [c["id"] for c in CONFLICTS if c["resolution"]["hp"] != c["resolution"]["shop"]]
+        adv.append(f"Rule priority: shop handbook first on the conflicts where it differs ({', '.join(ks)}).")
     return adv
 
 
