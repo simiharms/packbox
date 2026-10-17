@@ -575,6 +575,10 @@ def part_weights(t, settings):
         w["smallup"] *= 1.5                                      # HP56 p33: bubbles more likely in Standard mode
     elif profile == "balanced":
         w["thinwall"] *= 1.5                                     # HP56 p33: porosity more likely in Balanced mode
+    lw = (_sget(settings, "learned_weights", None) or {}).get("orient") or {}
+    for k, m in lw.items():                                      # learned multipliers (packbox_learn), L2 / L3 only
+        if k in ORIENT_TERMS and k in w:
+            w[k] *= float(np.clip(float(m), 0.5, 2.0))
     w["_stair"] = stair_limits(material, _sget(settings, "print_profile", "balanced"))
     w["_material"] = material
     w["_big_mm"] = float(_sget(settings, "big_part_mm", 200.0))

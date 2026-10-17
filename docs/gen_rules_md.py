@@ -24,14 +24,17 @@ def main():
     L.append("This file is generated from `packbox_rules.py` by `docs/gen_rules_md.py`; edit the code, not this file.\n")
     L.append("## Sources\n")
     L.append(table([(k, v) for k, v in pr.SOURCES.items()], ["key", "document"]))
-    L.append("\nPage numbers are the printed page numbers of each document.\n")
+    L.append("\nHP56 page numbers are the PDF pages of the HP document; HP56 is quoted from the document itself. The "
+             "other HP and HP-partner documents could only be read as search excerpts so far: those statements are "
+             "marked '(excerpt)' and their wording and page are to be checked. PB marks packbox defaults for numbers "
+             "HP does not give - they are settings.\n")
     L.append("## Hierarchy: which rule wins\n")
     L.append("When two rules pull a part in different directions, the higher level wins. Inside levels 2 and 3 the "
              "rules are weighed against each other with the part's goal mix (look & feel / accuracy / mechanical), "
              "see the weight table.\n")
     L.append(table([(f"L{k}", v) for k, v in pr.LEVELS.items()], ["level", "meaning"]))
-    L.append("\nThe build setting **rule priority** decides the listed conflicts: `hp` (default) follows the official "
-             "HP guide, `shop` follows the Slicing Handbook. Decisions of the owner (USER) override both.\n")
+    L.append("\nHP56 (the guide for the 5600) wins over the other HP and partner documents; they only fill in where "
+             "HP56 is silent. Decisions of the owner (USER) are explicit requirements.\n")
     L.append("## Rules\n")
     for scope, title in (("constraint", "Hard constraints"), ("orientation", "Orientation (per part)"),
                          ("placement", "Placement (per part)"), ("build", "Build level (holistic)"),
@@ -70,10 +73,10 @@ def main():
     L.append("## Conflicts and how they are resolved\n")
     for c in pr.CONFLICTS:
         L.append(f"**{c['id']} — {c['title']}**  ")
-        L.append(f"*HP:* {c['hp']}  ")
-        L.append(f"*Shop:* {c['shop']}  ")
-        L.append(f"*HP first:* {c['resolution']['hp']}  ")
-        L.append(f"*Shop first:* {c['resolution']['shop']}\n")
+        L.append(f"*HP56:* {c['hp']}  ")
+        if c.get("other", "-") != "-":
+            L.append(f"*Other HP / partner documents:* {c['other']}  ")
+        L.append(f"*packbox:* {c['resolution']['hp']}\n")
     L.append("## Terms the guides do not define, and how packbox quantifies them\n")
     L.append(table([(k, v) for k, v in pr.UNDEFINED_TERMS.items()], ["term", "packbox"]))
     L.append("")

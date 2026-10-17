@@ -20,7 +20,7 @@ SHORT = {
     "xsec": "Cross-section change", "bleed": "Thermal bleed", "height": "Part height", "warp": "Warpage (flat & thin)",
     "long": "Long & thin", "longy": "Long parts along Y", "cyl": "Holes vertical", "smallup": "Small features down",
     "thinwall": "Thin walls tilted", "ribs": "Ribs face down", "hollow": "Hollow parts not flat",
-    "dense": "Dense parts tilted", "diag": "Diagonal finish (shop)", "tiger": "Tiger stripes",
+    "dense": "Dense parts tilted", "tiger": "Tiger stripes",
     "matsurf": "Material tops / bottoms", "center": "Centre of platform", "low": "Low in the box",
     "layer": "Layer-area jumps", "homog": "Homogeneity", "jobh": "Short build (floor)",
 }
@@ -29,9 +29,8 @@ FACTORS = {
     "smallup": "Standard profile x1.5 (HP56 p33, bubbles)",
     "thinwall": "Balanced profile x1.5 (HP56 p33, porosity)",
     "tiger": "only PA12S and PA12W (HP56 p31)",
-    "matsurf": "only PA12W and PA12FR (HP56 p30)",
+    "matsurf": "only PA12W, PA12FR (HP56 p30) and TPU (Forward AM, >= 1)",
     "jobh": "scaled by scarcity in the engine (P-FLOOR)",
-    "diag": "off when 'diagonal finish' is unticked",
 }
 
 # Build objective J (DESIGN_v3 3.4). Replaced by the engine's own constants when it exposes them.
@@ -39,11 +38,11 @@ OBJECTIVE = [
     ("unplaced", "1000 per part", "a part that did not fit", "C-BOX"),
     ("height", "100 x H / H_usable x (0.2 + 0.8 sc)", "build height; cheap while the volume is free", "P-FLOOR"),
     ("quality", "sum of q x orientation penalty", "each part's orientation cost times its quality slider", "O-*, U-*"),
-    ("jumps", "20", "fused-area jumps above 40 % per 1 mm (50 % Fast) and 25 % per 5 mm", "P-JUMPS"),
+    ("jumps", "20", "fused-area jumps, peaks, start and finish against the reference area", "P-JUMPS"),
     ("homog", "5", "fused volume per cell of a 4 x 3 XY grid (Y counts 1.5x)", "P-HOMOG"),
     ("center", "part weight 'center'", "sensitive parts away from the platform centre", "P-CENTER, P-EDGE"),
     ("low", "part weight 'low'", "height of warpage-prone and accurate parts", "P-LOW"),
-    ("group", "part grouping", "spread of grouped families and Z-stagger violations", "U-GROUP, P-ZSTAGGER"),
+    ("group", "part grouping", "spread, levels and shuffle of grouped families", "U-GROUP, P-NOARRAY"),
 ]
 
 
@@ -73,8 +72,7 @@ def data():
     for g in goals:
         for m in pr.MATERIALS:
             for p in pr.PRINT_PROFILES:
-                s = SimpleNamespace(priority=g, emphasis=None, material=m, print_profile=p, rule_priority="hp",
-                                    diag_finish=True)
+                s = SimpleNamespace(priority=g, emphasis=None, material=m, print_profile=p)
                 w = pr.part_weights(None, s)
                 combos[f"{g}|{m}|{p}"] = [round(float(w[k]), 3) for k in pr.TERM_WEIGHTS]
                 stair[f"{m}|{p}"] = list(pr.stair_limits(m, p))

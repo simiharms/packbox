@@ -240,7 +240,7 @@ const weights = () => D.combos[`${st.goal}|${st.material}|${st.profile}`];
 
 /* ladder */
 $("#eyebrow").textContent = `packbox · rule book ${D.version}`;
-$("#nconf").textContent = `${D.n_conflicts} documented conflicts between the HP guide and the shop handbook are listed with their resolution in RULES.md.`;
+$("#nconf").textContent = `${D.n_conflicts} documented conflicts and open interpretations within the HP documents are listed with packbox's resolution in RULES.md.`;
 $("#l1txt").textContent = `weight ${fmt(D.l1)}`;
 $("#ladder").innerHTML = D.levels.map((l) => `<li><span class="lv">L${l.level}</span><div><strong>${esc(l.meaning)}</strong>
   <div class="chips">${l.rules.map((r) => `<span class="chip" title="${esc(r.title)}">${esc(r.id)}</span>`).join("")}</div></div>

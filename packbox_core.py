@@ -88,6 +88,10 @@ class Settings:
     floor_mode: str = "auto"          # auto: floor first only when the volume is scarce (USER) | always | off
     run_time: str = "normal"          # automatic budgets: normal (about 2x the greedy time, up to ~5 min) | quick
     relax_orientation: bool = True    # copies that fit in no allowed orientation: search again (RELAX_STEPS)
+    learn_log: bool = True            # write the job as learning data (packbox_learn; local folder learn_dir)
+    learn_dir: str = ""               # learning folder ("" = ~/.packbox/learning or PACKBOX_LEARN_DIR)
+    use_learned: str = "auto"         # learned weight multipliers: auto (if activated in the Learning page) | on | off
+    learned_weights: dict = None      # filled by pack() from packbox_learn: {"orient": {term: x}, "build": {term: x}}
     optimizer_time: float = 0.0       # s budget of the global optimizer, 0 = automatic (run_time)
     optimizer_evals: int = 0          # > 0: the optimizer stops after this many evaluations instead (same seed = same layout
                                       # on any machine and load; the time budget is then only a safety cap)
@@ -126,6 +130,8 @@ class Settings:
         s.zstagger_mm = 0.0                                         # v4: grouped copies share one level (HP56 p17)
         s.optimizer_time = float(s.optimizer_time or 0)
         s.run_time = "quick" if str(s.run_time).lower() == "quick" else "normal"
+        s.use_learned = str(s.use_learned).lower() if str(s.use_learned).lower() in ("auto", "on", "off") else "auto"
+        s.learn_log = bool(s.learn_log)
         s.optimizer_evals = max(0, int(s.optimizer_evals or 0))
         s.optimize, s.seed = bool(s.optimize), int(s.seed or 0)
         s.clamped = []                                              # L0 C-GAP: no gap below GAP_MIN (pack() logs it)
@@ -379,14 +385,23 @@ HOMOG_Y = 1.5        # P-HOMOG: variation along Y counts 1.5x (HP56 p5: more not
 JUMP_5MM = 0.25      # default of Settings.jump_5mm: largest relative change of the fused area within 5 mm
 PEAK_X = 1.5         # default of Settings.peak_x: a slice above 1.5 x the reference area is a peak
 PEAK_W = 0.25        # weight of the squared peak excess (per mm) in the jump cost
+REL_FLOOR = 1.0      # jumps are relative to max(area before, area after, REL_FLOOR x the reference area): a change
+                     # counts as it looks on the fused-area chart, not relative to a small area
 ONSET_MM = 3.0       # the start and the end of the build ...
 ONSET_X = 1.0        # ... should not carry more than the reference area (start and finish small, HP56 p6, HP17)
 ONSET_W = 0.25
 LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted mean height, 0..1)
 # weights of the terms of J (DESIGN_v3 3.4). packbox_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
 OBJ_W = dict(unplaced=1000.0, height=100.0, quality=1.0, jumps=20.0, homog=5.0, center=2.0, low=2.0, group=2.0)
-GROUP_W = dict(spread=1.0, level=3.0, balance=0.5, align=0.25, stack=0.5, orient=3.0)   # inside the 'group' term
+# inside the 'group' term (x OBJ_W["group"]): a level beyond the needed ones costs 25 x 2 = 50 - grouping is an
+# explicit part requirement (U-GROUP, L1): only lack of room in the plane justifies a second level
+GROUP_W = dict(spread=1.0, level=25.0, over=10.0, balance=0.5, align=0.25, stack=0.5, orient=3.0)
 LEVEL_TOL = 1.0                     # mm: grouped copies whose bottoms differ by less share one level (plane)
+GROUP_SPLIT = False                 # True: split grouped families into levels of a similar number of copies so that
+                                    # no level makes a fused-area peak (HP56 p17 Fig 13: 10 plates, 2 per level).
+                                    # Off: grouping is an explicit part requirement (L1) and outranks the thermal
+                                    # profile (L4) - grouped copies share one plane while it has room (USER 2026-10-17)
+LEVEL_FILL = 1.0                    # GROUP_SPLIT: one level's largest cross-sections may reach LEVEL_FILL x peak_x x A_ref
 
 
 @dataclass
@@ -516,7 +531,7 @@ def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
     """P-JUMPS / P-HOMOG in Z (HP56 p5, p6 Fig 2: homogeneous fused area over the height, no large changes of the
     cross-section): the thermal quality of the build's fused-area profile A (mm² per CS_DZ slice).
       * jumps: relative change within 1 mm and within 5 mm inside the build,
-            rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k), 0.25 * A_ref),
+            rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k), REL_FLOOR * A_ref),
         over the limits L1 (per 1 mm) and L5 (per 5 mm) - packbox defaults, HP gives no number;
       * peaks: slices with more than PX x the reference area (many big cross-sections in the same layers);
       * onset / finish: the first / last ONSET_MM of the build carrying more than ONSET_X x the reference area
@@ -541,7 +556,7 @@ def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
     def rel(k):
         p = np.r_[np.zeros(k), a, np.zeros(k)]
         x0, x1 = p[:-k], p[k:]
-        return np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), 0.25 * m)
+        return np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), REL_FLOOR * m)
     r1, r5 = rel(1), rel(5)
     v1, v5 = np.maximum(r1 - L1, 0.0), np.maximum(r5 - L5, 0.0)
     n = len(a)
@@ -688,12 +703,27 @@ def family_levels(zb, tol=LEVEL_TOL):
     return lab, [float(np.median(zb[lab == k])) for k in range(int(lab.max()) + 1 if len(zb) else 0)]
 
 
+def level_quota(t, i, ctx, n):
+    """(copies per level, levels) of a grouped family of n copies in orientation i: all n in one plane, or with
+    GROUP_SPLIT as many side by side as the level's fused area allows (LEVEL_FILL x peak_x x reference area over the
+    copy's largest cross-section), the levels then filled evenly - 7 copies at 3 per level give 3 / 2 / 2"""
+    if n <= 1 or not ctx.A_ref or not GROUP_SPLIT:
+        return max(n, 1), 1
+    a = float(np.max(orient_profile(t, i)))
+    q = max(1, int(LEVEL_FILL * float(ctx.settings.peak_x) * float(ctx.A_ref) / max(a, 1e-9)))
+    if q >= n:
+        return n, 1
+    lv = -(-n // q)
+    return -(-n // lv), lv
+
+
 def group_terms(placed, ctx):
     """'group' of J for every grouped family (U-GROUP, P-NOARRAY; HP56 p17: a similar number of identical parts at
     each level, shuffled so they do not line up along the same XY coordinates; p11: same orientation): spread around
-    the family centre, every base level beyond the first (copies whose bottoms differ by more than LEVEL_TOL), uneven
-    numbers of copies per level, aligned centres, stacked copies without XY offset, copies not sharing the orientation
-    up to a Z rotation. Returns (cost, {template: detail})."""
+    the family centre, every base level beyond the levels needed (level_quota; copies whose bottoms differ by less
+    than LEVEL_TOL share a level), copies above a level's quota, uneven numbers of copies per level, aligned centres,
+    stacked copies without XY offset, copies not sharing the orientation up to a Z rotation.
+    Returns (cost, {template: detail})."""
     fams = {}
     for p in placed:
         if ctx.part(p.template)["grouped"]:
@@ -710,9 +740,11 @@ def group_terms(placed, ctx):
         r0 = 0.5 * math.sqrt(n * float((fp[:, 0] * fp[:, 1]).mean()))
         spread = max(0.0, r / max(r0, 1.0) - 1.0)
         lab, lv = family_levels(lo[:, 2])
-        level = float(len(lv) - 1)
+        quota, need = level_quota(ps[0].template, ps[0].orient_index, ctx, n)
         cnt = np.bincount(lab)
-        balance = float(cnt.max() - cnt.min()) if len(cnt) > 1 else 0.0
+        level = float(max(0, len(lv) - need))
+        over = float(np.maximum(cnt - quota, 0).sum())
+        balance = float(max(0, cnt.max() - cnt.min() - 1)) if len(cnt) > 1 else 0.0
         gxy, dz, neigh = family_pairs(lo, hi)
         iu = np.triu_indices(n, 1)
         dm = np.abs(mid[:, None, :2] - mid[None, :, :2])
@@ -723,11 +755,13 @@ def group_terms(placed, ctx):
         stack = float((np.clip(1.0 - off / st_off, 0.0, 1.0) * ((gxy < 0) & zdis))[iu].sum())
         z0 = ps[0].R[2]
         ori = sum(1 for p in ps[1:] if np.abs(p.R[2] - z0).max() > 1e-3)
-        cost = (GROUP_W["spread"] * spread + GROUP_W["level"] * level + GROUP_W["balance"] * balance
-                + GROUP_W["align"] * align + GROUP_W["stack"] * stack + GROUP_W["orient"] * ori)
+        cost = (GROUP_W["spread"] * spread + GROUP_W["level"] * level + GROUP_W["over"] * over
+                + GROUP_W["balance"] * balance + GROUP_W["align"] * align + GROUP_W["stack"] * stack
+                + GROUP_W["orient"] * ori)
         total += cost
         out[name] = dict(members=n, orientation_same=ori == 0, base_mm=round(lv[0], 1) if lv else None,
-                         levels=len(lv), levels_mm=[round(z, 1) for z in lv], per_level=cnt.tolist(), aligned=int(align),
+                         levels=len(lv), levels_needed=need, per_level_quota=quota, levels_mm=[round(z, 1) for z in lv],
+                         per_level=cnt.tolist(), aligned=int(align),
                          spread=round(spread, 3), cost=round(cost, 3))
     return total, out
 
@@ -755,7 +789,9 @@ def objective(placed, unplaced, ctx):
       homog     5 x XY inhomogeneity (P-HOMOG)
       center    2 x centre pull and border band (P-CENTER, P-EDGE)
       low       2 x heights of the P-LOW parts (+ tie-break)
-      group     2 x grouped families (U-GROUP, P-ZSTAGGER, P-NOARRAY)"""
+      group     2 x grouped families (U-GROUP, P-NOARRAY)
+    With learned build multipliers (Settings.learned_weights["build"], packbox_learn) every term but 'unplaced' is
+    scaled by its multiplier (bounded to LEARN_BOUNDS)."""
     s = ctx.settings
     terms = dict.fromkeys(OBJ_W, 0.0)
     terms["unplaced"] = OBJ_W["unplaced"] * sum(ctx.part(t)["count"] for t, _ in unplaced)
@@ -770,11 +806,16 @@ def objective(placed, unplaced, ctx):
         c, lw = placement_terms(placed, ctx)
         terms["center"], terms["low"] = OBJ_W["center"] * c, OBJ_W["low"] * lw
         terms["group"] = OBJ_W["group"] * group_terms(placed, ctx)[0]
+    lw = (s.learned_weights or {}).get("build") if s.learned_weights else None
+    if lw:
+        for k, m in lw.items():
+            if k in terms and k != "unplaced":                    # L0 is never learned
+                terms[k] *= float(np.clip(float(m), *LEARN_BOUNDS))
     return float(sum(terms.values())), {k: round(float(v), 4) for k, v in terms.items()}
 
 
 # =========================================================================== packer
-PLACE_GROUP_W = dict(near=1.5, level=0.6, align=0.04, stack=0.1)   # grouped copies while placing
+PLACE_GROUP_W = dict(near=1.5, level=3.0, align=0.04, stack=0.1)   # grouped copies while placing
 HOMOG_PLACE_W = 0.1                 # P-HOMOG while placing: crowding of the XY cell
 TH_PLACE_W = 0.3                    # P-JUMPS while placing: weight of the peak / onset increase (thermal())
 ORIENT_TIE = 0.05                   # orientations within this penalty of the best count as equally good
@@ -782,6 +823,7 @@ ORIENT_RELAX = 1.5                  # quality 0: tolerance above the best orient
 RELAX_STEPS = (0.35, 0.9)           # tolerances of the relaxed searches (copies that fit in no allowed orientation)
 RELAX_W = 3.0                       # placement cost per unit of penalty above the quality filter's limit (pen_lock) ...
 RELAX_J = 10.0                      # ... and in J: a relaxed orientation only where it makes a copy fit
+LEARN_BOUNDS = (0.5, 2.0)           # learned multipliers (packbox_learn) are clipped to this range
 ORIENT_STATE = ("orients", "penalty", "terms", "n_free", "spins", "spin_base", "kernels", "ext", "profiles", "reserve",
                 "pen_lock")
 
@@ -1075,7 +1117,9 @@ class Packer:
         lo = np.array([p.lo for p in same]); hi = np.array([p.hi for p in same])
         mid = (lo + hi) / 2.0
         size = np.min(hi[:, :2] - lo[:, :2], axis=1)
-        return dict(c=mid.mean(0)[:2] / self.pitch, base=float(np.median(lo[:, 2])), levels=family_levels(lo[:, 2])[1],
+        lab, lv = family_levels(lo[:, 2])
+        return dict(c=mid.mean(0)[:2] / self.pitch, base=float(np.median(lo[:, 2])), levels=lv,
+                    counts=np.bincount(lab, minlength=len(lv)), quota=level_quota(t, same[0].orient_index, self.ctx, t.qty)[0],
                     lo=lo, hi=hi, mid=mid, size=size)
 
     # ---- main loop
@@ -1127,20 +1171,21 @@ class Packer:
 
         def thermal(prof):
             """increase of the thermal cost of the layer profile for every bottom layer z of a part: peak / onset
-            (mm units) and the interior jumps between neighbouring layers over L1 (the layer below the part to the
-            layer above it; a window into empty powder is the build's start or end, not a jump)"""
+            (mm units) and the jumps between neighbouring layers over L1, from the layer below the part to the layer
+            above it. Below the expected build top H_ref every window counts (empty layers there will be filled);
+            above it a window into empty powder is the build's end, not a jump."""
             L, Z = len(prof), int(N[2])
             idx = np.arange(Z)[:, None] + np.arange(-1, L + 1)[None, :]
             base = np.where(idx >= 0, np.r_[layer, np.zeros(L + 1)][np.maximum(idx, 0)], 0.0)
             new = base + np.r_[0.0, prof, 0.0][None, :]
             th = np.where((idx >= wz) & (idx < wz + k_on), ONSET_X, float(s.peak_x))
             f = lambda x: np.maximum(x / T_vox - th, 0.0) ** 2
-            inner = idx[:, 1:] > wz
+            inner, below = idx[:, 1:] > wz, idx[:, 1:] < H_ref
 
             def jc(x):
                 x0, x1 = x[:, :-1], x[:, 1:]
-                r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), 0.25 * T_vox)
-                return (np.maximum(r - ctx.L1, 0.0) ** 2 * ((x0 > 1e-6) & (x1 > 1e-6) & inner)).sum(1)
+                r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), REL_FLOOR * T_vox)
+                return (np.maximum(r - ctx.L1, 0.0) ** 2 * (((x0 > 1e-6) & (x1 > 1e-6)) | below) * inner).sum(1)
             return (f(new) - f(base)).sum(1) * self.pitch + jc(new) - jc(base)
         H_cap = wz + ctx.H_cap / self.pitch if math.isfinite(ctx.H_cap) else float("inf")
         if not math.isfinite(H_cap):
@@ -1293,8 +1338,8 @@ class Packer:
 
     def _group_score(self, t, i, fam, feas, cx, cy):
         """placement cost of a grouped copy (U-GROUP, P-NOARRAY; HP56 p17): attraction to the family centre, its
-        bottom on one of the family's levels (a new level costs as much as 3 x LEVEL_TOL off), no common x / y
-        lines, stacked copies offset"""
+        bottom on a family level that is not full (level_quota); a full level or a new level while one still has
+        room costs as much as 3 x LEVEL_TOL off; no common x / y lines, stacked copies offset"""
         W, p = PLACE_GROUP_W, self.pitch
         elo, ehi = orient_ext(t, i)
         K, o = self.kernel(t, i)[:2]
@@ -1305,8 +1350,11 @@ class Packer:
         sc = W["near"] * np.hypot(cx - fam["c"][0], cy - fam["c"][1]) / float(np.hypot(self.N[0], self.N[1]))
         zb = lo[:, 2]
         tol = max(LEVEL_TOL, 0.5 * p)
-        dl = np.min(np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :]), axis=1)
-        sc = sc + W["level"] * np.clip(dl / tol, 0, 3)
+        D = np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :])
+        j, dl = np.argmin(D, axis=1), np.min(D, axis=1)
+        full = fam["counts"] >= fam["quota"]
+        lv_cost = np.where(dl < tol, np.where(full[j], 3.0, 0.0), 0.5 if full.all() else np.clip(dl / tol, 0, 3))
+        sc = sc + W["level"] * lv_cost
         own = min(size[0], size[1])
         st_off = max(5.0, 0.1 * min(own, float(fam["size"].min())))
         for j in range(len(fam["lo"])):
@@ -1616,7 +1664,7 @@ class CrossSectionOptimizer:
     the relative 1 mm jumps as a tie-breaker. No height term: the height is only a limit, H0 + the scarcity allowance.
       * vertical shift: same XY and orientation, any free height
       * relocate: anywhere in the box, current orientation or an equally good one (not for grouped/critical parts)
-      * family: a grouped family only as a whole, every copy by the same number of layers (U-GROUP)
+      * family: a level of a grouped family only as a whole, every copy by the same number of layers (U-GROUP)
     A move is kept only if it lowers the cost, does not raise the largest violation, passes the exact mesh-distance
     check, stays below the height limit and does not worsen the part's HP orientation penalty. Warpage-prone parts
     move up only within the lowest quarter of the build (P-LOW, HP56 p11, p14)."""
@@ -1767,8 +1815,9 @@ class CrossSectionOptimizer:
         return ok
 
     def family_vertical(self, ks, cur):
-        """U-GROUP: a grouped family moves only as a whole - every copy by the same number of layers, so the copies
-        keep their common plane and their neighbourhood. The copies are removed from the grids by the caller."""
+        """U-GROUP: one level of a grouped family moves only as a whole - every copy by the same number of layers, so
+        the copies keep their common plane and their neighbourhood. The copies are removed from the grids by the
+        caller."""
         P = self.pk.pitch
         dz = None
         for k in ks:
@@ -1878,10 +1927,13 @@ class CrossSectionOptimizer:
                                    cost0=round(c0, 4), cost=round(cur, 4), budget_s=round(budget, 1),
                                    elapsed_s=round(time.time() - t0, 1)))
                 if self.ctx.part(p.template)["grouped"]:
-                    if p.template.name in fam_done:
+                    fam = [j for j, q in enumerate(self.placed) if q.template is p.template]
+                    lab = family_levels([float(self.placed[j].lo[2]) for j in fam])[0]
+                    ks = [j for j, l in zip(fam, lab) if l == lab[fam.index(k)]]     # k's level of the family
+                    key = (p.template.name, min(ks))
+                    if key in fam_done:
                         continue
-                    fam_done.add(p.template.name)
-                    ks = [j for j, q in enumerate(self.placed) if q.template is p.template]
+                    fam_done.add(key)
                     for j in ks:
                         self.stamp(self.placed[j], -1)
                     ok = self.family_vertical(ks, cur); kind = "family"
@@ -2086,15 +2138,14 @@ class FloorCompactor:
         W = float(self.ctx.floor_weight)
         grav = self.ctx.gravity(t)
         same = [q for q in self.placed if q.template is t]
-        g = (np.mean([(q.lo + q.hi) / 2 for q in same], axis=0) / self.pk.pitch
-             if self.ctx.part(t)["grouped"] and same else None)
+        fam = self.pk._family(t, same) if self.ctx.part(t)["grouped"] and same else None
 
         def f(t_, i, feas, K):
             cen = self.pk.kernel(t_, i)[2]
             top = feas[:, 2] + K.shape[2]
             sc = grav * (feas[:, 2] + cen[2]) / Nz + W * np.maximum(0, top - H) / Nz + orient_cost(t_, i, q_t)
-            if g is not None:
-                sc = sc + 1.5 * np.linalg.norm(feas + cen - g, axis=1) / np.linalg.norm(self.N)
+            if fam is not None:                              # U-GROUP: next to the family, on its level
+                sc = sc + self.pk._group_score(t_, i, fam, feas, feas[:, 0] + cen[0], feas[:, 1] + cen[1])
             return sc
         return f
 
@@ -2958,6 +3009,7 @@ def _restore_states(placed, states):
 
 
 # automatic time budgets (s) per run-time preset, from the greedy time t: (factor, min, max)
+RUN_TARGET = dict(quick=150.0, normal=300.0)    # s: relaxed searches only while the job stays below this
 AUTO_BUDGET = dict(quick=dict(optimizer=(1.0, 20, 180), compaction=(0.3, 10, 60)),
                    normal=dict(optimizer=(2.0, 60, 240), compaction=(0.5, 20, 90)))
 
@@ -2969,11 +3021,20 @@ def auto_budget(stage, t, settings):
 
 def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
          formats=("step", "3mf", "png"), frames=None):
+    if settings.learned_weights is None and settings.use_learned != "off":
+        try:                                               # learned multipliers: only if activated (packbox_learn)
+            import packbox_learn
+            settings.learned_weights = packbox_learn.learned_weights(settings)
+        except Exception as ex:
+            log(f"packbox: learned weights not loaded ({type(ex).__name__}: {ex}) - rule book weights")
+    if settings.learned_weights:
+        log(f"packbox: learned weight multipliers v{settings.learned_weights.get('version')} in use "
+            f"(orientation {settings.learned_weights.get('orient') or {}}, build {settings.learned_weights.get('build') or {}})")
     pk = Packer(settings, log, progress, cancel)
     n_req = sum(t.qty for t in templates)
     log(f"packbox: box {tuple(settings.box)} mm, gap {settings.gap} mm, walls {settings.wall_xy}/{settings.wall_z}/"
         f"{settings.wall_top} mm (side/floor/ceiling), {n_req} parts, quality {settings.quality:.2f} ({settings.priority_text()}), "
-        f"{settings.material} {settings.print_profile}, rules {settings.rule_priority} first, grouping {settings.grouping}, "
+        f"{settings.material} {settings.print_profile}, run time {settings.run_time}, "
         f"floor {settings.floor_mode}, voxel {pk.pitch:.2f} mm, cross-section optimizer {'on' if settings.cross_section else 'off'}")
     seen = {}
     for t in templates:                                       # unique names (STEP assembly, reports)
@@ -3030,7 +3091,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     pk.ctx = ctx
     pk.timing["scarcity"] = time.time() - ts
     stages = []
-    def search(scale=1.0, tag=""):
+    def search(scale=1.0, tag="", cap=float("inf")):
         """greedy placement (one run, or the v2 restarts when the optimizer is off) and the global optimizer"""
         # ---- greedy placement (one run), or the v2 restarts when the optimizer is off
         t_run = time.time()
@@ -3070,7 +3131,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         opt_res = None
         if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
             tg = time.time()
-            budget = scale * (settings.optimizer_time if settings.optimizer_time > 0 else auto_budget("optimizer", t_pack, settings))
+            budget = min(cap, scale * (settings.optimizer_time if settings.optimizer_time > 0
+                                       else auto_budget("optimizer", t_pack, settings)))
             # a full-resolution decode with forced orientations: about the greedy run without its orientation ranking
             t_full = max(0.0, t_pack - pk.timing.get("coarse", 0.0))
             try:
@@ -3099,7 +3161,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     placed, unplaced, J_greedy, opt_res, t_pack, orders, results = search()
     # ---- relaxed orientations (L0 before O-*): copies that fit in no orientation the quality filter allows. Step 1:
     # the parts with unplaced copies get the tolerance RELAX_STEPS[0]; step 2 (copies still left over): every part
-    # gets RELAX_STEPS[1]. Each step runs the search again with half the budget; J keeps the better layout.
+    # gets RELAX_STEPS[1]. Each step runs the search again with 0.4 x the optimizer budget, only while the job stays
+    # within RUN_TARGET; J keeps the better layout. The later stages keep the budgets of the first search (t_pack).
     relaxed = []
     for step, delta in enumerate(RELAX_STEPS if settings.relax_orientation else ()):
         if not unplaced:
@@ -3108,16 +3171,23 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         tight = [t for t in {id(t): t for t in pool}.values() if t.reserve]
         if not tight:
             continue
+        # run-time target: the later stages keep their budgets; a relaxed greedy run takes up to ~2.5x the first one
+        tail = auto_budget("compaction", t_pack, settings) + float(np.clip(0.5 * t_pack, 15, 120))
+        left = RUN_TARGET[settings.run_time] - (time.time() - t0) - tail
+        if settings.optimizer_time <= 0 and left < 2.5 * t_pack + 10:
+            log(f"  {len(unplaced)} copies did not fit - no time left for a relaxed search (run time {settings.run_time})")
+            break
         J_a = objective(placed, unplaced, ctx)[0]
         prev = {id(t): orient_state(t) for t in tight}
         for t in tight:
             pk.reorient(t, max(orient_delta(part_quality(t, settings)), delta))
         log(f"  {len(unplaced)} copies did not fit - searching again with orientation tolerance {delta:g} for "
             f"{', '.join(t.name for t in tight)}")
-        res_b = search(0.4, f" (relaxed {delta:g})")
+        res_b = search(0.4, f" (relaxed {delta:g})", cap=max(10.0, left - 2.5 * t_pack) if settings.optimizer_time <= 0
+                       else float("inf"))
         J_b = objective(res_b[0], res_b[1], ctx)[0]
         if J_b < J_a - 1e-6:
-            placed, unplaced, J_greedy, opt_res, t_pack, orders, results = res_b
+            placed, unplaced, J_greedy, opt_res, _, orders, results = res_b
             relaxed = sorted(set(relaxed) | {t.name for t in tight})
             log(f"  relaxed orientations kept: J {J_a:.2f} -> {J_b:.2f}, {len(placed)} placed")
         else:
@@ -3234,6 +3304,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    used_height_mm=float(hi[2]) if placed else 0.0,
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
                    compaction=comp_res, relaxed_orientation=relaxed,
+                   learned=dict(version=settings.learned_weights.get("version"), orient=settings.learned_weights.get("orient"),
+                                build=settings.learned_weights.get("build")) if settings.learned_weights else None,
                    mean_hp_penalty=float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else None,
                    advice=advice, runtime_s=round(time.time() - t0, 1),
                    priority_text=settings.priority_text(), goal_shares=settings.shares(), cross_section=cs,
@@ -3271,4 +3343,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         except Exception:
             pass
     log("packbox: time " + ", ".join(f"{k} {v}{'' if k.endswith('_n') else ' s'}" for k, v in tm.items()))
+    if settings.learn_log:                                 # learning data (separate from packing; never raises)
+        import packbox_learn
+        jid = packbox_learn.log_job(summary, placed, templates, settings, name=Path(str(out)).name, log=log)
+        summary["learning_job"] = jid
     return summary, placed, unplaced
