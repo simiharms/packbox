@@ -36,6 +36,7 @@ TOL = 1e-3                       # mm, geometric tolerance of the box and gap ch
 GAP_FLOOR, TPU_GAP = 3.0, 6.0    # mm, K13: never below 3 mm between parts, whatever the gap settings; TPU >= 6 mm
 CAGE_SOURCE = "(generated cage)"
 CS_DZ, CS_FINE = 1.0, 0.25       # mm, build profile resolution (DESIGN 3.4) and the per-part sampling below it
+J_ROUND, TERM_ROUND = 1e-3, 1e-4  # reporting precision of summary objective J and of its terms (packbox_core.objective)
 SPIN_DEG = (37.0, 113.0)         # INV-spin test rotations about Z
 SPIN_VARIANT = ("longy", "tiger")  # DESIGN 6: spin-dependent by definition (O-LONGY along Y, O-TIGER planes facing +-Y)
 
@@ -1565,8 +1566,10 @@ class _Audit:
             neg = [k for k, v in terms.items() if v is not None and float(v) < -1e-9]
             tot = sum(float(v) for v in terms.values() if v is not None)
             bad = []
-            if J is not None and abs(float(J) - tot) > 1e-6 * max(1.0, abs(tot)) + 1e-6:
-                bad.append(f"J {J} != sum of terms {tot:.4f}")
+            # the engine reports J rounded to J_ROUND and every term to TERM_ROUND: half a unit of each may add up
+            tol = 0.5 * J_ROUND + 0.5 * TERM_ROUND * len(terms) + 1e-9 * max(1.0, abs(tot))
+            if J is not None and abs(float(J) - tot) > tol:
+                bad.append(f"J {J} != sum of terms {tot:.4f} (rounding allows {tol:.4f})")
             if neg:
                 bad.append("negative terms " + ", ".join(neg))
             u = terms.get("unplaced")
