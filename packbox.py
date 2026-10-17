@@ -16,13 +16,19 @@ import packbox_core as pc
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Pack STEP/STL/3MF parts into a build box (HP MJF rules).")
     ap.add_argument("inputs", nargs="*", help="files or folders, optional quantity suffix  part.step:4")
-    ap.add_argument("--job", help="job file (JSON): box, gap, wall_xy, wall_z, quality, priority, emphasis, grouping, "
-                                  "cross_section, cs_extra_height, items[...]")
+    ap.add_argument("--job", help="job file (JSON): any build setting (box, gap, wall_xy, wall_z, wall_top, quality, priority, "
+                                  "emphasis, grouping, material, print_profile, rule_priority, floor_mode, ...), items[...] "
+                                  "with file, qty, name and the part rules")
     ap.add_argument("--box", nargs=3, type=float, metavar=("X", "Y", "Z"), help="box size in mm (Z = build height)")
     ap.add_argument("--gap", type=float, help="min distance between parts, mm (default 5)")
     ap.add_argument("--wall", type=float, help="shortcut: same distance to all walls")
     ap.add_argument("--wall-xy", type=float, help="min distance to the side walls, mm (default 5)")
-    ap.add_argument("--wall-z", type=float, help="min distance to floor and top, mm (default 3)")
+    ap.add_argument("--wall-z", type=float, help="min distance to the floor, mm (default 5; v2: also the top if --wall-top is not given)")
+    ap.add_argument("--wall-top", type=float, help="min distance below the maximum build height, mm (default 10, SH 6.2)")
+    ap.add_argument("--material", choices=sorted(pc.MATERIALS), type=str.upper, help="material (TPU: every gap >= 6 mm; default PA12)")
+    ap.add_argument("--profile", choices=sorted(pc.PRINT_PROFILES), type=str.lower,
+                    help="print profile: stair-stepping limits and advice (default balanced)")
+    ap.add_argument("--rule-priority", choices=("hp", "shop"), help="which rule wins on conflicts: HP guide or Slicing Handbook (default hp)")
     ap.add_argument("--quality", type=float, help="0 = max quantity (pure packing) ... 1 = max quality (HP rules), default 0.5")
     ap.add_argument("--priority", choices=list(pc.EMPHASIS_PRESETS) + ["custom"], help="goal preset for the HP rules (default balanced)")
     ap.add_argument("--emphasis", nargs=3, type=float, metavar=("LOOK", "ACCURACY", "MECHANICAL"),
@@ -30,20 +36,28 @@ def main(argv=None):
     ap.add_argument("--cross-section", choices=("on", "off"), help="cross-section optimizer, HP p10 (default on)")
     ap.add_argument("--cs-extra-height", type=float, help="mm the cross-section optimizer may add to the build height (default 0)")
     ap.add_argument("--cs-time", type=float, help="time budget of the cross-section optimizer in s (default automatic)")
-    ap.add_argument("--grouping", choices=("mixed", "grouped"), help="identical parts anywhere (best fit) or kept together")
+    ap.add_argument("--grouping", choices=("scattered", "grouped", "mixed"),
+                    help="build default for parts without their own grouping rule: scattered (fill gaps) or grouped")
+    ap.add_argument("--zstagger", type=float, help="Z offset between neighbouring grouped copies in mm, 0 = off (default 5, SH 5.5)")
+    ap.add_argument("--big-part", type=float, help="parts longer than this (mm) count as big (default 200)")
+    ap.add_argument("--thin-wall", type=float, help="walls thinner than this (mm) count as thin (default 2)")
     ap.add_argument("--orient", choices=("fast", "normal", "thorough"), help="orientation search depth")
-    ap.add_argument("--attempts", type=int, help="part orders to try, best is kept")
+    ap.add_argument("--attempts", type=int, help="chains of the global optimizer (with --optimizer off: part orders to try)")
+    ap.add_argument("--optimizer", choices=("on", "off"), help="global optimizer: parallel tempering over order and orientations (default on)")
+    ap.add_argument("--optimizer-time", type=float, help="time budget of the global optimizer in s (default 0 = automatic)")
+    ap.add_argument("--seed", type=int, help="random seed of the optimizers (default 0)")
     ap.add_argument("--pitch", type=float, help="voxel size in mm (default box/150)")
     ap.add_argument("--search", choices=("fast", "exact"), help="fast: coarse pre-selection of orientations (default); exact: full search")
-    ap.add_argument("--workers", type=int, help="parallel processes for --attempts (default: all CPU cores)")
+    ap.add_argument("--workers", type=int, help="parallel processes of the optimizer chains (default: all CPU cores)")
     ap.add_argument("--dense-wall", type=float, help="mean wall thickness (2V/A) in mm from which a part counts as dense (default 8)")
     ap.add_argument("--dense-gap", type=float, help="gap for dense parts in mm, 0 = off (default 10)")
     ap.add_argument("--cage", choices=("on", "off"), help="collect small parts in a printed cage (default on)")
     ap.add_argument("--cage-volume", type=float, help="parts below this volume in cm3 go into the cage (default 1)")
     ap.add_argument("--cage-bar", type=float, help="cage bar thickness in mm (default 1.5)")
     ap.add_argument("--cage-gap", type=float, help="gap between parts inside the cage in mm (default 3)")
-    ap.add_argument("--floor", choices=("on", "off"), help="floor first: fill the floor / lower part before the build grows (default on)")
-    ap.add_argument("--floor-weight", type=float, help="cost of growing the build, x gravity (default 6)")
+    ap.add_argument("--floor", choices=("auto", "always", "off", "on"),
+                    help="floor first: auto = only when the build volume is scarce, always (= on), off (default auto)")
+    ap.add_argument("--floor-weight", type=float, help="cost of growing the build when the volume is scarce, x gravity (default 6)")
     ap.add_argument("--compact", choices=("on", "off"), help="Monte Carlo compaction after packing (default on)")
     ap.add_argument("--compact-time", type=float, help="time budget of the compaction in s (default automatic)")
     ap.add_argument("--diag", choices=("on", "off"), help="diagonal finish: big planar faces 30-60 deg to the base plate (look & feel, default on)")
@@ -52,6 +66,7 @@ def main(argv=None):
     ap.add_argument("--step-mode", choices=("solid", "file"), default="solid")
     ap.add_argument("--mesh-in-step", choices=("tessellated", "brep", "none"), default="tessellated")
     ap.add_argument("-o", "--out", default="packed")
+    ap.add_argument("--report-pdf", metavar="PATH", help="also write the PDF report of the build (packbox_report)")
     ap.add_argument("--no-preview", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
@@ -67,7 +82,9 @@ def main(argv=None):
                orient_level=a.orient, attempts=a.attempts, pitch=a.pitch, search=a.search, workers=a.workers,
                dense_wall=a.dense_wall, dense_gap=a.dense_gap,
                cage_volume=a.cage_volume, cage_bar=a.cage_bar, cage_gap=a.cage_gap,
-               floor_weight=a.floor_weight, compact_time=a.compact_time,
+               floor_weight=a.floor_weight, compact_time=a.compact_time, wall_top=a.wall_top, material=a.material,
+               print_profile=a.profile, rule_priority=a.rule_priority, zstagger_mm=a.zstagger, big_part_mm=a.big_part,
+               thin_wall_mm=a.thin_wall, optimizer_time=a.optimizer_time, seed=a.seed,
                wall_xy=a.wall_xy if a.wall_xy is not None else a.wall, wall_z=a.wall_z if a.wall_z is not None else a.wall)
     cfg.update({k: v for k, v in cli.items() if v is not None})
     if a.emphasis:
@@ -76,7 +93,9 @@ def main(argv=None):
         cfg["cross_section"] = a.cross_section == "on"
     if a.cage:
         cfg["cage_small"] = a.cage == "on"
-    for flag, key in ((a.floor, "floor_first"), (a.compact, "compact"), (a.diag, "diag_finish")):
+    if a.floor:
+        cfg["floor_mode"] = "always" if a.floor == "on" else a.floor
+    for flag, key in ((a.compact, "compact"), (a.diag, "diag_finish"), (a.optimizer, "optimize")):
         if flag:
             cfg[key] = flag == "on"
     if a.diag_range:
@@ -118,7 +137,29 @@ def main(argv=None):
             if r["placed"] < r["requested"]:
                 print(f"   - {r['name']}: {r['placed']} of {r['requested']}")
     print("packbox: files ->", ", ".join(summary["files"].values()))
+    if a.report_pdf:
+        write_report(a.report_pdf, summary, placed, unplaced, templates, settings)
     return 0 if not unplaced else 2
+
+
+def write_report(path, summary, placed, unplaced, templates, settings):
+    """the PDF report (packbox_report, imported only when asked for); a missing module is not an error of the packing"""
+    try:
+        import packbox_report
+    except ImportError as ex:
+        print(f"packbox: no PDF report - the module packbox_report is not available ({ex})")
+        return None
+    used = list(templates)
+    for p in placed:                                          # the small-parts cage is a template of the build too
+        if all(p.template is not t for t in used):
+            used.append(p.template)
+    try:
+        out = packbox_report.write_report_pdf(summary, placed, unplaced, used, settings, path)
+    except Exception as ex:
+        print(f"packbox: the PDF report failed: {type(ex).__name__}: {ex}")
+        return None
+    print("packbox: report ->", out)
+    return out
 
 
 if __name__ == "__main__":
