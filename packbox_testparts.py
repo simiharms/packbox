@@ -207,7 +207,7 @@ def _expect(kind, p):
     """analysis the rule book must find, from the part's own dimensions and the definitions the rule book documents
     (UNDEFINED_TERMS) read against the guides, not from its code: flat & thin = middle / smallest >= 10, thin & long =
     longest / middle >= 10, flat panel = flat & thin with span >= 100 mm or a planar face >= 80 cm2 - the span is the
-    longest in-plane dimension (SH 5.1.3: span or diameter), dense = >= 10 % of the material inside walls thicker than
+    longest in-plane dimension (SH 5.1.3: span or diameter), dense = >= half of the material inside walls thicker than
     dense_wall (10 mm; a solid rod's wall is its diameter), thin walls = >= 5 % of the surface on walls thinner than
     thin_wall_mm."""
     e = dict(classes=[], holes=(0, 0), cavities=0, watertight=True, thin_share=(0.0, 0.02))

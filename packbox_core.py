@@ -60,7 +60,7 @@ class Settings:
     attempts: int = 4                 # chains of the global optimizer (v2: Monte Carlo restarts), parallel on all cores
     pitch: float | None = None        # voxel size, default box/150
     dense_gap: float = 10.0           # HP: >= 10 mm between dense parts (elephant skin), 0 = off
-    dense_wall: float = 10.0          # mm: dense = >= 10 % of the material inside walls thicker than this (HP56 flowcharts: > 10 mm)
+    dense_wall: float = 10.0          # mm: dense = >= half of the material inside walls thicker than this (HP56 flowcharts: > 10 mm)
     cross_section: bool = True        # HP p10: cross-section optimizer (balance the fused area over the height)
     cs_extra_height: float = 0.0      # mm the optimizer may add to the build height to stagger parts
     cs_time: float = 0.0              # s time budget of the optimizer, 0 = automatic

@@ -525,7 +525,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 
 | term | packbox |
 |---|---|
-| dense part | HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). packbox: at least 10 % of the material lies inside walls thicker than dense_wall (default 10 mm), from a voxel distance transform. |
+| dense part | HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). packbox: at least half of the material lies inside walls thicker than dense_wall (default 10 mm): the part of the solid that balls of that diameter fill (voxel distance transform, near-limit voxels by their distance to the surface). Half, because the dense rules are about thermal mass: a part with a few thick bosses but 4 mm walls elsewhere is not dense. |
 | big part | HP56 p18 does not define it. packbox: longest dimension > big_part_mm (default 200 mm, HP17's threshold). |
 | thin & long | Longest / middle dimension >= 10 (HP56 p13). |
 | flat & thin | Middle / smallest dimension >= 10 (HP56 p11). |

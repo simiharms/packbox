@@ -57,7 +57,7 @@ def main(argv=None):
     ap.add_argument("--pitch", type=float, help="voxel size in mm (default box/150)")
     ap.add_argument("--search", choices=("fast", "exact"), help="fast: coarse pre-selection of orientations (default); exact: full search")
     ap.add_argument("--workers", type=int, help="parallel processes of the optimizer chains (default: all CPU cores)")
-    ap.add_argument("--dense-wall", type=float, help="a part counts as dense when >= 10 %% of its material is inside walls thicker "
+    ap.add_argument("--dense-wall", type=float, help="a part counts as dense when at least half of its material is inside walls thicker "
                                                      f"than this, mm (default {d.dense_wall:g})")
     ap.add_argument("--dense-gap", type=float, help=f"gap for dense parts in mm, 0 = off (default {d.dense_gap:g})")
     ap.add_argument("--cage", choices=("on", "off"), help="collect small parts in a printed cage (default on)")

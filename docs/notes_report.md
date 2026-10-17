@@ -8,7 +8,9 @@
   layout fixes (violations list fits the page, compact cross-section table, short sections flow onto the previous
   page, never onto the cover); synthetic (every DESIGN 3 key + audit rows), empty, unplaced-only, summary-only and
   malformed-summary jobs render without a failed section.
-* done: docs/sample_report.pdf (+ docs/report_page1-9.png, 80 dpi) from a real short pack of test/job_rules.json
+* integrator (final): docs/sample_report.pdf (+ docs/report_page1-16.png, 80 dpi) replaced by the report of the integrated
+  v3 engine: example_job.json with default settings (16 / 16 placed, 16 pages).
+* done (earlier sample): docs/sample_report.pdf (+ docs/report_page1-9.png, 80 dpi) from a real short pack of test/job_rules.json
   (cosmetic face set on the ring, as picked in the part popup).
 * next (integrator): wire `--report-pdf` (ENGINE) and `POST /api/job/<id>/export/pdf` (UI) to write_report_pdf.
 * review fixes (v3-fix-audit_report): fused-area tiles, markers and checklist item 18 come from the interior windows

@@ -448,8 +448,11 @@ CONFLICTS = [
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
 UNDEFINED_TERMS = {
-    "dense part": "HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). packbox: at least 10 % of the "
-                  "material lies inside walls thicker than dense_wall (default 10 mm), from a voxel distance transform.",
+    "dense part": "HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). packbox: at least half of the "
+                  "material lies inside walls thicker than dense_wall (default 10 mm): the part of the solid that balls "
+                  "of that diameter fill (voxel distance transform, near-limit voxels by their distance to the "
+                  "surface). Half, because the dense rules are about thermal mass: a part with a few thick bosses but "
+                  "4 mm walls elsewhere is not dense.",
     "big part": "HP56 p18 does not define it. packbox: longest dimension > big_part_mm (default 200 mm, HP17's threshold).",
     "thin & long": "Longest / middle dimension >= 10 (HP56 p13).",
     "flat & thin": "Middle / smallest dimension >= 10 (HP56 p11).",
@@ -745,6 +748,9 @@ def _mesh_cylinder_body(mesh):
     return [dict(ax=axis, w=lateral * a.sum(), holes=0)]
 
 
+DENSE_SHARE = 0.5   # dense = at least this share of the material inside walls thicker than dense_wall
+
+
 def _thickness(mesh, dense_wall):
     """(share of the material inside walls thicker than dense_wall, largest wall thickness mm) from a voxel distance
     transform. Open meshes cannot be filled: (0, 0)."""
@@ -879,7 +885,7 @@ def analyze(t, settings=None):
     big_face = float(fa.max()) if len(fa) else 0.0
     flat_panel = plate and (a >= 100.0 or big_face >= 8000.0)     # SH 2.1.1 / 5.1.3: span (longest) > 100 mm
     core, tmax = _thickness(m, dense_wall)
-    dense = core >= 0.10
+    dense = core >= DENSE_SHARE
     cyl = _brep_cylinder_axes(t.shape) if t.shape is not None else _mesh_cylinder_axes(m)
     tot = sum(x["w"] for x in cyl) or 1.0
     cyl_frac = sum(x["w"] for x in cyl) / (area * 1.5) if cyl else 0.0
