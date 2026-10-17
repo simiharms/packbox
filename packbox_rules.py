@@ -749,21 +749,32 @@ def _thickness(mesh, dense_wall):
     """(share of the material inside walls thicker than dense_wall, largest wall thickness mm) from a voxel distance
     transform. Open meshes cannot be filled: (0, 0)."""
     try:
-        ext = float(np.max(mesh.extents))
-        p = float(np.clip(ext / 160.0, 0.35, min(2.5, dense_wall / 4.0)))
-        S, _ = voxelize_solid(mesh, p, cavities=True)
+        ext = np.asarray(mesh.extents, float)
+        p = float(np.clip(ext.max() / 160.0, 0.35, dense_wall / 8.0))
+        p = max(p, float(np.prod(ext + p) / 6e6) ** (1.0 / 3.0))     # at most ~6 M voxels
+        S, o = voxelize_solid(mesh, p, cavities=True)
         if S.sum() < 8:
             return 0.0, 0.0
         D = distance_transform_edt(np.pad(S, 1))[1:-1, 1:-1, 1:-1]
         depth = np.maximum(D - 0.5, 0.0) * p                    # distance of each voxel centre to the surface
         # material inside walls thicker than dense_wall = the part of the solid covered by balls of that diameter
-        # (morphological opening): centres deeper than r, grown back by r
+        # (morphological opening): centres deeper than r, grown back by r. The voxel depth is off by up to one pitch
+        # at a wall, so voxels near the limit are decided by their distance to the surface samples themselves.
         r = dense_wall / 2.0
-        core = S & (depth >= r)
+        core = S & (depth > r + 1.25 * p)
+        band = np.argwhere(S & (np.abs(depth - r) <= 1.25 * p))
+        if len(band):
+            # the distance error of a sample spacing h is ~h^2 / (4 d): a spacing of one voxel is plenty
+            h = max(p, math.sqrt(float(mesh.area) / 200_000.0))
+            pts, _ = surface_samples(np.asarray(mesh.vertices, float), np.asarray(mesh.faces), h)
+            d, _ = cKDTree(pts).query(o + (band + 0.5) * p, distance_upper_bound=r + 2.0 * p, workers=-1)
+            ok = band[d + 0.25 * p >= r]                            # + p/4: a centre is at most p/2 off the mid-plane
+            core[tuple(ok.T)] = True
+        tmax = float(2.0 * depth[S].max() + p)
         if not core.any():
-            return 0.0, float(2.0 * depth[S].max() + p)
+            return 0.0, tmax
         thick = S & (distance_transform_edt(~core) * p <= r + 0.5 * p)
-        return float(thick.sum() / S.sum()), float(2.0 * depth[S].max() + p)
+        return float(thick.sum() / S.sum()), tmax
     except Exception:
         return 0.0, 0.0
 

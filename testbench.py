@@ -306,7 +306,8 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
 
     def call(method, path, body=None, ctype="application/json"):
         data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
-        rq = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": ctype} if data else {})
+        hdr = {"X-Packbox": "1", **({"Content-Type": ctype} if data else {})}   # the app refuses requests without it
+        rq = urllib.request.Request(base + path, data=data, method=method, headers=hdr)
         try:
             with urllib.request.urlopen(rq, timeout=60) as r:
                 return r.status, r.read(), dict(r.headers)
