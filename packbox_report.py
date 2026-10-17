@@ -231,6 +231,10 @@ class _Page:
             self.text(x, y + i * step, ln, size, weight, color)
         return y + len(lines) * step
 
+    def intro(self, s, size=7.6, color=MUTED, gap=2.5):
+        """paragraph across the content width from the cursor; moves the cursor below it"""
+        self.y = self.para(MX, self.y + size * PT, CW, s, size, color=color) + gap
+
     def rect(self, x, y, w, h, fc="none", ec="none", lw=0.6, r=0.0, z=0):
         if r > 0:
             p = FancyBboxPatch((x, y), w, h, boxstyle=f"round,pad=0,rounding_size={r}", fc=fc, ec=ec, lw=lw, zorder=z)
@@ -375,7 +379,7 @@ def table(doc, cols, rows, size=7.0, zebra=False, header=True, pad=1.35):
             if cp.get("status"):
                 inner -= ty.width(cp["status"], size - 0.6, ty.semibold) + 4.6
             lines = ty.wrap(cp.get("text", ""), max(inner, 4.0), sz, wt) if cp.get("text", "") != "" else []
-            cells.append((c, cp, x, w, lines, sz, wt))
+            cells.append((c, cp, x, w, lines, sz, wt, "left" if span == c.key else c.align))
             x += w
             if span == c.key:
                 break
@@ -387,7 +391,7 @@ def table(doc, cols, rows, size=7.0, zebra=False, header=True, pad=1.35):
         y0 = p.y + row.get("_top", 0.0)
         if row.get("_bg") or (zebra and k % 2 == 1):
             p.rect(MX, y0, sum(c.w for c in cols), h - row.get("_top", 0.0), fc=row.get("_bg") or "#f7f8fa")
-        for c, cp, x, w, lines, sz, wt in cells:
+        for c, cp, x, w, lines, sz, wt, align in cells:
             tx = x + 1.0
             base = y0 + pad + sz * PT * 0.98
             if cp.get("swatch") is not None:
@@ -398,7 +402,7 @@ def table(doc, cols, rows, size=7.0, zebra=False, header=True, pad=1.35):
             if "tick" in cp:
                 _tick(p, x + (w - 3.4) / 2, base, cp["tick"])
             for j, ln in enumerate(lines):
-                if c.align == "right":
+                if align == "right":
                     p.text(x + w - 1.0, base + j * lh, ln, sz, wt, cp.get("color", c.color), ha="right")
                 else:
                     p.text(tx, base + j * lh, ln, sz, wt, cp.get("color", c.color))
@@ -916,32 +920,37 @@ def _views(job):
 
 
 # =========================================================================== part terms (largest rule terms)
-def _copy_terms(job, budget_s=6.0):
-    """{id(placement): (penalty, [(rule, term, contribution)])}; terms per distinct orientation, the slow O-XSEC
-    term only while the time budget lasts"""
-    out, cache, t0 = {}, {}, time.time()
+def _copy_terms(job, budget_s=8.0):
+    """{id(placement): (penalty, [(rule, term, contribution)], exact)}: the rule-book penalty of the placed orientation
+    (packbox_rules.hp_penalty) and its largest weighted terms. The slow O-XSEC term depends on the Z direction only and
+    is computed once per part and direction while the time budget lasts (exact = False after that)."""
+    out, cache, xs, t0 = {}, {}, {}, time.time()
     for p in job.placed:
         t = p.template
         if job.is_cage(t) or not t.info:
             continue
-        key = (id(t), np.round(np.asarray(p.R, float), 3).tobytes())
+        R = np.asarray(p.R, float)
+        key = (id(t), np.round(R, 3).tobytes())
         if key not in cache:
             try:
                 prio = rb.part_weights(t, job.sns)
-                tot, terms = rb.hp_penalty(t, np.asarray(p.R, float), prio, with_xsec=time.time() - t0 < budget_s)
+                tot, terms = rb.hp_penalty(t, R, prio)
+                exact = True
+                if prio.get("xsec", 0.0) > 0:
+                    zk = (id(t), np.round(R[2], 3).tobytes())
+                    if zk not in xs and time.time() - t0 < budget_s:
+                        xs[zk] = rb.xsec_term(t, R, prio)
+                    if zk in xs:
+                        terms["xsec"] = round(float(xs[zk]), 3)
+                        tot += prio["xsec"] * xs[zk]
+                    else:
+                        exact = False
                 ex = [(rule, term, c) for term, rule, v, w, c in rb.explain_terms(terms, prio) if c >= 0.01]
-                cache[key] = (tot, ex)
+                cache[key] = (tot, ex, exact)
             except Exception as e:
                 log.debug("terms of %s: %s", t.name, e)
-                cache[key] = (None, [])
-        tot, ex = cache[key]
-        pen = None
-        try:
-            if t.penalty is not None and len(t.penalty) > p.orient_index:
-                pen = float(t.penalty[p.orient_index])
-        except Exception:
-            pen = None
-        out[id(p)] = (pen if pen is not None else tot, ex)
+                cache[key] = (None, [], False)
+        out[id(p)] = cache[key]
     return out
 
 
@@ -1054,26 +1063,31 @@ def page_cover(doc, job, views):
     ]
     yk = kv_list(p, MX, p.y + 7.0, colw, items, size=7.6, key_w=30.0)
     if sh:
-        # goal mix as a thin stacked bar (look / accuracy / mechanical), labelled below
-        p.y = yk + 1.0
+        # goal mix as a thin stacked bar (look / accuracy / mechanical) with its shares below
+        p.y = yk + 0.6
         x = MX + 30.0; bw_ = colw - 30.0
-        cols = {"look": "#0b7bd8", "accuracy": "#7c8594", "mechanical": "#c9ced6"}
+        cols = {"look": ACCENT, "accuracy": SERIES_BASE, "mechanical": "#c9ced6"}
         for g in rb.GOALS:
             w_ = bw_ * float(sh.get(g, 0) or 0)
             if w_ > 0.2:
                 p.rect(x, p.y, max(w_ - 0.5, 0.1), 2.4, fc=cols[g])
             x += w_
         p.text(MX, p.y + 2.2, "Goal shares", 7.6, "normal", MUTED)
-        p.text(MX + 30.0, p.y + 6.2, "  ·  ".join(f"{rb.GOAL_LABELS[g]} {100 * float(sh.get(g, 0) or 0):.0f} %"
-                                                     for g in rb.GOALS), 6.4, "normal", MUTED)
-        yk = p.y + 9.0
+        x = MX + 30.0
+        for g, lab in (("look", "Look"), ("accuracy", "Accuracy"), ("mechanical", "Mechanical")):
+            s = f"{lab} {100 * float(sh.get(g, 0) or 0):.0f} %"
+            p.swatch(x, p.y + 6.6, cols[g], s=2.0)
+            p.text(x + 2.8, p.y + 6.6, s, 6.4, "normal", MUTED)
+            x += doc.ty.width(s, 6.4) + 6.5
+        yk = p.y + 9.5
+    hx, hw = MX + colw + 6.0, CW - colw - 6.0
+    hh = max(yk - ytop, 88.0)
     if views:
-        v = views["iso"]
-        draw_view(p, MX + colw + 6.0, ytop, CW - colw - 6.0, max(yk - ytop, 86.0), v)
+        draw_view(p, hx, ytop, hw, hh, views["iso"])
     else:
-        p.rect(MX + colw + 6.0, ytop, CW - colw - 6.0, 86.0, fc="#f7f8fa", r=2)
-        p.text(MX + colw + 6.0 + (CW - colw - 6.0) / 2, ytop + 43.0, "no placed parts to show", 8, "normal", MUTED, ha="center")
-    p.y = max(yk, ytop + 86.0) + 5.0
+        p.rect(hx, ytop, hw, hh, fc="#f7f8fa", r=2)
+        p.text(hx + hw / 2, ytop + hh / 2, "no placed parts to show", 8, "normal", MUTED, ha="center")
+    p.y = max(yk, ytop + hh) + 5.0
     # unplaced parts
     if job.n_req == 0 and not job.placed:
         p.note_box("This job has no parts.", "INFO")
@@ -1082,25 +1096,38 @@ def page_cover(doc, job, views):
                    f"with the current clearances; split the job or reduce the quantities.", "FAIL")
     else:
         p.note_box(f"All {job.n_req} requested parts are placed.", "PASS")
+    doc.toc_y = p.y + 3.0                               # the contents go here once the page numbers are known
     return p
+
+
+def cover_contents(doc):
+    p = doc.pages[0]
+    y = getattr(doc, "toc_y", None)
+    if y is None or y + 7.0 + 4.6 * len(doc.toc) > BOTTOM:
+        return
+    p.text(MX, y + 3.0, "Contents", 10.5, "bold")
+    y += 9.0
+    for name, pg in doc.toc:
+        p.text(MX, y, name, 7.8, "normal", INK)
+        p.text(MX + 92.0, y, str(pg), 7.8, doc.ty.semibold, MUTED, ha="right")
+        p.hline(MX, MX + 92.0, y + 1.6, GRID, 0.4)
+        y += 4.9
 
 
 def page_views(doc, job, views):
     p = doc.page("Build views", "Build", section="Build views")
     X, Y, Z = job.box
-    p.para(MX, p.y, CW, f"Orthographic views of the box ({X:g} × {Y:g} × {Z:g} mm) with the part colours of the app. "
-           f"Dashed: the wall, floor and ceiling clearances. Blue in the front view: the build height "
-           f"({_f(job.height, 1)} mm).", 7.6, color=MUTED)
-    p.y += 4.0
+    p.intro(f"Orthographic views of the box ({X:g} × {Y:g} × {Z:g} mm) with the part colours of the app. Dashed: the "
+            f"wall, floor and ceiling clearances. Blue in the front view: the build height ({_f(job.height, 1)} mm).")
     if not views:
         p.note_box("There are no placed parts to show." if not job.placed else "The views could not be rendered.", "INFO")
         return
-    draw_view(p, MX, p.y, CW, 116.0, views["iso"], "isometric (front right)")
-    p.y += 123.0
-    draw_view(p, MX, p.y, 87.0, 72.0, views["top"], "top (X right, Y up)")
-    draw_view(p, MX + CW - 87.0, p.y, 87.0, 72.0, views["front"], "front (X right, Z up)", used_h=job.height, box=job.box,
+    draw_view(p, MX, p.y, CW, 122.0, views["iso"], "isometric (front right)")
+    p.y += 129.0
+    draw_view(p, MX, p.y, 87.0, 78.0, views["top"], "top (X right, Y up)")
+    draw_view(p, MX + CW - 87.0, p.y, 87.0, 78.0, views["front"], "front (X right, Z up)", used_h=job.height, box=job.box,
               cam=views["front"]["cam"])
-    p.y += 80.0
+    p.y += 86.0
     # legend: colour, name, copies
     counts = {}
     for q in job.placed:
@@ -1125,11 +1152,10 @@ def page_profile(doc, job):
     p = doc.page("Fused area per height", "Build", section="Fused area per height")
     jm, pr = job.jumps, job.profile
     L1, L5 = jm["limit_1mm"], jm["limit_5mm"]
-    p.para(MX, p.y, CW, f"The fused area must change gradually (SH 5.1.4, 8.3.2-8.3.4; HP56 p6): at most {100 * L1:.0f} % "
-           f"within 1 mm{' (Fast profile)' if L1 >= 0.5 else ' (50 % with the Fast profile)'}, at most {100 * L5:.0f} % "
-           f"over 5 mm, and no near-zero gaps between parts. Changes are relative to the larger of the two areas (at least "
-           f"a quarter of the mean); the onset and the end of the build do not count.", 7.6, color=MUTED)
-    p.y += 4.5
+    p.intro(f"The fused area must change gradually (SH 5.1.4, 8.3.2-8.3.4; HP56 p6): at most {100 * L1:.0f} % within "
+            f"1 mm{' (Fast profile)' if L1 >= 0.5 else ' (50 % with the Fast profile)'}, at most {100 * L5:.0f} % over "
+            f"5 mm, and no near-zero gaps between parts. Changes are relative to the larger of the two areas (at least a "
+            f"quarter of the mean); the onset and the end of the build do not count.", gap=3.5)
     if pr is None or not len(pr["A"]) or pr["A"].max() <= 0:
         p.note_box("No fused-area profile: the job has no placed parts.", "INFO")
         return
@@ -1145,13 +1171,14 @@ def page_profile(doc, job):
              ("Near-zero gaps", str(len(ng)), "PASS" if not ng else "WARN", "> 5 mm below 2 % of the mean")]
     for i, (lab, val, st, sub) in enumerate(tiles):
         tile(p, MX + i * (tw + 3.0), p.y, tw, 27.0, lab, val, sub, st, None if st is None else ("ok" if st == "PASS" else "check"))
-    p.y += 32.0
+    p.y += 35.0                                         # the legend sits above the area chart
     A, dz = pr["A"], pr["dz"]
     z = (np.arange(len(A)) + 0.5) * dz
     top = max(job.height or 0.0, float(z[np.flatnonzero(A > 0)[-1]]) + dz if (A > 0).any() else 0.0)
     xmax = max(10.0, top * 1.04)
     # three panels sharing the height axis: area, change within 1 mm, change over 5 mm
-    ax = p.axes(MX + 12.0, p.y, CW - 14.0, 62.0)
+    aw = CW - 22.0
+    ax = p.axes(MX + 12.0, p.y, aw, 62.0)
     _style_axes(ax)
     if pr.get("before") is not None and len(pr["before"]):
         zb = (np.arange(len(pr["before"])) + 0.5) * dz
@@ -1173,54 +1200,62 @@ def page_profile(doc, job):
             from matplotlib.lines import Line2D
             handles.append(Line2D([], [], ls="none", marker="o", ms=4.5, color=FAIL, mec="white", mew=1.2))
             labels.append("limit exceeded")
-        ax.legend(handles, labels, loc="upper right", fontsize=6.4, frameon=False, ncol=3, handlelength=1.6,
-                  prop=doc.ty.prop(6.4))
+        ax.legend(handles, labels, loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=3, frameon=False,
+                  handlelength=1.6, borderaxespad=0.2, prop=doc.ty.prop(6.4))
     p.y += 64.0
     rel = jm.get("rel") or {}
-    for kind, lim, lab in (("1mm", L1, "change within 1 mm"), ("5mm", L5, "change over 5 mm")):
-        ax2 = p.axes(MX + 12.0, p.y, CW - 14.0, 27.0)
+    for kind, lim, lab in (("1mm", L1, "within 1 mm"), ("5mm", L5, "over 5 mm")):
+        ax2 = p.axes(MX + 12.0, p.y, aw, 27.0)
         _style_axes(ax2)
         zz, rr = rel.get(kind, (np.zeros(0), np.zeros(0)))
         if len(rr):
             ax2.plot(zz, 100 * rr, color=INK, lw=0.9, solid_joinstyle="round")
             ax2.fill_between(zz, 100 * lim, 100 * rr, where=rr > lim, color=FAIL, alpha=0.25, lw=0, interpolate=True)
         ax2.axhline(100 * lim, color=FAIL, lw=0.8)
-        ax2.text(xmax * 0.995, 100 * lim, f"limit {100 * lim:.0f} %", color=FAIL, fontsize=6.0, ha="right", va="bottom",
-                 fontfamily=doc.ty.family, parse_math=False)
+        ax2.text(1.012, 100 * lim, f"{100 * lim:.0f} %", color=FAIL, fontsize=6.2, ha="left", va="center",
+                 transform=ax2.get_yaxis_transform(), clip_on=False, fontfamily=doc.ty.family, parse_math=False)
         ymax = max(100 * lim * 1.6, 100 * float(rr.max()) * 1.08 if len(rr) else 0)
         ax2.set_xlim(0, xmax); ax2.set_ylim(0, min(ymax, 105))
-        ax2.set_ylabel(f"{lab} [%]", fontsize=6.4, color=MUTED)
+        ax2.set_ylabel(f"change {lab} [%]", fontsize=6.4, color=MUTED)
         if kind == "1mm":
             ax2.tick_params(labelbottom=False)
         p.y += 29.0
-    ax2.set_xlabel("build height [mm]", fontsize=6.8, color=MUTED)
-    p.y += 6.0
-    src = "engine" if jm["source"] == "engine" else "this report (the engine did not report `jumps`)"
+    ax2.set_xlabel("build height [mm]", fontsize=6.8, color=MUTED, labelpad=2)
+    p.y += 8.0
+    src = "the engine" if jm["source"] == "engine" else "this report (the engine did not report them)"
     lay = A / (job.box[0] * job.box[1])
-    if top > 0:
-        mid = (z >= 0.2 * top) & (z <= 0.8 * top)
-        if mid.any():
-            p.para(MX, p.y, CW, f"Layer density in the middle 60 % of the height (K25): {100 * lay[mid].min():.1f}-"
-                   f"{100 * lay[mid].max():.1f} %, mean {100 * lay[mid].mean():.1f} % of the platform area (SH 8.3.2: "
-                   f"15-22 % on every layer).  Violations: {src}.", 7.0, color=MUTED)
-            p.y += 6.0
+    mid = (z >= 0.2 * top) & (z <= 0.8 * top)
+    if top > 0 and mid.any():
+        p.intro(f"Layer density in the middle 60 % of the height (K25): {100 * lay[mid].min():.1f}-"
+                f"{100 * lay[mid].max():.1f} %, mean {100 * lay[mid].mean():.1f} % of the platform area (SH 8.3.2: 15-22 % "
+                f"on every layer). Violations found by {src}.", size=7.0)
     cs = job.s.get("cross_section") if isinstance(job.s.get("cross_section"), dict) else {}
     mb, ma = cs.get("metrics_before"), cs.get("metrics_after")
-    rows = []
     if nv or ng:
-        cols = [_Col("z", "Height [mm]", 30, "right"), _Col("kind", "Check", 50), _Col("value", "Value", 40, "right"),
-                _Col("limit", "Limit", 58, "right")]
-        for v in jm["violations"][:40]:
-            if v["kind"] == "gap":
-                rows.append(dict(z=_f(v["z_mm"], 1), kind={"text": "near-zero gap", "status": "WARN"},
-                                 value=_f(v["value"], 1, "mm"), limit="> 5 mm"))
+        # four violations per row: height, check, value / limit
+        cols = []
+        for g in range(4):
+            cols += [_Col(f"z{g}", "Height", 12.5, "right", weight=doc.ty.semibold), _Col(f"k{g}", "Check", 16.0),
+                     _Col(f"v{g}", "Value / limit", 16.0, "right", color=MUTED)]
+        cells = []
+        for v in jm["violations"][:60]:
+            kind = str(v["kind"]).lower()
+            if "gap" in kind:
+                cells.append((_f(v["z_mm"], 1), "zero gap", f"{_f(v['value'], 1)} mm"))
             else:
-                rows.append(dict(z=_f(v["z_mm"], 1), kind={"text": "within 1 mm" if "1" in v["kind"] and "5" not in v["kind"]
-                                                           else ("over 5 mm" if "5" in v["kind"] else v["kind"]), "status": "FAIL"},
-                                 value=_pct(v["value"], 0) if (_num(v["value"]) or 0) <= 5 else _f(v["value"], 2),
-                                 limit=_pct(v["limit"], 0) if (_num(v["limit"]) or 0) <= 5 else _f(v["limit"], 2)))
-        p.h2("Violations", f"{len(jm['violations'])} found" + (" (first 40)" if len(jm["violations"]) > 40 else ""))
-        table(doc, cols, rows)
+                lab = "over 5 mm" if "5" in kind else "in 1 mm"
+                val, lim = _num(v["value"]), _num(v["limit"])
+                fmt = lambda x: "-" if x is None else (f"{100 * x:.0f} %" if x <= 5 else f"{x:.2f}")
+                cells.append((_f(v["z_mm"], 1), lab, f"{fmt(val)} / {fmt(lim)}"))
+        rows = []
+        for i in range(0, len(cells), 4):
+            row = {}
+            for g, (zt, kt, vt) in enumerate(cells[i:i + 4]):
+                row.update({f"z{g}": zt, f"k{g}": kt, f"v{g}": vt})
+            rows.append(row)
+        doc.need(20)
+        doc.cur.h2("Violations", f"{len(jm['violations'])} found" + (" (first 60)" if len(jm["violations"]) > 60 else ""))
+        table(doc, cols, rows, size=6.6, pad=1.0)
     if isinstance(ma, dict):
         doc.need(30)
         doc.cur.h2("Cross-section optimizer", "SH 8.3, HP56 p6" + ("" if cs.get("enabled", True) else "  (off)"))
@@ -1238,10 +1273,9 @@ def page_profile(doc, job):
 
 def page_parts(doc, job, terms):
     p = doc.page("Parts", "Parts", section="Parts")
-    p.para(MX, p.y, CW, "One block per part: classes from the rule book, the part's own settings, then every copy with its "
-           "position (centre x, y), Z range, orientation (Euler xyz), HP penalty (the engine's value for the chosen "
-           "orientation) and the largest weighted rule terms.", 7.6, color=MUTED)
-    p.y += 4.0
+    p.intro("One block per part: classes from the rule book, the part's own settings, then every copy with its position "
+            "(centre x, y), Z range, orientation (Euler xyz), the rule-book penalty of that orientation and its largest "
+            "weighted terms (rule ids as in the rule audit).")
     cols = [_Col("part", "Part / copy", 38), _Col("pos", "Position x, y [mm]", 25, "right"),
             _Col("z", "Z range [mm]", 22, "right"), _Col("ori", "Orientation xyz [°]", 29, "right"),
             _Col("pen", "HP penalty", 15, "right"), _Col("terms", "Largest terms (rule, weighted)", 49)]
@@ -1251,7 +1285,7 @@ def page_parts(doc, job, terms):
     unpl = {}
     for t, c in job.unplaced_t:
         unpl.setdefault(id(t), []).append(c)
-    rows = []
+    rows, n_inexact = [], 0
     ts = list(job.templates)
     if not ts and job.s.get("per_part"):
         for d in job.s.get("per_part") or []:
@@ -1279,24 +1313,30 @@ def page_parts(doc, job, terms):
                 e = Rot.from_matrix(np.asarray(q.R, float)).as_euler("xyz", degrees=True)
             e = [0.0 if abs(x) < 0.05 else x for x in e]
             c = 0.5 * (np.asarray(q.lo, float) + np.asarray(q.hi, float))
-            pen, ex = terms.get(id(q), (None, []))
+            pen, ex, exact = terms.get(id(q), (None, [], True))
             rows.append(dict(part={"text": f"#{q.copy}", "color": MUTED}, pos=f"{c[0]:.1f}, {c[1]:.1f}",
                              z=f"{float(q.lo[2]):.1f} - {float(q.hi[2]):.1f}", ori=f"{e[0]:.1f}, {e[1]:.1f}, {e[2]:.1f}",
-                             pen=_f(pen, 2), terms=", ".join(f"{rule or term} {cv:.2f}" for rule, term, cv in ex[:3]) or
+                             pen=_f(pen, 2) + ("" if exact or pen is None else "*"),
+                             terms=", ".join(f"{rule or term} {cv:.2f}" for rule, term, cv in ex[:3]) or
                              ("-" if not cage else "")))
+            n_inexact += 0 if exact or pen is None else 1
         for c in sorted(unpl.get(id(t), [])):
             rows.append(dict(part={"text": f"#{c}", "color": MUTED}, pos={"text": "not placed", "status": "FAIL"}, _span="pos"))
     if not rows:
         p.note_box("No parts in this job.", "INFO")
     else:
         table(doc, cols, rows, size=6.8)
+        if n_inexact:
+            doc.need(6)
+            doc.cur.intro(f"* without the cross-section term O-XSEC ({n_inexact} copies; its time budget ran out).",
+                          size=6.6)
     page_groups(doc, job)
 
 
 def _families(job):
     """grouped families: the engine's summary['groups'], else measured here from the placements"""
-    g = job.s.get("groups")
-    if isinstance(g, list) and g:
+    g = [f for f in job.s.get("groups") or [] if isinstance(f, dict)] if isinstance(job.s.get("groups"), list) else []
+    if g:
         return g, "engine"
     out = []
     zs = _num(job.cfg.get("zstagger_mm", 5.0)) or 0.0
@@ -1379,18 +1419,16 @@ def _audit_rows(audit, summary, placed, unplaced, templates, settings):
 def page_audit(doc, job, rows, how):
     p = doc.page("Rule audit", "Rules", section="Rule audit")
     if rows is None:
-        p.para(MX, p.y, CW, "Every rule of the rule book is checked against the packed build by packbox_audit "
-               "(statuses PASS, WARN, FAIL, AMBIG, INFO, ERROR).", 7.6, color=MUTED)
-        p.y += 6.0
+        p.intro("Every rule of the rule book is checked against the packed build by packbox_audit (statuses PASS, WARN, "
+                "FAIL, AMBIG, INFO, ERROR).", gap=3.5)
         p.note_box(f"The rule audit was not run: {how}.", "INFO")
         return
     counts = {}
     for r in rows:
         s = str(r.get("status", "INFO")).upper()
         counts[s] = counts.get(s, 0) + 1
-    p.para(MX, p.y, CW, f"{len(rows)} checks ({how}). One or more rows per rule of the rule book plus build invariants; "
-           f"AMBIG marks a rule whose sources contradict or leave the outcome open.", 7.6, color=MUTED)
-    p.y += 5.0
+    p.intro(f"{len(rows)} checks ({how}). One or more rows per rule of the rule book plus build invariants; AMBIG marks a "
+            f"rule whose sources contradict or leave the outcome open.", gap=1.5)
     x = MX
     for s in ("PASS", "WARN", "FAIL", "AMBIG", "ERROR", "INFO"):
         w = p.badge(x, p.y + 3.0, f"{s}  {counts.get(s, 0)}", s, size=7.4)
@@ -1480,11 +1518,10 @@ def _relevant_conflicts(job):
 def page_rules(doc, job):
     p = doc.page("Rule hierarchy and conflicts", "Rules", section="Hierarchy and conflicts")
     mode = "shop" if str(job.cfg.get("rule_priority", "hp")).lower() == "shop" else "hp"
-    p.para(MX, p.y, CW, f"Rule book {rb.RULEBOOK_VERSION}. When two rules pull a part in different directions the higher "
-           f"level wins; within L2 / L3 the part's goal mix weights the terms. Active rule priority: "
-           f"{'HP guide first (HP56 over the shop handbook on the listed conflicts)' if mode == 'hp' else 'shop handbook first (SH over HP56 on the listed conflicts)'}.",
-           7.6, color=MUTED)
-    p.y += 4.0
+    p.intro(f"Rule book {rb.RULEBOOK_VERSION}. When two rules pull a part in different directions the higher level wins; "
+            f"within L2 / L3 the part's goal mix weights the terms. Active rule priority: "
+            + ("HP guide first (HP56 over the shop handbook on the listed conflicts)." if mode == "hp" else
+               "shop handbook first (SH over HP56 on the listed conflicts)."), gap=3.0)
     # hierarchy ladder
     by_level = {}
     for r in rb.RULES:
@@ -1535,8 +1572,10 @@ def page_rules(doc, job):
     for cid, k, cm, parts in rows:
         res = (k or {}).get("resolution", {})
         txt = res.get(cm) or res.get(mode) or ""
-        other = res.get("shop" if cm == "hp" else "hp")
-        if other and other != txt:
+        other = res.get("shop" if cm == "hp" else "hp") or ""
+        if txt.startswith("Same"):                      # the shop entry often reads "Same." (as the HP entry)
+            txt, other = other, txt
+        if other and not other.startswith("Same") and other != txt:
             txt += f"  (other priority: {other})"
         trs.append(dict(id=cid, t=(k or {}).get("title", "unknown conflict"), r=txt, p=parts or "-"))
     if trs:
@@ -1560,11 +1599,9 @@ def _step_xy(x, y):
 
 def page_optimizer(doc, job):
     p = doc.page("Holistic layout", "Build", section="Holistic layout")
-    p.para(MX, p.y, CW, "How the layout was judged and searched: the holistic objective J (DESIGN 3.4, lower is better), "
-           "the global optimizer (parallel tempering over part order and orientations, then compaction, the cross-section "
-           "optimizer and the Z-stagger pass) and the scarcity of the build volume that scales the floor rule (P-FLOOR, K7).",
-           7.6, color=MUTED)
-    p.y += 4.0
+    p.intro("How the layout was judged and searched: the holistic objective J (DESIGN 3.4, lower is better), the global "
+            "optimizer (parallel tempering over part order and orientations, then compaction, the cross-section optimizer "
+            "and the Z-stagger pass) and the scarcity of the build volume that scales the floor rule (P-FLOOR, K7).")
     obj = job.s.get("objective") if isinstance(job.s.get("objective"), dict) else None
     opt = job.s.get("optimizer") if isinstance(job.s.get("optimizer"), dict) else None
     sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else None
@@ -1988,16 +2025,7 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
         section(page_rules, name="Rule hierarchy and conflicts")
         section(page_optimizer, name="Holistic layout")
         section(page_checklist, terms, name="Pre-slice checklist")
-        # contents on the cover
-        cover = doc.pages[0]
-        y = max(cover.y + 4.0, 236.0)
-        if y + 5.0 * len(doc.toc) + 8 < BOTTOM:
-            cover.text(MX, y, "Contents", 8.0, doc.ty.semibold, MUTED)
-            y += 5.2
-            for name, pg in doc.toc:
-                cover.text(MX, y, name, 7.6, "normal", INK)
-                cover.text(MX + 80.0, y, str(pg), 7.6, "normal", MUTED, ha="right")
-                y += 4.4
+        cover_contents(doc)
         doc.finish()
         with PdfPages(str(path), metadata={"Title": f"packbox build report - {job.name}", "Author": "packbox",
                                            "Subject": "HP Multi Jet Fusion build report",
