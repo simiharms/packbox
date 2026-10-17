@@ -211,6 +211,7 @@ pre#log, pre#res-log { font: 11px/1.35 var(--mono); max-height: 260px; overflow:
 .dgauge .band.on { background: color-mix(in srgb, var(--ok) 22%, transparent); border-color: var(--ok); }
 .dgauge .band span { position: absolute; top: 2px; left: 4px; font-size: 10px; color: var(--muted); white-space: nowrap; }
 .dgauge .band.on span { color: var(--ink); font-weight: 600; }
+.dgauge .band.over { background: color-mix(in srgb, var(--bad) 12%, transparent); border-color: var(--bad); border-right: none; }
 .dgauge .mark { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; background: var(--ink); border-radius: 2px; }
 .dgauge .mark b { position: absolute; bottom: 4px; left: 7px; font-size: 12px; white-space: nowrap; background: var(--panel); padding: 0 4px; border-radius: 4px; }
 .dgauge .ticks { position: relative; height: 16px; font-size: 10px; color: var(--muted); }
@@ -223,6 +224,7 @@ pre#log, pre#res-log { font: 11px/1.35 var(--mono); max-height: 260px; overflow:
 .legend i.r1 { border-color: var(--g-accuracy); }
 .legend i.r5 { border-top: 2px dashed var(--g-accuracy); }
 .legend i.lim { border-top: 2px dashed var(--bad); }
+.legend i.limp { border-top: 2px dashed var(--bad); opacity: .8; }
 .vlist { grid-column: 1 / -1; font-size: 12px; }
 .vlist ul { margin: 4px 0; padding-left: 18px; }
 .chart { position: relative; }
@@ -237,6 +239,7 @@ pre#log, pre#res-log { font: 11px/1.35 var(--mono); max-height: 260px; overflow:
 .chart .r5 { stroke: var(--g-accuracy); stroke-width: 1.5; stroke-dasharray: 4 3; fill: none; }
 .chart .lim { stroke: var(--bad); stroke-width: 1.2; stroke-dasharray: 5 3; }
 .chart .lim5 { stroke-dasharray: 2 3; }
+.chart .lim-peak { stroke-dasharray: 8 4; opacity: .8; }
 .chart .viol line { stroke: var(--bad); stroke-width: 1; opacity: .35; }
 .chart .viol circle { fill: var(--bad); stroke: var(--panel); stroke-width: 2; }
 .chart .xh { stroke: var(--ink); stroke-width: 1; opacity: .5; }

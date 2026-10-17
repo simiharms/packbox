@@ -10,8 +10,8 @@ import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord } from '.
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
 const STEPS = ['parts', 'build', 'run', 'room', 'result'];
 const STAGES = [['placing', 'Placing'], ['optimizing', 'Global optimizer'], ['compaction', 'Compaction'],
-  ['cross-section', 'Cross-section'], ['stagger', 'Z-stagger'], ['final', 'Final check & files']];
-const STAGE_ALIAS = { cage: 'placing', orienting: 'placing', prepare: 'placing', writing: 'final' };
+  ['cross-section', 'Cross-section'], ['final', 'Final check & files']];
+const STAGE_ALIAS = { cage: 'placing', orienting: 'placing', prepare: 'placing', scarcity: 'placing', writing: 'final' };
 
 /* ------------------------------------------------------------------ theme */
 const applyTheme = (t) => { if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; };
@@ -568,7 +568,7 @@ document.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) up
 
 /* ================================================================== packing job and build room */
 function pill(text, cls) { const el = $('status-pill'); el.textContent = text; el.title = text; el.className = 'pill ' + (cls || ''); }
-let logLen = 0, placeT0 = null, frameTimer = null, jobTemplates = [];
+let logLen = 0, placeT0 = null, placeRun = null, frameTimer = null, jobTemplates = [];
 
 async function execute() {
   if (job || starting) return;
@@ -585,7 +585,7 @@ async function execute() {
 }
 function startJob(id, framesSupported) {
   job = { id, frames: [], fnext: 0, supported: framesSupported, t0: performance.now(), last: null, fails: 0 };
-  logLen = 0; placeT0 = null; $('log').textContent = '';
+  logLen = 0; placeT0 = null; placeRun = null; $('log').textContent = '';
   stopReplay(); motion.forget(); motionJob = id; motionColors = {};
   $('density-label').classList.add('hidden'); setLabel('');
   view.section.pinned = false; view.section.temp = null; view.applySection();
@@ -656,15 +656,22 @@ function stageOf(d) {
   const s = d?.progress?.stage || f?.stage || 'placing';
   return STAGE_ALIAS[s] || s;
 }
+/* a relaxed orientation search (copies that fit in no allowed orientation) runs the placement and the optimizer
+   again: progress.relaxed = {step, steps, delta, copies, parts} while it runs */
+const relaxTag = (rx) => (rx ? ` · relaxed ${rx.step}/${rx.steps}` : '');
 function renderStages(d) {
-  const cur = d ? stageOf(d) : 'placing', idx = STAGES.findIndex(([k]) => k === cur);
-  $('stages').innerHTML = STAGES.map(([k, t], i) => `<li class="${i < idx ? 'done' : i === idx ? 'on' : ''}">${esc(t)}</li>`).join('');
-  $('hud-stage').textContent = (STAGES.find(([k]) => k === cur) || [0, cur])[1];
+  const cur = d ? stageOf(d) : 'placing', idx = STAGES.findIndex(([k]) => k === cur), rx = d?.progress?.relaxed;
+  $('stages').innerHTML = STAGES.map(([k, t], i) => `<li class="${i < idx ? 'done' : i === idx ? 'on' : ''}">${esc(t)}${i === idx ? esc(relaxTag(rx)) : ''}</li>`).join('');
+  $('hud-stage').textContent = (STAGES.find(([k]) => k === cur) || [0, cur])[1] + relaxTag(rx);
 }
 function progressText(d) {
-  const pr = d?.progress || {}, el = d?.elapsed || 0;
+  const pr = d?.progress || {}, el = d?.elapsed || 0, rx = pr.relaxed;
   let frac = 0, txt = '', left = null;
+  const run = rx ? `relaxed ${rx.step}` : 'first';           // the time estimate of a placement run starts with it
+  if (pr.stage === 'placing' && placeRun !== run) { placeRun = run; placeT0 = null; }
   if (pr.stage === 'cage') txt = `building the small-parts cage (${pr.part})`;
+  else if (pr.stage === 'orienting') txt = `orientations · ${(pr.index ?? 0) + 1}/${pr.total ?? '?'}${pr.part ? ` · ${pr.part}` : ''}`;
+  else if (pr.stage === 'scarcity') txt = 'compact pre-pack: is the build volume scarce?';
   else if (pr.stage === 'placing') {
     const done = pr.done ?? pr.index, total = pr.total_all ?? pr.total;
     frac = total ? done / total : 0;
@@ -685,9 +692,14 @@ function progressText(d) {
     frac = 0.88 + 0.08 * Math.min(1, (pr.elapsed_s || 0) / (pr.budget_s || 30));
     left = Math.max(2, (pr.budget_s || 30) - (pr.elapsed_s || 0)) + 3;
     txt = `cross-section optimizer${pr.total ? ` · ${(pr.index ?? 0) + 1}/${pr.total}` : ''}`;
-  } else if (pr.stage === 'stagger') { frac = 0.97; txt = 'Z-stagger of grouped parts'; }
-  else if (pr.stage === 'writing' || pr.stage === 'final') { frac = 0.99; left = 3; txt = 'final check, 3D view and report'; }
+  } else if (pr.stage === 'writing' || pr.stage === 'final') { frac = 0.99; left = 3; txt = 'final check, 3D view and report'; }
   else txt = pr.stage ? esc(pr.stage) : 'starting …';
+  if (rx && (pr.stage === 'placing' || pr.stage === 'optimizing')) {
+    // the bar stays between the optimizer and compaction; the text says why the parts are placed again
+    frac = 0.6 + 0.2 * (pr.stage === 'placing' ? 0.5 * (frac / 0.6) : 0.5 + 2.5 * (frac - 0.6));
+    txt = `relaxed orientation search ${rx.step}/${rx.steps} (tolerance ${rx.delta}): ${rx.copies} cop${rx.copies === 1 ? 'y' : 'ies'} did not fit`
+      + `${rx.parts ? ` – ${rx.parts}` : ''} · ${txt}`;
+  }
   if (left !== null) frac = Math.max(frac, el / (el + left));
   return { frac: Math.min(frac, 0.995), txt: `${txt} · ${mmss(el)} elapsed${left !== null ? ` · ≈ ${mmss(left)} left` : ''}` };
 }
@@ -727,7 +739,7 @@ async function exportFile(id, kind, btn) {
 }
 const HP_PENALTY_HELP = 'HP penalty = how far a part orientation is from the rule-book ideal (0 = ideal): the weighted sum of the rule terms for the part\'s goal. '
   + '< 0.3 very good, 0.3–1 compromise, > 1 rules clearly violated.';
-const DENSITY_HELP = 'Packing density = part volume / (box floor area × used build height). Targets: HP56 8–12 % (dense / mechanical 8–10 %), SH 15–22 % (conflict K5).';
+const DENSITY_HELP = 'Packing density = part volume / (box floor area × used build height). Targets: HP56 8–12 % (dense / mechanical 8–10 %); > 20 % strongly discouraged (HP56 p16, K5).';
 
 function showDensityLabel(s) {
   const el = $('density-label'), d = s.density;
@@ -756,6 +768,10 @@ async function showResult(id, s, go) {
     un.innerHTML = `<b>Not everything fits:</b> ${s.placed} of ${s.requested} parts are in the box, ${s.unplaced.length} did not fit.<ul class="fitlist">${pp}</ul>`;
     un.classList.remove('hidden');
   } else un.classList.add('hidden');
+  const rel = s.relaxed_orientation || [];
+  $('relaxed-note').classList.toggle('hidden', !rel.length);
+  $('relaxed-note').innerHTML = rel.length ? `<b>Relaxed orientation:</b> ${rel.map(esc).join(', ')} – some copies fit in no rule-book orientation, `
+    + 'a search with a larger orientation tolerance placed them (fit before orientation rules, L0). Their HP penalty is in the hover tip and the PDF report.' : '';
   // downloads: STEP / 3MF / PNG / PDF are generated when pressed; the reports are ready
   const f = s.files || {};
   const links = [['step', 'STEP assembly', true, 1], ['3mf', '3MF', false, 1], ['pdf', 'PDF report', true, 1], ['png', 'preview PNG', false, 1], ['csv', 'report CSV'], ['json', 'report JSON']];
@@ -763,10 +779,10 @@ async function showResult(id, s, go) {
     ? `<button class="dl ${main ? 'main' : ''}" data-k="${k}" title="${f[k] ? 'download' : 'generated when pressed'}">${t}${f[k] ? '' : ' ⇣'}</button>`
     : (f[k] ? `<a class="dl" href="/api/job/${id}/file/${k}">${t}</a>` : ''))).join('')}</div><div id="dl-err" class="bad small"></div>`;
   $('downloads').querySelectorAll('button.dl').forEach((b) => (b.onclick = () => exportFile(id, b.dataset.k, b)));
-  // density against the targets (K5)
-  const mode = s.settings?.rule_priority || 'hp', strict = (s.parts || []).some((r) => /dense/.test(r.classes || ''));
-  $('density').innerHTML = s.density ? `${densityGauge(s.density.used, mode, strict)}
-    <p class="muted small">${(100 * s.density.used).toFixed(1)} % of the used height (${(100 * s.density.box).toFixed(1)} % of the full box). The active target follows the rule priority (${mode === 'shop' ? 'shop handbook' : 'HP guide'}).</p>` : '<p class="muted">–</p>';
+  // density against the HP56 targets (K5)
+  const strict = (s.parts || []).some((r) => /dense/.test(r.classes || ''));
+  $('density').innerHTML = s.density ? `${densityGauge(s.density.used, strict)}
+    <p class="muted small">${(100 * s.density.used).toFixed(1)} % of the used height (${(100 * s.density.box).toFixed(1)} % of the full box). HP56 target ${strict ? '8–10 % (dense parts in the job)' : '8–12 %'}.</p>` : '<p class="muted">–</p>';
   renderCS(s);
   renderObjective(s);
   renderGroups(s);
@@ -807,13 +823,18 @@ function renderCS(s) {
   });
   const jc = chartCtl.jc;
   const tile = (b, label, cls = '') => `<div class="stat ${cls}"><b>${b}</b><span>${label}</span></div>`;
+  const j = s.jumps || {}, ends = j.onset_max != null && j.finish_max != null, endLim = j.limit_finish ?? 1;
   $('cs-metrics').innerHTML = tile(`${Math.round(100 * jc.max1)} %`, `largest change within 1 mm · limit ${Math.round(100 * jc.L1)} %`, jc.max1 > jc.L1 ? 'badt' : 'okt')
     + tile(`${Math.round(100 * jc.max5)} %`, `largest change per 5 mm · limit ${Math.round(100 * jc.L5)} %`, jc.max5 > jc.L5 ? 'badt' : 'okt')
-    + tile(`${ma ? fmt(ma.peak_cm2, 0) : '–'} cm²`, 'peak fused area')
-    + `<div class="vlist">${jc.viol.length ? `<b class="bad">⚠ ${jc.viol.length} violation${jc.viol.length > 1 ? 's' : ''} of the SH limits</b><ul>${jc.viol.slice(0, 6).map((v) => `<li>${esc(violText(v))}</li>`).join('')}${jc.viol.length > 6 ? `<li>… ${jc.viol.length - 6} more</li>` : ''}</ul>`
-      : '<span class="ok">✓ within the SH limits</span>'}${jc.taper.length ? `<div class="muted small">start and end of the build against empty powder: not counted (SH 8.3.2)</div>` : ''}${mb ? `<div class="muted small">optimizer: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm² in ${cs.runtime_s ?? '–'} s · height limit ${fmt(cs.height_limit_mm, 0)} mm</div>` : ''}</div>`;
+    + tile(`${ma ? fmt(ma.peak_cm2, 0) : '–'} cm²`, `peak fused area${jc.ref ? ` · limit ${fmt(jc.PX, 2)}× the reference ${fmt(jc.ref, 0)} cm²` : ''}`,
+      j.peak_max != null ? (j.peak_max > jc.PX ? 'badt' : 'okt') : '')
+    + (ends ? tile(`${fmt(Math.max(j.onset_max, j.finish_max), 1)}×`, `start ${fmt(j.onset_max, 1)}× · end ${fmt(j.finish_max, 1)}× the reference area (first / last 3 mm) · limit ${fmt(endLim, 1)}×`,
+      Math.max(j.onset_max, j.finish_max) > endLim ? 'badt' : 'okt') : '')
+    + `<div class="vlist">${jc.viol.length ? `<b class="bad">⚠ ${jc.viol.length} violation${jc.viol.length > 1 ? 's' : ''} of the fused-area limits</b><ul>${jc.viol.slice(0, 6).map((v) => `<li>${esc(violText(v))}</li>`).join('')}${jc.viol.length > 6 ? `<li>… ${jc.viol.length - 6} more</li>` : ''}</ul>`
+      : '<span class="ok">✓ within the fused-area limits</span>'}<div class="muted small">limits: packbox defaults, HP gives no number (K24)${jc.taper.length ? '; jumps against the empty powder below and above the build are judged by the first / last 3 mm instead (K25)' : ''}</div>${mb ? `<div class="muted small">optimizer: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm² in ${cs.runtime_s ?? '–'} s · height limit ${fmt(cs.height_limit_mm, 0)} mm</div>` : ''}</div>`;
   $('cs-legend').innerHTML = (mb ? '<span><i class="base"></i>after packing</span><span><i class="now"></i>after optimizer</span>' : '<span><i class="now"></i>fused area</span>')
-    + '<span><i class="r1"></i>change / 1 mm</span><span><i class="r5"></i>/ 5 mm</span><span><i class="lim"></i>SH limits</span>';
+    + '<span><i class="r1"></i>change / 1 mm</span><span><i class="r5"></i>/ 5 mm</span><span><i class="lim"></i>jump limits</span>'
+    + (jc.ref ? '<span><i class="limp"></i>peak limit</span>' : '');
   const rows = [], top = s.used_height_mm, dz = cs.dz_mm, n = cs.after.length;
   for (let z = 0; z < Math.min(top + 5, n * dz); z += 5) {
     const k = Math.min(Math.floor((z + 2.5) / dz), n - 1);
@@ -826,25 +847,36 @@ function renderObjective(s) {
   const o = s.objective, opt = s.optimizer, sc = s.scarcity;
   $('obj-card').classList.toggle('hidden', !o && !opt && !sc);
   $('obj-j').textContent = o?.J != null ? `J = ${fmt(o.J, 1)}` : '';
-  $('obj-terms').innerHTML = o?.terms ? barRows(Object.entries(o.terms).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: esc(k), value: +v || 0 })), { dec: 1 }) : '';
+  $('obj-terms').innerHTML = (o?.terms ? barRows(Object.entries(o.terms).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: esc(k), value: +v || 0 })), { dec: 1 }) : '')
+    // the stages and their J; a relaxed orientation search shows as "greedy (relaxed 0.35)", "optimizer (relaxed 0.35)"
+    + (o?.stages?.length ? `<p class="muted small">stages: ${o.stages.map((x) => `${esc(x.stage)} <b>${fmt(x.J, 1)}</b>`).join(' → ')}</p>` : '');
   $('opt-trace').innerHTML = opt ? `<div class="muted small">${esc(opt.method || 'optimizer')}${opt.chains ? ` · ${opt.chains} chains` : ''}${opt.evaluations ? ` · ${opt.evaluations} layouts` : ''}${opt.runtime_s ? ` · ${fmt(opt.runtime_s, 0)} s` : ''}${opt.J_greedy != null ? ` · J ${fmt(opt.J_greedy, 1)} (greedy) → ${fmt(opt.J_final, 1)}` : ''}</div>`
     + sparkline((opt.trace || []).map((t) => [t[0], t[1]]), { label: 'best objective over time' }) : '';
   $('scarcity').innerHTML = sc ? `<p class="muted small">Build volume: <b>${sc.sc >= 0.99 ? 'scarce' : sc.sc <= 0.01 ? 'relaxed' : 'partly scarce'}</b> (s = ${fmt(sc.s, 2)}, sc = ${fmt(sc.sc, 2)}, floor ${esc(sc.mode)}) · compact height ${fmt(sc.H_min_mm, 0)} of ${fmt(sc.H_usable_mm, 0)} mm usable · floor weight ${fmt(sc.floor_weight, 2)} · height allowance ${fmt(sc.allowance_mm, 0)} mm (P-FLOOR)</p>` : '';
 }
+/* grouped parts (U-GROUP, HP56 p17): copies side by side with their bottoms in one plane (a further level only when
+   one is full), the same orientation up to a Z rotation, shuffled: no common x / y lines (P-NOARRAY) */
 function renderGroups(s) {
-  const g = s.groups;
-  $('groups-card').classList.toggle('hidden', !g?.length);
-  if (!g?.length) return;
-  $('groups').innerHTML = `<table class="tbl"><tr><th>part</th><th>copies</th><th>same orientation</th><th>base</th><th>min Δz neighbours</th></tr>${g.map((x) => `<tr>
-    <td>${esc(x.template)}</td><td>${Array.isArray(x.members) ? x.members.length : x.members}</td><td>${x.orientation_same ? '✓' : '<span class="bad">no</span>'}</td>
-    <td>${fmt(x.base_mm, 0)} mm</td><td>${fmt(x.min_neighbour_dz_mm, 1)} mm${x.stagger_mm ? ` (want ${fmt(x.stagger_mm, 0)})` : ''}</td></tr>`).join('')}</table>`;
+  const g = (s.groups || []).filter((x) => (x.grouping || 'grouped') === 'grouped');
+  $('groups-card').classList.toggle('hidden', !g.length);
+  if (!g.length) return;
+  const levels = (x) => {
+    const lv = x.levels_mm || (x.base_mm != null ? [x.base_mm] : []);
+    return lv.length ? `${lv.length === 1 ? '✓ one plane' : `${lv.length} levels`} · ${lv.map((z) => fmt(z, 0)).join(' / ')} mm` : '–';
+  };
+  $('groups').innerHTML = `<table class="tbl"><tr><th>part</th><th>copies</th><th>same orientation</th><th>bottoms</th><th>per level</th><th>shuffled</th></tr>${g.map((x) => `<tr>
+    <td>${esc(x.template)}</td><td>${Array.isArray(x.members) ? x.members.length : x.members}</td>
+    <td>${x.orientation_same ? `✓${x.z_spins_deg?.length > 1 ? ` · ${x.z_spins_deg.length} Z spins` : ''}` : '<span class="bad">no</span>'}</td>
+    <td>${levels(x)}</td><td>${(x.per_level || []).join(' / ') || '–'}</td>
+    <td>${x.aligned == null ? '–' : x.aligned ? `<span class="bad">${x.aligned} lined up</span>` : '✓'}</td></tr>`).join('')}</table>
+    <p class="muted small">Copies side by side, bottoms in one plane, same orientation up to a Z rotation, not lined up on the same XY coordinates (U-GROUP, P-NOARRAY, HP56 p17).</p>`;
 }
 function renderConflicts(s) {
-  const list = s.conflicts_applied, mode = s.settings?.rule_priority || 'hp', byId = Object.fromEntries(CFG.rulebook.conflicts.map((c) => [c.id, c]));
+  const list = s.conflicts_applied, byId = Object.fromEntries(CFG.rulebook.conflicts.map((c) => [c.id, c]));
   if (!Array.isArray(list)) { $('conflicts-applied').innerHTML = '<p class="muted small">This engine version does not report the conflicts it resolved. See Rules ▸ Conflicts for the resolutions.</p>'; return; }
   $('conflicts-applied').innerHTML = list.length ? list.map((x) => {
-    const c = byId[x.id] || { title: '', resolution: {} }, m = x.mode || mode;
-    return `<div class="cmini"><a href="#" data-conf="${esc(x.id)}"><b>${esc(x.id)}</b></a> ${esc(c.title)}<br><span class="muted">→ ${esc(c.resolution[m] || '')}</span>
+    const c = byId[x.id] || { title: x.title || '', resolution: {} };
+    return `<div class="cmini"><a href="#" data-conf="${esc(x.id)}"><b>${esc(x.id)}</b></a> ${esc(c.title)}<br><span class="muted">→ ${esc(x.resolution || c.resolution.hp || '')}</span>
       ${x.parts?.length ? `<br><span class="muted small">parts: ${x.parts.slice(0, 6).map(esc).join(', ')}${x.parts.length > 6 ? ' …' : ''}</span>` : ''}</div>`;
   }).join('') : '<p class="muted small">No rule conflict affected this job.</p>';
   $('conflicts-applied').querySelectorAll('[data-conf]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); openRules('conflicts', a.dataset.conf); }));

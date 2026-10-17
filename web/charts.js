@@ -1,5 +1,6 @@
-/* small SVG / HTML charts of the packbox app: fused area per height with the SH jump limits, density against the
-   targets, convergence sparkline and bar rows. Colours come from CSS custom properties (light / dark theme). */
+/* small SVG / HTML charts of the packbox app: fused area per height with the jump limits (packbox defaults, K24),
+   density against the HP56 targets, convergence sparkline and bar rows. Colours come from CSS custom properties
+   (light / dark theme). */
 import { esc, fmt } from './util.js';
 
 export function nice(v) {
@@ -18,7 +19,7 @@ export function relJumps(A, dz, top) {
     return out;
   };
   const k1 = Math.max(1, Math.round(1 / dz)), k5 = Math.max(1, Math.round(5 / dz));
-  // near-zero gaps between parts: > 5 mm below 2 % of the mean area, inside the build (SH 8.3.2)
+  // near-zero gaps between parts: > 5 mm below 2 % of the mean area, inside the build
   const gaps = [];
   let first = used.findIndex((a) => a > 0.02 * mean), last = n - 1;
   while (last > 0 && used[last] <= 0.02 * mean) last--;
@@ -30,15 +31,17 @@ export function relJumps(A, dz, top) {
   return { r1: rel(k1), r5: rel(k5), k1, k5, mean, gaps };
 }
 
-/* SH limits (P-JUMPS, K24) and the violations: from the engine summary when it has them, else computed here */
+/* the fused-area limits (P-JUMPS, K24: packbox defaults, Settings jump_1mm / jump_5mm / peak_x) and the violations:
+   from the engine summary when it has them, else computed here */
 export function jumpCheck(cs, summ) {
-  const prof = (summ.settings?.print_profile || 'balanced').toLowerCase();
+  const st = summ.settings || {}, prof = (st.print_profile || 'balanced').toLowerCase();
   const j = summ.jumps || {};
-  const L1 = j.limit_1mm ?? (prof === 'fast' ? 0.5 : 0.4), L5 = j.limit_5mm ?? 0.25;
+  const L1 = j.limit_1mm ?? (st.jump_1mm ?? 0.4) + (prof === 'fast' ? 0.1 : 0), L5 = j.limit_5mm ?? st.jump_5mm ?? 0.25;
   const rj = relJumps(cs.after, cs.dz_mm, summ.used_height_mm || cs.after.length * cs.dz_mm);
   let viol = j.violations, taper = [];
   if (Array.isArray(viol)) {
-    // the onset / end of the build against empty powder is no violation (SH 8.3.2): kind 'taper' (engine 3.0)
+    // windows reaching into the empty powder below / above the build are no jump (kind 'taper'): the onset and
+    // finish runs judge the first and last 3 mm (kinds 'onset' / 'finish', K25)
     taper = viol.filter((v) => v.kind === 'taper');
     viol = viol.filter((v) => v.kind !== 'taper');
   } else {
@@ -56,17 +59,21 @@ export function jumpCheck(cs, summ) {
   }
   const max1 = j.max_rel_1mm_interior ?? j.max_rel_1mm ?? Math.max(0, ...rj.r1);
   const max5 = j.max_rel_5mm_interior ?? j.max_rel_5mm ?? Math.max(0, ...rj.r5);
-  return { L1, L5, rj, viol, taper, max1, max5, ok: j.ok ?? viol.length === 0 };
+  // reference area (cm²): peaks above PX x it, the first / last 3 mm above 1 x it
+  const ref = j.area_ref_cm2 ?? null, PX = j.limit_peak ?? st.peak_x ?? 1.5;
+  return { L1, L5, rj, viol, taper, max1, max5, ref, PX, ok: j.ok ?? viol.length === 0 };
 }
+const AREA_KINDS = ['peak', 'onset', 'finish'];      // violations measured on the fused area itself (x the reference area)
 
-/* fused area per height (vertical like the build) + a strip with the relative change and the SH limits.
-   hover -> onHover(z | null), click -> onPin(z) */
+/* fused area per height (vertical like the build) + a strip with the relative change and the jump limits; the
+   dashed line on the area plot is the peak limit (PX x the reference area). hover -> onHover(z | null), click -> onPin(z) */
 export function fusedAreaChart(host, cs, summ, { onHover, onPin } = {}) {
   const jc = jumpCheck(cs, summ), dz = cs.dz_mm, top = summ.used_height_mm || 0;
   const yraw = Math.max(top, cs.height_limit_mm || 0) * 1.03 + 1, ys = nice(yraw / 5), ymax = Math.ceil(yraw / ys) * ys;
   const n = Math.min(cs.after.length, Math.ceil(ymax / dz));
   const vals = cs.after.slice(0, n).concat(cs.before ? cs.before.slice(0, n) : []);
-  const xraw = Math.max(...vals, 1) * 1.04, xs = nice(xraw / 3), xmax = Math.ceil(xraw / xs) * xs;
+  const peakLim = jc.ref ? jc.ref * jc.PX : null;
+  const xraw = Math.max(...vals, peakLim || 0, 1) * 1.04, xs = nice(xraw / 3), xmax = Math.ceil(xraw / xs) * xs;
   const Wv = 380, Hv = 320, ml = 38, gap = 16, pwA = 210, pwR = Wv - ml - pwA - gap - 8, mt = 10, mb = 32, ph = Hv - mt - mb;
   const x0R = ml + pwA + gap, rmax = Math.max(1, Math.ceil(Math.max(jc.max1, jc.max5, jc.L1) * 1.15 * 4) / 4);
   const sx = (v) => ml + (v / xmax) * pwA, sy = (z) => mt + ph - (z / ymax) * ph, sr = (v) => x0R + (Math.min(v, rmax) / rmax) * pwR;
@@ -78,11 +85,11 @@ export function fusedAreaChart(host, cs, summ, { onHover, onPin } = {}) {
   const area = `M${sx(0)},${sy(0.5 * dz)}` + cs.after.slice(0, n).map((v, k) => `L${sx(v).toFixed(1)},${sy((k + 0.5) * dz).toFixed(1)}`).join('') + `L${sx(0)},${sy((n - 0.5) * dz)}Z`;
   const viol = jc.viol.filter((v) => v.z_mm <= ymax);
   host.innerHTML = `
-    <svg viewBox="0 0 ${Wv} ${Hv}" role="img" aria-label="fused area per height and its relative change against the slicing handbook limits">
+    <svg viewBox="0 0 ${Wv} ${Hv}" role="img" aria-label="fused area per height and its relative change against the jump limits">
       <g class="axis">
-        ${xt.map((v) => `<line class="gridl" x1="${sx(v)}" x2="${sx(v)}" y1="${mt}" y2="${mt + ph}"/><text x="${sx(v)}" y="${mt + ph + 13}" text-anchor="middle">${+v.toFixed(1)}</text>`).join('')}
+        ${xt.map((v) => `<line class="gridl" x1="${sx(v)}" x2="${sx(v)}" y1="${mt}" y2="${mt + ph}"/><text x="${sx(v)}" y="${mt + ph + 13}" text-anchor="${v >= xmax - 1e-9 ? 'end' : 'middle'}">${+v.toFixed(1)}</text>`).join('')}
         ${yt.map((v) => `<line class="gridl" x1="${ml}" x2="${ml + pwA}" y1="${sy(v)}" y2="${sy(v)}"/><line class="gridl" x1="${x0R}" x2="${x0R + pwR}" y1="${sy(v)}" y2="${sy(v)}"/><text x="${ml - 5}" y="${sy(v) + 3.5}" text-anchor="end">${+v.toFixed(0)}</text>`).join('')}
-        ${[0, rmax / 2, rmax].map((v) => `<text x="${sr(v)}" y="${mt + ph + 13}" text-anchor="middle">${Math.round(100 * v)}%</text>`).join('')}
+        ${[0, rmax / 2, rmax].map((v) => `<text x="${sr(v)}" y="${mt + ph + 13}" text-anchor="${v ? 'middle' : 'start'}">${Math.round(100 * v)}%</text>`).join('')}
         <text x="${ml + pwA / 2}" y="${Hv - 3}" text-anchor="middle">fused area [cm²]</text>
         <text x="${x0R + pwR / 2}" y="${Hv - 3}" text-anchor="middle">change</text>
         <text x="10" y="${mt + ph / 2}" text-anchor="middle" transform="rotate(-90 10 ${mt + ph / 2})">height [mm]</text>
@@ -90,12 +97,14 @@ export function fusedAreaChart(host, cs, summ, { onHover, onPin } = {}) {
       <path class="a-now" d="${area}"/>
       ${cs.before ? `<path class="l-base" d="${line(cs.before)}"/>` : ''}
       <path class="l-now" d="${line(cs.after)}"/>
+      ${peakLim ? `<line class="lim lim-peak" x1="${sx(peakLim)}" x2="${sx(peakLim)}" y1="${mt}" y2="${mt + ph}"/>` : ''}
       <rect class="strip" x="${x0R}" y="${mt}" width="${pwR}" height="${ph}"/>
       <line class="lim" x1="${sr(jc.L1)}" x2="${sr(jc.L1)}" y1="${mt}" y2="${mt + ph}"/>
       <line class="lim lim5" x1="${sr(jc.L5)}" x2="${sr(jc.L5)}" y1="${mt}" y2="${mt + ph}"/>
       <path class="r1" d="${rline(jc.rj.r1, jc.rj.k1)}"/>
       <path class="r5" d="${rline(jc.rj.r5, jc.rj.k5)}"/>
-      ${viol.map((v) => `<g class="viol"><line x1="${ml}" x2="${x0R + pwR}" y1="${sy(v.z_mm)}" y2="${sy(v.z_mm)}"/><circle cx="${v.kind === 'gap' ? ml + 4 : sr(v.value)}" cy="${sy(v.z_mm)}" r="4"/></g>`).join('')}
+      ${viol.map((v) => `<g class="viol"><line x1="${ml}" x2="${x0R + pwR}" y1="${sy(v.z_mm)}" y2="${sy(v.z_mm)}"/><circle cx="${v.kind === 'gap' ? ml + 4
+        : AREA_KINDS.includes(v.kind) ? (jc.ref ? sx(Math.min(v.value * jc.ref, xmax)) : ml + 4) : sr(v.value)}" cy="${sy(v.z_mm)}" r="4"/></g>`).join('')}
       <line class="xh hidden" x1="${ml}" x2="${x0R + pwR}" y1="0" y2="0"/>
       <line class="pin hidden" x1="${ml}" x2="${x0R + pwR}" y1="0" y2="0"/>
       <rect class="hit" x="${ml}" y="${mt}" width="${x0R + pwR - ml}" height="${ph}" fill="transparent"/>
@@ -131,20 +140,24 @@ export function fusedAreaChart(host, cs, summ, { onHover, onPin } = {}) {
 }
 
 export function violText(v) {
-  if (v.kind === 'gap') return `near-zero gap of ${fmt(v.value, 0)} mm at ${fmt(v.z_mm, 0)} mm (SH 8.3.2)`;
+  if (v.kind === 'gap') return `near-zero fused area over ${fmt(v.value, 0)} mm at ${fmt(v.z_mm, 0)} mm`;
+  const x = (a) => `${fmt(a, 2)}×`;
+  if (v.kind === 'peak') return `peak of ${x(v.value)} the reference area at ${fmt(v.z_mm, 0)} mm (limit ${x(v.limit)})`;
+  if (v.kind === 'onset') return `start of the build: ${x(v.value)} the reference area at ${fmt(v.z_mm, 0)} mm (first 3 mm, limit ${x(v.limit)})`;
+  if (v.kind === 'finish') return `end of the build: ${x(v.value)} the reference area at ${fmt(v.z_mm, 0)} mm (last 3 mm, limit ${x(v.limit)})`;
   const k = v.window || v.kind;
   const w = k === '5mm' || k === 'rel5' ? 'per 5 mm' : 'within 1 mm';
   return `${Math.round(100 * v.value)} % ${w} at ${fmt(v.z_mm, 0)} mm (limit ${Math.round(100 * v.limit)} %)`;
 }
 
-/* packing density against the targets of HP56 (8-12 %) and the shop handbook (15-22 %), conflict K5 */
-export function densityGauge(d, mode, strict) {
-  const hp = strict ? [8, 10] : [8, 12], sh = strict ? [12, 22] : [15, 22], max = Math.max(30, Math.ceil(d * 100 / 5) * 5 + 5);
+/* packing density against the HP56 targets (8-12 %, dense / mechanical 8-10 %; > 20 % strongly discouraged), K5 */
+export function densityGauge(d, strict) {
+  const hp = strict ? [8, 10] : [8, 12], max = Math.max(30, Math.ceil(d * 100 / 5) * 5 + 5);
   const x = (v) => `${(100 * v) / max}%`;
-  const band = (r, cls, label, on) => `<div class="band ${cls} ${on ? 'on' : ''}" style="left:${x(r[0])};width:${x(r[1] - r[0])}" title="${esc(label)}"><span>${esc(label)}</span></div>`;
+  const band = (r, cls, label, on, title = label) => `<div class="band ${cls} ${on ? 'on' : ''}" style="left:${x(r[0])};width:${x(r[1] - r[0])}" title="${esc(title)}"><span>${esc(label)}</span></div>`;
   const ticks = [0, 10, 20, 30, 40, 50].filter((t) => t <= max).map((t) => `<span style="left:${x(t)}">${t}</span>`).join('');
   return `<div class="dgauge">
-      <div class="track">${band(hp, 'hp', `HP56 ${hp[0]}–${hp[1]} %`, mode !== 'shop')}${band(sh, 'sh', `SH ${sh[0]}–${sh[1]} %`, mode === 'shop')}
+      <div class="track">${band(hp, 'hp', `HP56 ${hp[0]}–${hp[1]} %`, true)}${band([20, max], 'over', '> 20 %', false, 'HP56 p16: > 20 % strongly discouraged')}
         <div class="mark" style="left:${x(100 * d)}"><b>${(100 * d).toFixed(1)} %</b></div></div>
       <div class="ticks">${ticks}</div></div>`;
 }
