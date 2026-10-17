@@ -941,14 +941,18 @@ class _Audit:
         if not crit:
             return self.na("U-CRIT", "no part marked critical")
         others = [k for k in self.parts if k not in crit]
-        mo = float(np.mean([self._dxy(k) for k in others])) if others else 1.0
-        zo = float(np.mean([self._zfrac(k) for k in others])) if others else 1.0
+        # no other part to compare with (all parts critical, or a single one): the absolute thresholds alone
+        mo = float(np.mean([self._dxy(k) for k in others])) if others else None
+        zo = float(np.mean([self._zfrac(k) for k in others])) if others else None
         for k in crit:
             d, z = self._dxy(k), self._zfrac(k)
-            ok = (d <= 0.35 or d <= mo) and (z <= 0.25 or z <= zo)
-            self.add("U-CRIT", self.geo[k]["name"], "PASS" if ok else "WARN",
-                     f"centre distance {d:.2f} (others {mo:.2f}), bottom at {100 * z:.0f} % of the build (others {100 * zo:.0f} %)",
-                     "centred and low (<= 0.35 or better than the others; lowest quarter or lower than the others)", "")
+            centred = d <= 0.35 or (mo is not None and d <= mo)
+            low = z <= 0.25 or self.geo[k]["lo"][2] <= self.lim_lo[2] + 5.0 or (zo is not None and z <= zo)
+            self.add("U-CRIT", self.geo[k]["name"], "PASS" if centred and low else "WARN",
+                     f"centre distance {d:.2f}" + (f" (others {mo:.2f})" if mo is not None else "")
+                     + f", bottom at {100 * z:.0f} % of the build" + (f" (others {100 * zo:.0f} %)" if zo is not None else ""),
+                     "centred and low (<= 0.35 or better than the others; lowest quarter, within 5 mm of the floor "
+                     "clearance or lower than the others)", "" if others else "no other part to compare with: absolute limits")
 
     def _wants_center(self, k):
         t = self.placed[k].template
