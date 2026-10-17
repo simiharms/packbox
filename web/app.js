@@ -616,9 +616,8 @@ async function uploadFiles(files) {
     const ph = { name: f.name, loading: true };
     parts.push(ph); renderParts();
     try {
-      const r = await fetch('/api/upload?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || 'upload failed');
+      if (CFG.upload_cap && f.size > CFG.upload_cap) throw new Error(`${f.name}: too large (${(f.size / 1e6).toFixed(0)} MB, at most ${(CFG.upload_cap / 1e6).toFixed(0)} MB)`);
+      const data = await api('/api/upload?name=' + encodeURIComponent(f.name), { body: f });
       parts.splice(parts.indexOf(ph), 1, ...data);
       renderParts();
       data.forEach((p) => queueEdit(p, true));

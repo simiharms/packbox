@@ -11,8 +11,8 @@ Everything runs locally on this PC; uploaded parts and results live in a tempora
 """
 from __future__ import annotations
 
-import argparse, base64, bisect, dataclasses, errno, importlib, importlib.util, inspect, json, math, mimetypes, re, tempfile, \
-    threading, time, traceback, uuid, webbrowser
+import argparse, base64, bisect, dataclasses, errno, importlib, importlib.util, inspect, ipaddress, json, math, mimetypes, re, \
+    shutil, tempfile, threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -32,6 +32,12 @@ mimetypes.add_type("model/gltf-binary", ".glb")
 FRAMES = "frames" in inspect.signature(pc.pack).parameters
 FRAME_PAGE = 200                 # frames per response of /frames
 FRAME_LAYOUT_CAP = 600           # stored "layout" frames per job; older ones are thinned out (replay keeps the shape)
+# requests from other web sites (DESIGN 4.1): a POST / DELETE carries this header (web/util.js api(), the uploader) or
+# a JSON / binary Content-Type; a cross-site page can send neither without a CORS preflight, which is never answered
+CLIENT_HEADER = "X-Packbox"
+SIMPLE_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
+JSON_CAP = 32_000_000            # largest JSON request body (face roles with their face ids included)
+UPLOAD_CAP = 1_000_000_000       # largest part file of an upload
 FACE_ROLE_COLORS = {"cosmetic": "#ec4899", "datum": "#22c55e", "text_embossed": "#f59e0b", "text_debossed": "#8b5cf6",
                     "groove": "#06b6d4"}
 FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
@@ -366,6 +372,13 @@ def job_issues(job):
     return dict(templates=tmpl, placed=copies)
 
 
+class Refused(Exception):
+    """a request answered with an HTTP error code (bad Host / origin, body too large ...) instead of a 500"""
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "packbox/3"
 
@@ -394,22 +407,83 @@ class Handler(BaseHTTPRequestHandler):
         hd = {"Content-Disposition": f'attachment; filename="{download_name}"'} if download_name else None
         self._send(data, mimetypes.guess_type(str(path))[0] or "application/octet-stream", 200, hd)
 
+    def _length(self, cap):
+        """Content-Length of the request body: 400 if it is not a number >= 0, 413 above cap (the body is not read)"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise Refused(400, "bad Content-Length")
+        if n < 0:
+            raise Refused(400, "bad Content-Length")
+        if n > cap:
+            raise Refused(413, f"request body too large ({n / 1e6:.0f} MB, at most {cap / 1e6:.0f} MB)")
+        return n
+
     def _body(self):
-        n = int(self.headers.get("Content-Length", 0))
-        return self.rfile.read(n) if n else b""
+        n = self._length(JSON_CAP)
+        data = self.rfile.read(n) if n else b""
+        if len(data) < n:
+            raise Refused(400, "request body ended early")
+        return data
+
+    def _save_body(self, path: Path):
+        """the request body (an uploaded file) to path, in chunks"""
+        n = self._length(UPLOAD_CAP)
+        with open(path, "wb") as fh:
+            while n > 0:
+                chunk = self.rfile.read(min(n, 1 << 20))
+                if not chunk:
+                    raise Refused(400, "upload ended early")
+                fh.write(chunk)
+                n -= len(chunk)
 
     def _jbody(self):
-        d = json.loads(self._body() or b"{}")
+        try:
+            d = json.loads(self._body() or b"{}")
+        except ValueError as ex:
+            raise Refused(400, f"bad JSON: {ex}")
         if not isinstance(d, dict):
-            raise ValueError("JSON object expected")
+            raise Refused(400, "JSON object expected")
         return d
 
-    def _guard(self, fn):
+    def _check_origin(self, write):
+        """DNS rebinding: the Host must be this server (127.0.0.1 / localhost:<port>, or the --host address; any IP when
+        bound to all interfaces). Cross-site requests: a POST / DELETE needs the X-Packbox header or a non-simple
+        Content-Type, and its Origin, if any, must be this server."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        m = re.fullmatch(r"(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::(\d+))?", host)
+        bound, port = self.server.server_address[:2]
+        name, hport = (m.group(1), int(m.group(2) or 80)) if m else ("", -1)
+        ok = name in ("127.0.0.1", "localhost", str(bound).lower())
+        if not ok and str(bound) in ("", "0.0.0.0"):
+            try:
+                ok = ipaddress.ip_address(name.strip("[]")).version == 4
+            except ValueError:
+                pass
+        if not ok or hport != port:
+            raise Refused(403, f"unknown host {host!r}: open packbox at http://127.0.0.1:{port}/")
+        if not write:
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if self.headers.get(CLIENT_HEADER) != "1" and ctype in SIMPLE_TYPES:
+            raise Refused(403, f"a {self.command} request needs the header {CLIENT_HEADER}: 1")
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.lower() != "http://" + host:
+            raise Refused(403, f"requests from {origin} are not accepted")
+
+    def _guard(self, fn, write=False):
         """a failing request answers with a JSON error instead of a dropped connection"""
         try:
+            self._check_origin(write)
             return fn()
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except Refused as ex:
+            self.close_connection = True                 # an unread request body must not be taken for the next request
+            try:
+                self._json({"error": str(ex)}, ex.code)
+            except Exception:
+                pass
         except Exception as ex:
             traceback.print_exc()
             try:
@@ -421,10 +495,10 @@ class Handler(BaseHTTPRequestHandler):
         self._guard(self._get)
 
     def do_POST(self):
-        self._guard(self._post)
+        self._guard(self._post, write=True)
 
     def do_DELETE(self):
-        self._guard(self._delete)
+        self._guard(self._delete, write=True)
 
     # ---------- routes
     def _get(self):
@@ -443,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                                    defaults=dataclasses.asdict(pc.Settings()), work=str(STATE.work),
                                    rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
                                    face_role_colors=FACE_ROLE_COLORS, floor_modes=FLOOR_MODES,
-                                   rule_priorities=RULE_PRIORITIES, frames=FRAMES,
+                                   rule_priorities=RULE_PRIORITIES, frames=FRAMES, upload_cap=UPLOAD_CAP,
                                    pdf=importlib.util.find_spec("packbox_report") is not None))
         if p == "/api/parts":
             return self._json([STATE.part_json(STATE.parts[u_]) for u_ in STATE.order])
@@ -624,11 +698,14 @@ class Handler(BaseHTTPRequestHandler):
             name = Path(unquote(qs.get("name", ["part.stl"])[0])).name
             if Path(name).suffix.lower() not in pc.SUPPORTED:
                 return self._json({"error": f"{name}: unsupported file type (use STEP, STL or 3MF)"}, 400)
-            data = self._body()
             folder = STATE.work / "uploads" / uuid.uuid4().hex[:8]
             folder.mkdir(parents=True)
             path = folder / name
-            path.write_bytes(data)
+            try:
+                self._save_body(path)
+            except Exception:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
             try:
                 ts = pc.load_file(path, 1, qs.get("step_mode", ["solid"])[0])
             except Exception as ex:
@@ -750,7 +827,8 @@ def bind(host, port):
         if other and other.get("version") and not other.get("busy"):
             import urllib.request
             try:
-                urllib.request.urlopen(urllib.request.Request(f"http://{host}:{p}/api/shutdown", method="POST"), timeout=3).read()
+                urllib.request.urlopen(urllib.request.Request(f"http://{host}:{p}/api/shutdown", method="POST",
+                                                              headers={CLIENT_HEADER: "1"}), timeout=3).read()
                 for _ in range(30):
                     time.sleep(0.2)
                     try:
