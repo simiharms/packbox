@@ -22,8 +22,14 @@
   </nav>
   <div class="hdr-right">
     <span id="status-pill" class="pill">ready</span>
-    <button id="rules-btn" class="ghost" title="the rule book: hierarchy, goal weights, conflicts, rules">Rules</button>
     <button id="theme" class="ghost icon-btn" title="toggle dark mode">◐</button>
+    <div class="menu-wrap">
+      <button id="menu-btn" class="ghost icon-btn" title="menu: rule book, learning" aria-haspopup="menu" aria-expanded="false" aria-controls="menu">☰</button>
+      <div id="menu" class="menu hidden" role="menu" aria-label="menu">
+        <button id="rules-btn" role="menuitem"><b>Rule book</b><span>hierarchy, goal weights, conflicts, rules</span></button>
+        <button id="learn-btn" role="menuitem"><b>Learning <em id="learn-badge"></em></b><span>label orientations, print feedback, learned weights</span></button>
+      </div>
+    </div>
   </div>
 </header>
 
@@ -356,6 +362,61 @@
   </div>
   <nav class="seg" id="rules-tabs"><button data-tab="hierarchy">Hierarchy</button><button data-tab="weights">Weights</button><button data-tab="conflicts">Conflicts</button><button data-tab="catalogue">Rules</button></nav>
   <div id="rules-body"></div>
+</dialog>
+<!-- ============================================================ learning view (menu > Learning; web/learn.js) -->
+<dialog id="learn-dlg" aria-labelledby="learn-title">
+  <div class="row between learn-head">
+    <div><h2 id="learn-title">Learning</h2><span id="learn-meta" class="muted"></span></div>
+    <div class="row"><nav class="seg" id="learn-tabs"><button data-tab="label">Label orientations</button><button data-tab="feedback">Print feedback</button><button data-tab="model">Model</button></nav>
+      <button id="learn-close" class="ghost">close</button></div>
+  </div>
+  <!-- a) orientation pairs -->
+  <section class="ltab" data-ltab="label">
+    <div class="row between lbar">
+      <div id="lb-count" class="lcount"></div>
+      <div class="row"><span id="lb-parts-hint" class="muted"></span><button id="lb-log" class="accent-btn" title="record the candidate orientations of the parts of step 1 (no packing), so they can be labelled now">Label the current parts</button></div>
+    </div>
+    <div id="lb-empty" class="lempty hidden"></div>
+    <div id="lb-pair" class="lpair">
+      <div class="lpart-info"><div class="grow"><b id="lb-name"></b> <span id="lb-meta" class="muted"></span></div>
+        <span class="seg small" id="lb-views" aria-label="view of both orientations"><button data-view="iso" class="on">Iso</button><button data-view="top">Top</button><button data-view="front">Front</button><button data-view="side">Side</button><button id="lb-fit" title="fit (F)">⤢</button></span></div>
+      <div class="lsides">
+        <div class="lside" data-side="a">
+          <div class="lview"><div class="lviewer" id="lv-a"></div><span class="lletter">A</span><span class="ltag hidden" id="lb-rej-a">rejected by the quality filter</span><div class="busy hidden" id="lb-busy-a"><i></i>loading …</div></div>
+          <div class="lexplain" id="lb-ex-a"></div>
+        </div>
+        <div class="lside" data-side="b">
+          <div class="lview"><div class="lviewer" id="lv-b"></div><span class="lletter">B</span><span class="ltag hidden" id="lb-rej-b">rejected by the quality filter</span><div class="busy hidden" id="lb-busy-b"><i></i>loading …</div></div>
+          <div class="lexplain" id="lb-ex-b"></div>
+        </div>
+      </div>
+      <div class="lask">
+        <div class="lq">Which orientation prints this part better? <span class="muted">Z is the build direction, the grid is the floor</span></div>
+        <div class="lbtns">
+          <button class="primary" data-win="a" title="key A or ←">◂ A is better <kbd>A</kbd></button>
+          <button class="ghost big" data-win="tie" title="key E">Equal <kbd>E</kbd></button>
+          <button class="ghost big" data-win="both_bad" title="key X">Both bad <kbd>X</kbd></button>
+          <button class="primary" data-win="b" title="key B or →">B is better ▸ <kbd>B</kbd></button>
+          <button class="ghost" id="lb-skip" title="key S: another pair">skip <kbd>S</kbd></button>
+        </div>
+        <details class="lmore" id="lb-more"><summary>defects of the worse orientation, note (optional)</summary>
+          <div class="chips" id="lb-defects"></div>
+          <input id="lb-note" type="text" maxlength="500" placeholder="note (optional)" aria-label="note">
+        </details>
+        <p id="lb-saved" class="muted small"></p>
+      </div>
+    </div>
+  </section>
+  <!-- b) print feedback -->
+  <section class="ltab" data-ltab="feedback">
+    <div class="lfb">
+      <div class="ljobs"><div class="row between"><h3>Logged builds</h3><span id="fb-n" class="muted"></span></div><div id="fb-jobs"></div><p id="fb-hidden" class="muted small"></p></div>
+      <div class="ljob" id="fb-job"></div>
+    </div>
+  </section>
+  <!-- c) model -->
+  <section class="ltab" data-ltab="model"><div id="md-body" class="lmodel"></div></section>
+  <div id="lt-tip" class="ltip hidden"></div>
 </dialog>
 <script type="module" src="/web/app.js"></script>
 </body>
