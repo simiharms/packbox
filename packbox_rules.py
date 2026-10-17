@@ -634,12 +634,13 @@ def _brep_cylinder_axes(shape):
     return clusters
 
 
-def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0):
+def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0, patches=None):
     """Cylindrical patches of a tessellated mesh (holes and bosses), clustered by axis like _brep_cylinder_axes.
     Adjacent facets of a tessellated cylinder meet at a small angle along edges parallel to its axis, so the
     adjacency edges are grouped by direction and each connected face patch is tested: normals perpendicular to the
     axis and spread around it (>= min_cover deg, so fillets do not count). A circle fit through the facet centres
-    along their normals tells a hole (normals point to the axis) from a boss. Holes weigh x1.5 as for STEP input."""
+    along their normals tells a hole (normals point to the axis) from a boss. Holes weigh x1.5 as for STEP input.
+    patches: optional list that receives (axis, face ids, hole) of every accepted patch (issue map)."""
     try:
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
@@ -699,6 +700,8 @@ def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0):
             if smooth > 0.5 and length < 0.5 * abs(s_r):
                 continue
             votes.append((ax, float(a[f].sum()) * (1.5 if hole else 1.0), hole))
+            if patches is not None:
+                patches.append((ax, f, hole))
     if not votes:
         return _mesh_cylinder_body(mesh)
     clusters = []
@@ -955,6 +958,126 @@ def face_role_regions(t):
             out.append(("cosmetic", f))
     t._role_cache = (key, out)
     return out
+
+
+# =========================================================================== issue map (coloured part view)
+# Face-level printing problems of a part in a given orientation, one colour each (UI part view, build view, report).
+# Same thresholds as hp_penalty, so a coloured face is a face that costs penalty. List order = colour slot of the
+# categorical palette (light, dark); the first three slots stay apart for colour-blind viewers on any pair, so the
+# problems that touch most often (stairs, flat tops, flat overhangs) take them. Problems of the whole part (warpage,
+# long & thin, dense, cross-section jumps, height) have no face and are listed by explain_terms.
+ISSUES = [
+    dict(key="stair", label="Stair-stepping", rule="O-STAIR", color="#2a78d6", dark="#3987e5",
+         what="shallow slope: visible layer steps (worst at 0-1 deg)", fix="tilt it above the stair limit or make it exactly flat"),
+    dict(key="capil", label="Flat top / first layer", rule="O-CAPIL", color="#eb6834", dark="#d95926",
+         what="horizontal top, or flat bottom in the first 3 mm: capillarity, sinks", fix="angle the face or start / finish with a small area"),
+    dict(key="bleed", label="Flat overhang", rule="O-BLEED", color="#1baf7a", dark="#199e70",
+         what="down-facing flat area above the part's base: thermal bleed, rough", fix="turn the bulk to the bottom or tilt the overhang"),
+    dict(key="thinwall", label="Thin vertical wall", rule="O-THINWALL", color="#eda100", dark="#c98500",
+         what="wall under the thin-wall limit standing within 15 deg of vertical: porosity", fix="tilt the wall more than 15 deg"),
+    dict(key="smallup", label="Fine feature facing up", rule="O-SMALL", color="#e87ba4", dark="#d55181",
+         what="thin detail facing up: bubbles, sinks, abrasion", fix="turn the detail face down"),
+    dict(key="hole", label="Hole / pin not vertical", rule="O-HOLES", color="#008300", dark="#008300",
+         what="cylinder axis more than 15 deg from Z: oval holes, faceted pins", fix="stand the axis upright"),
+    dict(key="face", label="Required face wrong way", rule="U-FACE", color="#6250d6", dark="#9085e9",
+         what="a face role picked on the part points the wrong way or lies in the stair band", fix="re-orient or change the face role"),
+    dict(key="tiger", label="Tiger stripes", rule="O-TIGER", color="#e34948", dark="#e66767",
+         what="PA12S / PA12W: plane facing the front or rear (Y)", fix="turn the plane away from Y"),
+]
+ISSUE_BIT = {d["key"]: i for i, d in enumerate(ISSUES)}
+ISSUE_PRECEDENCE = ("face", "hole", "thinwall", "smallup", "bleed", "capil", "stair", "tiger")   # colour of a face with several
+
+
+def cylinder_patches(t):
+    """[(axis, face ids, hole)] of the cylindrical patches of the part's mesh (cached on the template)"""
+    c = getattr(t, "_cyl_patches", None)
+    if c is None or c[0] != len(t.mesh.faces):
+        lst = []
+        try:
+            _mesh_cylinder_axes(t.mesh, patches=lst)
+        except Exception:
+            lst = []
+        t._cyl_patches = c = (len(t.mesh.faces), lst)
+    return c[1]
+
+
+def issue_map(t, R=None, settings=None, prio=None):
+    """face-level printing problems of part t in orientation R (default: as imported). Returns dict(mask = uint16 per
+    face, bit i = ISSUES[i]; issues = ISSUES rows with the problem's area share and face count; precedence)."""
+    m = t.mesh
+    R = np.eye(3) if R is None else np.asarray(R, float)
+    if not getattr(t, "info", None):
+        analyze(t, settings)
+    info = t.info
+    prio = prio or part_weights(t, settings)
+    a = m.area_faces
+    A = float(a.sum()) or 1.0
+    n = m.face_normals
+    nz = n @ R[2]
+    ang = np.degrees(np.arccos(np.clip(np.abs(nz), 0, 1)))
+    up, down = nz > 1e-9, nz < -1e-9
+    th_up, th_dn = prio.get("_stair", (25.0, 15.0))
+    z = m.vertices @ R[2]
+    zf = z[m.faces]
+    zmin, zmax = float(z.min()), float(z.max())
+    band = min(3.0, 0.25 * max(zmax - zmin, 1e-9))
+    tilted, flat = ang >= 0.05, ang < 2.0
+    sin15 = math.sin(math.radians(15.0))
+    hit = {}
+    hit["stair"] = tilted & ((up & (ang < th_up)) | (down & (ang < th_dn)))
+    hit["capil"] = (up & flat) | (down & flat & (zf.min(1) <= zmin + band))
+    hit["bleed"] = down & flat & (zf.min(1) > zmin + band)
+    thin = np.zeros(len(a), bool)
+    tf = info.get("_thin_faces")
+    if tf is not None and len(tf):
+        thin[np.asarray(tf, int)] = True
+    hit["thinwall"] = thin & (np.abs(nz) < sin15)
+    hit["smallup"] = thin & (nz > sin15)
+    hole = np.zeros(len(a), bool)
+    for ax, f, concave in cylinder_patches(t):
+        if info.get("long_thin") and not concave:             # thin & long: O-LONG decides the body's axis
+            continue
+        if _tilt_from((R @ np.asarray(ax, float))[2]) > 15.0:
+            hole[f] = True
+    hit["hole"] = hole
+    face = np.zeros(len(a), bool)
+    mode = prio.get("_mode", "hp")
+    for role, f in face_role_regions(t):
+        want_up = role in ("text_debossed", "groove") or (role == "text_embossed" and mode == "shop")
+        nzf, angf = nz[f], ang[f]
+        if want_up:
+            bad = (nzf < -sin15) | ((nzf > 0) & (angf >= 0.05) & (angf < th_up))
+        else:
+            bad = (nzf > sin15) | ((nzf < 0) & (angf >= 0.05) & (angf < th_dn))
+        face[f[bad]] = True
+    hit["face"] = face
+    tiger = np.zeros(len(a), bool)
+    if prio.get("_material", "PA12") in ("PA12S", "PA12W"):
+        tiger = (np.abs(n @ R[1]) > 0.9) & (ang > 60.0)
+    hit["tiger"] = tiger
+    mask = np.zeros(len(a), np.uint16)
+    rows = []
+    for i, d in enumerate(ISSUES):
+        h = hit[d["key"]]
+        mask |= (h.astype(np.uint16) << np.uint16(i))
+        rows.append(dict(d, share=round(float(a[h].sum() / A), 4), faces=int(h.sum())))
+    return dict(mask=mask, issues=rows, precedence=list(ISSUE_PRECEDENCE))
+
+
+def issue_colors(mask, theme="light", base=(0.80, 0.80, 0.78), hidden=()):
+    """RGB (0-1) per face from an issue mask: the colour of the first problem in ISSUE_PRECEDENCE that is not hidden,
+    else the neutral base colour"""
+    rgb = np.tile(np.asarray(base, float), (len(mask), 1))
+    done = np.zeros(len(mask), bool)
+    for key in ISSUE_PRECEDENCE:
+        if key in hidden:
+            continue
+        d = ISSUES[ISSUE_BIT[key]]
+        h = d["dark" if theme == "dark" else "color"].lstrip("#")
+        sel = ~done & ((mask >> np.uint16(ISSUE_BIT[key])) & 1).astype(bool)
+        rgb[sel] = [int(h[k:k + 2], 16) / 255.0 for k in (0, 2, 4)]
+        done |= sel
+    return rgb
 
 
 # =========================================================================== orientations
@@ -1413,4 +1536,4 @@ def rulebook_json(settings=None):
                 undefined=UNDEFINED_TERMS, goals=GOAL_LABELS,
                 weights={k: dict(zip(GOALS, w)) for k, w in TERM_WEIGHTS.items()}, term_rule=TERM_RULE,
                 l1_weight=L1_WEIGHT, holes_critical_x=HOLES_CRITICAL_X, face_roles=FACE_ROLES, grouping=GROUPING,
-                materials=MATERIALS, profiles=PRINT_PROFILES)
+                materials=MATERIALS, profiles=PRINT_PROFILES, issues=ISSUES, issue_precedence=list(ISSUE_PRECEDENCE))
