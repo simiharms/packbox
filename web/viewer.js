@@ -292,9 +292,11 @@ export class Viewer {
     return o;
   }
 
-  /* replace the content by a glTF model (preview, result): src = URL or the GLB as an ArrayBuffer */
-  async loadModel(src, { offset = null, kind = null } = {}) {
+  /* replace the content by a glTF model (preview, result): src = URL or the GLB as an ArrayBuffer. isCurrent() false
+     once the model has arrived (a newer request was made meanwhile): the content stays, the result is null */
+  async loadModel(src, { offset = null, kind = null, isCurrent = null } = {}) {
     const { gltf, r } = typeof src === 'string' ? await fetchGLB(src) : { gltf: await loader.parseAsync(src, ''), r: null };
+    if (isCurrent && !isCurrent()) return null;
     let tris = 0;
     gltf.scene.traverse((o) => { if (o.isMesh) tris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; });
     const fine = tris < 2.5e6;                   // smooth shading + feature edges unless the scene is huge

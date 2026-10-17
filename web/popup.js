@@ -150,6 +150,7 @@ export function setQueued(queued) {
   $('pd-queue').classList.toggle('hidden', !queued);
   $('pd-rest').classList.toggle('hidden', !queued);
   $('pd-rest').textContent = `Defaults for the other ${queued}`;
+  $('pd-rest').title = `confirm this part; the other ${queued} keep the default settings (edit them later on their cards)`;
 }
 
 function close(how) {
@@ -157,7 +158,7 @@ function close(how) {
   const c = cur;
   setPick(null);
   $('part-dlg').close();
-  if (how === 'confirm') {
+  if (how === 'confirm' || how === 'rest') {       // 'rest' confirms this part, the waiting ones keep their defaults
     c.part.rules = c.rules; c.part.qty = c.qty;
   }
   cur = null;

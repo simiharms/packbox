@@ -11,8 +11,8 @@ Everything runs locally on this PC; uploaded parts and results live in a tempora
 """
 from __future__ import annotations
 
-import argparse, base64, bisect, dataclasses, errno, importlib, importlib.util, inspect, json, math, mimetypes, re, tempfile, \
-    threading, time, traceback, uuid, webbrowser
+import argparse, base64, bisect, dataclasses, errno, importlib, importlib.util, inspect, ipaddress, json, math, mimetypes, re, \
+    shutil, tempfile, threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -32,6 +32,14 @@ mimetypes.add_type("model/gltf-binary", ".glb")
 FRAMES = "frames" in inspect.signature(pc.pack).parameters
 FRAME_PAGE = 200                 # frames per response of /frames
 FRAME_LAYOUT_CAP = 600           # stored "layout" frames per job; older ones are thinned out (replay keeps the shape)
+LOG_KEEP = 400                   # log lines kept per job; older ones are dropped (job["log0"] counts them)
+KEEP_JOBS = 3                    # finished jobs that keep placement, templates, frames and geometry in memory
+# requests from other web sites (DESIGN 4.1): a POST / DELETE carries this header (web/util.js api(), the uploader) or
+# a JSON / binary Content-Type; a cross-site page can send neither without a CORS preflight, which is never answered
+CLIENT_HEADER = "X-Packbox"
+SIMPLE_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
+JSON_CAP = 32_000_000            # largest JSON request body (face roles with their face ids included)
+UPLOAD_CAP = 1_000_000_000       # largest part file of an upload
 FACE_ROLE_COLORS = {"cosmetic": "#ec4899", "datum": "#22c55e", "text_embossed": "#f59e0b", "text_debossed": "#8b5cf6",
                     "groove": "#06b6d4"}
 FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
@@ -58,6 +66,7 @@ class State:
         self.order: list[str] = []
         self.jobs: dict[str, dict] = {}
         self.glb: dict[str, bytes] = {}                  # uid -> mesh.glb of the part in its own coordinates
+        self.pal: dict[str, int] = {}                    # uid -> palette index of the part card (kept when others go)
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()             # previews set a part's rules for a moment
         self.orient_cache: dict[tuple, tuple] = {}       # (uid, orient, settings + rules) -> orientation, penalty, terms
@@ -85,9 +94,20 @@ class State:
         return dict(uid=t.uid, name=t.name, source=Path(t.source).name, qty=t.qty, rules=t.rules, info=i,
                     color=self.color_of(t.uid))
 
+    def add_part(self, t):
+        """a new part: its card colour is the first palette colour no other part has"""
+        used = set(self.pal.values())
+        self.pal[t.uid] = next((i for i in range(len(pc.PALETTE)) if i not in used), len(self.order) % len(pc.PALETTE))
+        self.parts[t.uid] = t; self.order.append(t.uid)
+
+    def remove_part(self, uid):
+        self.parts.pop(uid); self.order.remove(uid); self.glb.pop(uid, None); self.pal.pop(uid, None)
+
+    def palette_of(self, uid):
+        return pc.PALETTE[self.pal.get(uid, 0) % len(pc.PALETTE)]
+
     def color_of(self, uid):
-        idx = self.order.index(uid) if uid in self.order else 0
-        return hex_color(pc.PALETTE[idx % len(pc.PALETTE)])
+        return hex_color(self.palette_of(uid))
 
 
 STATE: State = None
@@ -100,7 +120,7 @@ def hex_color(c):
 
 
 def new_job(**kw):
-    job = dict(status="running", log=[], cancel=False, t0=time.time(), frames=[], fseq=0, n_layout=0,
+    job = dict(status="running", log=[], log0=0, cancel=False, t0=time.time(), frames=[], fseq=0, n_layout=0,
                flock=threading.Lock(), tmap={}, tmeta=[], geom={}, name="build")
     job.update(kw)
     return job
@@ -159,6 +179,16 @@ def part_rules(p):
     return r
 
 
+def entry_rules(p):
+    """the rules a part entry of POST /api/pack carries: DESIGN 4.1 {uid, qty, rules} and the flat form of the browser
+    (rule keys next to uid and qty; the nested object wins), or None when the entry carries no rules"""
+    nested = p.get("rules") if isinstance(p.get("rules"), dict) else None
+    flat = {k: p[k] for k in PART_RULE_KEYS if k in p}
+    if nested is None and not flat:
+        return None
+    return part_rules({**flat, **(nested or {})})
+
+
 def clean(o):
     """JSON for the browser: no NaN / Infinity (JSON.parse rejects them)"""
     if isinstance(o, float):
@@ -182,19 +212,21 @@ def glb_bytes(mesh, color=None):
     return trimesh.Scene(m).export(file_type="glb")
 
 
-def job_template(t, p):
-    """the job's own copy of an uploaded part: edits of the part while the job runs do not reach the engine"""
-    return dataclasses.replace(t, qty=int(p["qty"]), rules=part_rules(p), info=dict(t.info), pts=None, bvh=None,
-                               orients=None, penalty=None, kernels={}, profiles={})
+def job_template(t, qty, rules):
+    """the job's own copy of an uploaded part: edits of the part while the job runs do not reach the engine. It carries
+    its card colour (info['color']) for the job's views and files."""
+    return dataclasses.replace(t, qty=qty, rules=rules, info=dict(t.info, color=tuple(STATE.palette_of(t.uid))), pts=None,
+                               bvh=None, orients=None, penalty=None, kernels={}, profiles={})
 
 
 def register_templates(job, templates):
-    """template keys of the job (DESIGN 3.8: t.uid or t.name) -> template, and the colours of the viewer file"""
-    meta = []
-    for i, t in enumerate(templates):
+    """template keys of the job (DESIGN 3.8: t.uid or t.name) -> template, and the colours of the viewer file (the
+    engine's template_colors, which the viewer file, STEP, 3MF and preview image use)"""
+    meta, cols = [], pc.template_colors(templates)
+    for t in templates:
         key = t.uid or t.name
         job["tmap"][key] = t
-        meta.append(dict(key=key, name=t.name, color=hex_color(pc.PALETTE[i % len(pc.PALETTE)])))
+        meta.append(dict(key=key, name=t.name, color=hex_color(cols[id(t)])))
     job["tmeta"] = meta
     return meta
 
@@ -229,18 +261,35 @@ def add_frame(job, d):
                 job["n_layout"] -= len(drop)
 
 
+def evict_old_jobs():
+    """only the newest KEEP_JOBS finished jobs keep their heavy data (placement, templates with their kernels, frames,
+    geometry, issue map); older ones keep summary, log and files, like a job restored from disk"""
+    done = sorted((j for j in list(STATE.jobs.values()) if j["status"] != "running"), key=lambda j: j["t0"])
+    for j in done[:-KEEP_JOBS]:
+        with j.get("export_lock") or threading.Lock():      # an export or issue map being made finishes first
+            for k in ("placed", "unplaced", "templates", "out", "issues"):
+                j.pop(k, None)
+            j["tmap"], j["geom"] = {}, {}
+        with j["flock"]:
+            j["frames"], j["n_layout"] = [], 0
+
+
 def run_job(job_id, payload):
     job = STATE.jobs[job_id]
     try:
         settings = pc.Settings.from_dict(payload.get("settings", {}))
         templates = []
         for p in payload.get("parts", []):
-            t = STATE.parts.get(p.get("uid"))
-            if t is None or int(p.get("qty", 0)) <= 0:
+            t, qty = STATE.parts.get(p.get("uid")), int(p.get("qty", 0))
+            if t is None or qty <= 0:
                 continue
-            t.qty, t.rules = int(p["qty"]), part_rules(p)          # remembered for the next page load
-            templates.append(job_template(t, p))
-        # palette order = table order, so viewer colours match the table
+            rules = entry_rules(p)
+            with STATE.preview_lock:                                # a preview sets the part's rules for a moment
+                if rules is None:                                   # none in the request: the part's stored rules
+                    rules = dict(t.rules)
+                t.qty, t.rules = qty, rules                         # remembered for the next page load
+            templates.append(job_template(t, qty, rules))
+        # table order; each template carries its card colour (info['color'], read by the engine's template_colors)
         templates.sort(key=lambda t: STATE.order.index(t.uid) if t.uid in STATE.order else len(STATE.order))
         if not templates:
             raise ValueError("no parts with quantity > 0")
@@ -248,8 +297,11 @@ def run_job(job_id, payload):
         out = STATE.work / "jobs" / job_id / job["name"]
 
         def log(msg):
-            job["log"].append(msg)
-            del job["log"][:-400]
+            with job["flock"]:
+                job["log"].append(msg)
+                if len(job["log"]) > LOG_KEEP:
+                    job["log0"] += len(job["log"]) - LOG_KEEP
+                    del job["log"][:-LOG_KEEP]
 
         def progress(d):
             job["progress"] = d
@@ -266,6 +318,8 @@ def run_job(job_id, payload):
         meta = register_templates(job, tlist)
         job.update(placed=placed, unplaced=unplaced, templates=tlist, settings=settings, out=out, mesh_in_step=mis,
                    export_lock=threading.Lock())
+        # per-copy rows (HP penalty, nearest part, classes: hover tip, dense targets) as in the job's _report.json
+        summary.setdefault("parts", pc.report_rows(placed, unplaced, settings))
         summary["colors"] = {m["name"]: m["color"] for m in meta}      # the colours of the viewer file (write_glb)
         summary.setdefault("templates", meta)
         job["summary"] = json.loads(json.dumps(clean(summary), default=float))
@@ -277,7 +331,10 @@ def run_job(job_id, payload):
         job["error"] = f"{type(ex).__name__}: {ex}"
         job["log"].append(traceback.format_exc())
     finally:
-        STATE.busy = None
+        with STATE.lock:
+            if STATE.busy == job_id:
+                STATE.busy = None
+        evict_old_jobs()
 
 
 def rule_book_orientation(t, settings):
@@ -366,6 +423,13 @@ def job_issues(job):
     return dict(templates=tmpl, placed=copies)
 
 
+class Refused(Exception):
+    """a request answered with an HTTP error code (bad Host / origin, body too large ...) instead of a 500"""
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "packbox/3"
 
@@ -394,22 +458,83 @@ class Handler(BaseHTTPRequestHandler):
         hd = {"Content-Disposition": f'attachment; filename="{download_name}"'} if download_name else None
         self._send(data, mimetypes.guess_type(str(path))[0] or "application/octet-stream", 200, hd)
 
+    def _length(self, cap):
+        """Content-Length of the request body: 400 if it is not a number >= 0, 413 above cap (the body is not read)"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise Refused(400, "bad Content-Length")
+        if n < 0:
+            raise Refused(400, "bad Content-Length")
+        if n > cap:
+            raise Refused(413, f"request body too large ({n / 1e6:.0f} MB, at most {cap / 1e6:.0f} MB)")
+        return n
+
     def _body(self):
-        n = int(self.headers.get("Content-Length", 0))
-        return self.rfile.read(n) if n else b""
+        n = self._length(JSON_CAP)
+        data = self.rfile.read(n) if n else b""
+        if len(data) < n:
+            raise Refused(400, "request body ended early")
+        return data
+
+    def _save_body(self, path: Path):
+        """the request body (an uploaded file) to path, in chunks"""
+        n = self._length(UPLOAD_CAP)
+        with open(path, "wb") as fh:
+            while n > 0:
+                chunk = self.rfile.read(min(n, 1 << 20))
+                if not chunk:
+                    raise Refused(400, "upload ended early")
+                fh.write(chunk)
+                n -= len(chunk)
 
     def _jbody(self):
-        d = json.loads(self._body() or b"{}")
+        try:
+            d = json.loads(self._body() or b"{}")
+        except ValueError as ex:
+            raise Refused(400, f"bad JSON: {ex}")
         if not isinstance(d, dict):
-            raise ValueError("JSON object expected")
+            raise Refused(400, "JSON object expected")
         return d
 
-    def _guard(self, fn):
+    def _check_origin(self, write):
+        """DNS rebinding: the Host must be this server (127.0.0.1 / localhost:<port>, or the --host address; any IP when
+        bound to all interfaces). Cross-site requests: a POST / DELETE needs the X-Packbox header or a non-simple
+        Content-Type, and its Origin, if any, must be this server."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        m = re.fullmatch(r"(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::(\d+))?", host)
+        bound, port = self.server.server_address[:2]
+        name, hport = (m.group(1), int(m.group(2) or 80)) if m else ("", -1)
+        ok = name in ("127.0.0.1", "localhost", str(bound).lower())
+        if not ok and str(bound) in ("", "0.0.0.0"):
+            try:
+                ok = ipaddress.ip_address(name.strip("[]")).version == 4
+            except ValueError:
+                pass
+        if not ok or hport != port:
+            raise Refused(403, f"unknown host {host!r}: open packbox at http://127.0.0.1:{port}/")
+        if not write:
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if self.headers.get(CLIENT_HEADER) != "1" and ctype in SIMPLE_TYPES:
+            raise Refused(403, f"a {self.command} request needs the header {CLIENT_HEADER}: 1")
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.lower() != "http://" + host:
+            raise Refused(403, f"requests from {origin} are not accepted")
+
+    def _guard(self, fn, write=False):
         """a failing request answers with a JSON error instead of a dropped connection"""
         try:
+            self._check_origin(write)
             return fn()
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except Refused as ex:
+            self.close_connection = True                 # an unread request body must not be taken for the next request
+            try:
+                self._json({"error": str(ex)}, ex.code)
+            except Exception:
+                pass
         except Exception as ex:
             traceback.print_exc()
             try:
@@ -421,10 +546,10 @@ class Handler(BaseHTTPRequestHandler):
         self._guard(self._get)
 
     def do_POST(self):
-        self._guard(self._post)
+        self._guard(self._post, write=True)
 
     def do_DELETE(self):
-        self._guard(self._delete)
+        self._guard(self._delete, write=True)
 
     # ---------- routes
     def _get(self):
@@ -443,7 +568,7 @@ class Handler(BaseHTTPRequestHandler):
                                    defaults=dataclasses.asdict(pc.Settings()), work=str(STATE.work),
                                    rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
                                    face_role_colors=FACE_ROLE_COLORS, floor_modes=FLOOR_MODES,
-                                   rule_priorities=RULE_PRIORITIES, frames=FRAMES,
+                                   rule_priorities=RULE_PRIORITIES, frames=FRAMES, upload_cap=UPLOAD_CAP,
                                    pdf=importlib.util.find_spec("packbox_report") is not None))
         if p == "/api/parts":
             return self._json([STATE.part_json(STATE.parts[u_]) for u_ in STATE.order])
@@ -473,9 +598,14 @@ class Handler(BaseHTTPRequestHandler):
             job = STATE.jobs.get(m.group(1))
             if job is None:
                 return self._json({"error": "unknown job"}, 404)
-            since = int(qs.get("since", ["0"])[0])
+            since = int(qs.get("since", ["0"])[0])                 # log lines are numbered from the job's start
+            with job["flock"]:
+                log0, lines = job["log0"], job["log"][max(0, since - job["log0"]):]
+                log_len = log0 + len(job["log"])
+            if since < log0:
+                lines.insert(0, f"... ({log0 - since} earlier log lines dropped)")
             return self._json(dict(id=m.group(1), status=job["status"], progress=job.get("progress"), t_start=job["t0"],
-                                   log=job["log"][since:], log_len=len(job["log"]), summary=job.get("summary"),
+                                   log=lines, log_len=log_len, summary=job.get("summary"),
                                    error=job.get("error"), elapsed=round(time.time() - job["t0"], 1), name=job["name"],
                                    templates=job["tmeta"], frames=job["fseq"], frames_supported=FRAMES))
         m = re.match(r"^/api/job/([\w-]+)/frames$", p)
@@ -527,7 +657,7 @@ class Handler(BaseHTTPRequestHandler):
         mm = t.mesh.copy(); T = np.eye(4); T[:3, :3] = R; mm.apply_transform(T)
         shift = -np.array([*(mm.bounds[0][:2] + mm.bounds[1][:2]) / 2, mm.bounds[0][2]])
         mm.apply_translation(shift)
-        c = tuple(int(255 * x) for x in pc.PALETTE[STATE.order.index(t.uid) % len(pc.PALETTE)]) + (255,)
+        c = tuple(int(255 * x) for x in STATE.palette_of(t.uid)) + (255,)
         fc = np.tile(c, (len(mm.faces), 1))
         cos = [n for n in rules.get("cosmetic") or []]
         if regions or cos:
@@ -587,8 +717,9 @@ class Handler(BaseHTTPRequestHandler):
         job = STATE.jobs.get(job_id)
         if job is None or not job.get("summary"):
             return self._json({"error": "no result"}, 404)
-        if not job.get("placed"):
-            return self._json({"error": "this result was restored from disk - pack again to see its issue map"}, 410)
+        if "placed" not in job:                         # restored jobs keep no placement (a live one may place none)
+            return self._json({"error": "this result is no longer in memory (restored from disk or an older job) - "
+                                        "pack again to see its issue map"}, 410)
         with job["export_lock"]:
             if job.get("issues") is None:
                 job["issues"] = json.dumps(clean(job_issues(job)), separators=(",", ":")).encode()
@@ -624,11 +755,14 @@ class Handler(BaseHTTPRequestHandler):
             name = Path(unquote(qs.get("name", ["part.stl"])[0])).name
             if Path(name).suffix.lower() not in pc.SUPPORTED:
                 return self._json({"error": f"{name}: unsupported file type (use STEP, STL or 3MF)"}, 400)
-            data = self._body()
             folder = STATE.work / "uploads" / uuid.uuid4().hex[:8]
             folder.mkdir(parents=True)
             path = folder / name
-            path.write_bytes(data)
+            try:
+                self._save_body(path)
+            except Exception:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
             try:
                 ts = pc.load_file(path, 1, qs.get("step_mode", ["solid"])[0])
             except Exception as ex:
@@ -638,26 +772,31 @@ class Handler(BaseHTTPRequestHandler):
                 for t in ts:
                     t.uid = uuid.uuid4().hex[:10]
                     t.rules = dict(orientation="auto", critical=False)
-                    STATE.parts[t.uid] = t; STATE.order.append(t.uid)
+                    STATE.add_part(t)
                     out.append(STATE.part_json(t))
             return self._json(out)
         if p == "/api/pack":
-            if STATE.busy:
-                return self._json({"error": "a packing job is already running"}, 409)
             payload = self._jbody()
             job_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:4]
             name = re.sub(r"[^\w.-]+", "_", str(payload.get("name") or "build"))[:80] or "build"
-            STATE.jobs[job_id] = new_job(name=name)
-            STATE.busy = job_id
+            with STATE.lock:                                # one job at a time: check and claim in one step
+                if STATE.busy:
+                    return self._json({"error": "a packing job is already running"}, 409)
+                STATE.jobs[job_id] = new_job(name=name)
+                STATE.busy = job_id
             threading.Thread(target=run_job, args=(job_id, payload), daemon=True).start()
             return self._json(dict(id=job_id, frames_supported=FRAMES))
         m = re.match(r"^/api/job/([\w-]+)/export/(step|3mf|png|pdf)$", p)
         if m:
             return self._export(m.group(1), m.group(2))
         m = re.match(r"^/api/part/([\w-]+)/rules$", p)
-        if m and m.group(1) in STATE.parts:
-            STATE.parts[m.group(1)].rules = part_rules(self._jbody())
-            return self._json(dict(ok=True, rules=STATE.parts[m.group(1)].rules))
+        if m and m.group(1) in STATE.parts:                     # {rule keys..., qty?}: the part's settings
+            d = self._jbody()
+            t, rules = STATE.parts[m.group(1)], part_rules(d)
+            qty = int(np.clip(int(d["qty"]), 0, 9999)) if d.get("qty") is not None else t.qty
+            with STATE.preview_lock:                                # a preview sets the part's rules for a moment
+                t.rules, t.qty = rules, qty
+            return self._json(dict(ok=True, rules=rules, qty=qty))
         m = re.match(r"^/api/part/([\w-]+)/region$", p)
         if m:
             return self._region(m.group(1))
@@ -691,8 +830,12 @@ class Handler(BaseHTTPRequestHandler):
         files = job["summary"].setdefault("files", {})
         if files.get(kind) and Path(files[kind]).exists():
             return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=0))
-        if not job.get("placed"):
-            return self._json({"error": "this result was restored from disk - pack again to export"}, 410)
+        if "placed" not in job:                         # restored jobs keep no placement (a live one may place none)
+            return self._json({"error": "this result is no longer in memory (restored from disk or an older job) - "
+                                        "pack again to export"}, 410)
+        if not job["placed"] and kind != "pdf":
+            return self._json({"error": f"no part was placed - nothing to export as {kind.upper()} "
+                                        f"(the PDF report lists the unplaced parts)"}, 409)
         if kind == "pdf":
             try:
                 write_pdf = importlib.import_module("packbox_report").write_report_pdf
@@ -721,7 +864,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/part/([\w-]+)$", urlparse(self.path).path)
         if m and m.group(1) in STATE.parts:
             with STATE.lock:
-                STATE.parts.pop(m.group(1)); STATE.order.remove(m.group(1)); STATE.glb.pop(m.group(1), None)
+                STATE.remove_part(m.group(1))
             return self._json(dict(ok=True))
         return self._json({"error": "not found"}, 404)
 
@@ -750,7 +893,8 @@ def bind(host, port):
         if other and other.get("version") and not other.get("busy"):
             import urllib.request
             try:
-                urllib.request.urlopen(urllib.request.Request(f"http://{host}:{p}/api/shutdown", method="POST"), timeout=3).read()
+                urllib.request.urlopen(urllib.request.Request(f"http://{host}:{p}/api/shutdown", method="POST",
+                                                              headers={CLIENT_HEADER: "1"}), timeout=3).read()
                 for _ in range(30):
                     time.sleep(0.2)
                     try:

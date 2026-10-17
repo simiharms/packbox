@@ -7,7 +7,7 @@ import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neu
 import { initRules, openRules } from './rulesview.js';
 import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord } from './util.js';
 
-let CFG = null, parts = [], step = 'parts', job = null, lastResult = null, currentPreview = null;
+let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
 const STEPS = ['parts', 'build', 'run', 'room', 'result'];
 const STAGES = [['placing', 'Placing'], ['optimizing', 'Global optimizer'], ['compaction', 'Compaction'],
   ['cross-section', 'Cross-section'], ['stagger', 'Z-stagger'], ['final', 'Final check & files']];
@@ -36,6 +36,10 @@ const motion = new Motion(view, {
   colorOf: (key) => motionColors[key] || '#8fa3bf',
 });
 let motionJob = null, motionColors = {}, replay = null;
+/* the main view shows what was asked for last: an asynchronous load takes a ticket and replaces the content only while
+   no newer load was started and the step did not change (a slow preview must not cover a newer one or the result) */
+let viewSeq = 0;
+const viewTicket = () => { const n = ++viewSeq; return () => n === viewSeq; };
 const thumbs = new Thumbnailer();
 
 function syncTools() {
@@ -108,6 +112,7 @@ function recolorIssues(theme = true) {
 async function showJobIssues() {
   const id = lastResult?.id;
   if (!id) return;
+  const isCurrent = viewTicket();
   try {
     if (jobIss?.id !== id) {
       setLabel('<b>Issue map</b> — computing the problems of the placed parts …');
@@ -115,10 +120,13 @@ async function showJobIssues() {
       for (const t of Object.values(data.templates)) for (const v of t.variants) v.maskArr = decodeMask(v.mask);
       for (const t of Object.values(jobIss?.data.templates || {})) for (const v of t.variants) v.prep?.g.dispose();
       jobIss = { id, data };
+      for (const [url, p] of prepOf) {               // the meshes of earlier jobs' issue maps
+        if (!url.startsWith(`/api/job/${id}/`)) { prepOf.delete(url); p.then((c) => { c.g.dispose(); c.e?.dispose(); }, () => {}); }
+      }
     }
     const { data } = jobIss, keys = Object.keys(data.templates);
     const preps = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await loadPrep(`/api/job/${id}/geom/${encodeURIComponent(k)}.glb`)])));
-    if (colorMode !== 'issues' || lastResult?.id !== id || !(step === 'result' || (step === 'room' && !job))) return;
+    if (!isCurrent() || colorMode !== 'issues' || lastResult?.id !== id || !(step === 'result' || (step === 'room' && !job))) return;
     const group = new THREE.Group(); group.name = 'issue map';
     for (const c of data.placed) {
       const t = data.templates[c.key], v = c.v == null ? null : t.variants[c.v];
@@ -168,11 +176,11 @@ function jobProblems(data) {
 
 /* parts step: the selected part in its rule-book orientation, centred in the box */
 async function showPartIssues(p, keepView) {
-  const [X, Y] = boxDims();
+  const [X, Y] = boxDims(), isCurrent = viewTicket();
   setLabel(`<b>${esc(p.name)}</b> — issue map of the rule-book orientation …`);
   try {
     const [d, prep] = await Promise.all([api(`/api/part/${p.uid}/issues?orient=best&${previewQuery(p)}`), partGeometry(p.uid)]);
-    if (currentPreview !== p || colorMode !== 'issues') return;
+    if (!isCurrent() || currentPreview !== p || colorMode !== 'issues') return;
     d.maskArr = decodeMask(d.mask);
     d.prep = issueGeometry(prep, d.maskArr, legend.hidden);
     partIss?.prep?.g.dispose();                   // the colour buffer of the previous map
@@ -209,7 +217,8 @@ function showTip(hit, ev) {
   const p = partOf(name); if (p?._el) p._el.classList.add('hot');
   const row = lastResult && (kind === 'result' || kind === 'issues') ? (lastResult.s.parts || []).find((x) => x.part === name) : null;
   let html = `<b>${esc(name)}</b>`;
-  if (row) html += `<br><span class="k">HP penalty</span> ${row.hp_penalty} · <span class="k">nearest part</span> ${row.nearest_part_mm} mm`
+  const near = row && (row.nearest_part_mm >= 1e5 ? 'none' : `${row.nearest_part_mm} mm`);   // 1e6: the part has no neighbour
+  if (row) html += `<br><span class="k">HP penalty</span> ${row.hp_penalty} · <span class="k">nearest part</span> ${near}`
     + (row.classes ? `<br><span class="k">classes</span> ${esc(row.classes)}` : '');
   if (kind === 'motion') html += `<br><span class="k">stage</span> ${esc(motion.stage || '–')}`;
   html += `<br><span class="k">height at cursor</span> ${hit.point.z.toFixed(1)} mm`;
@@ -277,6 +286,7 @@ function setStep(s) {
   if (s === 'room' && !job && !motion.count) s = lastResult ? 'result' : 'run';
   if (s === 'result' && !lastResult && !job) s = 'parts';
   const prev = step; step = s;
+  if (s !== prev) viewSeq++;
   if (s !== 'room' && s !== 'result') store.set('step', s);
   document.querySelectorAll('#steps button').forEach((b) => {
     const i = STEPS.indexOf(b.dataset.step);
@@ -307,8 +317,8 @@ function syncNav() {
   if (step === 'parts') { next.textContent = 'Next: Build ▸'; next.disabled = !ok; next.onclick = () => setStep('build'); }
   else if (step === 'build') { next.textContent = 'Next: Run ▸'; next.onclick = () => setStep('run'); }
   else if (step === 'run') {
-    next.textContent = job ? 'Packing …' : '▶ Execute'; next.classList.add('execute');
-    next.disabled = !ok || !!job; next.title = ok ? 'pack the parts with these settings' : 'add parts with a quantity > 0 first';
+    next.textContent = job || starting ? 'Packing …' : '▶ Execute'; next.classList.add('execute');
+    next.disabled = !ok || !!job || starting; next.title = ok ? 'pack the parts with these settings' : 'add parts with a quantity > 0 first';
     next.onclick = execute;
   } else if (step === 'room') {
     next.classList.toggle('hidden', !job); next.textContent = '■ Cancel'; next.className = 'stage-btn danger next'; next.onclick = cancelJob;
@@ -550,12 +560,12 @@ function renderCount() {
   syncNav();
 }
 async function saveRules(p) {
-  try { await api(`/api/part/${p.uid}/rules`, { body: p.rules }); } catch { /* offline */ }
+  try { await api(`/api/part/${p.uid}/rules`, { body: { ...p.rules, qty: p.qty } }); } catch { /* offline */ }
 }
 async function removePart(p) {
   try { await api(`/api/part/${p.uid}`, { method: 'DELETE' }); } catch { /* already gone */ }
   parts = parts.filter((x) => x !== p); forgetGeometry(p.uid);
-  if (currentPreview === p) { currentPreview = null; if (view.content.userData.kind === 'preview') { view.setContent(null); setLabel(''); } }
+  if (currentPreview === p) { currentPreview = null; viewSeq++; if (view.content.userData.kind === 'preview') { view.setContent(null); setLabel(''); } }
   renderParts();
 }
 $('clear-parts').onclick = async () => {
@@ -578,9 +588,9 @@ async function runQueue() {
     const { p, fresh } = editQueue.shift();
     if (!parts.includes(p)) continue;
     const how = await editPart(p, { queued: editQueue.length, fresh });
-    if (how === 'confirm') { await saveRules(p); renderParts(); preview(p); }
+    if (how === 'confirm' || how === 'rest') { await saveRules(p); renderParts(); preview(p); }
     else if (how === 'remove') await removePart(p);
-    else if (how === 'rest') editQueue.length = 0;
+    if (how === 'rest') editQueue.length = 0;
   }
   editing = false;
 }
@@ -599,8 +609,9 @@ async function preview(p, keepView) {
   const url = `/api/part/${p.uid}/glb?${previewQuery(p)}`;
   setLabel(`<b>${esc(p.name)}</b> — computing the rule-book orientation …`);
   try {
-    const { r } = await view.loadModel(url, { offset: [X / 2, Y / 2, 0], kind: 'preview' });
-    if (currentPreview !== p) return;
+    const res = await view.loadModel(url, { offset: [X / 2, Y / 2, 0], kind: 'preview', isCurrent: viewTicket() });
+    if (!res || currentPreview !== p) return;
+    const { r } = res;
     const ex = JSON.parse(r.headers.get('X-Explain') || '[]').filter((e) => e[4] > 0.004).slice(0, 4);
     const ext = JSON.parse(r.headers.get('X-Extents') || '[]'), pen = +r.headers.get('X-HP-Penalty');
     const mode = p.rules.orientation || 'auto';
@@ -616,9 +627,8 @@ async function uploadFiles(files) {
     const ph = { name: f.name, loading: true };
     parts.push(ph); renderParts();
     try {
-      const r = await fetch('/api/upload?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || 'upload failed');
+      if (CFG.upload_cap && f.size > CFG.upload_cap) throw new Error(`${f.name}: too large (${(f.size / 1e6).toFixed(0)} MB, at most ${(CFG.upload_cap / 1e6).toFixed(0)} MB)`);
+      const data = await api('/api/upload?name=' + encodeURIComponent(f.name), { body: f });
       parts.splice(parts.indexOf(ph), 1, ...data);
       renderParts();
       data.forEach((p) => queueEdit(p, true));
@@ -638,20 +648,22 @@ function pill(text, cls) { const el = $('status-pill'); el.textContent = text; e
 let logLen = 0, placeT0 = null, frameTimer = null, jobTemplates = [];
 
 async function execute() {
-  if (job) return;
+  if (job || starting) return;
   const payload = {
     settings: gatherSettings(), mesh_in_step: $('meshstep').value,
     name: 'build_' + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, ''),
     parts: parts.filter((p) => !p.loading && p.qty > 0).map((p) => ({ ...p.rules, uid: p.uid, qty: p.qty })),
   };
   let d;
+  starting = true; syncNav();                         // the request is on its way: a double click sends no second one
   try { d = await api('/api/pack', { body: payload }); } catch (e) { pill(e.message, 'err'); return; }
+  finally { starting = false; syncNav(); }
   startJob(d.id, d.frames_supported);
 }
 function startJob(id, framesSupported) {
-  job = { id, frames: [], fnext: 0, supported: framesSupported, t0: performance.now(), last: null };
+  job = { id, frames: [], fnext: 0, supported: framesSupported, t0: performance.now(), last: null, fails: 0 };
   logLen = 0; placeT0 = null; $('log').textContent = '';
-  stopReplay(); motion.reset(); motionJob = id; motionColors = {};
+  stopReplay(); motion.forget(); motionJob = id; motionColors = {};
   $('density-label').classList.add('hidden'); setLabel('');
   view.section.pinned = false; view.section.temp = null; view.applySection();
   pill('packing …', 'run');
@@ -669,8 +681,18 @@ async function poll() {
   if (!job) return;
   const j = job;
   let d;
-  try { d = await api(`/api/job/${j.id}?since=${logLen}`); } catch { setTimeout(poll, 1500); return; }   // one failed request must not stop the polling
+  try { d = await api(`/api/job/${j.id}?since=${logLen}`); } catch (e) {
+    if (job !== j) return;
+    if (e.status === 404) {                         // packbox was restarted (or another window took the port over)
+      job = null; clearTimeout(frameTimer); pill('job lost', 'err');
+      $('room-note').innerHTML = '<span class="bad">⚠ the server no longer knows this job (packbox restarted?)</span> – press Execute to pack again.';
+      syncNav(); return;
+    }
+    if (++j.fails === 3) pill('packbox does not answer – retrying …', 'err');
+    setTimeout(poll, 1500); return;                 // one failed request must not stop the polling
+  }
   if (job !== j) return;
+  if (j.fails) { if (j.fails >= 3) pill('packing …', 'run'); j.fails = 0; }
   if (d.log?.length) { $('log').textContent += d.log.join('\n') + '\n'; logLen = d.log_len; $('log').scrollTop = 1e9; }
   if (d.templates?.length) { jobTemplates = d.templates; d.templates.forEach((t) => (motionColors[t.key] = t.color)); }
   j.last = d;
@@ -844,7 +866,7 @@ async function loadResultModel() {
   const { id, s } = lastResult;
   motion.detach(); loadedResult = id;
   try {
-    await view.loadModel(`/api/job/${id}/file/glb`, { kind: 'result' });
+    if (!await view.loadModel(`/api/job/${id}/file/glb`, { kind: 'result', isCurrent: viewTicket() })) return;
     setLabel(`<b>Result</b> — ${s.placed}/${s.requested} parts · min gap ${fmt(s.min_gap_mm, 1)} mm · height ${fmt(s.used_height_mm, 0)} mm · ${esc(s.priority_text || '')}`);
     showDensityLabel(s);
     requestAnimationFrame(() => view.setView(['top', 'front', 'side'].includes(view.curView) ? view.curView : 'iso'));
@@ -910,7 +932,7 @@ document.querySelectorAll('[data-rule]').forEach((a) => (a.onclick = (e) => { e.
 /* ---- replay of the part motion */
 async function startReplay() {
   if (!lastResult) return;
-  const id = lastResult.id;
+  const id = lastResult.id, isCurrent = viewTicket();
   let frames = lastFrames?.id === id ? lastFrames.frames : null;
   if (!frames) {
     frames = []; let since = 0, more = true;
@@ -918,9 +940,10 @@ async function startReplay() {
     catch (e) { pill(e.message, 'err'); return; }
     lastFrames = { id, frames };
   }
-  if (!frames.length) return;
+  if (!frames.length || !isCurrent()) return;
   (lastResult.s.templates || []).forEach((t) => (motionColors[t.key] = t.color));
   Object.entries(lastResult.s.colors || {}).forEach(([name, c]) => { const t = (lastResult.s.templates || []).find((x) => x.name === name); if (t) motionColors[t.key] = c; });
+  if (motionJob !== id) motion.forget();
   motionJob = id; motion.reset(); motion.attach(); legend.hide();
   replay = new Replay(motion, frames, (t, f) => {
     $('rp-t').value = Math.round((1000 * t) / replay.T);

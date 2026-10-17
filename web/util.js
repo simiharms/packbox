@@ -10,13 +10,19 @@ export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const fmt = (v, d = 1, unit = '') => (v === null || v === undefined || !isFinite(v) ? '–' : `${(+v).toFixed(d)}${unit}`);
 export const mmss = (x) => `${Math.floor(x / 60)}:${String(Math.round(x % 60)).padStart(2, '0')}`;
 
+/* every request of the app carries X-Packbox: the server refuses a POST / DELETE without it (a cross-site page
+   cannot send it without a CORS preflight); a JSON body is sent as application/json */
 export async function api(path, opt = {}) {
-  const init = { method: opt.method || (opt.body !== undefined ? 'POST' : 'GET') };
-  if (opt.body !== undefined) init.body = opt.body instanceof Blob || opt.body instanceof ArrayBuffer ? opt.body : JSON.stringify(opt.body);
+  const init = { method: opt.method || (opt.body !== undefined ? 'POST' : 'GET'), headers: { 'X-Packbox': '1' } };
+  if (opt.body !== undefined) {
+    const raw = opt.body instanceof Blob || opt.body instanceof ArrayBuffer;
+    init.body = raw ? opt.body : JSON.stringify(opt.body);
+    if (!raw) init.headers['Content-Type'] = 'application/json';
+  }
   const r = await fetch(path, init);
   let d = null;
   try { d = await r.json(); } catch { /* empty or non-JSON body */ }
-  if (!r.ok) throw new Error((d && d.error) || `${r.status} ${r.statusText}`);
+  if (!r.ok) throw Object.assign(new Error((d && d.error) || `${r.status} ${r.statusText}`), { status: r.status });
   return d;
 }
 
