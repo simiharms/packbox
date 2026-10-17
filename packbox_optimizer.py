@@ -387,7 +387,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
              every best candidate is decoded at full resolution - the result is then the same for a seed on any machine,
              under any load and for any number of worker processes. The wall clock is only a safety cap (EVALS_CAP x
              budget); info['stopped_by'] says 'time cap' when it fired. A time-budget run can be replayed with
-             evals = its info['evaluations'] (it runs whole rounds too).
+             evals = its info['evaluations'] (it runs whole rounds too; a candidate the time budget skipped in the
+             finish is decoded in the replay).
     info['trace'] holds full-resolution J only (the greedy layout, then every better candidate of the finish): it is
     the best-so-far J and never rises. info['trace_coarse'] is the best J of the coarse decoder per round, starting with
     the greedy solution decoded on the coarse grid (another scale: 2x the pitch, expected gaps)."""
