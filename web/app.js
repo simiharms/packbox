@@ -36,6 +36,10 @@ const motion = new Motion(view, {
   colorOf: (key) => motionColors[key] || '#8fa3bf',
 });
 let motionJob = null, motionColors = {}, replay = null;
+/* the main view shows what was asked for last: an asynchronous load takes a ticket and replaces the content only while
+   no newer load was started and the step did not change (a slow preview must not cover a newer one or the result) */
+let viewSeq = 0;
+const viewTicket = () => { const n = ++viewSeq; return () => n === viewSeq; };
 const thumbs = new Thumbnailer();
 
 function syncTools() {
@@ -108,6 +112,7 @@ function recolorIssues(theme = true) {
 async function showJobIssues() {
   const id = lastResult?.id;
   if (!id) return;
+  const isCurrent = viewTicket();
   try {
     if (jobIss?.id !== id) {
       setLabel('<b>Issue map</b> — computing the problems of the placed parts …');
@@ -118,7 +123,7 @@ async function showJobIssues() {
     }
     const { data } = jobIss, keys = Object.keys(data.templates);
     const preps = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await loadPrep(`/api/job/${id}/geom/${encodeURIComponent(k)}.glb`)])));
-    if (colorMode !== 'issues' || lastResult?.id !== id || !(step === 'result' || (step === 'room' && !job))) return;
+    if (!isCurrent() || colorMode !== 'issues' || lastResult?.id !== id || !(step === 'result' || (step === 'room' && !job))) return;
     const group = new THREE.Group(); group.name = 'issue map';
     for (const c of data.placed) {
       const t = data.templates[c.key], v = c.v == null ? null : t.variants[c.v];
@@ -168,11 +173,11 @@ function jobProblems(data) {
 
 /* parts step: the selected part in its rule-book orientation, centred in the box */
 async function showPartIssues(p, keepView) {
-  const [X, Y] = boxDims();
+  const [X, Y] = boxDims(), isCurrent = viewTicket();
   setLabel(`<b>${esc(p.name)}</b> — issue map of the rule-book orientation …`);
   try {
     const [d, prep] = await Promise.all([api(`/api/part/${p.uid}/issues?orient=best&${previewQuery(p)}`), partGeometry(p.uid)]);
-    if (currentPreview !== p || colorMode !== 'issues') return;
+    if (!isCurrent() || currentPreview !== p || colorMode !== 'issues') return;
     d.maskArr = decodeMask(d.mask);
     d.prep = issueGeometry(prep, d.maskArr, legend.hidden);
     partIss?.prep?.g.dispose();                   // the colour buffer of the previous map
@@ -277,6 +282,7 @@ function setStep(s) {
   if (s === 'room' && !job && !motion.count) s = lastResult ? 'result' : 'run';
   if (s === 'result' && !lastResult && !job) s = 'parts';
   const prev = step; step = s;
+  if (s !== prev) viewSeq++;
   if (s !== 'room' && s !== 'result') store.set('step', s);
   document.querySelectorAll('#steps button').forEach((b) => {
     const i = STEPS.indexOf(b.dataset.step);
@@ -555,7 +561,7 @@ async function saveRules(p) {
 async function removePart(p) {
   try { await api(`/api/part/${p.uid}`, { method: 'DELETE' }); } catch { /* already gone */ }
   parts = parts.filter((x) => x !== p); forgetGeometry(p.uid);
-  if (currentPreview === p) { currentPreview = null; if (view.content.userData.kind === 'preview') { view.setContent(null); setLabel(''); } }
+  if (currentPreview === p) { currentPreview = null; viewSeq++; if (view.content.userData.kind === 'preview') { view.setContent(null); setLabel(''); } }
   renderParts();
 }
 $('clear-parts').onclick = async () => {
@@ -599,8 +605,9 @@ async function preview(p, keepView) {
   const url = `/api/part/${p.uid}/glb?${previewQuery(p)}`;
   setLabel(`<b>${esc(p.name)}</b> — computing the rule-book orientation …`);
   try {
-    const { r } = await view.loadModel(url, { offset: [X / 2, Y / 2, 0], kind: 'preview' });
-    if (currentPreview !== p) return;
+    const res = await view.loadModel(url, { offset: [X / 2, Y / 2, 0], kind: 'preview', isCurrent: viewTicket() });
+    if (!res || currentPreview !== p) return;
+    const { r } = res;
     const ex = JSON.parse(r.headers.get('X-Explain') || '[]').filter((e) => e[4] > 0.004).slice(0, 4);
     const ext = JSON.parse(r.headers.get('X-Extents') || '[]'), pen = +r.headers.get('X-HP-Penalty');
     const mode = p.rules.orientation || 'auto';
@@ -855,7 +862,7 @@ async function loadResultModel() {
   const { id, s } = lastResult;
   motion.detach(); loadedResult = id;
   try {
-    await view.loadModel(`/api/job/${id}/file/glb`, { kind: 'result' });
+    if (!await view.loadModel(`/api/job/${id}/file/glb`, { kind: 'result', isCurrent: viewTicket() })) return;
     setLabel(`<b>Result</b> — ${s.placed}/${s.requested} parts · min gap ${fmt(s.min_gap_mm, 1)} mm · height ${fmt(s.used_height_mm, 0)} mm · ${esc(s.priority_text || '')}`);
     showDensityLabel(s);
     requestAnimationFrame(() => view.setView(['top', 'front', 'side'].includes(view.curView) ? view.curView : 'iso'));
@@ -921,7 +928,7 @@ document.querySelectorAll('[data-rule]').forEach((a) => (a.onclick = (e) => { e.
 /* ---- replay of the part motion */
 async function startReplay() {
   if (!lastResult) return;
-  const id = lastResult.id;
+  const id = lastResult.id, isCurrent = viewTicket();
   let frames = lastFrames?.id === id ? lastFrames.frames : null;
   if (!frames) {
     frames = []; let since = 0, more = true;
@@ -929,7 +936,7 @@ async function startReplay() {
     catch (e) { pill(e.message, 'err'); return; }
     lastFrames = { id, frames };
   }
-  if (!frames.length) return;
+  if (!frames.length || !isCurrent()) return;
   (lastResult.s.templates || []).forEach((t) => (motionColors[t.key] = t.color));
   Object.entries(lastResult.s.colors || {}).forEach(([name, c]) => { const t = (lastResult.s.templates || []).find((x) => x.name === name); if (t) motionColors[t.key] = c; });
   motionJob = id; motion.reset(); motion.attach(); legend.hide();
