@@ -677,7 +677,7 @@ class Handler(BaseHTTPRequestHandler):
         job = STATE.jobs.get(job_id)
         if job is None or not job.get("summary"):
             return self._json({"error": "no result"}, 404)
-        if not job.get("placed"):
+        if "placed" not in job:                         # restored jobs keep no placement; a live one may have none placed
             return self._json({"error": "this result was restored from disk - pack again to see its issue map"}, 410)
         with job["export_lock"]:
             if job.get("issues") is None:
@@ -789,8 +789,11 @@ class Handler(BaseHTTPRequestHandler):
         files = job["summary"].setdefault("files", {})
         if files.get(kind) and Path(files[kind]).exists():
             return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=0))
-        if not job.get("placed"):
+        if "placed" not in job:                         # restored jobs keep no placement; a live one may have none placed
             return self._json({"error": "this result was restored from disk - pack again to export"}, 410)
+        if not job["placed"] and kind != "pdf":
+            return self._json({"error": f"no part was placed - nothing to export as {kind.upper()} "
+                                        f"(the PDF report lists the unplaced parts)"}, 409)
         if kind == "pdf":
             try:
                 write_pdf = importlib.import_module("packbox_report").write_report_pdf
