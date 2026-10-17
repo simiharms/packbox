@@ -483,11 +483,16 @@ def jump_terms(A, L1=0.40):
     and near-zero gaps between parts (more than 5 mm below 2 % of the mean area). The area is zero below and above
     the build, so the profile has to taper at both ends (SH 8.3.2).
     cost = sum(max(0, rel1 - L1)^2) + sum(max(0, rel5 - 0.25)^2) + number of gaps; worst = largest violation;
-    rss = root-sum-square of rel1 (tie-breaker of the cross-section optimizer)."""
+    rss = root-sum-square of rel1 (tie-breaker of the cross-section optimizer).
+    A window that reaches into the zero padding is a taper window (in1 / in5 = False): it gives rel5 = 1 on almost every
+    build, so the largest violation is also reported for the interior windows (worst_in, max1_in, max5_in) and for the
+    taper windows (worst_end) - the 'never raise the largest violation' guard has to look at both separately."""
     A = np.asarray(A, float)
     nzs = np.flatnonzero(A > 1e-6)
     if not len(nzs):
-        return dict(cost=0.0, rss=0.0, worst=0.0, max1=0.0, max5=0.0, r1=np.zeros(0), r5=np.zeros(0), gaps=[], z0=0, L1=L1)
+        e = np.zeros(0)
+        return dict(cost=0.0, rss=0.0, worst=0.0, worst_in=0.0, worst_end=0.0, max1=0.0, max5=0.0, max1_in=0.0,
+                    max5_in=0.0, r1=e, r5=e, in1=e.astype(bool), in5=e.astype(bool), gaps=[], z0=0, n=0, L1=L1)
     z0, z1 = int(nzs[0]), int(nzs[-1]) + 1
     a = A[z0:z1]
     m = float(a.mean())
@@ -498,32 +503,47 @@ def jump_terms(A, L1=0.40):
         return np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), 0.25 * m)
     r1, r5 = rel(1), rel(5)
     v1, v5 = np.maximum(r1 - L1, 0.0), np.maximum(r5 - 0.25, 0.0)
+    n = len(a)
+    in1, in5 = np.zeros(len(r1), bool), np.zeros(len(r5), bool)       # window j compares a[j - k] and a[j]
+    in1[1:n] = True
+    in5[5:n] = True
+    mx = lambda x, m: float(x[m].max()) if m.any() else 0.0
     low = np.r_[False, a < 0.02 * m, False]
     d = np.diff(low.astype(int))
     starts, ends = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
     gaps = [(z0 + int(s0), int(e0 - s0)) for s0, e0 in zip(starts, ends) if (e0 - s0) * CS_DZ > 5.0]
     return dict(cost=float((v1 * v1).sum() + (v5 * v5).sum() + len(gaps)), rss=float(np.sqrt((r1 * r1).sum())),
-                worst=float(max(v1.max(), v5.max())), max1=float(r1.max()), max5=float(r5.max()), r1=r1, r5=r5,
-                gaps=gaps, z0=z0, L1=L1)
+                worst=float(max(v1.max(), v5.max())), worst_in=max(mx(v1, in1), mx(v5, in5)),
+                worst_end=max(mx(v1, ~in1), mx(v5, ~in5)), max1=float(r1.max()), max5=float(r5.max()),
+                max1_in=mx(r1, in1), max5_in=mx(r5, in5), r1=r1, r5=r5, in1=in1, in5=in5, gaps=gaps, z0=z0, n=n, L1=L1)
 
 
 def jumps_summary(A, L1):
-    """summary key 'jumps': the SH limits and every run of layers that breaks them"""
+    """summary key 'jumps': the SH limits and every run of layers that breaks them. Runs of windows that reach into
+    the empty powder below or above the build are the onset / end taper (SH 8.3.2): kind 'taper' with the window
+    ('1mm' / '5mm'); ok and max_rel_*_interior describe the interior windows and the gaps only (max_rel_1mm / 5mm:
+    all windows, as before)."""
     jt = jump_terms(A, L1)
     viol = []
-    for kind, r, k, lim in (("1mm", jt["r1"], 1, L1), ("5mm", jt["r5"], 5, 0.25)):
-        bad = np.r_[False, r > lim + 1e-9, False]
-        d = np.diff(bad.astype(int))
-        for s0, e0 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
-            j = s0 + int(np.argmax(r[s0:e0]))
-            z = (jt["z0"] + j - k / 2.0) * CS_DZ                  # centre of the worst window of the run
-            viol.append(dict(z_mm=round(max(0.0, z), 1), kind=kind, value=round(float(r[j]), 3), limit=lim,
-                             length_mm=round((e0 - s0) * CS_DZ, 1)))
+    zlo, zhi = jt["z0"] * CS_DZ, (jt["z0"] + jt["n"]) * CS_DZ
+    for kind, r, k, lim, inner in (("1mm", jt["r1"], 1, L1, jt["in1"]), ("5mm", jt["r5"], 5, 0.25, jt["in5"])):
+        for tag, sel in ((kind, inner), ("taper", ~inner)):
+            bad = np.r_[False, (r > lim + 1e-9) & sel, False]
+            d = np.diff(bad.astype(int))
+            for s0, e0 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+                j = s0 + int(np.argmax(r[s0:e0]))
+                z = (jt["z0"] + j - k / 2.0) * CS_DZ              # centre of the worst window of the run, in the build
+                v = dict(z_mm=round(float(np.clip(z, zlo, zhi)), 1), kind=tag, value=round(float(r[j]), 3), limit=lim,
+                         length_mm=round((e0 - s0) * CS_DZ, 1))
+                if tag == "taper":
+                    v["window"] = kind
+                viol.append(v)
     for z, n in jt["gaps"]:
         viol.append(dict(z_mm=round(z * CS_DZ, 1), kind="gap", value=round(n * CS_DZ, 1), limit=5.0, length_mm=round(n * CS_DZ, 1)))
     viol.sort(key=lambda v: v["z_mm"])
     return dict(limit_1mm=L1, limit_5mm=0.25, max_rel_1mm=round(jt["max1"], 3), max_rel_5mm=round(jt["max5"], 3),
-                cost=round(jt["cost"], 4), violations=viol, ok=not viol)
+                max_rel_1mm_interior=round(jt["max1_in"], 3), max_rel_5mm_interior=round(jt["max5_in"], 3),
+                cost=round(jt["cost"], 4), violations=viol, ok=not any(v["kind"] != "taper" for v in viol))
 
 
 def _colmap(p, vol):
@@ -1468,9 +1488,9 @@ class CrossSectionOptimizer:
         self._add(self.occ, self.kd(t, i, p.r), np.array(p.abc) - p.r, v)
 
     def cost(self, A):
-        """(jump cost + 0.1 x rss of the relative 1 mm jumps, largest violation)"""
+        """(jump cost + 0.1 x rss of the relative 1 mm jumps, (largest interior violation, largest taper violation))"""
         jt = jump_terms(A, self.L1)
-        return jt["cost"] + 0.1 * jt["rss"], jt["worst"]
+        return jt["cost"] + 0.1 * jt["rss"], (jt["worst_in"], jt["worst_end"])
 
     def _slab(self, arr, x0, y0, sx, sy, zpad):
         """arr[x0:x0+sx, y0:y0+sy, :] > 0 as float, zero outside the grid, padded by zpad in z"""
@@ -1487,8 +1507,9 @@ class CrossSectionOptimizer:
 
     # ---- moves (part k is removed from the grids by the caller)
     def _evaluate(self, k, cands):
-        """cands: list of (i, abc). Returns [(cost, i, abc)] sorted, only moves that do not raise the largest
-        violation of the jump limits (so the reported numbers can only improve)."""
+        """cands: list of (i, abc). Returns [(cost, i, abc)] sorted, only moves that raise neither the largest interior
+        violation of the jump limits nor the largest one of the onset / end taper (so the reported numbers can only
+        improve; one 'worst' over both would be pinned at the taper's 0.75 on almost every build)."""
         p = self.placed[k]
         A_wo = self.A - self.C[k]
         w0 = self.cost(self.A)[1]
@@ -1507,7 +1528,7 @@ class CrossSectionOptimizer:
             key = (i, round(zb / (CS_DZ / 4)))
             if key not in memo:
                 c, w = self.cost(A_wo + profile_at(self.prof(p.template, i), zb, self.nz))
-                memo[key] = c if w <= w0 + 1e-9 else None
+                memo[key] = c if w[0] <= w0[0] + 1e-9 and w[1] <= w0[1] + 1e-9 else None
             if memo[key] is not None:
                 out.append((memo[key], i, abc))
         out.sort(key=lambda x: x[0])
