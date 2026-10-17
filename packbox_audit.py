@@ -1154,15 +1154,22 @@ class _Audit:
             self.add("JUMPS", "-", "INFO", f"audit: max {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm", "-",
                      "engine does not report jumps")
         else:
-            e1, e5, eok = jr.get("max_rel_1mm"), jr.get("max_rel_5mm"), jr.get("ok")
+            # like with like: the audit measures interior windows only. Newer engines report the interior figures
+            # (max_rel_*_interior, ok_interior; onset / end windows kind 'taper'); older ones only figures that
+            # include the jump from empty powder at the onset / end, which is no violation (SH 8.3.2)
+            inner = "max_rel_1mm_interior" in jr or "ok_interior" in jr
+            sfx = "_interior" if inner else ""
+            e1, e5 = jr.get("max_rel_1mm" + sfx, jr.get("max_rel_1mm")), jr.get("max_rel_5mm" + sfx, jr.get("max_rel_5mm"))
+            eok = jr.get("ok_interior", jr.get("ok"))
             off = [x for x, y in ((e1, m["max1"]), (e5, m["max5"])) if x is not None and abs(float(x) - y) > 0.15]
             contra = eok is True and m["worst"] > 0.10
             lim = (jr.get("limit_1mm"), jr.get("limit_5mm"))
             st = "FAIL" if (off and contra) else ("INFO" if off else "PASS")
-            self.add("JUMPS", "-", st, f"engine: {e1} / 1 mm, {e5} / 5 mm, ok={eok}, limits {lim}; audit: {m['max1']:.2f} / "
-                     f"{m['max5']:.2f}, {len(m['viol'])} violations", "engine report = the final layout",
-                     "engine reports no violation the meshes show" if st == "FAIL" else
-                     ("values differ (profile definition or the stagger pass after the report)" if off else ""))
+            self.add("JUMPS", "-", st, f"engine{' (interior)' if inner else ''}: {e1} / 1 mm, {e5} / 5 mm, ok={eok}, "
+                     f"limits {lim}; audit: {m['max1']:.2f} / {m['max5']:.2f}, {len(m['viol'])} violations",
+                     "engine report = the final layout", "engine reports no violation the meshes show" if st == "FAIL" else
+                     ("values differ (" + ("profile definition or the stagger pass after the report" if inner else
+                                           "the engine's figures include the onset / end of the build") + ")" if off else ""))
             if lim[0] is not None and abs(float(lim[0]) - m["L1"]) > 1e-6:
                 self.add("JUMPS", "-", "FAIL", f"engine 1 mm limit {lim[0]}", f"{m['L1']:.2f} ({self.profile})", "SH 8.3.3 / DESIGN 3.4")
         cs = self.summ.get("cross_section") or {}
