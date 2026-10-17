@@ -202,7 +202,7 @@ class _Audit:
         self.mode = "shop" if str(s.rule_priority).lower() == "shop" else "hp"
         self.material = str(s.material).upper()
         self.profile = str(s.print_profile).lower()
-        self._bvh, self._prof, self._pts, self._cand = {}, {}, {}, {}
+        self._bvh, self._prof, self._pts, self._cand, self._fit = {}, {}, {}, {}, {}
         self.geo = [self._geom(p) for p in self.placed]
         self.is_cage = [p.template.source == CAGE_SOURCE for p in self.placed]
         cages = [g for g, c in zip(self.geo, self.is_cage) if c]
@@ -577,10 +577,15 @@ class _Audit:
                     continue
                 if abs(v - terms.get(k, 0.0)) > 2e-3:
                     diffs.append(f"{k} {terms.get(k, 0.0):.3f}->{v:.3f} ({deg:g} deg)")
+        why = ""
+        if diffs:
+            why = "bug in the rule book (hp_penalty)"
+            if not t.mesh.is_watertight and all(d.startswith("xsec") for d in diffs):
+                why = ("bug in the rule book: xsec_term (packbox_rules.py:1252) runs area_profile on an open mesh, whose "
+                       "slice polygons do not close - the shoelace sum then depends on the position; skip O-XSEC for open meshes")
         self.add("INV-spin", label, "FAIL" if diffs else "PASS", "; ".join(diffs[:4]) or "unchanged",
                  "spin-invariant terms equal after " + " / ".join(f"{d:g}" for d in SPIN_DEG) + " deg about Z",
-                 ("bug in the rule book (hp_penalty)" if diffs else "") + ("; warp excluded for small plates (spin-dependent "
-                                                                              "'sideways along Y' target)" if "warp" in skip else ""))
+                 why + ("; warp excluded for small plates (spin-dependent 'sideways along Y' target)" if "warp" in skip else ""))
 
     def _issues(self, t, R, label, prio, terms):
         im = pr.issue_map(t, R, self.s, prio)
@@ -879,7 +884,7 @@ class _Audit:
                      "centred and low (<= 0.35 or better than the others; lowest quarter or lower than the others)", "")
 
     def _wants_center(self, k):
-        t, s = self.placed[k].template, self.s
+        t = self.placed[k].template
         g = self.geo[k]
         why = []
         if (t.rules or {}).get("critical"):
@@ -1014,6 +1019,16 @@ class _Audit:
             A += np.interp(zc, zs, Ar, left=0.0, right=0.0)
         return A.reshape(nz, sub).mean(1)
 
+    @staticmethod
+    def _resample(A, dz):
+        """an engine profile (dz mm per sample) on the audit's CS_DZ grid"""
+        A = np.asarray(A, float)
+        dz = float(dz or CS_DZ)
+        if abs(dz - CS_DZ) < 1e-9 or len(A) < 2:
+            return A
+        z = (np.arange(int(math.ceil(len(A) * dz / CS_DZ))) + 0.5) * CS_DZ
+        return np.interp(z, (np.arange(len(A)) + 0.5) * dz, A, left=0.0, right=0.0)
+
     def jump_metrics(self, A):
         L1 = 0.5 if self.profile == "fast" else 0.4
         L5 = 0.25
@@ -1076,12 +1091,14 @@ class _Audit:
                 self.add("JUMPS", "-", "FAIL", f"engine 1 mm limit {lim[0]}", f"{m['L1']:.2f} ({self.profile})", "SH 8.3.3 / DESIGN 3.4")
         cs = self.summ.get("cross_section") or {}
         if cs.get("before") and cs.get("after"):
-            mb = self.jump_metrics(np.array(cs["before"], float))
-            ma = self.jump_metrics(np.array(cs["after"], float))
+            mb = self.jump_metrics(self._resample(cs["before"], cs.get("dz_mm")))
+            ma = self.jump_metrics(self._resample(cs["after"], cs.get("dz_mm")))
             if mb and ma:
-                self.add("JUMPS", "optimizer", "FAIL" if ma["worst"] > mb["worst"] + 1e-3 else "PASS",
+                up = ma["worst"] > mb["worst"] + 1e-3
+                self.add("JUMPS", "optimizer", "FAIL" if up else "PASS",
                          f"largest violation {mb['worst']:.3f} -> {ma['worst']:.3f} (engine profiles)", "never raised (DESIGN 3.6)",
-                         f"{sum((cs.get('moves') or {}).values())} moves")
+                         f"{sum((cs.get('moves') or {}).values())} moves" + ("; engine: the cross-section optimizer accepted "
+                                                                             "moves that raise the largest jump" if up else ""))
         elif cs and not cs.get("enabled", True):
             self.add("JUMPS", "optimizer", "INFO", "cross-section optimizer off", "-", "")
 
@@ -1241,9 +1258,11 @@ class _Audit:
                 extra = self.H_used - self.lim_lo[2] - float(Hmin)
                 self.add("FLOOR", "height", "INFO", f"build {self.H_used - self.lim_lo[2]:.0f} mm vs compact {float(Hmin):.0f} mm "
                          f"({extra:+.0f} mm), allowance {sc_rep.get('allowance_mm')} mm", "relaxed builds may be taller", "")
-        scarce = (sc is not None and float(sc) >= 0.999) or bool(self.unplaced) or fm == "always"
-        why = "unplaced parts" if self.unplaced else ("floor mode 'always'" if fm == "always" else
-                                                      (f"sc = {sc}" if sc is not None else "relaxed (no unplaced part)"))
+        # unplaced parts that fit no empty box (oversize) say nothing about the volume left for the others
+        short = [t for t, _ in self.unplaced if self._fits_empty(t)]
+        scarce = (sc is not None and float(sc) >= 0.999) or bool(short) or fm == "always"
+        why = "unplaced parts" if short else ("floor mode 'always'" if fm == "always" else
+                                              (f"sc = {sc}" if sc is not None else "relaxed (no unplaced part that fits the box)"))
         self._drop_test(scarce, why)
         self._unplaced_test()
 
@@ -1273,6 +1292,15 @@ class _Audit:
             if ok.any():
                 return lo[np.argmax(ok)]
         return None
+
+    def _fits_empty(self, t):
+        """the part fits the empty usable box in at least one allowed candidate orientation"""
+        if id(t) not in self._fit:
+            inner = np.array([self.box[0] - 2 * self.s.wall_xy, self.box[1] - 2 * self.s.wall_xy, self.H_usable]) + 1e-3
+            hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
+            Rs = [R for R in pr.candidate_orientations(t, "fast") if pr.allowed_orientation(R, t.rules)] or [np.eye(3)]
+            self._fit[id(t)] = any(np.all(np.ptp(hv @ R.T, axis=0) <= inner) for R in Rs)
+        return self._fit[id(t)]
 
     def _drop_test(self, scarce, why):
         cand = [k for k in range(len(self.placed)) if not self.in_cage[k]]
@@ -1307,7 +1335,7 @@ class _Audit:
                      f"{'scarce' if scarce else 'relaxed: allowed'} ({why})" + ("; the packer missed free space" if st == "FAIL" else ""))
 
     def _vertical_drop(self, k, others, need):
-        g, t = self.geo[k], self.placed[k].template
+        g = self.geo[k]
         z0 = g["lo"][2]
         objs = {j: self.obj(j) for j in others}
         for z in np.arange(self.lim_lo[2], z0 - 2.0, 2.0):
