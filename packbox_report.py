@@ -672,6 +672,30 @@ class _Job:
             g = max(g, 6.0)                              # SH 2.2.1, 6.2
         return g
 
+    def gap_stats(self):
+        """gaps from the placements' nearest distances (the engine's final check, p.gap), each part against its own
+        requirement as the audit's INV-gap does: parts outside the small-parts cage their engine requirement (part
+        gap, dense gap; never below 3 mm, K13), the cage contents the cage gap, TPU >= 6 mm. The cage itself is
+        skipped (its nearest distance is to its own contents); the parts outside measure their distance to it.
+        dict(min_out, min_cage, worst margin) or None when the placements carry no distances."""
+        tpu = str(self.cfg.get("material", "PA12")).upper() == "TPU"
+        out, cage, worst = [], [], None
+        for p in self.placed:
+            d = _num(getattr(p, "gap", None))
+            if d is None or not np.isfinite(d) or self.is_cage(p.template):
+                continue
+            if (p.template.info or {}).get("in_cage"):
+                req = _num(self.cfg.get("cage_gap", 3.0)) or 3.0
+                cage.append(d)
+            else:
+                req = max(_num(getattr(p, "gap_req", None)) or self.gap_required(), 3.0)
+                out.append(d)
+            m = d - (max(req, 6.0) if tpu else req)
+            worst = m if worst is None else min(worst, m)
+        if worst is None:
+            return None
+        return dict(min_out=min(out) if out else None, min_cage=min(cage) if cage else None, worst=worst)
+
     def density_target(self):
         """(lo, hi, source) of K5 for the active rule priority (dense / mechanical jobs: HP56 p15, p19)"""
         shop = str(self.cfg.get("rule_priority", "hp")).lower() == "shop"
@@ -1053,7 +1077,14 @@ def page_cover(doc, job, views):
     d = job.density
     dstat = None if d is None else ("PASS" if lo <= d <= hi else "WARN")
     gap_req = job.gap_required()
-    gstat = None if job.min_gap is None else ("PASS" if job.min_gap >= gap_req - 0.01 else "FAIL")
+    gs = job.gap_stats()
+    gval, gsub = job.min_gap, f"required >= {gap_req:g} mm"
+    gstat = None if job.min_gap is None or not np.isfinite(job.min_gap) else ("PASS" if job.min_gap >= gap_req - 0.01 else "FAIL")
+    if gs is not None:                                  # per part against its own requirement, cage pairs apart
+        gval = gs["min_out"] if gs["min_out"] is not None else gs["min_cage"]
+        gstat = "PASS" if gs["worst"] >= -0.01 else "FAIL"
+        gsub = (f"{-gs['worst']:.2f} mm short of a part's requirement" if gstat == "FAIL" else gsub) + (
+            f"; cage {gs['min_cage']:.1f} mm" if gs["min_cage"] is not None and gs["min_out"] is not None else "")
     opt = job.s.get("optimizer") if isinstance(job.s.get("optimizer"), dict) else {}
     jg = _num(opt.get("J_greedy"))
     tiles = [
@@ -1064,8 +1095,8 @@ def page_cover(doc, job, views):
         ("Packing density", _pct(d), dstat, None if d is None else ("in target" if dstat == "PASS" else
                                                                      ("below target" if d < lo else "above target")),
          f"target {100 * lo:.0f}-{100 * hi:.0f} % ({src})"),
-        ("Min gap", _f(job.min_gap, 2, "mm"), gstat, None if gstat is None else ("ok" if gstat == "PASS" else "too small"),
-         f"required >= {gap_req:g} mm"),
+        ("Min gap", _f(gval, 2, "mm") if gval is not None and np.isfinite(gval) else "-", gstat,
+         None if gstat is None else ("ok" if gstat == "PASS" else "too small"), gsub),
         ("Objective J", _f(job.J, 1), None, None, (f"greedy {jg:.1f}" if jg is not None else "lower is better")
          if job.J is not None else "not reported by the engine"),
     ]
@@ -1095,7 +1126,8 @@ def page_cover(doc, job, views):
         ("Quality", _f(job.cfg.get("quality"), 2)),
         ("Grouping (default)", str(job.cfg.get("grouping", "scattered"))),
         ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + (f"  (scarcity {_f(sc.get('s'), 2)})" if sc.get("s") is not None else "")),
-        ("Gaps", f"{_f(job.cfg.get('gap'), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
+        ("Gaps", f"{_f(job.cfg.get('gap'), 1)} mm" + (f" (TPU: {job.gap_required():g} mm)" if job.gap_required() > (_num(job.cfg.get('gap')) or 0) else "")
+         + f", dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
         ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
         ("Z-stagger", f"{_f(job.cfg.get('zstagger_mm'), 1)} mm"),
         ("Run time", _f(job.s.get("runtime_s"), 1, "s")),
@@ -2009,7 +2041,21 @@ def _checklist(job, terms):
                                                   f"{lo[2]:.1f}-{hi[2]:.1f} mm in {X:g} × {Y:g} × {Z:g} mm"))
     # 6 clearances
     need = 6.0 if material == "TPU" else 3.0
-    if job.min_gap is None:
+    gs = job.gap_stats()
+    if gs is not None:                                  # per part against its own requirement, cage pairs apart
+        g = job.gap_required()
+        mo, mc, pair = gs["min_out"], gs["min_cage"], s.get("closest_pair")
+        st = "FAIL" if gs["worst"] < -0.01 else ("WARN" if mo is not None and mo < max(need, g) - 0.01 else "PASS")
+        txt = (f"min gap {mo:.2f} mm between parts (exact mesh distance; build setting {g:g} mm, SH {need:g} mm)"
+               if mo is not None else "all parts in the small-parts cage")
+        if mo is not None and job.min_gap is not None and abs(job.min_gap - mo) < 1e-6 and isinstance(pair, (list, tuple)) and len(pair) == 2:
+            txt += f" between {pair[0]} and {pair[1]}"
+        if mc is not None:
+            txt += f"; small-parts cage {mc:.2f} mm (cage gap {_f(cfg.get('cage_gap', 3.0), 1)} mm)"
+        if gs["worst"] < -0.01:
+            txt += f"; {-gs['worst']:.2f} mm short of a part's own requirement"
+        out.append((st, txt))
+    elif job.min_gap is None or not np.isfinite(job.min_gap):
         out.append((None if not job.placed or len(job.placed) < 2 else "WARN", "fewer than two parts" if len(job.placed) < 2 else "min gap not reported"))
     else:
         g = job.gap_required()
