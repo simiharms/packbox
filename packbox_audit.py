@@ -67,6 +67,7 @@ INVARIANTS = {
                "penalty terms (hp_penalty)", ["PB", "packbox_rules.ISSUES"]),
 }
 CHECK_IDS = [r["id"] for r in RULES] + list(INVARIANTS)
+ORIENT_IDS = tuple(r["id"] for r in RULES if r["scope"] == "orientation")
 
 # face-level problems of packbox_rules.issue_map and the penalty terms that cost the same faces. Coloured faces imply
 # a term > 0 (forward); for the problems whose face set is the term's own (ISSUE_REVERSE) a term > 0 also implies
@@ -173,6 +174,35 @@ def _f(x, n=2):
     return f"{x:.{n}f}" if isinstance(x, (float, int, np.floating)) and np.isfinite(x) else str(x)
 
 
+# three skew ray directions (no axis, no face diagonal: a ray along a mesh edge or through a vertex is unlikely)
+RAY_DIRS = np.array([[0.5773, 0.3172, 0.7525], [-0.3341, 0.8125, -0.4777], [0.7071, -0.6033, -0.3687]])
+RAY_DIRS = RAY_DIRS / np.linalg.norm(RAY_DIRS, axis=1)[:, None]
+
+
+def _inside_solid(V, F, p, chunk=200000):
+    """point p inside the closed triangle mesh (V, F): ray parity (vectorised Moeller-Trumbore), majority of three
+    rays. Dependency-free; trimesh's mesh.contains needs rtree, which packbox does not require."""
+    p = np.asarray(p, float)
+    votes = 0
+    for d in RAY_DIRS:
+        n = 0
+        for a in range(0, len(F), chunk):
+            T = V[F[a:a + chunk]]
+            v0, e1, e2 = T[:, 0], T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+            h = np.cross(d, e2)
+            det = np.einsum("ij,ij->i", e1, h)
+            ok = np.abs(det) > 1e-12
+            inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+            sv = p - v0
+            u = np.einsum("ij,ij->i", sv, h) * inv
+            q = np.cross(sv, e1)
+            v = (q @ d) * inv
+            tt = np.einsum("ij,ij->i", e2, q) * inv
+            n += int(np.count_nonzero(ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (tt > 1e-9)))
+        votes += n % 2
+    return votes >= 2
+
+
 def _solid_points(mesh, pitch):
     """voxel centres inside a closed mesh (part coordinates). Own voxelisation: the surface samples are clamped to
     the grid (round-off below the origin must not wrap around) and the shell is filled."""
@@ -221,18 +251,33 @@ class _Audit:
     def na(self, rule, reason, part="-"):
         self.add(rule, part, "INFO", "not applicable", "", reason)
 
+    def guarded(self, rids, part, fn, *args):
+        """run a check that owns the rule ids rids. When it raises, rids[0] gets an ERROR row with the traceback and
+        every other owned rule it had not judged yet an ERROR row too: a crashed check must not read as 'not
+        applicable' (run() fills the ids without rows)."""
+        n0 = len(self.rows)
+        try:
+            fn(*args)
+        except Exception as ex:
+            done = {r["rule"] for r in self.rows[n0:]}
+            self.add(rids[0], part, "ERROR", f"{fn.__name__}: {type(ex).__name__}: {ex}", "check runs",
+                     traceback.format_exc()[-900:])
+            for rid in rids[1:]:
+                if rid not in done:
+                    self.add(rid, part, "ERROR", f"not judged: {fn.__name__} raised", "check runs",
+                             f"see the ERROR row of {rids[0]}")
+
     def run(self):
-        checks = [("INV-count", self.c_count), ("INV-box", self.c_box), ("INV-gap", self.c_gap),
-                  ("ORI-optimal", self.c_orientation), ("U-CRIT", self.c_critical), ("P-CENTER", self.c_center),
-                  ("P-EDGE", self.c_edge), ("P-LOW", self.c_low), ("P-HOMOG", self.c_homog), ("JUMPS", self.c_jumps),
-                  ("GROUP", self.c_group), ("FLOOR", self.c_floor), ("B-DENSITY", self.c_density),
-                  ("B-COOLING", self.c_advice), ("B-CAGE", self.c_cage), ("INV-summary", self.c_summary)]
-        for rid, fn in checks:
-            try:
-                fn()
-            except Exception as ex:
-                self.add(rid, "-", "ERROR", f"{fn.__name__}: {type(ex).__name__}: {ex}", "check runs",
-                         traceback.format_exc()[-900:])
+        checks = [(("INV-count",), self.c_count), (("INV-box", "C-BOX"), self.c_box),
+                  (("INV-gap", "C-GAP", "C-DENSEGAP", "C-PARALLEL"), self.c_gap),
+                  (("ORI-optimal", "AMB", "INV-spin", "ISSUES") + ORIENT_IDS, self.c_orientation),
+                  (("U-CRIT",), self.c_critical), (("P-CENTER",), self.c_center), (("P-EDGE",), self.c_edge),
+                  (("P-LOW",), self.c_low), (("P-HOMOG",), self.c_homog), (("JUMPS", "P-JUMPS"), self.c_jumps),
+                  (("GROUP", "U-GROUP", "P-ZSTAGGER", "P-NOARRAY"), self.c_group), (("FLOOR", "P-FLOOR"), self.c_floor),
+                  (("B-DENSITY",), self.c_density), (("B-COOLING", "B-PROFILE"), self.c_advice),
+                  (("B-CAGE",), self.c_cage), (("INV-summary",), self.c_summary)]
+        for rids, fn in checks:
+            self.guarded(rids, "-", fn)
         self.add("B-ENV", "-", "INFO", "not measurable from the layout", "20-30 deg C, 50-70 % RH (PA12), powder refresh",
                  "pre-print checklist item (report)")
         seen = {r["rule"] for r in self.rows}
@@ -361,7 +406,7 @@ class _Audit:
             self._parallel_rows({})
             return
         near = np.full(n, np.inf)
-        worst, viol, inside = np.inf, [], []
+        worst, viol, inside, unsure = np.inf, [], [], []
         objs = [self.obj(k) for k in range(n)]
         base_worst = np.inf
         for i in range(n):
@@ -370,8 +415,11 @@ class _Audit:
                 bd = _box_dist(G[i]["lo"], G[i]["hi"], G[j]["lo"], G[j]["hi"])
                 d = bd if bd >= need + 1.0 else self.dist(objs[i], objs[j])
                 if d > 0 and bd <= 0 and not (self.is_cage[i] or self.is_cage[j]):
-                    if self._inside(i, j) or self._inside(j, i):
-                        inside.append(f"{G[i]['name']}/{G[j]['name']}"); d = -1.0
+                    try:                                          # a failure here costs this pair's test only
+                        if self._inside(i, j) or self._inside(j, i):
+                            inside.append(f"{G[i]['name']}/{G[j]['name']}"); d = -1.0
+                    except Exception as ex:
+                        unsure.append(f"{G[i]['name']}/{G[j]['name']} ({type(ex).__name__}: {ex})")
                 near[i] = min(near[i], d); near[j] = min(near[j], d)
                 worst = min(worst, d - need)
                 if not ((self.in_cage[i] or self.is_cage[i]) and (self.in_cage[j] or self.is_cage[j])):
@@ -382,6 +430,9 @@ class _Audit:
                     viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{need:g}")
         self.add("INV-gap", "-", "FAIL" if viol else "PASS", f"min margin {_f(worst)} mm over {n * (n - 1) // 2} pairs",
                  ">= 0 (pair requirement max(gap_i, gap_j))", ("; ".join(viol[:6])) + (" - parts inside another: " + ", ".join(inside) if inside else ""))
+        if unsure:
+            self.add("INV-gap", "-", "WARN", f"{len(unsure)} pairs not tested for a part inside the other",
+                     "point-in-solid test runs", "surface distance only for: " + "; ".join(unsure[:4]))
         # the engine's own gap requirements must not be smaller than the rule's
         low = [f"{G[k]['name']} {P[k].gap_req:g}<{self.req_gap(k):g}" for k in range(n)
                if getattr(P[k], "gap_req", None) is not None and not self.in_cage[k] and not self.is_cage[k]
@@ -415,8 +466,8 @@ class _Audit:
         mj = self.placed[j].template.mesh
         if not mj.is_watertight:
             return False
-        v = self.placed[i].template.mesh.vertices[:1] @ gi["R"].T + gi["t"]
-        return bool(mj.contains((v - gj["t"]) @ gj["R"])[0])
+        v = np.asarray(self.placed[i].template.mesh.vertices[0], float) @ gi["R"].T + gi["t"]
+        return _inside_solid(np.asarray(mj.vertices, float), np.asarray(mj.faces), (v - gj["t"]) @ gj["R"])
 
     def _parallel_rows(self, near):
         fam = {}
@@ -459,7 +510,7 @@ class _Audit:
         for k in self.parts:
             by_t.setdefault(id(self.placed[k].template), []).append(k)
         if not by_t:
-            for rid in [r["id"] for r in RULES if r["scope"] == "orientation"] + ["ORI-optimal", "AMB", "INV-spin"]:
+            for rid in ORIENT_IDS + ("ORI-optimal", "AMB", "INV-spin"):
                 self.na(rid, "nothing placed")
             return
         for ks in by_t.values():
@@ -468,10 +519,7 @@ class _Audit:
             for k in ks:                                          # copies with the same up direction: one evaluation
                 groups.setdefault(tuple(np.round(self.geo[k]["R"][2], 3)), []).append(k)
             for gk in groups.values():
-                try:
-                    self._orient_part(t, gk)
-                except Exception as ex:
-                    self.add("ORI-optimal", t.name, "ERROR", f"{type(ex).__name__}: {ex}", "check runs", traceback.format_exc()[-900:])
+                self.guarded(("ORI-optimal", "INV-spin", "ISSUES") + ORIENT_IDS, t.name, self._orient_part, t, gk)
 
     def _orient_part(self, t, ks):
         s, info = self.s, t.info
