@@ -22,7 +22,7 @@ export async function api(path, opt = {}) {
   const r = await fetch(path, init);
   let d = null;
   try { d = await r.json(); } catch { /* empty or non-JSON body */ }
-  if (!r.ok) throw new Error((d && d.error) || `${r.status} ${r.statusText}`);
+  if (!r.ok) throw Object.assign(new Error((d && d.error) || `${r.status} ${r.statusText}`), { status: r.status });
   return d;
 }
 

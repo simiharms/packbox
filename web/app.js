@@ -650,7 +650,7 @@ async function execute() {
   startJob(d.id, d.frames_supported);
 }
 function startJob(id, framesSupported) {
-  job = { id, frames: [], fnext: 0, supported: framesSupported, t0: performance.now(), last: null };
+  job = { id, frames: [], fnext: 0, supported: framesSupported, t0: performance.now(), last: null, fails: 0 };
   logLen = 0; placeT0 = null; $('log').textContent = '';
   stopReplay(); motion.reset(); motionJob = id; motionColors = {};
   $('density-label').classList.add('hidden'); setLabel('');
@@ -670,8 +670,18 @@ async function poll() {
   if (!job) return;
   const j = job;
   let d;
-  try { d = await api(`/api/job/${j.id}?since=${logLen}`); } catch { setTimeout(poll, 1500); return; }   // one failed request must not stop the polling
+  try { d = await api(`/api/job/${j.id}?since=${logLen}`); } catch (e) {
+    if (job !== j) return;
+    if (e.status === 404) {                         // packbox was restarted (or another window took the port over)
+      job = null; clearTimeout(frameTimer); pill('job lost', 'err');
+      $('room-note').innerHTML = '<span class="bad">⚠ the server no longer knows this job (packbox restarted?)</span> – press Execute to pack again.';
+      syncNav(); return;
+    }
+    if (++j.fails === 3) pill('packbox does not answer – retrying …', 'err');
+    setTimeout(poll, 1500); return;                 // one failed request must not stop the polling
+  }
   if (job !== j) return;
+  if (j.fails) { if (j.fails >= 3) pill('packing …', 'run'); j.fails = 0; }
   if (d.log?.length) { $('log').textContent += d.log.join('\n') + '\n'; logLen = d.log_len; $('log').scrollTop = 1e9; }
   if (d.templates?.length) { jobTemplates = d.templates; d.templates.forEach((t) => (motionColors[t.key] = t.color)); }
   j.last = d;
