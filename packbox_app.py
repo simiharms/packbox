@@ -65,6 +65,7 @@ class State:
         self.order: list[str] = []
         self.jobs: dict[str, dict] = {}
         self.glb: dict[str, bytes] = {}                  # uid -> mesh.glb of the part in its own coordinates
+        self.pal: dict[str, int] = {}                    # uid -> palette index of the part card (kept when others go)
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()             # previews set a part's rules for a moment
         self.orient_cache: dict[tuple, tuple] = {}       # (uid, orient, settings + rules) -> orientation, penalty, terms
@@ -92,9 +93,20 @@ class State:
         return dict(uid=t.uid, name=t.name, source=Path(t.source).name, qty=t.qty, rules=t.rules, info=i,
                     color=self.color_of(t.uid))
 
+    def add_part(self, t):
+        """a new part: its card colour is the first palette colour no other part has"""
+        used = set(self.pal.values())
+        self.pal[t.uid] = next((i for i in range(len(pc.PALETTE)) if i not in used), len(self.order) % len(pc.PALETTE))
+        self.parts[t.uid] = t; self.order.append(t.uid)
+
+    def remove_part(self, uid):
+        self.parts.pop(uid); self.order.remove(uid); self.glb.pop(uid, None); self.pal.pop(uid, None)
+
+    def palette_of(self, uid):
+        return pc.PALETTE[self.pal.get(uid, 0) % len(pc.PALETTE)]
+
     def color_of(self, uid):
-        idx = self.order.index(uid) if uid in self.order else 0
-        return hex_color(pc.PALETTE[idx % len(pc.PALETTE)])
+        return hex_color(self.palette_of(uid))
 
 
 STATE: State = None
@@ -200,18 +212,20 @@ def glb_bytes(mesh, color=None):
 
 
 def job_template(t, qty, rules):
-    """the job's own copy of an uploaded part: edits of the part while the job runs do not reach the engine"""
-    return dataclasses.replace(t, qty=qty, rules=rules, info=dict(t.info), pts=None, bvh=None,
-                               orients=None, penalty=None, kernels={}, profiles={})
+    """the job's own copy of an uploaded part: edits of the part while the job runs do not reach the engine. It carries
+    its card colour (info['color']) for the job's views and files."""
+    return dataclasses.replace(t, qty=qty, rules=rules, info=dict(t.info, color=tuple(STATE.palette_of(t.uid))), pts=None,
+                               bvh=None, orients=None, penalty=None, kernels={}, profiles={})
 
 
 def register_templates(job, templates):
-    """template keys of the job (DESIGN 3.8: t.uid or t.name) -> template, and the colours of the viewer file"""
-    meta = []
-    for i, t in enumerate(templates):
+    """template keys of the job (DESIGN 3.8: t.uid or t.name) -> template, and the colours of the viewer file (the
+    engine's template_colors, which the viewer file, STEP, 3MF and preview image use)"""
+    meta, cols = [], pc.template_colors(templates)
+    for t in templates:
         key = t.uid or t.name
         job["tmap"][key] = t
-        meta.append(dict(key=key, name=t.name, color=hex_color(pc.PALETTE[i % len(pc.PALETTE)])))
+        meta.append(dict(key=key, name=t.name, color=hex_color(cols[id(t)])))
     job["tmeta"] = meta
     return meta
 
@@ -261,7 +275,7 @@ def run_job(job_id, payload):
                     rules = dict(t.rules)
                 t.qty, t.rules = qty, rules                         # remembered for the next page load
             templates.append(job_template(t, qty, rules))
-        # palette order = table order, so viewer colours match the table
+        # table order; each template carries its card colour (info['color'], read by the engine's template_colors)
         templates.sort(key=lambda t: STATE.order.index(t.uid) if t.uid in STATE.order else len(STATE.order))
         if not templates:
             raise ValueError("no parts with quantity > 0")
@@ -628,7 +642,7 @@ class Handler(BaseHTTPRequestHandler):
         mm = t.mesh.copy(); T = np.eye(4); T[:3, :3] = R; mm.apply_transform(T)
         shift = -np.array([*(mm.bounds[0][:2] + mm.bounds[1][:2]) / 2, mm.bounds[0][2]])
         mm.apply_translation(shift)
-        c = tuple(int(255 * x) for x in pc.PALETTE[STATE.order.index(t.uid) % len(pc.PALETTE)]) + (255,)
+        c = tuple(int(255 * x) for x in STATE.palette_of(t.uid)) + (255,)
         fc = np.tile(c, (len(mm.faces), 1))
         cos = [n for n in rules.get("cosmetic") or []]
         if regions or cos:
@@ -688,7 +702,7 @@ class Handler(BaseHTTPRequestHandler):
         job = STATE.jobs.get(job_id)
         if job is None or not job.get("summary"):
             return self._json({"error": "no result"}, 404)
-        if "placed" not in job:                         # restored jobs keep no placement; a live one may have none placed
+        if "placed" not in job:                         # restored jobs keep no placement (a live one may place none)
             return self._json({"error": "this result was restored from disk - pack again to see its issue map"}, 410)
         with job["export_lock"]:
             if job.get("issues") is None:
@@ -742,7 +756,7 @@ class Handler(BaseHTTPRequestHandler):
                 for t in ts:
                     t.uid = uuid.uuid4().hex[:10]
                     t.rules = dict(orientation="auto", critical=False)
-                    STATE.parts[t.uid] = t; STATE.order.append(t.uid)
+                    STATE.add_part(t)
                     out.append(STATE.part_json(t))
             return self._json(out)
         if p == "/api/pack":
@@ -800,7 +814,7 @@ class Handler(BaseHTTPRequestHandler):
         files = job["summary"].setdefault("files", {})
         if files.get(kind) and Path(files[kind]).exists():
             return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=0))
-        if "placed" not in job:                         # restored jobs keep no placement; a live one may have none placed
+        if "placed" not in job:                         # restored jobs keep no placement (a live one may place none)
             return self._json({"error": "this result was restored from disk - pack again to export"}, 410)
         if not job["placed"] and kind != "pdf":
             return self._json({"error": f"no part was placed - nothing to export as {kind.upper()} "
@@ -833,7 +847,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/part/([\w-]+)$", urlparse(self.path).path)
         if m and m.group(1) in STATE.parts:
             with STATE.lock:
-                STATE.parts.pop(m.group(1)); STATE.order.remove(m.group(1)); STATE.glb.pop(m.group(1), None)
+                STATE.remove_part(m.group(1))
             return self._json(dict(ok=True))
         return self._json({"error": "not found"}, 404)
 
