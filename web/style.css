@@ -275,10 +275,43 @@ pre#log, pre#res-log { font: 11px/1.35 var(--mono); max-height: 260px; overflow:
 #density-label .dl-main b { font-size: 24px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
 #density-label .dl-sub { display: flex; flex-direction: column; font-size: 11.5px; color: #b9c1cd; gap: 1px; }
 #density-label .dl-sub b { color: #e8ecf2; font-weight: 600; }
-#tip { position: absolute; z-index: 5; pointer-events: none; background: rgba(12,14,19,.92); color: #e6e8ec; border: 1px solid rgba(255,255,255,.12);
+#tip, #pd-tip { position: absolute; z-index: 5; pointer-events: none; background: rgba(12,14,19,.92); color: #e6e8ec; border: 1px solid rgba(255,255,255,.12);
   border-radius: 7px; padding: 6px 9px; font-size: 12px; line-height: 1.35; white-space: nowrap; transform: translate(14px, 14px); }
-#tip b { font-weight: 650; }
-#tip .k { color: #9aa3b2; }
+#tip b, #pd-tip b { font-weight: 650; }
+#tip .k, #pd-tip .k { color: #9aa3b2; }
+#tip .iss, #pd-tip .iss { white-space: normal; width: 320px; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.12); }
+#tip .iss:first-child, #pd-tip .iss:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.isw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; flex: none;
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
+
+/* ---- issue map legend (main view and part popup) */
+.issue-legend { position: absolute; z-index: 4; right: 12px; top: 64px; width: 290px; max-height: calc(100% - 170px); overflow: auto;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; font-size: 12.5px;
+  box-shadow: 0 6px 22px rgba(0,0,0,.22); }
+.has-legend #view-label, .has-legend #density-label, .has-legend #pd-label { max-width: calc(100% - 310px); }
+#pd-legend { top: 58px; right: 10px; max-height: calc(100% - 120px); width: 270px; }
+.issue-legend .ih { font-size: 12px; margin: 0 2px 6px; line-height: 1.3; }
+.issue-legend .ih b { font-size: 13px; }
+.issue-legend .irow { display: flex; align-items: center; gap: 2px; width: 100%; border: 1px solid transparent; background: none; color: var(--ink);
+  font: inherit; text-align: left; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+.issue-legend .irow:hover { background: var(--chip); }
+.issue-legend .irow:focus-visible { outline: 2px solid var(--accent); }
+.issue-legend .irow.off { opacity: .45; }
+.issue-legend .irow.off .il { text-decoration: line-through; }
+.issue-legend .irow.none { color: var(--muted); }
+.issue-legend .irow.neutral { cursor: default; color: var(--muted); }
+.issue-legend .irow.neutral:hover { background: none; }
+.issue-legend .il { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.issue-legend .ir { font-size: 10.5px; color: var(--muted); font-family: var(--mono); margin: 0 6px; }
+.issue-legend .is { font-variant-numeric: tabular-nums; min-width: 46px; text-align: right; font-weight: 600; }
+.issue-legend details { margin: 4px 0 0; }
+.issue-legend summary { cursor: pointer; color: var(--muted); font-size: 11.5px; padding: 3px 6px; }
+.issue-legend .ipart { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.issue-legend .iprow { padding: 3px 6px; font-size: 12px; line-height: 1.3; }
+.issue-legend .ipm { display: flex; align-items: baseline; gap: 4px; }
+.issue-legend .ipm .ir { margin: 0; }
+.issue-legend .ipm .muted { flex: 1; min-width: 0; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.issue-legend .ihint { font-size: 11px; margin: 6px 4px 0; }
 #section-bar { position: absolute; left: 118px; bottom: 30px; width: min(560px, calc(100% - 520px)); min-width: 300px; display: flex; align-items: center; gap: 10px;
   background: rgba(15,18,24,.8); border: 1px solid rgba(255,255,255,.12); border-radius: 9px; padding: 7px 10px; color: #d9dde5; font-size: 12px; z-index: 2; }
 #section-bar input { flex: 1; margin: 0; }

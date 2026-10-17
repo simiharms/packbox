@@ -1,10 +1,13 @@
 /* the part popup: opens after each upload (one after the other) and on "Edit". 3D view of the part as imported and
    in its rule-book orientation (penalty + explanation), the part's settings and its face roles: pick a face -> the
-   server grows the smooth region around it up to sharp edges (packbox_rules.segment_region) -> choose its role. */
+   server grows the smooth region around it up to sharp edges (packbox_rules.segment_region) -> choose its role.
+   Issues (I): the issue map of the part as imported and in the rule-book orientation, live with settings and faces. */
 import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
 import { $, esc, api, store, GOALS, fmt, penaltyWord } from './util.js';
+import { IssueLegend, issueGeometry, paint, decodeMask, faceTip, rotation4 } from './issues.js';
 
-let CFG = null, ctx = null, view = null, cur = null;
+let CFG = null, ctx = null, view = null, cur = null, legend = null;
+let issuesOn = store.get('pdIssues', true);
 const geoCache = new Map();          // uid -> promise of the prepared geometry of mesh.glb (part coordinates)
 const AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
 
@@ -34,6 +37,11 @@ export function initPopup(cfg, context) {
   $('pd-edges').onclick = () => { view.setEdges(!view.showEdges); syncTools(); };
   $('pd-xray').onclick = () => { view.setXray(!view.xray); syncTools(); };
   $('pd-ao').onclick = () => { view.setAO(!view.ao); syncTools(); };
+  $('pd-issues').onclick = () => setIssues(!issuesOn);
+  legend = new IssueLegend($('pd-legend'), (hidden) => {
+    for (const d of Object.values(cur?.iss || {})) if (d?.prep) paint(d.prep.g.attributes.color, d.maskArr, hidden);
+    view.invalidate();
+  });
   $('pd-pick').onclick = () => setPick(cur?.pick === 'face' ? null : 'face');
   $('pd-axis-pick').onclick = () => setPick(cur?.pick === 'axis' ? null : 'axis');
   // form
@@ -83,7 +91,7 @@ function ensureViewer() {
     ortho: store.get('ortho', true), edges: store.get('edges', true), ao: store.get('ao', true), axesSize: 76,
     toolbar: () => $('pd-tools'), topPad: 56, botPad: 8,
     onClick: (hit) => picked(hit),
-    onHover: (hit) => { $('pd-viewer').style.cursor = cur?.pick ? (hit ? 'crosshair' : 'not-allowed') : ''; },
+    onHover: (hit, ev) => { $('pd-viewer').style.cursor = cur?.pick ? (hit ? 'crosshair' : 'not-allowed') : ''; issueTip(hit, ev); },
     hoverHighlight: false,
   });
 }
@@ -92,6 +100,23 @@ function syncTools() {
   $('pd-edges').classList.toggle('on', view.showEdges);
   $('pd-xray').classList.toggle('on', view.xray);
   $('pd-ao').classList.toggle('on', view.ao);
+  $('pd-issues').classList.toggle('on', issuesOn);
+}
+
+/* hover in the issue map: the problems of the face under the cursor */
+function issueTip(hit, ev) {
+  const tip = $('pd-tip'), mask = hit?.object.geometry.userData.mask;
+  if (!mask || cur?.pick || hit.faceIndex == null) { tip.classList.add('hidden'); return; }
+  const r = $('pd-viewer').getBoundingClientRect();
+  tip.innerHTML = faceTip(mask[hit.faceIndex]);
+  tip.style.left = `${Math.min(ev.clientX - r.left, r.width - 360)}px`; tip.style.top = `${Math.min(ev.clientY - r.top, r.height - 150)}px`;
+  tip.classList.remove('hidden');
+}
+
+function setIssues(on) {
+  issuesOn = on; store.set('pdIssues', on); syncTools();
+  $('pd-tip').classList.add('hidden');
+  if (cur) showTab(cur.tab, false, true);
 }
 
 /* open the popup for a part; resolves with 'confirm' | 'cancel' | 'remove' | 'rest' */
@@ -99,16 +124,14 @@ export function editPart(part, { queued = 0, fresh = false } = {}) {
   ensureViewer();
   return new Promise((resolve) => {
     cur = { part, rules: JSON.parse(JSON.stringify(part.rules || {})), qty: part.qty, resolve, tab: 'part', pick: null,
-      seq: 0, rule: null, obj: null, fresh };
+      seq: 0, iseq: 0, rule: null, iss: null, obj: null, fresh };
+    legend.hidden.clear(); legend.hide(); $('pd-tip').classList.add('hidden');
     const i = part.info || {};
     $('pd-swatch').style.background = part.color;
     $('pd-name').textContent = part.name;
     $('pd-meta').textContent = `${part.source || ''} · ${(i.dims || []).join(' × ')} mm${i.volume_cm3 ? ` · ${i.volume_cm3} cm³` : ''}${i.wall_mm ? ` · wall ≈ ${i.wall_mm} mm` : ''} · ${i.triangles} triangles · ${i.brep ? 'B-rep' : 'mesh'}`;
     $('pd-badges').innerHTML = ctx.badges(part);
-    $('pd-queue').textContent = queued ? `${queued} more part${queued > 1 ? 's' : ''} waiting` : '';
-    $('pd-queue').classList.toggle('hidden', !queued);
-    $('pd-rest').classList.toggle('hidden', !queued);
-    $('pd-rest').textContent = `Defaults for the other ${queued}`;
+    setQueued(queued);
     $('pd-cancel').textContent = fresh ? 'Keep defaults' : 'Cancel';
     $('pd-cancel').title = fresh ? 'close without changes: the part keeps the default settings' : 'close without saving the changes';
     $('pd-explain').innerHTML = '<p class="muted">computing the rule-book orientation …</p>';
@@ -117,8 +140,16 @@ export function editPart(part, { queued = 0, fresh = false } = {}) {
     syncTools();
     showTab('part', true);
     fillFaceIds().then(() => { renderFaces(); drawOverlays(); });
-    refreshRule();
+    refreshRule(); refreshIssues();
   });
+}
+
+/* parts waiting for their popup (also called when more uploads arrive while a popup is open) */
+export function setQueued(queued) {
+  $('pd-queue').textContent = queued ? `${queued} more part${queued > 1 ? 's' : ''} waiting` : '';
+  $('pd-queue').classList.toggle('hidden', !queued);
+  $('pd-rest').classList.toggle('hidden', !queued);
+  $('pd-rest').textContent = `Defaults for the other ${queued}`;
 }
 
 function close(how) {
@@ -131,46 +162,109 @@ function close(how) {
   }
   cur = null;
   view.setContent(null);
+  legend.hide(); $('pd-tip').classList.add('hidden');
   c.resolve(how);
 }
 
-/* ---------- views: as imported / rule-book orientation */
-async function showTab(tab, first) {
+/* ---------- views: as imported / rule-book orientation (keepView: live update, the camera stays) */
+async function showTab(tab, first, keepView) {
   if (!cur) return;
   cur.tab = tab;
   document.querySelectorAll('#pd-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.pv === tab));
+  syncLegend();
   if (tab === 'part') {
     setPick(cur.pick);
     const c = cur, prep = await partGeometry(c.part.uid).catch((e) => { label(`⚠ ${esc(e.message)}`); return null; });
     if (!prep || cur !== c || c.tab !== 'part') return;
-    const mesh = view.dress(new THREE.Mesh(), prep, c.part.color);
-    prep.g.computeBoundingBox();
-    const b = prep.g.boundingBox, ctr = b.getCenter(new THREE.Vector3());
-    mesh.position.set(-ctr.x, -ctr.y, -b.min.z);                      // part coordinates, standing on the grid at the origin
-    mesh.name = c.part.name;
+    c.prep = prep;
+    const mesh = partMesh(c, null);
     view.setContent(mesh, 'part');
-    c.obj = mesh; c.prep = prep;
+    c.obj = mesh;
     view.content.updateMatrixWorld(true);
     view.drawPlate(view.frameBox3());
     drawOverlays();
-    view.setView(first ? 'iso' : view.curView, first);
-    label(c.pick ? pickHint() : 'The part as imported (its own coordinates). Pick faces here; the rule-book view shows where they end up.');
+    if (!keepView) view.setView(first ? 'iso' : view.curView, first);
+    label(c.pick ? pickHint() : issueOn(c, 'imported')
+      ? `Issue map as imported · penalty ${fmt(c.iss.imported.penalty, 2)} · hover a face for its problems; face roles are outlined`
+      : 'The part as imported (its own coordinates). Pick faces here; the rule-book view shows where they end up.');
   } else {
     setPick(null);
     cur.obj = null;
-    if (cur.rule) await showRule();
+    if (issueOn(cur, 'best')) await showRuleIssues(keepView);
+    else if (cur.rule) await showRule(keepView);
     else label('computing …');
   }
 }
 
-async function showRule() {
+const issueOn = (c, orient) => issuesOn && !!c?.iss?.[orient];
+
+/* the part's mesh in part coordinates (R = null) or turned by R, centred on the grid and standing on it; with the issue
+   colours of that orientation when the issue map is on (the coloured geometry is kept with the map: legend toggles
+   repaint it in place) */
+function partMesh(c, R) {
+  const d = issueOn(c, R ? 'best' : 'imported') ? c.iss[R ? 'best' : 'imported'] : null;
+  const prep = d ? (d.prep ||= issueGeometry(c.prep, d.maskArr, legend.hidden)) : c.prep;
+  const mesh = view.dress(new THREE.Mesh(), prep, c.part.color);
+  if (R) mesh.quaternion.setFromRotationMatrix(rotation4(R));
+  mesh.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromBufferAttribute(prep.g.attributes.position);
+  if (R) b.copy(new THREE.Box3().setFromObject(mesh, true));
+  const ctr = b.getCenter(new THREE.Vector3());
+  mesh.position.set(-ctr.x, -ctr.y, -b.min.z);
+  mesh.name = c.part.name;
+  return mesh;
+}
+
+async function showRuleIssues(keepView) {
+  const c = cur, d = c.iss.best;
+  c.prep = c.prep || await partGeometry(c.part.uid).catch(() => null);
+  if (!c.prep || cur !== c || c.tab !== 'rule') return;
+  view.setContent(partMesh(c, d.R), 'rule');
+  view.content.updateMatrixWorld(true);
+  view.drawPlate(view.frameBox3());
+  drawAxisArrow(d.R);
+  if (!keepView) view.setView(view.curView || 'iso', false);
+  label(`Issue map in the rule-book orientation · penalty ${fmt(d.penalty, 2)} · hover a face for its problems`);
+}
+
+/* the legend of the shown orientation */
+function syncLegend() {
+  const c = cur, orient = c?.tab === 'rule' ? 'best' : 'imported';
+  if (!issueOn(c, orient)) { legend.hide(); $('pd-tip').classList.add('hidden'); return; }
+  const d = c.iss[orient];
+  legend.render(Object.fromEntries(d.issues.map((r) => [r.key, r.share])), d.part,
+    { title: 'Printing issues', sub: `${orient === 'best' ? 'rule-book orientation' : 'as imported'} · penalty ${fmt(d.penalty, 2)}` });
+}
+
+/* issue maps of both orientations for the popup's current settings and faces (GET /api/part/<uid>/issues) */
+async function refreshIssues() {
+  if (!cur) return;
+  const c = cur, seq = ++c.iseq, q = previewQuery(c);
+  try {
+    const [imported, best] = await Promise.all(['imported', 'best'].map((o) => api(`/api/part/${c.part.uid}/issues?orient=${o}&${q}`)));
+    if (cur !== c || seq !== c.iseq) return;
+    for (const d of [imported, best]) d.maskArr = decodeMask(d.mask);
+    c.iss = { imported, best };
+    if (issuesOn) showTab(c.tab, false, view.content.userData.kind === (c.tab === 'rule' ? 'rule' : 'part'));
+  } catch (e) {
+    if (cur === c) label(`⚠ issue map: ${esc(e.message)}`);
+  }
+}
+
+/* the query of the preview endpoints: build settings and the popup's (unconfirmed) part rules */
+function previewQuery(c) {
+  const rules = { ...c.rules, faces: (c.rules.faces || []).map(({ role, point, normal, crease_deg, drift_deg }) => ({ role, point, normal, crease_deg, drift_deg })) };
+  return `settings=${encodeURIComponent(JSON.stringify(ctx.buildSettings()))}&rules=${encodeURIComponent(JSON.stringify(rules))}`;
+}
+
+async function showRule(keepView) {
   const c = cur;
   if (!c?.rule || c.tab !== 'rule') return;
   await view.loadModel(c.rule.buf.slice(0), { kind: 'rule' });
   view.content.updateMatrixWorld(true);
   view.drawPlate(view.frameBox3());
   drawAxisArrow(c.rule.R);
-  view.setView(view.curView || 'iso', false);
+  if (!keepView) view.setView(view.curView || 'iso', false);
   label(`Rule-book orientation · ${c.rule.ext.join(' × ')} mm · penalty ${fmt(c.rule.pen, 2)}`);
 }
 
@@ -178,14 +272,13 @@ function label(html) { const el = $('pd-label'); el.innerHTML = html; el.classLi
 
 /* ---------- rule-book orientation: penalty and explanation (X-Explain of /api/part/<uid>/glb) */
 let ruleTimer = null;
-function changed() { clearTimeout(ruleTimer); ruleTimer = setTimeout(refreshRule, 350); }
+function changed() { clearTimeout(ruleTimer); ruleTimer = setTimeout(() => { refreshRule(); refreshIssues(); }, 350); }
 
 async function refreshRule() {
   if (!cur) return;
   const c = cur, seq = ++c.seq;
   $('pd-busy').classList.remove('hidden');
-  const rules = { ...c.rules, faces: (c.rules.faces || []).map(({ role, point, normal, crease_deg, drift_deg }) => ({ role, point, normal, crease_deg, drift_deg })) };
-  const url = `/api/part/${c.part.uid}/glb?settings=${encodeURIComponent(JSON.stringify(ctx.buildSettings()))}&rules=${encodeURIComponent(JSON.stringify(rules))}`;
+  const url = `/api/part/${c.part.uid}/glb?${previewQuery(c)}`;
   try {
     const r = await fetch(url);
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'preview failed');
@@ -194,7 +287,7 @@ async function refreshRule() {
     const hj = (k, d) => { try { return JSON.parse(r.headers.get(k) || '') ?? d; } catch { return d; } };
     c.rule = { buf, pen: +r.headers.get('X-HP-Penalty'), explain: hj('X-Explain', []), R: hj('X-Rotation', null), ext: hj('X-Extents', []) };
     renderExplain();
-    if (c.tab === 'rule') await showRule();
+    if (c.tab === 'rule' && !issueOn(c, 'best')) await showRule(view.content.userData.kind === 'rule');
   } catch (e) {
     if (cur === c) $('pd-explain').innerHTML = `<p class="warn">⚠ ${esc(e.message)}</p>`;
   } finally {
@@ -311,9 +404,16 @@ function drawOverlays() {
   const c = cur;
   if (!c?.obj || !c.prep) return;
   c.obj.children.filter((o) => o.userData.overlay).forEach((o) => { c.obj.remove(o); o.geometry?.dispose(); });
-  const pos = c.prep.g.attributes.position.array;
+  const pos = c.prep.g.attributes.position.array, outline = !!c.obj.geometry.userData.mask;
   for (const f of c.rules.faces || []) {
     if (!f.face_ids?.length) continue;
+    if (outline) {                                   // issue map: the region's border only, its faces keep the issue colours
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(regionBorder(pos, f.face_ids), 3));
+      const ln = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: CFG.face_role_colors[f.role] || 0xec4899, depthTest: false, transparent: true }));
+      ln.renderOrder = 10; ln.userData.overlay = true; ln.userData.noAO = true; ln.raycast = () => {};
+      c.obj.add(ln);
+      continue;
+    }
     const arr = new Float32Array(f.face_ids.length * 9);
     f.face_ids.forEach((id, k) => arr.set(pos.subarray(9 * id, 9 * id + 9), 9 * k));
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
@@ -336,6 +436,22 @@ function drawOverlays() {
   view.invalidate();
 }
 
+/* the border edges of a set of triangles (edges used by one of them only) as line-segment positions */
+function regionBorder(pos, ids) {
+  const key = (k) => `${pos[k].toFixed(4)},${pos[k + 1].toFixed(4)},${pos[k + 2].toFixed(4)}`;
+  const seen = new Map();
+  for (const id of ids) {
+    for (let e = 0; e < 3; e++) {
+      const a = 9 * id + 3 * e, b = 9 * id + 3 * ((e + 1) % 3), ka = key(a), kb = key(b), k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const s = seen.get(k);
+      if (s) s.n++; else seen.set(k, { n: 1, a, b });
+    }
+  }
+  const out = [];
+  for (const { n, a, b } of seen.values()) if (n === 1) out.push(pos[a], pos[a + 1], pos[a + 2], pos[b], pos[b + 1], pos[b + 2]);
+  return new Float32Array(out);
+}
+
 function drawAxisArrow(R) {
   const la = cur?.rules.load_axis;
   view.overlay.clear();
@@ -356,6 +472,7 @@ export function popupKey(k) {
   else if (k === 'x') view.setXray(!view.xray);
   else if (k === 'a') view.setAO(!view.ao);
   else if (k === 'o') view.setOrtho(!view.isOrtho);
+  else if (k === 'i') setIssues(!issuesOn);
   else return false;
   syncTools();
   return true;

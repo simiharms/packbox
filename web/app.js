@@ -1,8 +1,9 @@
 /* packbox app: step flow Parts -> part popup -> Build -> Run (Execute) -> Build room (live part motion) -> Result */
-import { Viewer, THREE, VIEWS, Thumbnailer } from './viewer.js';
+import { Viewer, THREE, VIEWS, Thumbnailer, fetchGLB, prepGeometry, firstGeometry } from './viewer.js';
 import { Motion, Replay } from './motion.js';
 import { fusedAreaChart, densityGauge, sparkline, barRows, violText } from './charts.js';
-import { initPopup, editPart, partGeometry, forgetGeometry, popupKey } from './popup.js';
+import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued } from './popup.js';
+import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
 import { initRules, openRules } from './rulesview.js';
 import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord } from './util.js';
 
@@ -18,6 +19,7 @@ applyTheme(store.get('theme', null));
 $('theme').onclick = () => {
   const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   const nxt = cur === 'dark' ? 'light' : 'dark'; applyTheme(nxt); store.set('theme', nxt);
+  recolorIssues();                                         // the issue colours have a light and a dark set
 };
 
 /* ================================================================== main 3D view */
@@ -43,6 +45,7 @@ function syncTools() {
   $('ao-btn').classList.toggle('on', view.ao);
   $('toggle-box').classList.toggle('on', view.boxGroup.visible);
   document.querySelectorAll('#frame button').forEach((b) => b.classList.toggle('on', b.dataset.v === view.frameMode));
+  document.querySelectorAll('#colormode button').forEach((b) => b.classList.toggle('on', b.dataset.v === colorMode));
 }
 document.querySelectorAll('#view-tools [data-view]').forEach((b) => (b.onclick = () => view.setView(b.dataset.view)));
 $('fit').onclick = () => view.fit();
@@ -56,6 +59,135 @@ $('edges-btn').onclick = toggleEdges; $('xray-btn').onclick = toggleXray; $('ao-
 document.querySelectorAll('#frame button').forEach((b) => (b.onclick = () => { view.frameMode = b.dataset.v; store.set('frame', view.frameMode); syncTools(); view.fit(); }));
 view.boxGroup.visible = store.get('boxlines', true);
 
+/* ================================================================== issue map of the main view (Issues, key I)
+   Result and finished build room: every placed part in its build orientation (GET /api/job/<id>/issues with the job's
+   template meshes); parts step: the selected part in its rule-book orientation. Neutral grey = no problem. */
+let colorMode = store.get('colorMode', 'parts'), jobIss = null, partIss = null;
+const legend = new IssueLegend($('issue-legend'), () => recolorIssues(false));
+const prepOf = new Map();                       // geometry URL -> promise of the prepared geometry
+function loadPrep(url) {
+  if (!prepOf.has(url)) {
+    const p = fetchGLB(url).then(({ gltf }) => prepGeometry(firstGeometry(gltf)));
+    p.catch(() => prepOf.delete(url));
+    prepOf.set(url, p);
+  }
+  return prepOf.get(url);
+}
+document.querySelectorAll('#colormode button').forEach((b) => (b.onclick = () => setColorMode(b.dataset.v)));
+/* the legend sits right, just below the view toolbar (which wraps on narrow windows) */
+function placeLegend() {
+  const st = $('stage').getBoundingClientRect(), tb = $('view-tools').getBoundingClientRect();
+  $('issue-legend').style.top = `${Math.round(tb.bottom - st.top + 8)}px`;
+}
+window.addEventListener('resize', placeLegend);
+
+function setColorMode(m) {
+  colorMode = m; store.set('colorMode', m); syncTools(); hideTip();
+  const kind = view.content.userData.kind;
+  if (m === 'issues') {
+    if (step === 'result' || (step === 'room' && !job && lastResult)) showJobIssues();
+    else if (step === 'room') { legend.hide(); setLabel('<b>Issue map</b> — shown when the job is done (the parts are still moving)'); }
+    else if (currentPreview && !currentPreview.loading) preview(currentPreview, true);
+    else setLabel('<b>Issue map</b> — select a part or pack a job to see where it may print badly');
+  } else {
+    legend.hide();
+    if (kind === 'issues') loadResultModel();
+    else if (kind === 'issues-part' && currentPreview) preview(currentPreview, true);
+  }
+}
+
+/* repaint after a legend toggle (theme: false) or a theme change (new colour set, legend swatches too) */
+function recolorIssues(theme = true) {
+  const hidden = legend.hidden;
+  for (const t of Object.values(jobIss?.data.templates || {})) for (const v of t.variants) if (v.prep) paint(v.prep.g.attributes.color, v.maskArr, hidden);
+  if (partIss?.prep) paint(partIss.prep.g.attributes.color, partIss.maskArr, hidden);
+  if (theme && !$('issue-legend').classList.contains('hidden')) legend.render();
+  view.invalidate();
+}
+
+async function showJobIssues() {
+  const id = lastResult?.id;
+  if (!id) return;
+  try {
+    if (jobIss?.id !== id) {
+      setLabel('<b>Issue map</b> — computing the problems of the placed parts …');
+      const data = await api(`/api/job/${id}/issues`);
+      for (const t of Object.values(data.templates)) for (const v of t.variants) v.maskArr = decodeMask(v.mask);
+      jobIss = { id, data };
+    }
+    const { data } = jobIss, keys = Object.keys(data.templates);
+    const preps = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await loadPrep(`/api/job/${id}/geom/${encodeURIComponent(k)}.glb`)])));
+    if (colorMode !== 'issues' || lastResult?.id !== id || !(step === 'result' || (step === 'room' && !job))) return;
+    const group = new THREE.Group(); group.name = 'issue map';
+    for (const c of data.placed) {
+      const t = data.templates[c.key], v = c.v == null ? null : t.variants[c.v];
+      const prep = v ? (v.prep ||= issueGeometry(preps[c.key], v.maskArr, legend.hidden)) : preps[c.key];
+      const mesh = view.dress(new THREE.Mesh(), prep, neutralColor());
+      mesh.name = c.name;
+      new THREE.Matrix4().set(...c.m).decompose(mesh.position, mesh.quaternion, mesh.scale);
+      group.add(mesh);
+    }
+    stopReplay(); motion.detach(); loadedResult = null;
+    view.setContent(group, 'issues');
+    legend.render(jobShares(data), jobProblems(data), { title: 'Printing issues', sub: `${data.placed.length} part${data.placed.length === 1 ? '' : 's'} in the build orientation`, place: placeLegend });
+    setLabel('<b>Issue map</b> — areas that may print badly, one colour per problem · grey: no problem · hover a face for details');
+    $('density-label').classList.add('hidden');
+  } catch (e) { setLabel('⚠ issue map: ' + esc(e.message)); }
+}
+
+/* area shares of the problems over all placed parts (each copy weighted by its surface) */
+function jobShares(data) {
+  const acc = {};
+  let tot = 0;
+  for (const c of data.placed) {
+    const t = data.templates[c.key];
+    tot += t.area || 0;
+    if (c.v != null) for (const r of t.variants[c.v].issues) acc[r.key] = (acc[r.key] || 0) + r.share * (t.area || 0);
+  }
+  return Object.fromEntries(Object.entries(acc).map(([k, v]) => [k, tot ? v / tot : 0]));
+}
+
+/* problems of whole parts: per part the largest contribution of each term over its orientations */
+function jobProblems(data) {
+  const out = [];
+  for (const [key, t] of Object.entries(data.templates)) {
+    const n = data.placed.filter((c) => c.key === key).length, top = new Map();
+    for (const v of t.variants) for (const p of v.part) if (!top.has(p.term) || top.get(p.term).contribution < p.contribution) top.set(p.term, p);
+    for (const p of top.values()) out.push({ ...p, who: `${t.name}${n > 1 ? ` ×${n}` : ''}` });
+  }
+  return out.sort((a, b) => b.contribution - a.contribution).slice(0, 12);
+}
+
+/* parts step: the selected part in its rule-book orientation, centred in the box */
+async function showPartIssues(p, keepView) {
+  const [X, Y] = boxDims();
+  setLabel(`<b>${esc(p.name)}</b> — issue map of the rule-book orientation …`);
+  try {
+    const [d, prep] = await Promise.all([api(`/api/part/${p.uid}/issues?orient=best&${previewQuery(p)}`), partGeometry(p.uid)]);
+    if (currentPreview !== p || colorMode !== 'issues') return;
+    d.maskArr = decodeMask(d.mask);
+    d.prep = issueGeometry(prep, d.maskArr, legend.hidden);
+    partIss = d;
+    const mesh = view.dress(new THREE.Mesh(), d.prep, neutralColor());
+    mesh.quaternion.setFromRotationMatrix(rotation4(d.R));
+    mesh.updateMatrixWorld(true);
+    const b = new THREE.Box3().setFromObject(mesh, true), ctr = b.getCenter(new THREE.Vector3());
+    mesh.position.set(X / 2 - ctr.x, Y / 2 - ctr.y, -b.min.z);
+    mesh.name = p.name;
+    view.setContent(mesh, 'issues-part');
+    legend.render(Object.fromEntries(d.issues.map((r) => [r.key, r.share])), d.part,
+      { title: 'Printing issues', sub: `${p.name} · rule-book orientation · penalty ${fmt(d.penalty, 2)}`, place: placeLegend });
+    setLabel(`<b>${esc(p.name)}</b> — issue map of the rule-book orientation · penalty <b>${fmt(d.penalty, 2)}</b> (${penaltyWord(d.penalty)}) · hover a face for details`);
+    if (!keepView) view.setView(view.curView);
+  } catch (e) { setLabel('⚠ issue map: ' + esc(e.message)); }
+}
+
+/* query of the part preview endpoints: build settings and the part's rules */
+function previewQuery(p) {
+  const rules = { ...p.rules, faces: (p.rules.faces || []).map(({ role, point, normal, crease_deg, drift_deg }) => ({ role, point, normal, crease_deg, drift_deg })) };
+  return `settings=${encodeURIComponent(JSON.stringify(gatherSettings()))}&rules=${encodeURIComponent(JSON.stringify(rules))}`;
+}
+
 function setLabel(html) { const el = $('view-label'); if (!html) { el.classList.add('hidden'); return; } el.innerHTML = html; el.classList.remove('hidden'); }
 
 /* ---- hover tooltip */
@@ -66,15 +198,18 @@ function showTip(hit, ev) {
   if (!hit) return;
   const obj = hit.object, name = obj.name || obj.parent?.name || 'part', kind = view.content.userData.kind;
   const p = partOf(name); if (p?._el) p._el.classList.add('hot');
-  const row = lastResult && kind === 'result' ? (lastResult.s.parts || []).find((x) => x.part === name) : null;
+  const row = lastResult && (kind === 'result' || kind === 'issues') ? (lastResult.s.parts || []).find((x) => x.part === name) : null;
   let html = `<b>${esc(name)}</b>`;
   if (row) html += `<br><span class="k">HP penalty</span> ${row.hp_penalty} · <span class="k">nearest part</span> ${row.nearest_part_mm} mm`
     + (row.classes ? `<br><span class="k">classes</span> ${esc(row.classes)}` : '');
   if (kind === 'motion') html += `<br><span class="k">stage</span> ${esc(motion.stage || '–')}`;
   html += `<br><span class="k">height at cursor</span> ${hit.point.z.toFixed(1)} mm`;
+  const mask = obj.geometry?.userData.mask;                 // issue map: the problems of the face under the cursor
+  if (mask && hit.faceIndex != null) html += faceTip(mask[hit.faceIndex]);
   const tip = $('tip'), sr = $('stage').getBoundingClientRect();
   tip.innerHTML = html;
-  tip.style.left = `${Math.min(ev.clientX - sr.left, sr.width - 260)}px`; tip.style.top = `${ev.clientY - sr.top}px`;
+  tip.style.left = `${Math.min(ev.clientX - sr.left, sr.width - (mask ? 370 : 260))}px`;
+  tip.style.top = `${Math.min(ev.clientY - sr.top, sr.height - (mask ? 220 : 90))}px`;
   tip.classList.remove('hidden');
 }
 
@@ -119,6 +254,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'x') toggleXray();
   else if (k === 'a') toggleAO();
   else if (k === 's') toggleSection();
+  else if (k === 'i') setColorMode(colorMode === 'issues' ? 'parts' : 'issues');
   else if (k === 'escape') toggleSection(false);
   else if (view.section.pinned && (k === 'arrowup' || k === 'arrowdown')) {
     view.section.h = Math.max(0, Math.min(boxDims()[2], view.section.h + (k === 'arrowup' ? 1 : -1) * (e.shiftKey ? 10 : 1)));
@@ -141,7 +277,10 @@ function setStep(s) {
   document.querySelectorAll('[data-panel]').forEach((el) => el.classList.toggle('hidden', el.dataset.panel !== s));
   $('room-hud').classList.toggle('hidden', s !== 'room');
   if (s === 'run') renderJobSummary();
-  if (s === 'room' && prev !== 'room') { stopReplay(); motion.attach(); view.setView(view.curView, false); }
+  if (s === 'room' && prev !== 'room') {
+    stopReplay(); motion.attach(); legend.hide(); view.setView(view.curView, false);
+    if (colorMode === 'issues' && !job && lastResult) showJobIssues();
+  }
   if (s === 'result' && lastResult && (view.content.userData.kind !== 'result' || loadedResult !== lastResult.id)) loadResultModel();
   if (s !== 'room' && s !== 'result' && (prev === 'room' || prev === 'result')) { stopReplay(); motion.detach(); }
   syncNav();
@@ -418,7 +557,11 @@ $('clear-parts').onclick = async () => {
 /* the popup queue: one popup after the other for every new part */
 const editQueue = [];
 let editing = false;
-function queueEdit(p, fresh) { if (!editQueue.some((q) => q.p === p)) editQueue.push({ p, fresh }); runQueue(); }
+function queueEdit(p, fresh) {
+  if (!editQueue.some((q) => q.p === p)) editQueue.push({ p, fresh });
+  if (editing) setQueued(editQueue.length);
+  runQueue();
+}
 async function runQueue() {
   if (editing) return;
   editing = true;
@@ -441,9 +584,10 @@ async function preview(p, keepView) {
   if (currentPreview !== p || view.content.userData.kind !== 'preview') keepView = false;
   currentPreview = p;
   document.querySelectorAll('.pcard.sel').forEach((e) => e.classList.remove('sel')); p._el?.classList.add('sel');
+  if (colorMode === 'issues') return showPartIssues(p, keepView);
+  legend.hide();
   const [X, Y] = boxDims();
-  const rules = { ...p.rules, faces: (p.rules.faces || []).map(({ role, point, normal, crease_deg, drift_deg }) => ({ role, point, normal, crease_deg, drift_deg })) };
-  const url = `/api/part/${p.uid}/glb?settings=${encodeURIComponent(JSON.stringify(gatherSettings()))}&rules=${encodeURIComponent(JSON.stringify(rules))}`;
+  const url = `/api/part/${p.uid}/glb?${previewQuery(p)}`;
   setLabel(`<b>${esc(p.name)}</b> — computing the rule-book orientation …`);
   try {
     const { r } = await view.loadModel(url, { offset: [X / 2, Y / 2, 0], kind: 'preview' });
@@ -613,8 +757,12 @@ function renderRoom(d) {
 /* ================================================================== result */
 async function exportFile(id, kind, btn) {
   const label = btn.textContent;
-  btn.disabled = true; btn.textContent = `generating ${kind.toUpperCase()} …`;
   $('dl-err').textContent = '';
+  if (kind === 'pdf' && !CFG.pdf) {             // the server answers 501 here: say it without the failing request
+    $('dl-err').textContent = '⚠ PDF report not available: the report module (packbox_report.py) is not installed next to packbox.';
+    return;
+  }
+  btn.disabled = true; btn.textContent = `generating ${kind.toUpperCase()} …`;
   try {
     const d = await api(`/api/job/${id}/export/${kind}`, { method: 'POST' });
     if (lastResult?.s?.files) lastResult.s.files[kind] = d.url;
@@ -682,6 +830,8 @@ async function showResult(id, s, go) {
 let loadedResult = null;
 async function loadResultModel() {
   if (!lastResult) return;
+  if (colorMode === 'issues') return showJobIssues();
+  legend.hide();
   const { id, s } = lastResult;
   motion.detach(); loadedResult = id;
   try {
@@ -762,7 +912,7 @@ async function startReplay() {
   if (!frames.length) return;
   (lastResult.s.templates || []).forEach((t) => (motionColors[t.key] = t.color));
   Object.entries(lastResult.s.colors || {}).forEach(([name, c]) => { const t = (lastResult.s.templates || []).find((x) => x.name === name); if (t) motionColors[t.key] = c; });
-  motionJob = id; motion.reset(); motion.attach();
+  motionJob = id; motion.reset(); motion.attach(); legend.hide();
   replay = new Replay(motion, frames, (t, f) => {
     $('rp-t').value = Math.round((1000 * t) / replay.T);
     $('rp-v').textContent = `${mmss(t)} / ${mmss(replay.T)}${f?.stage ? ` · ${f.stage}` : ''}`;
@@ -823,6 +973,7 @@ async function init() {
     shares: () => goalShares($('priority').value, emphasis(), CFG.emphasis_presets),
     onPriority: (m) => { setSegVal('rprio', m); changed({ target: { id: 'rprio' } }); },
   });
+  initIssues(rb);
   initPopup(CFG, { buildSettings: gatherSettings, badges, roleLabel: (k) => ROLE_LABEL[k] || k, openRules });
   syncOutputs(); syncPreset(); drawBox(); syncTools();
   view.setView('iso', true);

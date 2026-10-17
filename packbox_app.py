@@ -346,7 +346,8 @@ def job_issues(job):
     for p in job["placed"]:
         t = p.template
         key = t.uid or t.name
-        e = tmpl.setdefault(key, dict(name=t.name, faces=int(len(t.mesh.faces)), variants=[], _idx={}))
+        e = tmpl.setdefault(key, dict(name=t.name, faces=int(len(t.mesh.faces)), area=round(float(t.mesh.area), 2), variants=[],
+                                      _idx={}))
         m = np.eye(4); m[:3, :3] = p.R; m[:3, 3] = p.t
         v = None
         if "cage" not in (t.info.get("classes") or []):

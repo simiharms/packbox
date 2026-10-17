@@ -277,8 +277,10 @@ export class Viewer {
     const vc = !!prep.g.attributes.color;
     o.material = this.partMaterial(color, vc);
     // section caps: back faces drawn unlit in the part colour, visible only where the section plane cuts
-    const capColor = vc ? 0xd8d8d8 : new THREE.Color(color).multiplyScalar(0.82);
-    const cap = new THREE.Mesh(prep.g, new THREE.MeshBasicMaterial({ vertexColors: vc, color: capColor, side: THREE.BackSide,
+    // (plainCap: one neutral colour, e.g. for the issue map, where a cap must not look like a problem)
+    const capVC = vc && !prep.plainCap;
+    const capColor = prep.plainCap ? 0x9a9ea6 : vc ? 0xd8d8d8 : new THREE.Color(color).multiplyScalar(0.82);
+    const cap = new THREE.Mesh(prep.g, new THREE.MeshBasicMaterial({ vertexColors: capVC, color: capColor, side: THREE.BackSide,
       clippingPlanes: this.clipOn ? [this.plane] : null }));
     cap.userData.cap = true; cap.userData.noAO = true; cap.visible = !this.xray; cap.raycast = () => {};
     o.add(cap);
