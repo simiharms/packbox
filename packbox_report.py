@@ -4,17 +4,20 @@ packbox_report - the PDF report of a packed build (docs/DESIGN_v3.md section 5).
     write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> path
 
 A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
-  cover            job, printer / box, material, profile, rule priority, goal mix, key numbers, unplaced parts
+  cover            job, printer / box, material, profile, rule book, goal mix, key numbers, unplaced parts
   build views      iso / top / front with the part colours of the app, box and wall clearances
-  fused area       area per height with the SH limits (40 % per 1 mm, 50 % Fast; 25 % per 5 mm), violations marked
-  parts            one block per part: classes, settings, every copy with orientation, Z range, HP penalty and the
-                   largest rule terms (paginated), grouped families
+  fused area       area per height against the packbox default limits (HP gives no number; K24): jumps within 1 mm
+                   (40 %, +10 % Fast) and 5 mm (25 %), peaks (1.5 x the reference area), start and finish small (first
+                   / last 3 mm <= 1 x), near-zero gaps; violations marked
+  parts            one block per part: classes, settings, relaxed orientation, every copy with orientation, Z range, HP
+                   penalty and the largest rule terms (paginated), families with their base levels
   print risks      every part type with problems in its build orientation, faces coloured per problem
                    (packbox_rules.issue_map / ISSUES), area shares and fixes, plus the part-level terms
   rule audit       the given audit rows, else packbox_audit.audit(...) when importable, else a note
-  rules            hierarchy (packbox_rules.LEVELS) and the conflicts that apply, with the active rule priority
+  rules            hierarchy (packbox_rules.LEVELS) and the conflicts that apply, with the rule book's resolution
   holistic layout  objective terms, optimizer convergence, scarcity, stage results
-  pre-slice        process advice and the SH 8.1 checklist, auto-filled where packbox knows the answer
+  pre-slice        process advice and a pre-slice checklist built on the HP guide (HP56 pages), auto-filled where
+                   packbox knows the answer
 
 Every key the v3 engine adds to the summary is optional: a missing key gives "-" or a note, never an error. The
 report also works for empty jobs, unplaced-only jobs and jobs restored from disk (summary only). A section that
@@ -67,7 +70,8 @@ CW = PAGE_W - 2 * MX                                # content width
 TOP, BOTTOM = 25.0, 279.0                           # content area
 PT = 25.4 / 72.0                                    # mm per point
 VIEW_DPI = 190                                      # build views (rendered at 2x and averaged down)
-LAYER_MM = 0.08                                     # MJF 5600 layer thickness, for the build-time hint (SH 7)
+LAYER_MM = 0.08                                     # MJF layer thickness, for the build-time hint (packbox default)
+ONSET_MM, ONSET_X = 3.0, 1.0                        # start / finish small: first / last 3 mm <= 1 x the reference area
 
 
 # =========================================================================== small helpers
@@ -596,57 +600,53 @@ class _Job:
             A[ok] += prof[j[ok]]
         return dict(dz=dz, A=A, before=None, source="report")
 
-    def _jumps(self):
-        """SH 5.1.4 / 8.3 jump check of the profile (DESIGN 3.4): rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k),
-        0.25 mean A), limits 40 % per 1 mm (50 % Fast) and 25 % per 5 mm, near-zero gaps > 5 mm between parts. The
-        build's onset and end are not jumps (only windows between the first and the last fused slice count; SH 8.3.2
-        asks for a taper there). The curves, maxima, violations and ok come from the profile the chart shows, so
-        tiles, markers and checklist item 18 agree with the curves. The engine's `jumps` entry gives the limits;
-        its windows at the onset / end (kind 'taper', or in older engines plain 1mm / 5mm windows touching the first
-        or last fused slice) are kept apart in 'taper' and never count. Without a profile the engine's interior
-        fields (max_rel_*_interior, ok_interior) are used, else its plain ones."""
+    def jump_limits(self):
+        """(L1, L5, PX) of P-JUMPS (K24, packbox defaults - HP gives no number): the engine's report, else the
+        settings jump_1mm (+0.10 in the Fast profile), jump_5mm, peak_x"""
+        eng = self.s.get("jumps") if isinstance(self.s.get("jumps"), dict) else {}
         fast = str(self.cfg.get("print_profile", "balanced")).lower() == "fast"
+        L1 = _num(eng.get("limit_1mm")) or (_num(self.cfg.get("jump_1mm")) or 0.40) + (0.10 if fast else 0.0)
+        L5 = _num(eng.get("limit_5mm")) or _num(self.cfg.get("jump_5mm")) or 0.25
+        PX = _num(eng.get("limit_peak")) or _num(self.cfg.get("peak_x")) or 1.5
+        return L1, L5, PX
+
+    def area_ref(self):
+        """reference area of the job in mm2 (the parts' volume over the compact height of the engine's pre-pack:
+        summary jumps / scarcity area_ref_cm2), None if not reported (then the mean of the profile)"""
+        for key in ("jumps", "scarcity"):
+            v = _num(_d(self.s, key, "area_ref_cm2"))
+            if v:
+                return 100.0 * v
+        return None
+
+    def _jumps(self):
+        """P-JUMPS check of the profile the chart shows, with the rule book's definition (packbox_audit.profile_jumps,
+        which uses packbox_core.REL_FLOOR like the engine): jumps within 1 mm / 5 mm inside the build (relative to
+        the larger area, at least REL_FLOOR x the reference area), peaks (> PX x the reference area), start / finish
+        (the first / last 3 mm above 1 x the reference area), near-zero gaps. The windows that reach into the empty
+        powder below / above the build are no jumps (the start / finish terms judge them). So tiles, markers and the
+        checklist agree with the curves. The engine's windows there (kind 'taper', or in older engines plain 1mm /
+        5mm windows touching the first or last fused slice) are kept apart in 'taper'. Without a profile (or without
+        packbox_audit) the engine's figures are used."""
+        L1, L5, PX = self.jump_limits()
         eng = self.s.get("jumps") if isinstance(self.s.get("jumps"), dict) else None
-        L1 = _num(_d(eng, "limit_1mm")) or (0.5 if fast else 0.4)
-        L5 = _num(_d(eng, "limit_5mm")) or 0.25
-        out = dict(limit_1mm=L1, limit_5mm=L5, source="report", rel=None, taper=[])
+        out = dict(limit_1mm=L1, limit_5mm=L5, limit_peak=PX, limit_end=ONSET_X, source="report", rel=None, taper=[],
+                   gaps=[], A_ref=self.area_ref())
         pr = self.profile
-        viol, span = [], None
+        viol, span, m = [], None, None
         if pr is not None and len(pr["A"]) and pr["A"].max() > 0:
-            A, dz = pr["A"], pr["dz"]
-            nzi = np.flatnonzero(A > 1e-6)
-            a, b = int(nzi[0]), int(nzi[-1])
-            mean = float(A[a:b + 1].mean())
-            rel = {}
-            for k_mm, lim, kind in ((1.0, L1, "1mm"), (5.0, L5, "5mm")):
-                n = max(1, int(round(k_mm / dz)))
-                if b - a < n:
-                    rel[kind] = (np.zeros(0), np.zeros(0))
-                    continue
-                a0, a1 = A[a:b + 1 - n], A[a + n:b + 1]
-                r = np.abs(a1 - a0) / np.maximum(np.maximum(a0, a1), 0.25 * mean)
-                z = (np.arange(a, b + 1 - n) + 0.5) * dz + 0.5 * n * dz       # middle of the window
-                rel[kind] = (z, r)
-                over = r > lim + 1e-9
-                if over.any():                          # one violation per run of exceeding windows (its maximum)
-                    idx = np.flatnonzero(over)
-                    runs = np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1)
-                    for run in runs:
-                        m = run[np.argmax(r[run])]
-                        viol.append(dict(z_mm=round(float(z[m]), 1), kind=kind, value=round(float(r[m]), 3), limit=lim))
-            low = A[a:b + 1] < 0.02 * mean               # near-zero gaps between parts (SH 8.3.2)
-            gaps = []
-            if low.any():
-                idx = np.flatnonzero(low)
-                for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
-                    if len(run) * dz > 5.0:
-                        z0, z1 = (a + run[0]) * dz, (a + run[-1] + 1) * dz
-                        gaps.append((z0, z1))
-                        viol.append(dict(z_mm=round(0.5 * (z0 + z1), 1), kind="gap", value=round(z1 - z0, 1), limit=5.0))
-            span = (a * dz, (b + 1) * dz, dz)           # bottom of the first, top of the last fused slice
-            out.update(rel=rel, gaps=gaps, mean=mean, span=span[:2], ok=not viol,
-                       max_rel_1mm=float(rel["1mm"][1].max()) if len(rel["1mm"][1]) else 0.0,
-                       max_rel_5mm=float(rel["5mm"][1].max()) if len(rel["5mm"][1]) else 0.0)
+            try:
+                from packbox_audit import profile_jumps
+                m = profile_jumps(pr["A"], out["A_ref"], L1, L5, PX, dz=pr["dz"])
+            except Exception as e:
+                log.debug("jump check of the profile: %s", e)
+        if m is not None:
+            dz = pr["dz"]
+            gaps = [(m["z0"] + run[0] * dz, m["z0"] + (run[-1] + 1) * dz) for run in m["gaps"]]
+            viol = list(m["viol"])
+            span = (m["z0"], m["z1"], dz)                # bottom of the first, top of the last fused slice
+            out.update(rel={"1mm": m["r1"], "5mm": m["r5"]}, gaps=gaps, A_ref=m["A_ref"], span=span[:2], ok=not viol,
+                       max_rel_1mm=m["max1"], max_rel_5mm=m["max5"], peak=m["peak"], onset=m["onset"], finish=m["finish"])
         ev, ev_in = [], (eng or {}).get("violations")
         for v in ev_in if isinstance(ev_in, (list, tuple)) else []:
             if isinstance(v, dict) and _num(v.get("z_mm")) is not None:
@@ -657,6 +657,7 @@ class _Job:
             for k in ("max_rel_1mm", "max_rel_5mm"):
                 x = _num(eng.get(k + "_interior"))
                 out[k] = x if x is not None else _num(eng.get(k))
+            out.update(peak=_num(eng.get("peak_max")), onset=_num(eng.get("onset_max")), finish=_num(eng.get("finish_max")))
             viol = ev
             ok = eng.get("ok_interior", eng.get("ok") if not out["taper"] else None)
             out["ok"] = bool(ok) if ok is not None else not ev
@@ -667,18 +668,15 @@ class _Job:
 
     # ---- build settings that several pages use
     def gap_required(self):
-        g = _num(self.cfg.get("gap", 5.0)) or 5.0
-        if str(self.cfg.get("material", "PA12")).upper() == "TPU":
-            g = max(g, 6.0)                              # SH 2.2.1, 6.2
-        return g
+        """the build gap, never below 3 mm (K13); every material alike (v4: no TPU gap, K31)"""
+        return max(_num(self.cfg.get("gap", 5.0)) or 5.0, 3.0)
 
     def gap_stats(self):
         """gaps from the placements' nearest distances (the engine's final check, p.gap), each part against its own
         requirement as the audit's INV-gap does: parts outside the small-parts cage their engine requirement (part
-        gap, dense gap; never below 3 mm, K13), the cage contents the cage gap, TPU >= 6 mm. The cage itself is
-        skipped (its nearest distance is to its own contents); the parts outside measure their distance to it.
+        gap, dense gap; never below 3 mm, K13), the cage contents the cage gap. The cage itself is skipped (its
+        nearest distance is to its own contents); the parts outside measure their distance to it.
         dict(min_out, min_cage, worst margin) or None when the placements carry no distances."""
-        tpu = str(self.cfg.get("material", "PA12")).upper() == "TPU"
         out, cage, worst = [], [], None
         for p in self.placed:
             d = _num(getattr(p, "gap", None))
@@ -690,15 +688,15 @@ class _Job:
             else:
                 req = max(_num(getattr(p, "gap_req", None)) or self.gap_required(), 3.0)
                 out.append(d)
-            m = d - (max(req, 6.0) if tpu else req)
+            m = d - req
             worst = m if worst is None else min(worst, m)
         if worst is None:
             return None
         return dict(min_out=min(out) if out else None, min_cage=min(cage) if cage else None, worst=worst)
 
     def density_target(self):
-        """(lo, hi, source) of K5 for the active rule priority (dense / mechanical jobs: HP56 p15, p19)"""
-        shop = str(self.cfg.get("rule_priority", "hp")).lower() == "shop"
+        """(lo, hi, source) of K5 (dense / mechanical jobs: HP56 p16, p19), measured as SmartStream does (HPSS: the
+        occupied share of the build volume up to the highest part)"""
         used = list({id(p.template): p.template for p in self.placed}.values()) or self.templates
         dense = any((t.info or {}).get("dense") for t in used)
         mech = False
@@ -707,9 +705,13 @@ class _Job:
                 mech |= rb.part_shares(t, self.sns)["mechanical"] >= 0.5
             except Exception:
                 pass
-        if shop:
-            return (0.12, 0.22, "SH 6.1") if (dense or mech) else (0.15, 0.22, "SH 6.1")
-        return (0.08, 0.10, "HP56 p15, p19") if (dense or mech) else (0.08, 0.12, "HP56 p5")
+        return (0.08, 0.10, "HP56 p16, p19") if (dense or mech) else (0.08, 0.12, "HP56 p5")
+
+    def relaxed(self):
+        """parts whose copies took a relaxed orientation (summary relaxed_orientation: they fit in no orientation
+        within the quality tolerance of the rule-book best)"""
+        r = self.s.get("relaxed_orientation")
+        return [str(x) for x in r] if isinstance(r, (list, tuple)) else []
 
     def printer(self):
         for name, dims in rb.BOX_PRESETS.items():
@@ -1114,23 +1116,24 @@ def page_cover(doc, job, views):
         except Exception:
             sh = None
     prof = str(job.cfg.get("print_profile", "balanced")).lower()
-    rp = str(job.cfg.get("rule_priority", "hp")).lower()
     sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else {}
     wt = job.cfg.get("wall_top", job.cfg.get("wall_z"))
+    q = _num(job.cfg.get("quality"))
+    relax = job.cfg.get("relax_orientation", True)
+    rel = job.relaxed()
     items = [
         ("Printer", job.printer()),
         ("Material", rb.MATERIALS.get(str(job.cfg.get("material", "PA12")).upper(), str(job.cfg.get("material", "PA12")))),
         ("Print profile", rb.PRINT_PROFILES.get(prof, prof)),
-        ("Rule priority", "HP guide first (HP56)" if rp != "shop" else "Shop handbook first (SH)"),
+        ("Rule book", f"{rb.RULEBOOK_VERSION}, HP documents only (HP56 first)"),
         ("Goal mix", job.s.get("priority_text") or rb.PRIORITY_LABELS.get(job.cfg.get("priority", "balanced"), "-")),
-        ("Quality", _f(job.cfg.get("quality"), 2)),
+        ("Quality", _f(q, 2) + ("  (orientation locked to the rule-book best)" if q is not None and q >= 0.5 else "")),
+        ("Relaxed orientation", ("on" if relax else "off") + (f": {_short_list(rel, 3)}" if rel else ", none needed" if relax else "")),
         ("Grouping (default)", str(job.cfg.get("grouping", "scattered"))),
         ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + (f"  (scarcity {_f(sc.get('s'), 2)})" if sc.get("s") is not None else "")),
-        ("Gaps", f"{_f(job.cfg.get('gap'), 1)} mm" + (f" (TPU: {job.gap_required():g} mm)" if job.gap_required() > (_num(job.cfg.get('gap')) or 0) else "")
-         + f", dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
+        ("Gaps", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
         ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
-        ("Z-stagger", f"{_f(job.cfg.get('zstagger_mm'), 1)} mm"),
-        ("Run time", _f(job.s.get("runtime_s"), 1, "s")),
+        ("Run time", _f(job.s.get("runtime_s"), 1, "s") + f"  ({job.cfg.get('run_time', 'normal')} budgets)"),
     ]
     yk = kv_list(p, MX, p.y + 7.0, colw, items, size=7.6, key_w=30.0)
     if sh:
@@ -1223,24 +1226,32 @@ def page_views(doc, job, views):
 def page_profile(doc, job):
     p = doc.page("Fused area per height", "Build", section="Fused area per height", flow=0.0 if job.placed else 60.0)
     jm, pr = job.jumps, job.profile
-    L1, L5 = jm["limit_1mm"], jm["limit_5mm"]
-    p.intro(f"The fused area must change gradually (SH 5.1.4, 8.3.2-8.3.4; HP56 p6): at most {100 * L1:.0f} % within "
-            f"1 mm{' (Fast profile)' if L1 >= 0.5 else ' (50 % with the Fast profile)'}, at most {100 * L5:.0f} % over "
-            f"5 mm, and no near-zero gaps between parts. Changes are relative to the larger of the two areas (at least a "
-            f"quarter of the mean); the onset and the end of the build do not count.", gap=3.5)
+    L1, L5, PX = jm["limit_1mm"], jm["limit_5mm"], jm["limit_peak"]
+    fast = str(job.cfg.get("print_profile", "balanced")).lower() == "fast"
+    p.intro(f"The fused area per layer should change gradually, have no peaks, and the build should start and finish "
+            f"with small areas (HP56 p5-6 Fig 2, HP17). HP gives no numbers; packbox defaults, adjustable (K24): at most "
+            f"{100 * L1:.0f} % within 1 mm{' (Fast profile: +10 %)' if fast else ''}, {100 * L5:.0f} % over 5 mm, no layer "
+            f"above {PX:g} x the reference area, the first and last {ONSET_MM:g} mm at most {ONSET_X:g} x, no near-zero gaps. "
+            f"The reference area is the parts' volume over the compact build height"
+            + (f" ({jm['A_ref'] / 100:.1f} cm²)" if jm.get("A_ref") else "") + "; changes are relative to the larger area, "
+            "at least the reference. The jump from the empty powder below and above the build is no jump: the start and "
+            "finish limits judge it.", gap=3.5)
     if pr is None or not len(pr["A"]) or pr["A"].max() <= 0:
         p.note_box("No fused-area profile: the job has no placed parts.", "INFO")
         return
     nv = [v for v in jm["violations"] if v["kind"] != "gap"]
     ng = [v for v in jm["violations"] if v["kind"] == "gap"]
-    tw = (CW - 3 * 3.0) / 4
+    tw = (CW - 5 * 3.0) / 6
     m1, m5 = jm.get("max_rel_1mm"), jm.get("max_rel_5mm")
-    tiles = [("Largest change in 1 mm", _pct(m1, 0), None if m1 is None else ("PASS" if m1 <= L1 + 1e-9 else "FAIL"),
-              f"limit {100 * L1:.0f} %"),
-             ("Largest change over 5 mm", _pct(m5, 0), None if m5 is None else ("PASS" if m5 <= L5 + 1e-9 else "FAIL"),
-              f"limit {100 * L5:.0f} %"),
-             ("Violations", str(len(nv)), "PASS" if not nv else "FAIL", "runs above a limit"),
-             ("Near-zero gaps", str(len(ng)), "PASS" if not ng else "WARN", "> 5 mm below 2 % of the mean")]
+    pk, on, fi = jm.get("peak"), jm.get("onset"), jm.get("finish")
+    jud = lambda v, lim: None if v is None else ("PASS" if v <= lim + 1e-9 else "WARN")
+    xs = lambda v: "-" if v is None else f"{v:.2f}×"
+    tiles = [("Change in 1 mm", _pct(m1, 0), jud(m1, L1), f"limit {100 * L1:.0f} %"),
+             ("Change over 5 mm", _pct(m5, 0), jud(m5, L5), f"limit {100 * L5:.0f} %"),
+             ("Peak layer", xs(pk), jud(pk, PX), f"limit {PX:g}× reference"),
+             (f"Start ({ONSET_MM:g} mm)", xs(on), jud(on, ONSET_X), f"limit {ONSET_X:g}× reference"),
+             (f"Finish ({ONSET_MM:g} mm)", xs(fi), jud(fi, ONSET_X), f"limit {ONSET_X:g}× reference"),
+             ("Near-zero gaps", str(len(ng)), "PASS" if not ng else "WARN", "> 5 mm below 2 %")]
     for i, (lab, val, st, sub) in enumerate(tiles):
         tile(p, MX + i * (tw + 3.0), p.y, tw, 27.0, lab, val, sub, st, None if st is None else ("ok" if st == "PASS" else "check"))
     p.y += 35.0                                         # the legend sits above the area chart
@@ -1250,7 +1261,7 @@ def page_profile(doc, job):
     xmax = max(10.0, top * 1.04)
     # three panels sharing the height axis: area, change within 1 mm, change over 5 mm
     aw = CW - 22.0
-    ax = p.axes(MX + 12.0, p.y, aw, 56.0)
+    ax = p.axes(MX + 12.0, p.y, aw, 52.0)
     _style_axes(ax)
     if pr.get("before") is not None and len(pr["before"]):
         zb = (np.arange(len(pr["before"])) + 0.5) * dz
@@ -1260,24 +1271,36 @@ def page_profile(doc, job):
             solid_joinstyle="round")
     for z0, z1 in jm.get("gaps", []):
         ax.axvspan(z0, z1, color=WARN, alpha=0.12, lw=0)
+    aref = jm.get("A_ref")
+    if aref:                                            # reference area, peak limit; start / finish bands at 1x
+        ax.axhline(aref / 100.0, color=MUTED, lw=0.7, ls=(0, (3, 2)), label="reference area")
+        ax.axhline(PX * aref / 100.0, color=FAIL, lw=0.7, ls=(0, (3, 2)), alpha=0.7, label=f"peak limit {PX:g}×")
+        span = jm.get("span")
+        if span:
+            for a0 in (span[0], span[1] - ONSET_MM):
+                ax.axvspan(a0, a0 + ONSET_MM, color=SERIES_BASE, alpha=0.10, lw=0)
     for v in nv:
         k = int(np.clip(round(v["z_mm"] / dz - 0.5), 0, len(A) - 1))
-        ax.plot([v["z_mm"]], [A[k] / 100.0], "o", ms=4.5, color=FAIL, mec="white", mew=1.2, zorder=4)
-    ax.set_xlim(0, xmax); ax.set_ylim(bottom=0)
+        ax.plot([v["z_mm"]], [A[k] / 100.0], "o", ms=4.5, color=FAIL if v["kind"] in ("1mm", "5mm") else WARN,
+                mec="white", mew=1.2, zorder=4)
+    ax.set_xlim(0, xmax); ax.set_ylim(bottom=0, top=max(float(A.max()), PX * (aref or 0.0)) / 100.0 * 1.12)
     ax.set_ylabel("fused area [cm²]", fontsize=6.8, color=MUTED)
     ax.tick_params(labelbottom=False)
-    if pr.get("before") is not None or nv:
+    if pr.get("before") is not None or nv or aref:
         handles, labels = ax.get_legend_handles_labels()
-        if nv:
-            from matplotlib.lines import Line2D
+        from matplotlib.lines import Line2D
+        if any(v["kind"] in ("1mm", "5mm") for v in nv):
             handles.append(Line2D([], [], ls="none", marker="o", ms=4.5, color=FAIL, mec="white", mew=1.2))
-            labels.append("limit exceeded")
+            labels.append("jump")
+        if any(v["kind"] not in ("1mm", "5mm") for v in nv):
+            handles.append(Line2D([], [], ls="none", marker="o", ms=4.5, color=WARN, mec="white", mew=1.2))
+            labels.append("peak / start / finish")
         ax.legend(handles, labels, loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=3, frameon=False,
                   handlelength=1.6, borderaxespad=0.2, prop=doc.ty.prop(6.4))
-    p.y += 58.0
+    p.y += 54.0
     rel = jm.get("rel") or {}
     for kind, lim, lab in (("1mm", L1, "within 1 mm"), ("5mm", L5, "over 5 mm")):
-        ax2 = p.axes(MX + 12.0, p.y, aw, 24.0)
+        ax2 = p.axes(MX + 12.0, p.y, aw, 21.0)
         _style_axes(ax2)
         zz, rr = rel.get(kind, (np.zeros(0), np.zeros(0)))
         if len(rr):
@@ -1291,25 +1314,25 @@ def page_profile(doc, job):
         ax2.set_ylabel(f"change {lab} [%]", fontsize=6.4, color=MUTED)
         if kind == "1mm":
             ax2.tick_params(labelbottom=False)
-        p.y += 26.0
+        p.y += 23.0
     ax2.set_xlabel("build height [mm]", fontsize=6.8, color=MUTED, labelpad=2)
     p.y += 8.0
     src = "the engine" if jm["source"] == "engine" else "this report from the profile shown"
     if jm.get("taper"):
         zs = sorted({_f(v["z_mm"], 1) for v in jm["taper"]}, key=float)
-        src += (f"; the engine's {len(jm['taper'])} window(s) at the onset / end of the build (z {', '.join(zs[:4])} mm) "
-                f"are the taper SH 8.3.2 asks for and not counted")
+        src += (f"; the engine's {len(jm['taper'])} window(s) from the empty powder at the start / end of the build "
+                f"(z {', '.join(zs[:4])} mm) are no jumps - the start and finish limits judge them")
     lay = A / (job.box[0] * job.box[1])
     mid = (z >= 0.2 * top) & (z <= 0.8 * top)
     if top > 0 and mid.any():
-        p.intro(f"Layer density in the middle 60 % of the height (K25): {100 * lay[mid].min():.1f}-"
-                f"{100 * lay[mid].max():.1f} %, mean {100 * lay[mid].mean():.1f} % of the platform area (SH 8.3.2: 15-22 % "
-                f"on every layer). Violations found by {src}.", size=7.0)
+        p.intro(f"Layer density in the middle 60 % of the height (K25: as even as possible, HP56 Fig 2d; HP gives no "
+                f"band): {100 * lay[mid].min():.1f}-{100 * lay[mid].max():.1f} %, mean {100 * lay[mid].mean():.1f} % of the "
+                f"platform area. Shaded: the first and last {ONSET_MM:g} mm. Violations found by {src}.", size=7.0)
     cs = job.s.get("cross_section") if isinstance(job.s.get("cross_section"), dict) else {}
     mb, ma = cs.get("metrics_before"), cs.get("metrics_after")
     if isinstance(ma, dict):
         doc.need(30)
-        doc.cur.h2("Cross-section optimizer", "SH 8.3, HP56 p6" + ("" if cs.get("enabled", True) else "  (off)"))
+        doc.cur.h2("Cross-section optimizer", "P-JUMPS, HP56 p6" + ("" if cs.get("enabled", True) else "  (off)"))
         # one row per stage, one column per metric (compact: the violations list below gets the room)
         metrics = (("max_jump_cm2", "Largest layer jump", "cm²"), ("peak_cm2", "Peak fused area", "cm²"),
                    ("rss_jumps_cm2", "All jumps (RSS)", "cm²"), ("critical_height_mm", "Critical height", "mm"))
@@ -1343,11 +1366,15 @@ def page_profile(doc, job):
         cells = []
         for v in viol:
             kind = str(v["kind"]).lower()
+            val, lim = _num(v["value"]), _num(v["limit"])
             if "gap" in kind:
                 cells.append((_f(v["z_mm"], 1), "zero gap", f"{_f(v['value'], 1)} mm"))
+            elif kind in ("peak", "onset", "finish"):           # ratios to the reference area
+                lab = {"peak": "peak", "onset": "start", "finish": "finish"}[kind]
+                cells.append((_f(v["z_mm"], 1), lab, ("-" if val is None else f"{val:.2f}×") + " / "
+                              + ("-" if lim is None else f"{lim:g}×")))
             else:
                 lab = "over 5 mm" if "5" in kind else "in 1 mm"
-                val, lim = _num(v["value"]), _num(v["limit"])
                 fmt = lambda x: "-" if x is None else (f"{100 * x:.0f} %" if x <= 5 else f"{x:.2f}")
                 cells.append((_f(v["z_mm"], 1), lab, f"{fmt(val)} / {fmt(lim)}"))
         rows = []
@@ -1356,7 +1383,7 @@ def page_profile(doc, job):
             for g, (zt, kt, vt) in enumerate(cells[i:i + 4]):
                 row.update({f"z{g}": zt, f"k{g}": kt, f"v{g}": vt})
             rows.append(row)
-        doc.need(20)
+        doc.need(30)
         n_all = len(jm["violations"])
         doc.cur.h2("Violations", f"{n_all} found" + (f", the {len(viol)} largest (value / limit) listed" if len(viol) < n_all else ""))
         table(doc, cols, rows, size=6.6, pad=1.0)
@@ -1395,7 +1422,8 @@ def page_parts(doc, job, terms):
             cls = ", ".join((t.info or {}).get("classes") or []) or "no special class"
             st = _part_settings(job, t)
             in_cage = " · in the cage" if (t.info or {}).get("in_cage") else ""
-            head = f"placed {len(cps)} / {req}{in_cage}  ·  {cls}" + (f"  ·  {'; '.join(st)}" if st else "")
+            relaxed = "  ·  relaxed orientation" if t.name in job.relaxed() else ""
+            head = f"placed {len(cps)} / {req}{in_cage}{relaxed}  ·  {cls}" + (f"  ·  {'; '.join(st)}" if st else "")
         rows.append(dict(part={"text": t.name if not cage else "protection cage", "weight": "bold", "swatch": job.color_of(t)},
                          pos={"text": head, "color": INK}, _span="pos", _bg="#f4f5f8", _top=1.2))
         for q in cps:
@@ -1421,6 +1449,17 @@ def page_parts(doc, job, terms):
             doc.need(6)
             doc.cur.intro(f"* without the cross-section term O-XSEC ({n_inexact} copies; its time budget ran out).",
                           size=6.6)
+        q = _num(job.cfg.get("quality"))
+        rel = job.relaxed()
+        doc.need(10)
+        doc.cur.intro(("Orientation lock: from quality 0.5 up every copy keeps its part's rule-book best orientation (the "
+                       "one the Parts step shows) and its rotations about Z. " if q is None or q >= 0.5 else
+                       f"Quality {q:.2f}: below 0.5 the packer may take orientations up to "
+                       f"{0.05 + 1.5 * (1 - 2 * q) ** 2:.2f} worse than the rule-book best for a denser packing. ")
+                      + (f"Relaxed orientation for {_short_list(rel, 6)}: some of its copies fit in no locked orientation, "
+                         f"so the packer searched again with a wider tolerance (the box and the gaps come before the "
+                         f"orientation rules); every copy above the lock costs extra in the objective."
+                         if rel else "No part needed a relaxed orientation."), size=6.6)
     page_groups(doc, job)
 
 
@@ -1430,7 +1469,6 @@ def _families(job):
     if g:
         return g, "engine"
     out = []
-    zs = _num(job.cfg.get("zstagger_mm", 5.0)) or 0.0
     for t in job.templates:
         cps = [q for q in job.placed if q.template is t]
         if len(cps) < 2 or job.is_cage(t):
@@ -1440,54 +1478,62 @@ def _families(job):
         except Exception:
             grouping = "-"
         same = all(np.allclose(np.asarray(q.R)[2], np.asarray(cps[0].R)[2], atol=1e-3) for q in cps)
-        base = [float(q.lo[2]) for q in cps]
-        dzs = []
-        for i in range(len(cps)):
-            for j in range(i + 1, len(cps)):
-                a, b = cps[i], cps[j]
-                gap = np.maximum(np.maximum(a.lo[:2] - b.hi[:2], b.lo[:2] - a.hi[:2]), 0.0)
-                size = max(float(np.max(a.hi[:2] - a.lo[:2])), 1e-6)
-                if float(np.linalg.norm(gap)) < size:    # XY neighbours (rule book: closer than their own size)
-                    dzs.append(abs(float(a.lo[2]) - float(b.lo[2])))
+        # base levels: bottoms sorted and split where two neighbours differ by more than 1 mm (UNDEFINED_TERMS 'level')
+        base = np.array([float(q.lo[2]) for q in cps])
+        o = np.argsort(base)
+        lab = np.zeros(len(base), int)
+        lab[o] = np.r_[0, np.cumsum(np.diff(base[o]) > 1.0)]
+        mid = np.array([(np.asarray(q.lo, float) + np.asarray(q.hi, float)) / 2.0 for q in cps])
+        iu = np.triu_indices(len(cps), 1)
+        dm = np.abs(mid[:, None, :2] - mid[None, :, :2])[iu]
         out.append(dict(template=t.name, grouping=grouping, members=len(cps), orientation_same=same,
-                        base_mm=round(min(base), 1), stagger_mm=zs, min_neighbour_dz_mm=round(min(dzs), 1) if dzs else None,
-                        _span=round(max(base) - min(base), 1)))
+                        base_mm=round(float(base.min()), 1),
+                        levels_mm=[round(float(np.median(base[lab == k])), 1) for k in range(int(lab.max()) + 1)],
+                        per_level=np.bincount(lab).tolist(), aligned=int((dm < 3.0).sum())))
     return out, "report"
 
 
 def page_groups(doc, job):
     fams, src = _families(job)
+    count = lambda f: len(f["members"]) if isinstance(f.get("members"), list) else (_num(f.get("members")) or 0)
+    fams = [f for f in fams if isinstance(f, dict) and count(f) >= 2]          # families: two copies or more
     if not fams:
         return
     doc.need(40)
-    doc.cur.h2("Families of identical parts", "U-GROUP, P-ZSTAGGER, P-NOARRAY" + ("" if src == "engine" else
-                                                                                  "  ·  measured by the report"))
-    zs = _num(job.cfg.get("zstagger_mm", 5.0)) or 0.0
-    cols = [_Col("t", "Part", 46), _Col("g", "Grouping", 22), _Col("m", "Copies", 14, "right"),
-            _Col("o", "Same orientation", 24), _Col("b", "Base [mm]", 20, "right"),
-            _Col("d", "Min neighbour dZ [mm]", 30, "right"), _Col("s", "Stagger", 22)]
-    rows = []
+    doc.cur.h2("Families of identical parts", "U-GROUP, P-NOARRAY" + ("" if src == "engine" else "  ·  measured by the report"))
+    cols = [_Col("t", "Part", 42), _Col("g", "Grouping", 19), _Col("m", "Copies", 12, "right"),
+            _Col("o", "Same orientation", 19), _Col("l", "Base levels [mm]", 36, "right"),
+            _Col("n", "Copies per level", 22, "right"), _Col("a", "Aligned", 14, "right"), _Col("s", "", 14)]
+    rows, rel = [], set(job.relaxed())
     for f in fams:
         if not isinstance(f, dict):
             continue
-        dz = _num(f.get("min_neighbour_dz_mm"))
-        need = _num(f.get("stagger_mm")) if _num(f.get("stagger_mm")) is not None else zs
-        if dz is None:
-            st = {"text": "no neighbours", "color": MUTED}
-        elif need and dz >= need - 0.05:
-            st = {"text": "", "status": "PASS"}
-        else:
-            st = {"text": "", "status": "WARN" if str(f.get("grouping")) == "grouped" else "INFO"}
+        lv = [x for x in (_num(z) for z in (f.get("levels_mm") or [])) if x is not None]
+        per = f.get("per_level") if isinstance(f.get("per_level"), (list, tuple)) else None
+        al = _num(f.get("aligned"))
         osame = f.get("orientation_same")
-        rows.append(dict(t={"text": str(f.get("template", "?")), "swatch": job.color_by_name.get(str(f.get("template")))},
+        grouped = str(f.get("grouping")) == "grouped"
+        if not grouped:
+            st = {"text": "-", "color": MUTED}
+        else:
+            ok = len(lv) <= 1 and not al and osame is not False
+            st = {"text": "", "status": "PASS" if ok else "WARN"}
+        name = str(f.get("template", "?"))
+        rows.append(dict(t={"text": name + ("  (relaxed)" if name in rel else ""), "swatch": job.color_by_name.get(name)},
                          g=str(f.get("grouping", "-")), m=str(f.get("members", "-")) if not isinstance(f.get("members"), list)
                          else str(len(f["members"])),
                          o="-" if osame is None else ("yes" if osame else "no"),
-                         b=_f(f.get("base_mm"), 1), d=_f(dz, 1), s=st))
+                         l=", ".join(f"{z:.1f}" for z in lv[:4]) + (" ..." if len(lv) > 4 else "") if lv else _f(f.get("base_mm"), 1),
+                         n=" / ".join(str(x) for x in per[:5]) + (" ..." if len(per) > 5 else "") if per and grouped else "-",
+                         a=_f(al, 0) if grouped else "-", s=st))
     table(doc, cols, rows)
-    doc.cur.para(MX, doc.cur.y + 3.0, CW, f"Stagger target {zs:g} mm between XY-neighbouring copies (SH 5.5); the engine "
-                 f"staggers grouped families only, scattered copies are listed for information.", 6.8, color=MUTED)
-    doc.cur.y += 6.0
+    doc.need(14)
+    doc.cur.y = doc.cur.para(MX, doc.cur.y + 3.0, CW, "Grouped copies lie side by side with their bottoms in one plane "
+                             "(within 1 mm) and share the orientation up to a rotation about Z; a further level only when "
+                             "the base level is full, with a similar number of copies per level, and no two copies on a "
+                             "common x or y line (aligned: pairs x axes with centres within 3 mm; HP56 p17, USER "
+                             "2026-10-17). Scattered copies fill gaps anywhere and are listed for information.", 6.8,
+                             color=MUTED) + 2.0
 
 
 # =========================================================================== print-risk areas (coloured part views)
@@ -1699,6 +1745,15 @@ def _audit_rows(audit, summary, placed, unplaced, templates, settings):
         return None, f"packbox_audit.audit failed: {type(e).__name__}: {e}"
 
 
+def _invariant_title(rid):
+    """title of an audit invariant (packbox_audit.INVARIANTS: INV-*, ORI-*, JUMPS, GROUP, ...) or '' """
+    try:
+        import packbox_audit
+        return str(packbox_audit.title_of(rid) or "")[:110]
+    except Exception:
+        return ""
+
+
 def page_audit(doc, job, rows, how):
     p = doc.page("Rule audit", "Rules", section="Rule audit", flow=60.0)
     if rows is None:
@@ -1735,7 +1790,8 @@ def page_audit(doc, job, rows, how):
             s = str(r.get("status", "INFO")).upper(); cnt[s] = cnt.get(s, 0) + 1
         rule = rb.RULE_BY_ID.get(i)
         src = ", ".join(rule["sources"][:3]) if rule else ", ".join(sorted({str(r.get("source")) for r in rs if r.get("source")}))
-        trs.append(dict(id=i, title=rule["title"] if rule else (rs[0].get("note") or "")[:90], res={"text": "", "status": worst},
+        trs.append(dict(id=i, title=rule["title"] if rule else _invariant_title(i) or (rs[0].get("note") or "")[:90],
+                        res={"text": "", "status": worst},
                         n=", ".join(f"{v} {k}" for k, v in sorted(cnt.items(), key=lambda kv: -STATUS_RANK.get(kv[0], 0))),
                         src=src))
     table(doc, cols, trs, size=6.6)
@@ -1786,25 +1842,23 @@ def _relevant_conflicts(job):
     every = [t.name for t in used]
     rel = {
         "K1": info("flat_panel") or info("plate"), "K2": info("long_thin"), "K3": every, "K4": roles("text_embossed"),
-        "K5": every, "K6": grouped, "K7": every, "K8": look, "K9": thin, "K10": info("dense"), "K11": info("dense"),
-        "K12": info("flat_panel"), "K13": every, "K14": every, "K15": every, "K16": centre if len(centre) > 1 else [],
+        "K5": every, "K6": grouped, "K7": every, "K8": look, "K10": info("dense"), "K11": info("dense"),
+        "K13": every, "K14": every, "K15": every, "K16": centre if len(centre) > 1 else [],
         "K17": small_plate + [n for n in thin if n not in small_plate], "K18": cyl, "K19": grouped,
         "K20": [n for n in info("long_thin") if n in cyl or (next((t for t in used if t.name == n), None).rules or {}).get("load_axis")],
-        "K21": every, "K22": roles("groove") if roles("datum") else [],
-        "K23": look if material == "PA12W" else [], "K24": every, "K25": every,
-        "K26": [n for n in info("flat_panel") if n in look], "K27": every, "K28": every,
-        "K29": every if material == "TPU" else [], "K30": info("dense"),
+        "K21": every, "K23": look if material == "PA12W" else [], "K24": every, "K25": every, "K27": every,
+        "K30": info("dense"), "K31": every if material == "TPU" else [],
     }
-    return {k: v for k, v in rel.items() if v}
+    return {k: v for k, v in rel.items() if v and k in rb.CONFLICT_BY_ID}
 
 
 def page_rules(doc, job):
     p = doc.page("Rule hierarchy and conflicts", "Rules", section="Hierarchy and conflicts", flow=110.0)
-    mode = "shop" if str(job.cfg.get("rule_priority", "hp")).lower() == "shop" else "hp"
-    p.intro(f"Rule book {rb.RULEBOOK_VERSION}. When two rules pull a part in different directions the higher level wins; "
-            f"within L2 / L3 the part's goal mix weights the terms. Active rule priority: "
-            + ("HP guide first (HP56 over the shop handbook on the listed conflicts)." if mode == "hp" else
-               "shop handbook first (SH over HP56 on the listed conflicts)."), gap=3.0)
+    mode = "hp"                                         # rule book 4: one resolution per conflict
+    p.intro(f"Rule book {rb.RULEBOOK_VERSION}: HP documents and HP partners only - the official 5600 guide (HP56) first, "
+            f"other HP / HP-partner documents only where HP56 is silent; packbox defaults (PB) where HP gives no number. "
+            f"When two rules pull a part in different directions the higher level wins; within L2 / L3 the part's goal mix "
+            f"weights the terms.", gap=3.0)
     # hierarchy ladder
     by_level = {}
     for r in rb.RULES:
@@ -1817,7 +1871,7 @@ def page_rules(doc, job):
         h = max(9.0, 4.0 + len(lines) * 6.6 * PT * 1.36 + 2.5, lab_h + 4.0)
         doc.need(h + 1)
         p = doc.cur
-        hl = (lv == 2 and mode == "hp") or (lv == 3 and mode == "shop")
+        hl = lv == 2
         p.rect(MX, p.y, CW, h, fc=ACCENT_SOFT if hl else "#f7f8fa", r=1.4)
         p.rect(MX + 2.5, p.y + h / 2 - 2.6, 9.0, 5.2, fc=INK if lv <= 1 else (ACCENT if hl else SERIES_BASE), r=1.0)
         p.text(MX + 7.0, p.y + h / 2 + 1.0, f"L{lv}", 7.0, "bold", "white", ha="center")
@@ -1838,30 +1892,26 @@ def page_rules(doc, job):
             k = rb.CONFLICT_BY_ID.get(str(c["id"]))
             parts = c.get("parts")
             parts = _short_list(parts, 8) if isinstance(parts, (list, tuple)) else ("" if parts is None else str(parts))
-            cm = str(c.get("mode") or mode)
-            rows.append((str(c["id"]), k, cm, parts))
+            rows.append((str(c["id"]), k, c.get("resolution"), parts))
         others = []
     else:
         src = "conflicts that concern the parts of this job (the engine did not report conflicts_applied)"
         rel = _relevant_conflicts(job)
         for k in rb.CONFLICTS:
             if k["id"] in rel:
-                rows.append((k["id"], k, mode, _short_list(rel[k["id"]], 4) if len(rel[k["id"]]) < len(job.templates) or
+                rows.append((k["id"], k, None, _short_list(rel[k["id"]], 4) if len(rel[k["id"]]) < len(job.templates) or
                              len(job.templates) <= 2 else "all parts"))
         others = [k["id"] for k in rb.CONFLICTS if k["id"] not in rel]
     doc.need(30)
     doc.cur.h2("Conflicts", src)
     cols = [_Col("id", "", 10, weight="bold"), _Col("t", "Conflict", 48), _Col("r", "Resolution", 86), _Col("p", "Parts", 34)]
     trs = []
-    for cid, k, cm, parts in rows:
+    for cid, k, given, parts in rows:
+        # schema of rule book 4: resolution = {"hp": text}; the engine's own text when it reports one
         res = (k or {}).get("resolution", {})
-        txt = res.get(cm) or res.get(mode) or ""
-        other = res.get("shop" if cm == "hp" else "hp") or ""
-        if txt.startswith("Same"):                      # the shop entry often reads "Same." (as the HP entry)
-            txt, other = other, txt
-        if other and not other.startswith("Same") and other != txt:
-            txt += f"  (other priority: {other})"
-        trs.append(dict(id=cid, t=(k or {}).get("title", "unknown conflict"), r=txt, p=parts or "-"))
+        txt = given if isinstance(given, str) and given else ((res.get(mode) or "") if isinstance(res, dict) else str(res))
+        trs.append(dict(id=cid, t=(k or {}).get("title", "unknown conflict (not in rule book " + rb.RULEBOOK_VERSION + ")"),
+                        r=txt, p=parts or "-"))
     if trs:
         table(doc, cols, trs, size=6.6)
     else:
@@ -1884,8 +1934,9 @@ def _step_xy(x, y):
 def page_optimizer(doc, job):
     p = doc.page("Holistic layout", "Build", section="Holistic layout", flow=90.0)
     p.intro("How the layout was judged and searched: the holistic objective J (DESIGN 3.4, lower is better), the global "
-            "optimizer (parallel tempering over part order and orientations, then compaction, the cross-section optimizer "
-            "and the Z-stagger pass) and the scarcity of the build volume that scales the floor rule (P-FLOOR, K7).")
+            "optimizer (parallel tempering over part order and orientations, a relaxed search for copies that fit in no "
+            "locked orientation, then compaction, the cross-section optimizer and, in floor mode 'always', the settle "
+            "pass) and the scarcity of the build volume that scales the floor rule (P-FLOOR, K7).")
     obj = job.s.get("objective") if isinstance(job.s.get("objective"), dict) else None
     opt = job.s.get("optimizer") if isinstance(job.s.get("optimizer"), dict) else None
     sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else None
@@ -1985,7 +2036,8 @@ def page_optimizer(doc, job):
         items = [("s = H_min / H_usable", _f(sc.get("s"), 2)), ("sc (0 relaxed - 1 scarce)", _f(sc.get("sc"), 2)),
                  ("Floor mode", str(sc.get("mode", job.cfg.get("floor_mode", "auto")))),
                  ("H_min (compact pre-pack)", _f(sc.get("H_min_mm"), 1, "mm")), ("H_usable", _f(sc.get("H_usable_mm"), 1, "mm")),
-                 ("Floor weight", _f(sc.get("floor_weight"), 2)), ("Height allowance", _f(sc.get("allowance_mm"), 1, "mm"))]
+                 ("Floor weight", _f(sc.get("floor_weight"), 2)), ("Height allowance", _f(sc.get("allowance_mm"), 1, "mm")),
+                 ("Reference area (P-JUMPS)", _f(sc.get("area_ref_cm2"), 1, "cm²"))]
         yk = kv_list(p, MX + 112.0, p.y, CW - 112.0, items, size=7.0, key_w=38.0)
         p.y = max(yk, yb + 18.0) + 2.0
     # ---- stage results
@@ -2007,12 +2059,61 @@ def page_optimizer(doc, job):
               header=False, size=6.8)
 
 
+# =========================================================================== pre-slice checklist (HP guide)
+# (item, source): what to confirm before slicing, from the HP guide for the 5600 (HP56 pages as in packbox_rules) and
+# the HP / HP-partner documents of the rule book; PB = packbox's own check (no HP statement)
+CHECKLIST = [
+    ("Every requested copy placed", "PB"),
+    ("Meshes closed (no open edges, no flipped normals)", "PB"),
+    ("Material as packed (TPU: not covered by HP56)", "HP56, FAM-TPU"),
+    ("Print profile chosen for the parts (Balanced / Standard / Fast)", "HP56 p14-16"),
+    ("Inside the build volume; >= 10 mm from the side walls, away from the 10-15 mm edge", "HP56 p39, p28 Fig 25"),
+    ("Part-to-part gap >= 5 mm, never below 3 mm; dense parts >= 10 mm", "HP56 p5, p16; HPDG"),
+    ("Packing density 8-12 % (dense / mechanical 8-10 %), not above 20 %", "HP56 p5, p16, p19; HPSS"),
+    ("Visible and datum faces down, debossed text up, embossed down; load axis in XY", "HP56 p7-8 Fig 4, p24, p19-20"),
+    ("No stair-stepping: up-facing faces >= 20-25 deg, down-facing >= 10-15 deg, or flat", "HP56 p7, p24"),
+    ("Each part starts and finishes with a small area", "HP56 p7, p28-29 Fig 27"),
+    ("Fused area even over the height: no drastic changes, no peaks, small start and finish", "HP56 p5-6 Fig 2, HP17"),
+    ("Identical parts: one orientation (Z spins), similar number per level, shuffled XY", "HP56 p11, p17"),
+    ("Critical, warpage-prone and dense parts centred and low", "HP56 p11-12, p14, p17"),
+    ("Cooling: natural (+50 % for warpage-prone), fast only for mechanical; 'Extract' profile", "HP56 p9, p15, p19-20, p43"),
+    ("Small fragile parts (< 3 mm) in a protection cage", "HP56 p37"),
+    ("Environment 20-30 deg C, 50-70 % RH (PA12); powder and fresh ratio as specified", "HP56 p4, p33-35"),
+    ("Build height and estimated build time reviewed", "PB"),
+    ("Job name, batch and operator entered", "PB"),
+]
+
+
 def _checklist(job, terms):
-    """the 18 items of SH 8.1 with packbox's answer: (status, evidence); status PASS / FAIL / WARN, or None = the
-    operator ticks it"""
+    """packbox's answer to every CHECKLIST item: (status, evidence); status PASS / FAIL / WARN, or None = the operator
+    ticks it. Items that the rule audit judges take its worst status when the rows are known (job.audit_rows)."""
     s, cfg = job.s, job.cfg
     material = str(cfg.get("material", "PA12")).upper()
     X, Y, Z = job.box
+    rows = getattr(job, "audit_rows", None) or []
+
+    def audit_status(rules):
+        """worst audit status of the rows of the given rules (INFO rows ignored), with their counts; None if none"""
+        rs = [str(r.get("status", "")).upper() for r in rows if r.get("rule") in rules]
+        rs = [x for x in rs if x in ("PASS", "WARN", "FAIL", "ERROR", "AMBIG")]
+        if not rs:
+            return None, ""
+        worst = max(rs, key=lambda x: STATUS_RANK.get(x, 0))
+        cnt = {x: rs.count(x) for x in ("FAIL", "ERROR", "WARN", "AMBIG", "PASS") if x in rs}
+        return ("WARN" if worst == "AMBIG" else worst), ", ".join(f"{n} {x}" for x, n in cnt.items())
+    # rule-book terms of the placed orientations (one evaluation per part and orientation)
+    raw, cache = {}, {}
+    for p in job.placed:
+        t = p.template
+        if job.is_cage(t) or not t.info:
+            continue
+        key = (id(t), np.round(np.asarray(p.R, float), 3).tobytes())
+        if key not in cache:
+            try:
+                cache[key] = rb.hp_penalty(t, np.asarray(p.R, float), rb.part_weights(t, job.sns))[1]
+            except Exception:
+                cache[key] = None
+        raw[id(p)] = cache[key]
     out = []
     # 1 quantities
     if job.n_req == 0:
@@ -2026,12 +2127,14 @@ def _checklist(job, terms):
     # 2 mesh errors
     open_ = [t.name for t in job.templates if (t.info or {}).get("watertight") is False and not job.is_cage(t)]
     out.append(("WARN" if open_ else None, f"open meshes: {_short_list(open_, 4)} - repair before slicing" if open_ else
-                "packbox found closed meshes; confirm in the netfabb analysis panel"))
-    # 3 material, 4 print mode
-    out.append((None, f"packed for {rb.MATERIALS.get(material, material)}"))
+                "packbox found closed meshes; confirm in the slicer's mesh check"))
+    # 3 material, 4 print profile
+    out.append((None, f"packed for {rb.MATERIALS.get(material, material)}"
+                + (" (Forward AM TPU01 for the horizontal sections, K31)" if material == "TPU" else "")))
     prof = str(cfg.get("print_profile", "balanced")).lower()
-    out.append((None, f"packed for the {rb.PRINT_PROFILES.get(prof, prof)} profile (stair limits {'/'.join(f'{a:g}' for a in rb.stair_limits(material, prof))} deg)"))
-    # 5 inside the build volume, 7 walls / floor / ceiling
+    out.append((None, f"packed for the {rb.PRINT_PROFILES.get(prof, prof)} profile (stair limits "
+                      f"{'/'.join(f'{a:g}' for a in rb.stair_limits(material, prof))} deg)"))
+    # 5 inside the build volume and the wall clearances
     env = s.get("envelope_mm")
     lo = hi = None
     if job.placed:
@@ -2046,16 +2149,19 @@ def _checklist(job, terms):
         out.append((None, "no placed parts"))
     else:
         inside = bool(np.all(lo >= -1e-6) and np.all(hi <= np.array(job.box) + 1e-6))
-        out.append(("PASS" if inside else "FAIL", f"envelope {lo[0]:.1f}-{hi[0]:.1f} × {lo[1]:.1f}-{hi[1]:.1f} × "
-                                                  f"{lo[2]:.1f}-{hi[2]:.1f} mm in {X:g} × {Y:g} × {Z:g} mm"))
+        dw = float(min(lo[0], lo[1], X - hi[0], Y - hi[1])); df = float(lo[2]); dt = float(Z - hi[2])
+        st = "FAIL" if not inside else ("PASS" if dw >= 10 - 0.01 else "WARN")
+        out.append((st, f"envelope {lo[0]:.1f}-{hi[0]:.1f} × {lo[1]:.1f}-{hi[1]:.1f} × {lo[2]:.1f}-{hi[2]:.1f} mm in "
+                        f"{X:g} × {Y:g} × {Z:g} mm; walls {dw:.1f} mm, floor {df:.1f} mm, ceiling {dt:.1f} mm (settings "
+                        f"{_f(cfg.get('wall_xy'), 0)} / {_f(cfg.get('wall_z'), 0)} / {_f(cfg.get('wall_top', cfg.get('wall_z')), 0)} "
+                        f"mm; floor and ceiling are packbox defaults)"))
     # 6 clearances
-    need = 6.0 if material == "TPU" else 3.0
     gs = job.gap_stats()
     if gs is not None:                                  # per part against its own requirement, cage pairs apart
         g = job.gap_required()
         mo, mc, pair = gs["min_out"], gs["min_cage"], s.get("closest_pair")
-        st = "FAIL" if gs["worst"] < -0.01 else ("WARN" if mo is not None and mo < max(need, g) - 0.01 else "PASS")
-        txt = (f"min gap {mo:.2f} mm between parts (exact mesh distance; build setting {g:g} mm, SH {need:g} mm)"
+        st = "FAIL" if gs["worst"] < -0.01 else ("WARN" if mo is not None and mo < 5.0 - 0.01 else "PASS")
+        txt = (f"min gap {mo:.2f} mm between parts (exact mesh distance; build setting {g:g} mm, HP56 5 mm)"
                if mo is not None else "all parts in the small-parts cage")
         if mo is not None and job.min_gap is not None and abs(job.min_gap - mo) < 1e-6 and isinstance(pair, (list, tuple)) and len(pair) == 2:
             txt += f" between {pair[0]} and {pair[1]}"
@@ -2068,139 +2174,107 @@ def _checklist(job, terms):
         out.append((None if not job.placed or len(job.placed) < 2 else "WARN", "fewer than two parts" if len(job.placed) < 2 else "min gap not reported"))
     else:
         g = job.gap_required()
-        st = "PASS" if job.min_gap >= max(need, g) - 0.01 else ("WARN" if job.min_gap >= need - 0.01 else "FAIL")
+        st = "PASS" if job.min_gap >= max(5.0, g) - 0.01 else ("WARN" if job.min_gap >= 3.0 - 0.01 else "FAIL")
         pair = s.get("closest_pair")
-        out.append((st, f"min gap {job.min_gap:.2f} mm (exact mesh distance; build setting {g:g} mm, SH {need:g} mm)"
+        out.append((st, f"min gap {job.min_gap:.2f} mm (exact mesh distance; build setting {g:g} mm, HP56 5 mm, never below 3 mm)"
                         + (f" between {pair[0]} and {pair[1]}" if isinstance(pair, (list, tuple)) and len(pair) == 2 else "")))
-    if lo is None:
-        out.append((None, "no placed parts"))
-    else:
-        dw = float(min(lo[0], lo[1], X - hi[0], Y - hi[1])); df = float(lo[2]); dt = float(Z - hi[2])
-        st = "PASS" if dw >= 10 - 0.01 and df >= 5 - 0.01 else "WARN"
-        out.append((st, f"walls {dw:.1f} mm, floor {df:.1f} mm, ceiling {dt:.1f} mm (SH 6.2: 10 / 5 / 10 mm; build "
-                        f"settings {_f(cfg.get('wall_xy'), 0)} / {_f(cfg.get('wall_z'), 0)} / "
-                        f"{_f(cfg.get('wall_top', cfg.get('wall_z')), 0)} mm)"))
-    # 8 density
+    # 7 density
     d = job.density
     lo_t, hi_t, src = job.density_target()
     if d is None:
         out.append((None, "density not known"))
     else:
-        st = "PASS" if lo_t <= d <= hi_t else "WARN"
-        out.append((st, f"{100 * d:.1f} % of the used height; target {100 * lo_t:.0f}-{100 * hi_t:.0f} % ({src}; "
-                        f"SH: >= 12 %, HP56: 8-12 % - conflict K5)"))
-    # 9 orientation: face roles down, load axis in XY, small last area
-    bad_f, bad_l, bad_last, n_f, n_l = [], [], [], 0, 0
+        st = "WARN" if d > 0.20 else ("PASS" if lo_t <= d <= hi_t else None)
+        out.append((st, f"{100 * d:.1f} % of the build volume up to the highest part (HPSS); target {100 * lo_t:.0f}-"
+                        f"{100 * hi_t:.0f} % ({src})" + ("; below: advice only, the volume is not scarce" if d < lo_t else "")))
+    # 8 face roles, load axis
+    bad_f, bad_l, n_f, n_l = [], [], 0, 0
     for p in job.placed:
-        t = p.template
-        r = t.rules or {}
-        if job.is_cage(t) or not t.info:
+        r = p.template.rules or {}
+        tm = raw.get(id(p))
+        if tm is None:
             continue
-        try:
-            if r.get("faces") or r.get("cosmetic") or r.get("load_axis"):
-                _, tm = rb.hp_penalty(t, np.asarray(p.R, float), rb.part_weights(t, job.sns))
-            else:
-                tm = None
-        except Exception:
-            tm = None
-        if tm is not None and (r.get("faces") or r.get("cosmetic")):
+        if r.get("faces") or r.get("cosmetic"):
             n_f += 1
             if tm.get("faces", 0) > 0.25:
                 bad_f.append(p.name)
-        if tm is not None and r.get("load_axis"):
+        if r.get("load_axis"):
             n_l += 1
             if tm.get("load", 0) > 0.18:                # more than ~10 deg out of the XY plane
                 bad_l.append(p.name)
-        ex = terms.get(id(p), (None, []))[1]
-        if any(rule == "O-LAST" and c > 0.3 for rule, _, c in ex):
-            bad_last.append(p.name)
-    parts_ = []
-    if n_f:
-        parts_.append(f"face roles on {n_f} copies" + (f", off for {_short_list(bad_f, 3)}" if bad_f else " all down / up as set"))
-    else:
-        parts_.append("no face roles set (cosmetic faces not known to packbox)")
+    parts_ = [f"face roles on {n_f} copies" + (f", off for {_short_list(bad_f, 3)}" if bad_f else " as set")
+              if n_f else "no face roles set (cosmetic faces not known to packbox)"]
     if n_l:
         parts_.append(f"load axis on {n_l} copies" + (f", out of XY for {_short_list(bad_l, 3)}" if bad_l else " in XY"))
-    if bad_last:
-        parts_.append(f"large last area: {_short_list(bad_last, 3)}")
-    out.append(("WARN" if bad_f or bad_l or bad_last else (None if not n_f else "PASS"), "; ".join(parts_)))
-    # 10 large flat cross-sections tilted
-    flat = []
-    for p in job.placed:
-        t = p.template
-        for pl in (t.info or {}).get("_planes") or []:
-            if pl.get("w", 0) >= 0.15:
-                nz = abs(float((np.asarray(p.R, float) @ np.asarray(pl["n"], float))[2]))
-                if nz > math.cos(math.radians(3.0)):
-                    flat.append(p.name); break
-    mode = str(cfg.get("rule_priority", "hp")).lower()
-    if flat:
-        out.append(("WARN" if mode == "shop" else None,
-                    f"{len(flat)} copies with a big face within 3 deg of flat ({_short_list(flat, 3)})"
-                    + ("; HP first (K1): flat is intended for warpage-prone parts" if mode != "shop" else "")))
+    out.append(("WARN" if bad_f or bad_l else ("PASS" if n_f or n_l else None), "; ".join(parts_)))
+    # 9 stair-stepping, 10 first / last area of each part (O-STAIR / O-FIRST / O-LAST terms, the audit's thresholds)
+    tm_all = [(p, raw.get(id(p))) for p in job.placed if raw.get(id(p)) is not None]
+    if not tm_all:
+        out.append((None, "no placed parts")); out.append((None, "no placed parts"))
     else:
-        out.append(("PASS" if job.placed else None, "no big face lies flat" if job.placed else "no placed parts"))
-    # 11 Z-stagger
-    fams, _ = _families(job)
-    zs = _num(cfg.get("zstagger_mm", 5.0)) or 0.0
-    st_ok, st_bad = [], []
-    for f in fams:
-        dz = _num(f.get("min_neighbour_dz_mm"))
-        if dz is None:
-            continue
-        (st_ok if dz >= min(zs, 5.0) - 0.05 else st_bad).append(f"{f.get('template')} {dz:.1f} mm")
-    if not fams:
-        out.append((None, "no families of identical parts"))
-    elif st_bad:
-        out.append(("WARN", f"neighbours closer than {min(zs, 5.0):g} mm in Z: {_short_list(st_bad, 3)}"))
-    else:
-        out.append(("PASS" if st_ok else None, f"staggered: {_short_list(st_ok, 3)}" if st_ok else "no XY neighbours in the families"))
-    # 12 TPU isolated
-    out.append(("PASS", "one material per job (K29)") if material != "TPU" else ("PASS", "TPU only (K29: not mixed with PA12)"))
-    # 13, 14 environment
-    out.append((None, "PA12: 50-70 % RH (HP56 p4, SH 3.1)"))
-    out.append((None, "20-30 °C, optimal 24-26 °C"))
-    # 15 build time
-    h = job.height or 0.0
-    out.append((None, f"build height {h:.0f} mm ≈ {h / LAYER_MM:.0f} layers of {LAYER_MM:g} mm" if h else "no build height"))
-    # 16 powder and agents
-    vol = _num(s.get("part_volume_cm3"))
-    out.append((None, f"part volume {vol:.0f} cm³; powder bed {X:g} × {Y:g} × {h + 10:.0f} mm" if vol is not None else "-"))
-    # 17 job name
-    out.append((None, f"packbox job: {job.name}"))
-    # 18 layer area graph
+        area = lambda p: float(getattr(p.template.mesh, "area", 1.0) or 1.0)
+        tot = sum(area(p) for p, _ in tm_all)
+        share = sum(area(p) * tm["stair"] for p, tm in tm_all) / max(tot, 1e-9)
+        steps = sorted({p.template.name for p, tm in tm_all if tm["stair"] > 0.05})
+        st, cnt = audit_status(("ORI-lock",))
+        rel = job.relaxed()
+        out.append(("WARN" if steps else "PASS", f"stair-stepping (O-STAIR) {100 * share:.1f} % of the placed surface"
+                    + (f"; above 5 % on {_short_list(steps, 3)}" if steps else "")
+                    + (f"; orientation lock: {cnt}" if cnt else "") + (f"; relaxed: {_short_list(rel, 3)}" if rel else "")))
+        ends = sorted({p.template.name for p, tm in tm_all if tm["first"] > 0.08 or tm["last"] > 0.08})
+        out.append(("WARN" if ends else "PASS", f"large first / last area (> 8 % of the surface): {_short_list(ends, 3)}"
+                    if ends else "every part starts and finishes with a small area (first / last area <= 8 %)"))
+    # 11 fused area of the build
     jm = job.jumps
     if job.profile is None:
         out.append((None, "no profile"))
     else:
-        nv = [v for v in jm["violations"] if v["kind"] != "gap"]; ng = [v for v in jm["violations"] if v["kind"] == "gap"]
-        st = "PASS" if not nv and not ng else ("FAIL" if nv else "WARN")
-        out.append((st, f"largest change {_pct(jm.get('max_rel_1mm'), 0)} in 1 mm (limit {100 * jm['limit_1mm']:.0f} %), "
-                        f"{_pct(jm.get('max_rel_5mm'), 0)} over 5 mm (limit {100 * jm['limit_5mm']:.0f} %), {len(nv)} "
-                        f"violations, {len(ng)} near-zero gaps"))
+        nv = [v for v in jm["violations"] if v["kind"] in ("1mm", "5mm")]
+        ne = [v for v in jm["violations"] if v["kind"] in ("peak", "onset", "finish")]
+        ng = [v for v in jm["violations"] if v["kind"] == "gap"]
+        fx = lambda v: "-" if v is None else f"{v:.2f}×"
+        out.append(("PASS" if not (nv or ne or ng) else "WARN",
+                    f"largest change {_pct(jm.get('max_rel_1mm'), 0)} in 1 mm (limit {100 * jm['limit_1mm']:.0f} %), "
+                    f"{_pct(jm.get('max_rel_5mm'), 0)} over 5 mm (limit {100 * jm['limit_5mm']:.0f} %); peak "
+                    f"{fx(jm.get('peak'))}, start {fx(jm.get('onset'))}, finish {fx(jm.get('finish'))} of the reference area "
+                    f"(limits {jm['limit_peak']:g}× / {ONSET_X:g}×); {len(ng)} near-zero gaps"))
+    # 12 identical parts
+    fams = [f for f in _families(job)[0] if str(f.get("grouping")) == "grouped"]
+    if not fams:
+        out.append((None, "no grouped family of identical parts"))
+    else:
+        bad = [f"{f.get('template')} ({len(f.get('levels_mm') or [])} levels)" for f in fams
+               if len(f.get("levels_mm") or []) > 1 or _num(f.get("aligned")) or f.get("orientation_same") is False]
+        st, cnt = audit_status(("U-GROUP", "P-NOARRAY"))
+        out.append(("WARN" if bad or st in ("WARN", "FAIL") else "PASS",
+                    (f"check {_short_list(bad, 3)}" if bad else f"{len(fams)} grouped families on one plane, shuffled")
+                    + (f"; audit: {cnt}" if cnt else "")))
+    # 13 centre and low
+    st, cnt = audit_status(("U-CRIT", "P-CENTER", "P-LOW"))
+    out.append((st, f"rule audit U-CRIT / P-CENTER / P-LOW: {cnt}" if cnt else "no part asks for the centre or low"
+                if rows else "see the rule audit"))
+    # 14 cooling
+    adv = [str(a) for a in (s.get("advice") if isinstance(s.get("advice"), list) else [])]
+    cool = next((re.sub(r"\s*\[[^\]]+\]\s*$", "", a) for a in adv if a.startswith(("Cooling:", "CONFLICT cooling"))), None)
+    out.append(("WARN" if cool and cool.startswith("CONFLICT") else None, cool or "see the process advice"))
+    # 15 small parts cage
+    cage = s.get("cage") if isinstance(s.get("cage"), dict) else None
+    small = [t.name for t in job.templates if not job.is_cage(t) and _num((t.info or {}).get("volume_cm3")) is not None
+             and _num((t.info or {}).get("volume_cm3")) < (_num(cfg.get("cage_volume", 1.0)) or 1.0)]
+    if cage:
+        out.append(("PASS", f"{cage.get('parts', '?')} small parts in a printed cage {_vec(cage.get('size_mm') or [], 1)} mm"))
+    elif small:
+        out.append(("WARN", f"small parts loose in the powder: {_short_list(small, 3)} (cage off)"))
+    else:
+        out.append((None, f"no part below {_f(cfg.get('cage_volume', 1.0), 1)} cm³"))
+    # 16 environment
+    out.append((None, "PA12: 20-30 °C, 50-70 % RH (HP56 p4); powder quality and fresh ratio as specified (HP56 p33-35)"))
+    # 17 build height and time
+    h = job.height or 0.0
+    out.append((None, f"build height {h:.0f} mm ≈ {h / LAYER_MM:.0f} layers of {LAYER_MM:g} mm" if h else "no build height"))
+    # 18 job name
+    out.append((None, f"packbox job: {job.name}"))
     return out
-
-
-SH81 = [
-    "All instances match job ticket quantities",
-    "No mesh errors in the netfabb analysis panel (all red items resolved)",
-    "Correct material profile selected for all parts",
-    "Correct print mode selected",
-    "All parts within the build volume (no out-of-bounds flags)",
-    "All part-to-part clearances >= 3 mm PA 12 / >= 6 mm TPU",
-    "Part-to-wall (>= 10 mm), part-to-floor (>= 5 mm) respected",
-    "Packing density >= 12 % (target 15-22 %)",
-    "Orientation reviewed: cosmetic faces face-down; load axis in XY; last cross-section small",
-    "Large flat cross-sections tilted 3-5° (or 20-45° to taper the top area)",
-    "Z-stagger applied to all identical part families (>= 5 mm offset)",
-    "TPU parts isolated from PA 12 parts with >= 10 mm buffer",
-    "Room humidity logged and confirmed 50-70 % RH (PA 12)",
-    "Room temperature confirmed 20-30 °C (optimal 24-26 °C)",
-    "Estimated build time reviewed and accepted",
-    "Powder and agent cartridge levels sufficient for the estimated consumption",
-    "Job name, batch ID, operator entered correctly",
-    "Layer area graph reviewed: no sharp drops > 40 %, no zero-gaps, smooth profile",
-]
 
 
 def _tick(page, x, y, status):
@@ -2230,7 +2304,7 @@ def page_checklist(doc, job, terms):
             adv = rb.process_advice(job.templates, job.placed, job.sns, job.density)
         except Exception:
             adv = []
-    p.h2("Process advice", "HP56, SH")
+    p.h2("Process advice", "HP56")
     if not adv:
         p.para(MX, p.y + 2.0, CW, "No advice (no placed parts).", 7.4, color=MUTED)
         p.y += 6.0
@@ -2257,12 +2331,12 @@ def page_checklist(doc, job, terms):
         p.y += h
     doc.need(50)
     p = doc.cur
-    p.h2("Pre-slice checklist", "SH 8.1  ·  filled in by packbox where it knows the answer; tick the rest")
+    p.h2("Pre-slice checklist", "HP guide (HP56 pages)  ·  filled in by packbox where it knows the answer; tick the rest")
     items = _checklist(job, terms)
-    cols = [_Col("n", "#", 7, "right"), _Col("item", "Check item (SH 8.1)", 66), _Col("pb", "packbox", 95),
-            _Col("box", "", 10)]
-    rows = [dict(n=str(i), item=label, pb={"text": ev, "color": INK if st else MUTED}, box={"tick": st})
-            for i, (label, (st, ev)) in enumerate(zip(SH81, items), 1)]
+    cols = [_Col("n", "#", 6, "right"), _Col("item", "Check item", 54), _Col("src", "Source", 24, color=MUTED),
+            _Col("pb", "packbox", 84), _Col("box", "", 10)]
+    rows = [dict(n=str(i), item=label, src=src, pb={"text": ev, "color": INK if st else MUTED}, box={"tick": st})
+            for i, ((label, src), (st, ev)) in enumerate(zip(CHECKLIST, items), 1)]
     table(doc, cols, rows)
     doc.need(26)
     p = doc.cur
@@ -2310,6 +2384,7 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
             log.exception("part terms failed")
             terms = {}
         rows, how = _audit_rows(audit, summary, placed, unplaced, templates, settings)
+        job.audit_rows = rows or []                     # the checklist takes the audit's status where it judges an item
 
         def section(fn, *a, name=""):
             n0 = len(doc.pages)

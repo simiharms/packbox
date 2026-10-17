@@ -69,7 +69,8 @@ PROFILES = {
     # test parts (single jobs use one per kind, in turn); engine: orientation search and the time budget per stage (s)
     "quick": dict(kinds=("plate", "bracket", "rod_short", "thinwall_box", "mushroom", "relief_emboss"),
                   goals=("balanced",), qualities=(0.5,),
-                  holistic=("mix", "tpu", "group_plane", "group_levels", "thermal_ends", "orient_relax"),
+                  holistic=("mix", "tpu", "pa12w", "flat_parallel", "group_plane", "group_levels", "thermal_ends",
+                            "orient_lock", "orient_relax"),
                   traps=("centre",), formats=("stl",), orient="fast", budget=4.0),
     "standard": dict(kinds=ALL_KINDS, goals=("look", "accuracy", "mechanical"), qualities=(0.5,),
                      holistic=("mix", "floor_always", "floor_off", "pa12w", "tpu", "scarce", "flat_parallel", "group_plane",
