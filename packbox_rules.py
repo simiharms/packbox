@@ -733,7 +733,7 @@ def _thickness(mesh, dense_wall):
     try:
         ext = float(np.max(mesh.extents))
         p = float(np.clip(ext / 160.0, 0.35, min(2.5, dense_wall / 4.0)))
-        S, _ = voxelize_solid(mesh, p)
+        S, _ = voxelize_solid(mesh, p, cavities=True)
         if S.sum() < 8:
             return 0.0, 0.0
         D = distance_transform_edt(np.pad(S, 1))[1:-1, 1:-1, 1:-1]
@@ -752,7 +752,8 @@ def thin_faces(mesh, thin_mm=2.0, max_samples=120_000):
         q = np.round(pts / (0.5 * h)).astype(np.int64)                 # one sample per half-spacing cell
         q -= q.min(0)
         key = (q[:, 0] * (q[:, 1].max() + 1) + q[:, 1]) * (q[:, 2].max() + 1) + q[:, 2]
-        _, keep = np.unique(key, return_index=True)
+        _, keep, inv = np.unique(key, return_index=True, return_inverse=True)
+        fid_all, inv = fid, inv.ravel()                                  # every face keeps its samples for the share
         pts, fid = pts[keep], fid[keep]
         nrm = mesh.face_normals[fid]
         # the opposite wall of a thin wall lies inside a small ball just behind the sample: search only there
@@ -768,7 +769,9 @@ def thin_faces(mesh, thin_mm=2.0, max_samples=120_000):
             along = (d * ni).sum(1)                          # < 0: j lies behind i, inside the material
             hit = (i != j) & ((nrm[j] * ni).sum(1) < -0.5) & (along < -0.05 * thin_mm) & (along > -thin_mm * 1.05)
             ts[i[hit]] = True
-        share = np.bincount(fid, ts.astype(float), minlength=nf) / np.maximum(np.bincount(fid, minlength=nf), 1)
+        # share over all samples: a sliver triangle whose samples were merged into a neighbour's cell takes that
+        # cell's result instead of counting as 0
+        share = np.bincount(fid_all, ts[inv].astype(float), minlength=nf) / np.maximum(np.bincount(fid_all, minlength=nf), 1)
         return share >= 0.5
     except Exception:
         return np.zeros(nf, bool)
@@ -1245,6 +1248,8 @@ def xsec_term(t, R, prio=None):
     the part only (its start and end belong to O-FIRST / O-LAST). SH 5.1.4: thin/thick < 0.5 between layers,
     > 25 % per 5 mm."""
     m = t.mesh
+    if not m.is_watertight:                       # slices of an open mesh do not close: the profile is meaningless
+        return 0.0
     z = m.vertices @ R[2]
     H = float(z.max() - z.min())
     step = max(1.0, H / 100.0)

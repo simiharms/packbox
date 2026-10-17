@@ -86,15 +86,36 @@ def surface_points(V, F, h):
     return surface_samples(V, F, h)[0]
 
 
-def voxelize_solid(mesh, pitch):
-    """filled voxel model of a (closed) mesh at the given pitch: (bool grid, origin). Open meshes give a shell."""
+def voxelize_solid(mesh, pitch, cavities=False):
+    """filled voxel model of a (closed) mesh at the given pitch: (bool grid, origin). Open meshes give a shell.
+    cavities=True keeps enclosed cavities empty: bodies with inverted normals (negative volume, the inner shells of a
+    hollow part) are subtracted instead of filled."""
     V = np.asarray(mesh.vertices, float)
-    pts = surface_points(V, np.asarray(mesh.faces), pitch / 3)
     o = V.min(0)
-    idx = np.floor((pts - o) / pitch).astype(int)
-    K = np.zeros(idx.max(0) + 1, bool)
-    K[idx[:, 0], idx[:, 1], idx[:, 2]] = True
-    return fill_holes(K), o
+    shape = np.floor((V.max(0) - o) / pitch).astype(int) + 1
+
+    def shell(m):
+        pts = surface_points(np.asarray(m.vertices, float), np.asarray(m.faces), pitch / 3)
+        idx = np.clip(np.floor((pts - o) / pitch).astype(int), 0, shape - 1)   # rounding can put samples at -1
+        K = np.zeros(shape, bool)
+        K[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+        return K
+
+    inner = []
+    if cavities:
+        try:
+            bodies = mesh.split(only_watertight=False)
+            inner = [b for b in bodies if len(bodies) > 1 and b.is_watertight and float(b.volume) < -1e-6]
+        except Exception:
+            inner = []
+    if not inner:
+        return fill_holes(shell(mesh)), o
+    S = shell(mesh)
+    solid = fill_holes(S)
+    for b in inner:
+        Kb = shell(b)
+        solid &= ~(fill_holes(Kb) & ~Kb)                            # the cavity's inside, not its wall
+    return solid | S, o
 
 
 def area_profile(mesh, R, step=0.25):
