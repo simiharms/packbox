@@ -35,7 +35,7 @@ from packbox_rules import (                                          # the rule 
     BOX_PRESETS, PRIORITIES, COSMETIC_W, HOLES_CRITICAL_X, GOALS, GOAL_LABELS, EMPHASIS_PRESETS, PRIORITY_LABELS,
     ORIENT_RULES, RULES, CONFLICTS, CONFLICT_BY_ID, TERM_WEIGHTS, TERM_RULE, MATERIALS, PRINT_PROFILES, GROUPING,
     goal_shares, mix_weights, part_shares, part_weights, part_quality, part_grouping, analyze, reclassify,
-    candidate_orientations, allowed_orientation, orientation_penalties, hp_penalty, best_orientation, process_advice,
+    candidate_orientations, allowed_orientation, orientation_penalties, hp_penalty, xsec_term, best_orientation, process_advice,
     dst_axis_name, rulebook_json, explain_terms, segment_region, seed_face, region_info, face_role_regions)
 from packbox_geom import pool2, ball, dilate, fill_holes, surface_points, surface_samples, area_profile
 
@@ -785,7 +785,8 @@ class Packer:
 
     def orientations(self, t: Template):
         """candidate orientations and their rule-book penalties (orientation_penalties: the slow cross-section term
-        for the best 24 only), Monte Carlo refinement, box fit, quality filter and the Z spins of grouped families"""
+        for the best 24 only), Monte Carlo refinement, box fit, the real cross-section term of every candidate that can
+        pass the quality filter, quality filter and the Z spins of grouped families"""
         s = self.s
         mode = t.rules.get("orientation", "auto")
         Rs = [R for R in candidate_orientations(t, s.orient_level) if allowed_orientation(R, t.rules)] or [np.eye(3)]
@@ -803,14 +804,39 @@ class Packer:
             keep_i = np.flatnonzero(fits)
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
         # quality filter: the higher the quality, the closer to the HP-best (fitting) orientation a candidate must be
+        delta = 3.0 * (1 - part_quality(t, s)) ** 2 + 0.08
+        if mode == "auto":
+            pen, terms = self._real_xsec(t, Rs, pen, terms, prio, delta)
         if mode == "auto" and len(Rs) > 1:
-            delta = 3.0 * (1 - part_quality(t, s)) ** 2 + 0.08
             keep_i = [i for i in range(len(Rs)) if pen[i] <= pen.min() + delta]
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
         t.orients, t.penalty, t.terms, t.n_free = list(Rs), np.asarray(pen, float), list(terms), len(Rs)
         t.spins, t.spin_base, t.ext, t.profiles = {}, {}, {}, {}
         if part_grouping(t, s) == "grouped" and t.source != CAGE_SRC:
             self._add_spins(t, prio, mode)
+
+    def _real_xsec(self, t, Rs, pen, terms, prio, delta):
+        """the real O-XSEC term of every candidate that can pass the quality filter: orientation_penalties computes it
+        for its best 24 by the other terms, over all candidates (in a short box maybe none of them fits), and gives the
+        others an estimate, which then decides the decoder's choice, J's quality term and the report. The other terms
+        are a lower bound of a total, so the candidates are re-scored in that order until the bound exceeds the best
+        total + delta. O-XSEC only depends on the z row of the rotation (Z spins share it)."""
+        w = float(prio.get("xsec", 0.0))
+        if w <= 0 or not len(Rs):
+            return pen, terms
+        pen, terms = np.array(pen, float), list(terms)
+        fast = pen - w * np.array([float((tm or {}).get("xsec", 0.0)) for tm in terms])
+        cache, best = {}, float("inf")
+        for i in np.argsort(fast, kind="stable"):
+            if fast[i] > best + delta + 1e-3:
+                break
+            key = tuple(np.round(Rs[i][2], 4).tolist())
+            if key not in cache:
+                cache[key] = xsec_term(t, Rs[i], prio)
+            p, tm = hp_penalty(t, Rs[i], prio)
+            pen[i], terms[i] = p + w * cache[key], dict(tm, xsec=round(float(cache[key]), 3))
+            best = min(best, pen[i])
+        return pen, terms
 
     def _fits(self, t, R):
         s = self.s
