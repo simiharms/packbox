@@ -66,7 +66,9 @@ check (parts) covers every format.
   Skipped with INFO while `packbox_optimizer` is not importable; the job still runs and the INFO row says whether
   greedy placement misses the layout (with the v2.5 engine it places 1 of 2 and 1 of 4 parts: the traps hold).
 * **robust** - open mesh, inverted normals, two bodies in one STL, two solids in one STEP, a 2 mm cube (cage), a
-  500 mm bar (cannot fit), a bracket exported in inches; all that load are packed in one audited job.
+  700 mm bar (longer than the 577 mm usable space diagonal of the 5600 box: fits in no orientation; the ROBUST row
+  expects it unplaced only when it is longer than the diagonal of the box in use), a bracket exported in inches; all
+  that load are packed in one audited job.
 * **random** - `--random N` parts of random kinds, sizes, orientations in the file and formats: analysis check plus
   one audited holistic job.
 * **api** - in-process app server on a free port: config, upload, part mesh / preview, region, rules, pack, job,

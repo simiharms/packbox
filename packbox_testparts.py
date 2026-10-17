@@ -343,7 +343,10 @@ def robust_parts(out_dir):
     add("robust_multibody_step", None, "two solids in one STEP (split into two parts)", dict(templates=2),
         shape=shape_of("multi_body", {}), formats=("step",))
     add("robust_tiny", T.box((2, 2, 2)), "2 mm cube: below the voxel size, goes into the small-parts cage")
-    add("robust_oversize", T.box((500, 40, 40)), "500 mm: cannot fit the 380 mm box in any orientation")
+    # longer than the space diagonal of the 5600's usable volume (360 x 264 x 365 mm: 577 mm), so no orientation fits;
+    # a 500 mm bar would fit diagonally
+    add("robust_oversize", T.box((700, 40, 40)), "700 mm: longer than the usable space diagonal of the 380 x 284 x 380 mm "
+        "box (577 mm), fits in no orientation")
     br = mesh_of(shape_of("bracket", KINDS["bracket"])); br.apply_scale(1 / 25.4)
     add("robust_inch_scale", br, "bracket exported in inches (25.4x too small when read as mm)")
     return out

@@ -239,12 +239,23 @@ def job_robust(a, prof, out, log):
                             "loads; " + ", ".join(f"{k} {v}" for k, v in e.items()), "; ".join(bad) or part.note))
             ts += got
     if ts:
-        res, jr = run_job("robust", ts, settings_for(a, prof), out / "jobs", log, False, "robust")
-        if jr is not None and any(t.name.startswith("robust_oversize") for t in ts):
+        st = settings_for(a, prof)
+        res, jr = run_job("robust", ts, st, out / "jobs", log, False, "robust")
+        over = [t for t in ts if t.name.startswith("robust_oversize")]
+        if jr is not None and over:
+            # it must come back unplaced only when it fits in no orientation: longer than the usable space diagonal
+            inner = np.array(st.box, float) - [2 * st.wall_xy, 2 * st.wall_xy, st.wall_z + st.wall_top]
+            L, diag = float(np.ptp(np.asarray(over[0].mesh.vertices), axis=0).max()), float(np.linalg.norm(inner))
             ok = "robust_oversize" in jr["unplaced_parts"]
-            rows.append(row("robust", "robust_oversize", "ROBUST", "PASS" if ok else "FAIL",
-                            f"unplaced: {jr['unplaced_parts'] or 'none'}", "the 500 mm part is reported unplaced",
-                            "" if ok else "a part longer than the box was not reported unplaced"))
+            if L > diag:
+                rows.append(row("robust", "robust_oversize", "ROBUST", "PASS" if ok else "FAIL",
+                                f"unplaced: {jr['unplaced_parts'] or 'none'}",
+                                f"the {L:.0f} mm part (usable space diagonal {diag:.0f} mm) is reported unplaced",
+                                "" if ok else "a part that fits in no orientation was not reported unplaced"))
+            else:
+                rows.append(row("robust", "robust_oversize", "ROBUST", "INFO", f"unplaced: {jr['unplaced_parts'] or 'none'}",
+                                f"part longer than the usable space diagonal ({diag:.0f} mm)",
+                                f"the {L:.0f} mm part fits this box diagonally: no expectation"))
         rows += res
         return rows, jr
     return rows, None
