@@ -120,6 +120,9 @@ async function showJobIssues() {
       for (const t of Object.values(data.templates)) for (const v of t.variants) v.maskArr = decodeMask(v.mask);
       for (const t of Object.values(jobIss?.data.templates || {})) for (const v of t.variants) v.prep?.g.dispose();
       jobIss = { id, data };
+      for (const [url, p] of prepOf) {               // the meshes of earlier jobs' issue maps
+        if (!url.startsWith(`/api/job/${id}/`)) { prepOf.delete(url); p.then((c) => { c.g.dispose(); c.e?.dispose(); }, () => {}); }
+      }
     }
     const { data } = jobIss, keys = Object.keys(data.templates);
     const preps = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await loadPrep(`/api/job/${id}/geom/${encodeURIComponent(k)}.glb`)])));
@@ -659,7 +662,7 @@ async function execute() {
 function startJob(id, framesSupported) {
   job = { id, frames: [], fnext: 0, supported: framesSupported, t0: performance.now(), last: null, fails: 0 };
   logLen = 0; placeT0 = null; $('log').textContent = '';
-  stopReplay(); motion.reset(); motionJob = id; motionColors = {};
+  stopReplay(); motion.forget(); motionJob = id; motionColors = {};
   $('density-label').classList.add('hidden'); setLabel('');
   view.section.pinned = false; view.section.temp = null; view.applySection();
   pill('packing …', 'run');
@@ -939,6 +942,7 @@ async function startReplay() {
   if (!frames.length || !isCurrent()) return;
   (lastResult.s.templates || []).forEach((t) => (motionColors[t.key] = t.color));
   Object.entries(lastResult.s.colors || {}).forEach(([name, c]) => { const t = (lastResult.s.templates || []).find((x) => x.name === name); if (t) motionColors[t.key] = c; });
+  if (motionJob !== id) motion.forget();
   motionJob = id; motion.reset(); motion.attach(); legend.hide();
   replay = new Replay(motion, frames, (t, f) => {
     $('rp-t').value = Math.round((1000 * t) / replay.T);

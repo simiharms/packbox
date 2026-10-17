@@ -33,6 +33,7 @@ FRAMES = "frames" in inspect.signature(pc.pack).parameters
 FRAME_PAGE = 200                 # frames per response of /frames
 FRAME_LAYOUT_CAP = 600           # stored "layout" frames per job; older ones are thinned out (replay keeps the shape)
 LOG_KEEP = 400                   # log lines kept per job; older ones are dropped (job["log0"] counts them)
+KEEP_JOBS = 3                    # finished jobs that keep placement, templates, frames and geometry in memory
 # requests from other web sites (DESIGN 4.1): a POST / DELETE carries this header (web/util.js api(), the uploader) or
 # a JSON / binary Content-Type; a cross-site page can send neither without a CORS preflight, which is never answered
 CLIENT_HEADER = "X-Packbox"
@@ -260,6 +261,19 @@ def add_frame(job, d):
                 job["n_layout"] -= len(drop)
 
 
+def evict_old_jobs():
+    """only the newest KEEP_JOBS finished jobs keep their heavy data (placement, templates with their kernels, frames,
+    geometry, issue map); older ones keep summary, log and files, like a job restored from disk"""
+    done = sorted((j for j in list(STATE.jobs.values()) if j["status"] != "running"), key=lambda j: j["t0"])
+    for j in done[:-KEEP_JOBS]:
+        with j.get("export_lock") or threading.Lock():      # an export or issue map being made finishes first
+            for k in ("placed", "unplaced", "templates", "out", "issues"):
+                j.pop(k, None)
+            j["tmap"], j["geom"] = {}, {}
+        with j["flock"]:
+            j["frames"], j["n_layout"] = [], 0
+
+
 def run_job(job_id, payload):
     job = STATE.jobs[job_id]
     try:
@@ -320,6 +334,7 @@ def run_job(job_id, payload):
         with STATE.lock:
             if STATE.busy == job_id:
                 STATE.busy = None
+        evict_old_jobs()
 
 
 def rule_book_orientation(t, settings):
@@ -703,7 +718,8 @@ class Handler(BaseHTTPRequestHandler):
         if job is None or not job.get("summary"):
             return self._json({"error": "no result"}, 404)
         if "placed" not in job:                         # restored jobs keep no placement (a live one may place none)
-            return self._json({"error": "this result was restored from disk - pack again to see its issue map"}, 410)
+            return self._json({"error": "this result is no longer in memory (restored from disk or an older job) - "
+                                        "pack again to see its issue map"}, 410)
         with job["export_lock"]:
             if job.get("issues") is None:
                 job["issues"] = json.dumps(clean(job_issues(job)), separators=(",", ":")).encode()
@@ -815,7 +831,8 @@ class Handler(BaseHTTPRequestHandler):
         if files.get(kind) and Path(files[kind]).exists():
             return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=0))
         if "placed" not in job:                         # restored jobs keep no placement (a live one may place none)
-            return self._json({"error": "this result was restored from disk - pack again to export"}, 410)
+            return self._json({"error": "this result is no longer in memory (restored from disk or an older job) - "
+                                        "pack again to export"}, 410)
         if not job["placed"] and kind != "pdf":
             return self._json({"error": f"no part was placed - nothing to export as {kind.upper()} "
                                         f"(the PDF report lists the unplaced parts)"}, 409)

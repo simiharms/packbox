@@ -33,6 +33,12 @@ export class Motion {
     this.best = null; this.stage = ''; this.t = 0; this.v.invalidate();
   }
   get count() { return this.state.size; }
+  /* another job: its template meshes (the cage above all) are not those of the last one */
+  forget() {
+    this.reset();
+    for (const c of this.prep.values()) { c.g.dispose(); c.e?.dispose(); }
+    this.prep.clear(); this.loading.clear();
+  }
 
   apply(f, animate = this.animate) {
     if (f.kind === 'layout') {
