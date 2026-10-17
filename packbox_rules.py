@@ -1528,7 +1528,11 @@ def process_advice(templates, placed, settings, density=None):
         adv.append("TPU: TPU material profile, >= 6 mm between parts, do not mix with PA12 in one build. [SH 2.2.1]")
     if material == "PA12FR":
         adv.append("PA12FR: avoid massive parts in the centre (yellowish hue). [HP56 p31]")
-    adv.append("Environment: 20-30 deg C (optimal 24-26 deg C), 50-70 % RH for PA12; fresh powder ratio as specified. [HP56 p4, SH 3.1]")
+    if material == "TPU":
+        adv.append("Environment: keep the room and powder conditions of the TPU material profile. [SH 2.2]")
+    else:
+        adv.append(f"Environment: 20-30 deg C (optimal 24-26 deg C), 50-70 % RH for {MATERIALS.get(material, material)}; "
+                   f"fresh powder ratio as specified. [HP56 p4, SH 3.1]")
     adv.append("Repeat jobs: keep the orientation and print configuration constant for repeatability. [HP56 p11]")
     if mode == "shop":
         adv.append("Rule priority: shop handbook first on the listed conflicts (K1-K11).")
