@@ -1,17 +1,17 @@
-# REPORT workstream notes (packbox_report.py)
+# REPORT workstream notes (knapsack_report.py)
 
 ## Progress log
 * v4 (v4-audit, 2026-10-17), rule book 4.0 - HP documents and HP partners only:
   * the pre-slice checklist is built on the HP guide: 18 items with their source (HP56 pages, HPSS, HPDG, FAM-TPU, or
-    PB where packbox checks something HP does not state); items the rule audit judges take its worst status
+    PB where knapsack checks something HP does not state); items the rule audit judges take its worst status
     (orientation lock, grouping, centre / low); the earlier checklist and every reference to the shop handbook are
     gone from the report
-  * fused area: the limits are packbox defaults (HP gives no number, K24) read from the engine's `jumps` or the
+  * fused area: the limits are knapsack defaults (HP gives no number, K24) read from the engine's `jumps` or the
     settings (jump_1mm, +0.10 Fast; jump_5mm; peak_x); six tiles (change in 1 mm / over 5 mm, peak layer, start,
     finish - both first / last 3 mm against 1x the reference area -, near-zero gaps); the chart shows the reference
     area, the peak limit and the start / finish bands; violations of kind peak / start / finish listed with their
-    ratio. The check itself is `packbox_audit.profile_jumps` (the rule book's definition with
-    `packbox_core.REL_FLOOR`), so report and audit agree; without it the engine's figures are shown
+    ratio. The check itself is `knapsack_audit.profile_jumps` (the rule book's definition with
+    `knapsack_core.REL_FLOOR`), so report and audit agree; without it the engine's figures are shown
   * families table: base levels, copies per level, aligned pairs (no Z-stagger); grouped families PASS on one plane
     without aligned copies; relaxed parts marked
   * relaxed orientations: cover ("Relaxed orientation" row), parts table (block header) and a note under it on the
@@ -29,7 +29,7 @@
 `write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> str` (the path).
 * `placed` / `unplaced` / `templates` may be empty or None (summary-only report: e.g. a job restored from disk);
   `unplaced` takes `[(Template, copy)]` or names; `settings` a Settings, a dict or None (then `summary["settings"]`).
-* `audit`: rows of `packbox_audit.audit`; when None the report calls `packbox_audit.audit(...)` if importable and
+* `audit`: rows of `knapsack_audit.audit`; when None the report calls `knapsack_audit.audit(...)` if importable and
   says so on the page otherwise. The checklist uses the same rows.
 * After a call, `write_report_pdf.last_info = {pages, seconds, views_seconds, part_views_seconds}`.
 * Summary keys read, all optional (a missing or malformed key gives "-" or a note): `name, placed, requested,
@@ -56,7 +56,7 @@
 
 ## Print-risk areas (owner's request 2026-10-17)
 * One block per placed part type with problems: views from above and from below in the orientation of the first copy,
-  faces coloured by `packbox_rules.issue_map` + `issue_colors`, legend of the problems present (area share, rule id,
+  faces coloured by `knapsack_rules.issue_map` + `issue_colors`, legend of the problems present (area share, rule id,
   `fix`), and the part-level terms (weighted contribution >= 0.1). Parts without problems are named in one line.
 * When the copies of a part use different Z directions (scattered parts) the header says so; only the first copy's
   orientation is drawn. Unplaced parts get no view.
@@ -64,7 +64,7 @@
 ## Open points
 * Fonts: the first installed of Inter / Segoe UI / Roboto / Helvetica / Arial / Liberation Sans / DejaVu Sans,
   embedded as TrueType (Type 3 for .otf). Offline, matplotlib only.
-* The relative jump measure follows `packbox_core.REL_FLOOR` (0.25 at 7d2a8e3; 1.0 once the engine defines it): the
+* The relative jump measure follows `knapsack_core.REL_FLOOR` (0.25 at 7d2a8e3; 1.0 once the engine defines it): the
   1 mm / 5 mm figures of the sample drop with the integration.
 * Tests used (not shipped): the short packs above -> report -> pdftoppm PNGs, checked page by page; summary-only,
   empty and malformed summaries.

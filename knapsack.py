@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-packbox - command line.  (Browser interface: python packbox_app.py)
+knapsack - command line.  (Browser interface: python knapsack_app.py)
 
-    python packbox.py --box 380 284 380 --gap 5 --quality 0.6 --priority accuracy bracket.step:4 cover.stl:2 -o build
-    python packbox.py --job job.json -o build
+    python knapsack.py --box 380 284 380 --gap 5 --quality 0.6 --priority accuracy bracket.step:4 cover.stl:2 -o build
+    python knapsack.py --job job.json -o build
 
 See README.md (usage) and RULES.md (HP Multi Jet Fusion orientation rules used by --quality).
 Exit code: 0 every part fits, 2 some parts did not fit, 3 the PDF report (--report-pdf) was asked for but not written.
@@ -11,7 +11,7 @@ Exit code: 0 every part fits, 2 some parts did not fit, 3 the PDF report (--repo
 from __future__ import annotations
 import argparse, json, sys, time
 from pathlib import Path
-import packbox_core as pc
+import knapsack_core as pc
 
 
 def main(argv=None):
@@ -29,7 +29,7 @@ def main(argv=None):
     ap.add_argument("--wall-xy", type=float, help=f"min distance to the side walls, mm (default {d.wall_xy:g}, HP56 p39)")
     ap.add_argument("--wall-z", type=float, help=f"min distance to the floor, mm (default {d.wall_z:g}; v2: also the top if "
                                                  "--wall-top is not given)")
-    ap.add_argument("--wall-top", type=float, help=f"min distance below the maximum build height, mm (default {d.wall_top:g}, packbox default)")
+    ap.add_argument("--wall-top", type=float, help=f"min distance below the maximum build height, mm (default {d.wall_top:g}, knapsack default)")
     ap.add_argument("--material", choices=sorted(pc.MATERIALS), type=str.upper, help="material (default PA12; TPU is not covered by HP56)")
     ap.add_argument("--profile", choices=sorted(pc.PRINT_PROFILES), type=str.lower,
                     help="print profile: stair-stepping limits and advice (default balanced)")
@@ -43,7 +43,7 @@ def main(argv=None):
     ap.add_argument("--grouping", choices=("scattered", "grouped", "mixed"),
                     help="build default for parts without their own grouping rule: scattered (fill gaps) or grouped")
     ap.add_argument("--jump-limits", type=float, nargs=3, metavar=("1MM", "5MM", "PEAK"),
-                    help="fused-area limits (packbox defaults, HP gives no number): relative change within 1 mm and "
+                    help="fused-area limits (knapsack defaults, HP gives no number): relative change within 1 mm and "
                          "5 mm, peak ratio (default 0.40 0.25 1.5)")
     ap.add_argument("--big-part", type=float, help="parts longer than this (mm) count as big (default 200)")
     ap.add_argument("--thin-wall", type=float, help="walls thinner than this (mm) count as thin (default 2)")
@@ -75,7 +75,7 @@ def main(argv=None):
     ap.add_argument("--step-mode", choices=("solid", "file"), default="solid")
     ap.add_argument("--mesh-in-step", choices=("tessellated", "brep", "none"), default="tessellated")
     ap.add_argument("-o", "--out", default="packed")
-    ap.add_argument("--report-pdf", metavar="PATH", help="also write the PDF report of the build (packbox_report)")
+    ap.add_argument("--report-pdf", metavar="PATH", help="also write the PDF report of the build (knapsack_report)")
     ap.add_argument("--no-preview", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
@@ -126,8 +126,8 @@ def main(argv=None):
     if "box" not in cfg:
         sys.exit("error: give the box size with --box X Y Z (or in the job file)")
     settings = pc.Settings.from_dict(cfg)
-    log = (lambda m: print(m) if m.startswith("packbox") else None) if a.quiet else print
-    print("packbox: loading parts")
+    log = (lambda m: print(m) if m.startswith("knapsack") else None) if a.quiet else print
+    print("knapsack: loading parts")
     templates = []
     for p, q, rules, nm in items:
         if q > 0:
@@ -136,38 +136,38 @@ def main(argv=None):
         sys.exit("error: no input parts")
     summary, placed, unplaced = pc.pack(templates, settings, a.out, a.mesh_in_step, not a.no_preview, log=log,
                                         formats=tuple(f.strip().lower() for f in a.formats.split(",") if f.strip()))
-    print("packbox: process advice (HP guide):")
+    print("knapsack: process advice (HP guide):")
     for line in summary["advice"]:
         print("   -", line)
     if unplaced:
         n = sum(r["placed"] for r in summary.get("per_part", []))
-        print(f"packbox: not everything fits: {n} of {n + len(unplaced)} parts are in the box")
+        print(f"knapsack: not everything fits: {n} of {n + len(unplaced)} parts are in the box")
         for r in summary.get("per_part", []):
             if r["placed"] < r["requested"]:
                 print(f"   - {r['name']}: {r['placed']} of {r['requested']}")
-    print("packbox: files ->", ", ".join(summary["files"].values()))
+    print("knapsack: files ->", ", ".join(summary["files"].values()))
     if a.report_pdf and write_report(a.report_pdf, summary, placed, unplaced, templates, settings) is None:
         return 3                                              # asked for and not written: a script must not assume it exists
     return 0 if not unplaced else 2
 
 
 def write_report(path, summary, placed, unplaced, templates, settings):
-    """the PDF report (packbox_report, imported only when asked for); a missing module is not an error of the packing"""
+    """the PDF report (knapsack_report, imported only when asked for); a missing module is not an error of the packing"""
     try:
-        import packbox_report
+        import knapsack_report
     except ImportError as ex:
-        print(f"packbox: no PDF report - the module packbox_report is not available ({ex})")
+        print(f"knapsack: no PDF report - the module knapsack_report is not available ({ex})")
         return None
     used = list(templates)
     for p in placed:                                          # the small-parts cage is a template of the build too
         if all(p.template is not t for t in used):
             used.append(p.template)
     try:
-        out = packbox_report.write_report_pdf(summary, placed, unplaced, used, settings, path)
+        out = knapsack_report.write_report_pdf(summary, placed, unplaced, used, settings, path)
     except Exception as ex:
-        print(f"packbox: the PDF report failed: {type(ex).__name__}: {ex}")
+        print(f"knapsack: the PDF report failed: {type(ex).__name__}: {ex}")
         return None
-    print("packbox: report ->", out)
+    print("knapsack: report ->", out)
     return out
 
 

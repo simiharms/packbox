@@ -1,5 +1,5 @@
 """
-packbox_rules - the rule book of packbox 4: rule catalogue with sources, hierarchy and conflicts, part analysis,
+knapsack_rules - the rule book of knapsack 4: rule catalogue with sources, hierarchy and conflicts, part analysis,
 orientation penalty, face regions (cosmetic / text / datum faces) and process advice.
 
 Sources (HP and HP-partner documents only; HP56 page numbers are the PDF pages of the local file):
@@ -11,10 +11,10 @@ Sources (HP and HP-partner documents only; HP56 page numbers are the PDF pages o
   HPSS  HP SmartStream 3D Build Manager user guide (definition of the packing density).
   HP1200 HP Jet Fusion 1200 product page / FAQ (another printer; part spacing only).
   FAM-TPU Forward AM "Business and Technology Overview of Ultrasint TPU01" (2023) - TPU is not covered by HP56.
-  PB    packbox defaults where HP gives no number (adjustable; marked as such everywhere).
-  USER  decisions of the shop owner given to packbox directly (dated).
+  PB    knapsack defaults where HP gives no number (adjustable; marked as such everywhere).
+  USER  decisions of the shop owner given to knapsack directly (dated).
   The HP17 / HPDG / HPSS / HP1200 / FAM-TPU statements were taken from search excerpts (the documents could not be
-  opened here): wording and page are to be checked before relying on them; packbox cites them as "(excerpt)".
+  opened here): wording and page are to be checked before relying on them; knapsack cites them as "(excerpt)".
 
 Hierarchy (what wins when two rules pull a part in different directions):
   L0  hard constraints: box, wall / floor / ceiling clearances, part-to-part gaps. Never traded.
@@ -33,7 +33,7 @@ from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation as Rot
 
-from packbox_geom import surface_samples, voxelize_solid, area_profile
+from knapsack_geom import surface_samples, voxelize_solid, area_profile
 
 RULEBOOK_VERSION = "4.0"
 SOURCES = {
@@ -43,8 +43,8 @@ SOURCES = {
     "HPSS": "HP SmartStream 3D Build Manager user guide (excerpts)",
     "HP1200": "HP Jet Fusion 1200 product page / FAQ (excerpts)",
     "FAM-TPU": "Forward AM - Business and Technology Overview of Ultrasint TPU01 (2023, excerpts)",
-    "PB": "packbox default (HP gives no number; adjustable)",
-    "USER": "shop owner's decision given to packbox",
+    "PB": "knapsack default (HP gives no number; adjustable)",
+    "USER": "shop owner's decision given to knapsack",
 }
 LEVELS = {
     0: "Hard constraint (never traded)",
@@ -81,8 +81,8 @@ FACE_ROLES = {
 GROUPING = {"grouped": "Grouped (side by side, one plane)", "scattered": "Scattered (fill gaps)"}
 
 # =========================================================================== rule catalogue
-# id, level, scope, title, sources, rule (what the guide says), impl (what packbox does), terms (penalty terms that
-# implement it), conflicts (ids of CONFLICTS). The audit (packbox_audit) checks every rule by its id.
+# id, level, scope, title, sources, rule (what the guide says), impl (what knapsack does), terms (penalty terms that
+# implement it), conflicts (ids of CONFLICTS). The audit (knapsack_audit) checks every rule by its id.
 RULES = [
     # ---- L0 hard constraints
     dict(id="C-BOX", level=0, scope="constraint", title="Inside the printable volume, away from walls, floor and ceiling",
@@ -91,7 +91,7 @@ RULES = [
          rule="Avoid the borders of the build unit: parts at least 10 mm (up to 15 mm) from the side walls. HP gives "
               "no number for the floor and the top.",
          impl="Hard limits wall_xy (default 10 mm, HP56 p39), wall_z (5 mm) and wall_top (10 mm) - the last two are "
-              "packbox defaults; every placement is checked on the mesh.",
+              "knapsack defaults; every placement is checked on the mesh.",
          terms=[], conflicts=["K15"]),
     dict(id="C-GAP", level=0, scope="constraint", title="Part-to-part clearance",
          sources=["HP56 p5 (5 mm)", "HPDG (3 mm; 2 mm for parts of about 1 cm3)", "HP1200 (about 3 mm)"],
@@ -174,7 +174,7 @@ RULES = [
     dict(id="O-XSEC", level=2, scope="orientation", title="The part's own cross-section changes gradually",
          sources=["HP56 p6 Fig 2 (avoid drastic changes of the printed area per layer)", "HP56 p13 (abrupt cross-section "
                   "changes are warpage-prone)", "PB (thresholds)"],
-         rule="Orient each part so its own fused area per height changes gradually. HP gives no number; packbox uses a "
+         rule="Orient each part so its own fused area per height changes gradually. HP gives no number; knapsack uses a "
               "thin/thick ratio of 0.5 between neighbouring layers and 25 % per 5 mm (adjustable defaults).",
          impl="Profile of the part per 1-2 mm in the candidate orientation (interior only; start and end are O-FIRST / "
               "O-LAST). Computed for the short list of best candidates (it is the slowest term).",
@@ -272,7 +272,7 @@ RULES = [
                   "are small)", "HP17 (start with a small area to fuse and finish with a small area)",
                   "PB (thresholds: HP gives no number)"],
          rule="The fused area per layer changes gradually, has no peaks, and the build starts and ends with small "
-              "areas. HP gives no numbers; packbox defaults (adjustable): <= 40 % change within 1 mm (50 % in Fast), "
+              "areas. HP gives no numbers; knapsack defaults (adjustable): <= 40 % change within 1 mm (50 % in Fast), "
               "<= 25 % within 5 mm, no layer above 1.5x the reference area, first and last 3 mm below 1x.",
          impl="Thermal term while placing (peaks, start, interior jumps), the build score J and the cross-section "
               "optimizer; the reference area is the parts' volume over the compact build height.",
@@ -317,7 +317,7 @@ RULE_BY_ID = {r["id"]: r for r in RULES}
 # =========================================================================== conflicts and their resolution
 CONFLICTS = [
     # hp: what HP56 says; other: what other HP or HP-partner documents say ('-': nothing); resolution["hp"]: what
-    # packbox does. "USER" = the owner's decision. Ids of v3 conflicts that came from the shop handbook are retired.
+    # knapsack does. "USER" = the owner's decision. Ids of v3 conflicts that came from the shop handbook are retired.
     dict(id="K1", title="Big thin flat parts: flat, or tilted against capillarity and stepping",
          hp="HP56 p14: big thin parts flat where warpage is the main concern; p17: angle a flat part slightly against "
             "capillarity if that matters more than its accuracy; p24: a real tilt of 0-1 deg gives clear lines.",
@@ -373,7 +373,7 @@ CONFLICTS = [
     dict(id="K13", title="Minimum part-to-part gap 5 or 3 mm",
          hp="HP56 p5: 5 mm minimum.",
          other="HPDG: 3 mm, 2 mm for parts of about 1 cm3; HP1200: about 3 mm (excerpts).",
-         resolution={"hp": "Default 5 mm; packbox never goes below 3 mm (L0)."}),
+         resolution={"hp": "Default 5 mm; knapsack never goes below 3 mm (L0)."}),
     dict(id="K14", title="Vertical gap between stacked parts",
          hp="HP56 p5: 5 mm in every direction; p7 / p33: > 10 mm around sink / bubble-prone parts, especially above.",
          other="-",
@@ -383,7 +383,7 @@ CONFLICTS = [
             "number for the floor and the top.",
          other="HP17: avoid the borders (excerpt).",
          resolution={"hp": "10 mm hard limit to the side walls, a soft border band to ~15 mm; floor 5 mm and top "
-                           "10 mm are packbox defaults (adjustable)."}),
+                           "10 mm are knapsack defaults (adjustable)."}),
     dict(id="K16", title="Many parts want the centre",
          hp="HP56 p7 / p11 / p14 / p28 / p34: critical, warpage-prone, dense and small-feature parts centred; p5: "
             "distribute homogeneously, big parts must not heat small neighbours.", other="-",
@@ -416,7 +416,7 @@ CONFLICTS = [
          hp="HP56 p6: avoid drastic changes of the printed area per layer (no number).",
          other="HP17: start and finish with a small area to fuse (no number). No HP or partner document gives a "
                "limit per layer.",
-         resolution={"hp": "packbox defaults, adjustable: > 40 % within 1 mm (50 % Fast) and > 25 % within 5 mm are "
+         resolution={"hp": "knapsack defaults, adjustable: > 40 % within 1 mm (50 % Fast) and > 25 % within 5 mm are "
                            "jumps; layers above 1.5x the reference area are peaks; the first and last 3 mm should "
                            "stay below the reference area."}),
     dict(id="K25", title="Even layers vs. tapering ends",
@@ -441,15 +441,15 @@ CONFLICTS = [
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
 UNDEFINED_TERMS = {
-    "dense part": "HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). packbox: at least half of the "
+    "dense part": "HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). knapsack: at least half of the "
                   "material lies inside walls thicker than dense_wall (default 10 mm): the part of the solid that balls "
                   "of that diameter fill (voxel distance transform, near-limit voxels by their distance to the "
                   "surface). Half, because the dense rules are about thermal mass: a part with a few thick bosses but "
                   "4 mm walls elsewhere is not dense.",
-    "big part": "HP56 p18 does not define it. packbox: longest dimension > big_part_mm (default 200 mm, HP17's threshold).",
+    "big part": "HP56 p18 does not define it. knapsack: longest dimension > big_part_mm (default 200 mm, HP17's threshold).",
     "thin & long": "Longest / middle dimension >= 10 (HP56 p13).",
     "flat & thin": "Middle / smallest dimension >= 10 (HP56 p11).",
-    "flat panel": "Flat & thin with span >= 100 mm or a planar face >= 80 cm2 (packbox class, no rule of its own).",
+    "flat panel": "Flat & thin with span >= 100 mm or a planar face >= 80 cm2 (knapsack class, no rule of its own).",
     "small feature / thin wall": "Opposite faces closer than thin_wall_mm (default 2 mm, HP56 p33).",
     "last / first area": "Near-horizontal planar faces reaching into the top / bottom 3 mm of the part.",
     "scarce volume": "Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed).",
@@ -576,7 +576,7 @@ def part_weights(t, settings):
     elif profile == "balanced":
         w["thinwall"] *= 1.5                                     # HP56 p33: porosity more likely in Balanced mode
     lw = (_sget(settings, "learned_weights", None) or {}).get("orient") or {}
-    for k, m in lw.items():                                      # learned multipliers (packbox_learn), L2 / L3 only
+    for k, m in lw.items():                                      # learned multipliers (knapsack_learn), L2 / L3 only
         if k in ORIENT_TERMS and k in w:
             w[k] *= float(np.clip(float(m), 0.5, 2.0))
     w["_stair"] = stair_limits(material, _sget(settings, "print_profile", "balanced"))
@@ -875,7 +875,7 @@ def analyze(t, settings=None):
     except Exception:
         fa, fn = np.zeros(0), np.zeros((0, 3))
     big_face = float(fa.max()) if len(fa) else 0.0
-    flat_panel = plate and (a >= 100.0 or big_face >= 8000.0)     # packbox class: span (longest) > 100 mm
+    flat_panel = plate and (a >= 100.0 or big_face >= 8000.0)     # knapsack class: span (longest) > 100 mm
     core, tmax = _thickness(m, dense_wall)
     dense = core >= DENSE_SHARE
     cyl = _brep_cylinder_axes(t.shape) if t.shape is not None else _mesh_cylinder_axes(m)
@@ -1287,7 +1287,7 @@ def _tilt_from(axis_z):
 
 def xsec_term(t, R, prio=None):
     """O-XSEC: how abruptly the part's own fused area changes over its height (0 = gradual, 1 = severe). Interior of
-    the part only (its start and end belong to O-FIRST / O-LAST). packbox defaults (HP gives no number, K24):
+    the part only (its start and end belong to O-FIRST / O-LAST). knapsack defaults (HP gives no number, K24):
     thin/thick < 0.5 between layers, > 25 % per 5 mm."""
     m = t.mesh
     if not m.is_watertight:                       # slices of an open mesh do not close: the profile is meaningless

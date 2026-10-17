@@ -1,5 +1,5 @@
-/* the "Rules" view: the rule book of packbox_rules (config.rulebook) - hierarchy, goal weights of the orientation and
-   placement terms, the conflicts (what HP56 says, what other HP / HP-partner documents say, what packbox does) and
+/* the "Rules" view: the rule book of knapsack_rules (config.rulebook) - hierarchy, goal weights of the orientation and
+   placement terms, the conflicts (what HP56 says, what other HP / HP-partner documents say, what knapsack does) and
    the rule catalogue. Rule book 4: HP documents and HP partners only, so there is no rule priority to choose. */
 import { $, esc, GOALS } from './util.js';
 
@@ -64,7 +64,7 @@ function weights() {
         <s style="left:${(100 * mix) / max}%" title="this build's goal mix: ${mix.toFixed(2)}"></s></span><span class="wv">${mix.toFixed(2)}</span></div>`;
   };
   const orient = terms.filter((k) => scope(k) === 'orientation'), place = terms.filter((k) => scope(k) !== 'orientation');
-  return `<p class="muted">Weight of every penalty term per goal (packbox_rules.TERM_WEIGHTS). A part mixes the three columns by its goal shares;
+  return `<p class="muted">Weight of every penalty term per goal (knapsack_rules.TERM_WEIGHTS). A part mixes the three columns by its goal shares;
       the line marks this build's mix (${GOALS.map((g) => `${esc(RB.goals[g])} ${Math.round(100 * sh[g])} %`).join(' · ')}), the number is the mixed weight.</p>
     <div class="legend">${GOALS.map((g) => `<span><i class="g-${g}"></i>${esc(RB.goals[g])}</span>`).join('')}<span><s></s>this build</span></div>
     <div class="wcols"><section><h4>Orientation terms</h4>${orient.map(row).join('')}
@@ -74,21 +74,21 @@ function weights() {
       <section><h4>Placement and build terms</h4>${place.map(row).join('')}</section></div>`;
 }
 
-/* a conflict: what HP56 says, what the other HP / HP-partner documents say ('-': nothing), what packbox does */
+/* a conflict: what HP56 says, what the other HP / HP-partner documents say ('-': nothing), what knapsack does */
 function conflicts() {
   const list = RB.conflicts.filter((c) => !query || JSON.stringify(c).toLowerCase().includes(query));
   const user = (c) => /\bUSER\b/.test(c.resolution?.hp || '');
-  return `<p class="muted prio-row">Where the rules pull in different directions or a document is unclear, and how packbox resolves it.
+  return `<p class="muted prio-row">Where the rules pull in different directions or a document is unclear, and how knapsack resolves it.
       HP56 is the 5600 guide; the other HP and HP-partner documents count only where HP56 is silent (L3). "USER" marks the owner's decisions.</p>
     <div class="conflicts">${list.map((c) => `<article class="conf ${user(c) ? 'user' : ''}" data-id="${esc(c.id)}"><header><b>${esc(c.id)}</b> ${esc(c.title)}${user(c) ? '<span class="tag">owner\'s decision</span>' : ''}</header>
         <div class="sides"><div><small>HP guide (HP56)</small>${esc(c.hp)}</div><div><small>Other HP / partner documents</small>${c.other && c.other !== '-' ? esc(c.other) : '<span class="muted">–</span>'}</div></div>
-        <div class="res"><div class="active"><small>packbox</small>${esc(c.resolution?.hp || '')}</div></div></article>`).join('')
+        <div class="res"><div class="active"><small>knapsack</small>${esc(c.resolution?.hp || '')}</div></div></article>`).join('')
       || '<p class="muted">no conflict matches</p>'}</div>`;
 }
 
 function catalogue() {
   const list = RB.rules.filter((r) => !query || JSON.stringify(r).toLowerCase().includes(query));
-  return `<table class="rtable"><thead><tr><th>rule</th><th>level</th><th>what the guides say</th><th>what packbox does</th><th>sources</th></tr></thead><tbody>
+  return `<table class="rtable"><thead><tr><th>rule</th><th>level</th><th>what the guides say</th><th>what knapsack does</th><th>sources</th></tr></thead><tbody>
     ${list.map((r) => `<tr data-id="${esc(r.id)}"><td><b>${esc(r.id)}</b><br>${esc(r.title)}${r.terms.length ? `<br><span class="muted">terms: ${r.terms.map(esc).join(', ')}</span>` : ''}</td>
       <td><span class="rchip lvl${r.level}">L${r.level}</span><br><span class="muted">${esc(LEVEL_SHORT[r.level] || '')}</span></td>
       <td>${esc(r.rule)}</td><td>${esc(r.impl)}${r.conflicts.length ? `<br><span class="muted">conflicts: ${r.conflicts.map(esc).join(', ')}</span>` : ''}</td>

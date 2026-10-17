@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>packbox · MJF build packer</title>
+<title>knapsack · MJF build packer</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%222%22 y=%222%22 width=%2212%22 height=%2212%22 rx=%222%22 fill=%22%230b7bd8%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/web/style.css">
 <script type="importmap">
@@ -12,7 +12,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><span class="logo">▣</span> packbox <span class="sub">MJF build packer</span></div>
+  <div class="brand"><span class="logo">▣</span> knapsack <span class="sub">MJF build packer</span></div>
   <nav id="steps" aria-label="steps">
     <button data-step="parts"><b>1</b><span>Parts</span><em id="step-parts-n"></em></button>
     <button data-step="build"><b>2</b><span>Build</span></button>
@@ -81,7 +81,7 @@
             <input id="wtop" type="range" min="0" max="40" step="1" aria-label="distance below the maximum height"></div>
         </div>
         <label class="check"><input id="dense" type="checkbox"> dense parts ≥ <input id="dense-gap" type="number" min="5" max="30" step="1" class="tiny"> mm apart <span class="muted">(C-DENSEGAP, HP56 p5)</span></label>
-        <p class="hint small" id="dist-hint">5 mm between parts (HP56 p5, never below 3 mm: K13); ≥ 10 mm from the side walls (HP56 p39); floor 5 mm and ceiling 10 mm are packbox defaults: HP gives no number (C-BOX, K15).</p>
+        <p class="hint small" id="dist-hint">5 mm between parts (HP56 p5, never below 3 mm: K13); ≥ 10 mm from the side walls (HP56 p39); floor 5 mm and ceiling 10 mm are knapsack defaults: HP gives no number (C-BOX, K15).</p>
       </section>
 
       <section class="card">
@@ -157,7 +157,7 @@
           <label>Workers (0 = all cores) <input id="workers" type="number" min="0" max="64" step="1"></label>
         </div>
         <h4>Fused-area limits <a href="#" class="muted small" data-rule="P-JUMPS">P-JUMPS · K24</a></h4>
-        <p class="hint small">packbox defaults: HP56 p6 asks to avoid drastic changes of the printed area per layer but gives no number. The packer, the cross-section optimizer and the result check use these limits.</p>
+        <p class="hint small">knapsack defaults: HP56 p6 asks to avoid drastic changes of the printed area per layer but gives no number. The packer, the cross-section optimizer and the result check use these limits.</p>
         <div class="row three">
           <label title="largest relative change of the fused area within 1 mm (+10 % in the Fast profile)">jump / 1 mm (%) <input id="j1" type="number" min="5" max="100" step="5"></label>
           <label title="largest relative change of the fused area within 5 mm">jump / 5 mm (%) <input id="j5" type="number" min="5" max="100" step="5"></label>

@@ -1,4 +1,4 @@
-/* 3D viewer of the packbox app (Z up, mm): used by the stage (preview, build room, result) and the part popup.
+/* 3D viewer of the knapsack app (Z up, mm): used by the stage (preview, build room, result) and the part popup.
    Rendering: smooth shading with creased normals, crisp feature edges, a headlight that follows the camera and
    ambient occlusion ("depth shading", three r160 GTAOPass) so cavities and fine edges stay readable. Frames are drawn
    on demand; the AO pass runs once the camera rests, so orbiting stays fast on big builds. */

@@ -1,11 +1,11 @@
 """
-packbox_learn - learning data and learned weights, kept apart from the packing algorithm.
+knapsack_learn - learning data and learned weights, kept apart from the packing algorithm.
 
 The packer never needs this module. It only (a) logs every job as learning data when Settings.learn_log is on and
 (b) reads bounded weight multipliers when Settings.use_learned allows it. Everything else - labelling, print
 feedback, training, the model's history - lives here and in the app's Learning page (menu, not the main flow).
 
-Data (one folder; default ~/.packbox/learning, environment variable PACKBOX_LEARN_DIR or Settings.learn_dir):
+Data (one folder; default ~/.knapsack/learning, environment variable KNAPSACK_LEARN_DIR or Settings.learn_dir):
   jobs/<id>.json    one record per packing job: settings, per part its classes, dimensions, goal weights, the
                     candidate orientations with their rule-book terms, the orientation of every placed copy, and the
                     build-score terms and fused-area figures of the layout
@@ -26,7 +26,7 @@ beats a copy in another orientation that showed defects). Builds rated by the us
 rating beats lower) for multipliers on the build-score terms. What learning may change follows the hierarchy:
 L0 constraints and L1 part requirements are never touched, 'unplaced' never.
 
-    python packbox_learn.py status | train | activate on|off | pairs [N] | export FILE.zip    [--dir DIR]
+    python knapsack_learn.py status | train | activate on|off | pairs [N] | export FILE.zip    [--dir DIR]
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from pathlib import Path
 
 import numpy as np
 
-import packbox_rules as pr
+import knapsack_rules as pr
 
 SCHEMA = 1
 BOUNDS = (0.5, 2.0)              # a learned multiplier stays within these factors of the rule-book weight
@@ -64,7 +64,7 @@ BUILD_DEFECTS = ("warpage", "thermal_lines", "rough_tops", "elephant_skin", "col
 
 def default_dir(settings=None):
     d = getattr(settings, "learn_dir", "") if settings is not None else ""
-    return Path(d or os.environ.get("PACKBOX_LEARN_DIR") or Path.home() / ".packbox" / "learning")
+    return Path(d or os.environ.get("KNAPSACK_LEARN_DIR") or Path.home() / ".knapsack" / "learning")
 
 
 def _now():
@@ -242,14 +242,14 @@ def log_job(summary, placed, templates, settings, name="", log=None):
         return st.log_job(job_record(summary, placed, templates, settings, st, name))
     except Exception as ex:                                      # learning must never break a build
         if log:
-            log(f"packbox: learning data not written ({type(ex).__name__}: {ex})")
+            log(f"knapsack: learning data not written ({type(ex).__name__}: {ex})")
         return None
 
 
 def log_parts(templates, settings, name="parts", store=None):
     """learning data without packing: the candidate orientations of the given parts (no placed copies), so they
     can be labelled right away (the app's 'Label these parts'). Works on copies; the templates are not changed."""
-    import packbox_core as pc
+    import knapsack_core as pc
     st = store or Store(default_dir(settings))
     pk = pc.Packer(settings)
     work = []
@@ -476,10 +476,10 @@ def export_zip(store, path):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="packbox learning data and learned weights")
+    ap = argparse.ArgumentParser(description="knapsack learning data and learned weights")
     ap.add_argument("cmd", choices=("status", "train", "activate", "pairs", "export"))
     ap.add_argument("arg", nargs="?")
-    ap.add_argument("--dir", help="learning folder (default ~/.packbox/learning or PACKBOX_LEARN_DIR)")
+    ap.add_argument("--dir", help="learning folder (default ~/.knapsack/learning or KNAPSACK_LEARN_DIR)")
     a = ap.parse_args(argv)
     st = Store(a.dir or None)
     if a.cmd == "status":

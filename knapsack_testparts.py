@@ -1,16 +1,16 @@
 """
-packbox_testparts - parametric test parts for the testbench and the rule audit, one or more per rule class of the
-rule book (packbox_rules): exact STEP from cadquery, STL and 3MF from its tessellation (trimesh export).
+knapsack_testparts - parametric test parts for the testbench and the rule audit, one or more per rule class of the
+rule book (knapsack_rules): exact STEP from cadquery, STL and 3MF from its tessellation (trimesh export).
 
-    import packbox_testparts as tp
+    import knapsack_testparts as tp
     parts = tp.all_parts("out/parts")                 # every kind in STEP, STL and 3MF
     parts += tp.random_parts(8, seed=1, out_dir="out/parts")
-    rows = tp.verify(parts)                           # expected analysis vs packbox_rules.analyze
+    rows = tp.verify(parts)                           # expected analysis vs knapsack_rules.analyze
 
-    python packbox_testparts.py -o out/parts          # generate everything and print the verification
+    python knapsack_testparts.py -o out/parts          # generate everything and print the verification
 
 Every part carries the analysis it must get from the rule book (classes, holes, cavities, thin-wall share ...),
-derived from its own dimensions and the definitions in packbox_rules.UNDEFINED_TERMS - not from analyze() - so a
+derived from its own dimensions and the definitions in knapsack_rules.UNDEFINED_TERMS - not from analyze() - so a
 mismatch is a finding about the rule book (or about the generator). Robustness parts (open mesh, inverted normals,
 multi-body, tiny, oversize, inch-scale) only have to load and pack; face-region parts carry a picked point and the
 region segment_region must return.
@@ -25,7 +25,7 @@ import numpy as np
 import trimesh
 
 FORMATS = ("step", "stl", "3mf")
-TESS = (0.05, 0.2)                     # chordal / angular tolerance of the tessellation, as packbox_core loads STEP
+TESS = (0.05, 0.2)                     # chordal / angular tolerance of the tessellation, as knapsack_core loads STEP
 DENSE_WALL, THIN_MM = 10.0, 2.0        # rule-book defaults (Settings.dense_wall, thin_wall_mm)
 
 
@@ -207,7 +207,7 @@ def _expect(kind, p):
     """analysis the rule book must find, from the part's own dimensions and the definitions the rule book documents
     (UNDEFINED_TERMS) read against the guides, not from its code: flat & thin = middle / smallest >= 10, thin & long =
     longest / middle >= 10, flat panel = flat & thin with span >= 100 mm or a planar face >= 80 cm2 - the span is the
-    longest in-plane dimension (packbox class, no rule of its own), dense = >= half of the material inside walls thicker than
+    longest in-plane dimension (knapsack class, no rule of its own), dense = >= half of the material inside walls thicker than
     dense_wall (10 mm; a solid rod's wall is its diameter), thin walls = >= 5 % of the surface on walls thinner than
     thin_wall_mm."""
     e = dict(classes=[], holes=(0, 0), cavities=0, watertight=True, thin_share=(0.0, 0.02))
@@ -262,7 +262,7 @@ def _rules_of(kind, p):
 
 # =========================================================================== writing files
 def mesh_of(shape):
-    """trimesh of a cadquery Workplane / Shape, tessellated like packbox_core loads STEP"""
+    """trimesh of a cadquery Workplane / Shape, tessellated like knapsack_core loads STEP"""
     s = shape.val() if hasattr(shape, "val") else shape
     if hasattr(shape, "vals") and len(shape.vals()) > 1:
         s = _cq().Compound.makeCompound(shape.vals())
@@ -321,7 +321,7 @@ def all_parts(out_dir, formats=FORMATS, kinds=None):
 def random_parts(n, seed, out_dir=None, formats=FORMATS):
     """n parts of random kinds, sizes, orientations in the file and formats (one format per part, drawn from
     formats). Sizes stay inside the ranges where the expected classes are stable (SAMPLERS)."""
-    out_dir = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="packbox_parts_"))
+    out_dir = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="knapsack_parts_"))
     r = random.Random(seed)
     out = []
     kinds = sorted(KINDS)
@@ -417,7 +417,7 @@ def region_parts(out_dir):
     return out
 
 
-# =========================================================================== issue-map parts (packbox_rules.issue_map)
+# =========================================================================== issue-map parts (knapsack_rules.issue_map)
 # A class part in a known orientation (Euler xyz deg applied to the part as generated) and the face-level problems
 # the issue map must colour (want) and must not colour (never). Settings select the material.
 ISSUE_CASES = {
@@ -461,12 +461,12 @@ def issue_parts(out_dir, formats=("step", "stl")):
 
 def check_issue_part(tp, fmt, template=None):
     """issue map of an issue-map part in its case orientation: rows dict(part, kind, format, check, status, value,
-    expected, note) - wanted / unwanted problems and the consistency with hp_penalty (packbox_audit)"""
-    import packbox_rules as pr
-    import packbox_audit as pa
+    expected, note) - wanted / unwanted problems and the consistency with hp_penalty (knapsack_audit)"""
+    import knapsack_rules as pr
+    import knapsack_audit as pa
     from scipy.spatial.transform import Rotation as Rot
     if template is None:
-        import packbox_core as pc
+        import knapsack_core as pc
         template = pc.load_file(tp.files[fmt], 1, "solid", dict(tp.rules))[0]
     settings = pa._settings_ns(tp.expect["settings"])
     pr.reclassify(template, settings)
@@ -485,7 +485,7 @@ def check_issue_part(tp, fmt, template=None):
     bad = pa.issue_consistency(template, R, prio, im, terms)
     rows.append(dict(part=tp.name, kind=tp.kind, format=fmt, check="issue_vs_penalty", status="FAIL" if bad else "PASS",
                      value="; ".join(f"{k}: {why}" for k, why in bad) or "consistent",
-                     expected="coloured faces <=> penalty term > 0 (packbox_audit.ISSUE_TERMS)",
+                     expected="coloured faces <=> penalty term > 0 (knapsack_audit.ISSUE_TERMS)",
                      note="rule book: issue_map and hp_penalty disagree" if bad else ""))
     return rows
 
@@ -493,15 +493,15 @@ def check_issue_part(tp, fmt, template=None):
 # =========================================================================== verification against the rule book
 # Mismatches found by this module (run 2026-10-17): the expectation stays (it follows the rule book's own
 # definitions); the note names the cause, so the testbench report shows the diagnosis next to the FAIL.
-# (kind, check): why the check fails until the owner of packbox_rules decides (status stays FAIL)
+# (kind, check): why the check fails until the owner of knapsack_rules decides (status stays FAIL)
 KNOWN_FINDINGS = {
 }
 
 
 def verify(parts, settings=None, log=None):
-    """load every file of the class parts with packbox_core.load_file and compare packbox_rules.analyze with the
+    """load every file of the class parts with knapsack_core.load_file and compare knapsack_rules.analyze with the
     expectation. Returns rows dict(part, kind, format, check, status, value, expected, note)."""
-    import packbox_core as pc
+    import knapsack_core as pc
     rows = []
     for tp in parts:
         if tp.group != "class":
@@ -519,7 +519,7 @@ def verify(parts, settings=None, log=None):
                 continue
             t = ts[0]
             if settings is not None:
-                from packbox_rules import reclassify
+                from knapsack_rules import reclassify
                 reclassify(t, settings)
             rows += compare(tp, fmt, t.info)
             if log:
@@ -549,7 +549,7 @@ def compare(tp, fmt, info):
 
 def check_region(tp, mesh=None):
     """segment_region on a face-region part from its picked point: (status, value, note)"""
-    import packbox_rules as pr
+    import knapsack_rules as pr
     m = mesh if mesh is not None else trimesh.load(tp.files.get("stl") or next(iter(tp.files.values())), force="mesh")
     sf = pr.seed_face(m, tp.expect["point"], tp.expect["normal"])
     f = pr.segment_region(m, sf)
@@ -566,7 +566,7 @@ def check_region(tp, mesh=None):
 
 # =========================================================================== command line
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="generate the packbox test parts and verify the rule-book analysis")
+    ap = argparse.ArgumentParser(description="generate the knapsack test parts and verify the rule-book analysis")
     ap.add_argument("-o", "--out", default="testparts_out")
     ap.add_argument("--random", type=int, default=0, help="also N random parts")
     ap.add_argument("--seed", type=int, default=1)

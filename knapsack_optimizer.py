@@ -1,25 +1,25 @@
 """
-packbox_optimizer - global layout optimizer of packbox 3 (docs/DESIGN_v3.md 3.5, owner's requirement 3: the holistic
+knapsack_optimizer - global layout optimizer of knapsack 3 (docs/DESIGN_v3.md 3.5, owner's requirement 3: the holistic
 packing must be able to leave local optima).
 
 netfabb's Monte Carlo packer and the nesting optimisers of Siemens NX search the space of part orders and
-orientations with a fast placement decoder. packbox does the same:
+orientations with a fast placement decoder. knapsack does the same:
   encoding  a permutation of all copies + one orientation gene per copy (an index into the part's candidates within
             the quality tolerance; a grouped family shares one gene and its copies use the Z spins of it) + one
-            placement-policy gene per copy (packbox_core.PLACE_POLICIES: centre pull / border band multiplier and an
+            placement-policy gene per copy (knapsack_core.PLACE_POLICIES: centre pull / border band multiplier and an
             anchor corner, so identical copies are not degenerate) + a strategy gene (floor-weight multiplier, corner bias)
-  decoder   the greedy placer packbox_core.Packer.run with forced orientations, on a 2x coarser voxel grid, with the
+  decoder   the greedy placer knapsack_core.Packer.run with forced orientations, on a 2x coarser voxel grid, with the
             voxel check only and expected (not guaranteed) gaps: about one FFT pair per copy. The decoder state after every position is cached, so a
             change at position k re-decodes from k only.
   search    parallel tempering: C chains (C = 'attempts', in up to 'workers' processes) at geometric temperatures,
-            Metropolis acceptance on the holistic objective J (packbox_core.objective); moves: swap two copies, move a
+            Metropolis acceptance on the holistic objective J (knapsack_core.objective); moves: swap two copies, move a
             block of copies earlier or later, change an orientation gene, swap two genes, change a placement policy,
             change the strategy gene (a move that gives the same solution is not decoded);
             the chains exchange temperatures between rounds (replica exchange). Anytime: the best K distinct solutions
             are kept.
   finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the lowest J
             wins, the greedy layout is kept if none is better. Compaction (LNS), the cross-section optimizer and the
-            settle pass follow in packbox_core.pack.
+            settle pass follow in knapsack_core.pack.
 For a seed and an evaluation budget (Settings.optimizer_evals) the result is deterministic on any machine, under any
 load and for any number of worker processes. With the time budget (the default) the machine's speed and load decide
 how many rounds run; info['evaluations'] of such a run replays it as an evaluation budget.
@@ -30,8 +30,8 @@ import math, os, random, time
 
 import numpy as np
 
-import packbox_core as pc
-from packbox_core import OBJ_W, GROUP_W, objective
+import knapsack_core as pc
+from knapsack_core import OBJ_W, GROUP_W, objective
 
 # the terms of J with the weights in use (docs/gen_weights_page.py shows them on the rule-weights page)
 OBJECTIVE_DOC = [
@@ -46,7 +46,7 @@ OBJECTIVE_DOC = [
      "fused area per 1 mm against the reference area (part volume / compact height): (rel1 - 0.40)^2 above 40 % "
      "within 1 mm (0.50 Fast) + (rel5 - 0.25)^2 above 25 % within 5 mm inside the build, + 0.25 x peaks above 1.5x "
      "the reference, + 0.25 x the first and last 3 mm above 1x (start and finish small), + 1 per near-zero gap; "
-     "limits adjustable (packbox defaults)", "P-JUMPS, K24, K25"),
+     "limits adjustable (knapsack defaults)", "P-JUMPS, K24, K25"),
     ("homog", f"{OBJ_W['homog']:g}", f"coefficient of variation of the part volume over a {pc.HOMOG_GRID[0]} x {pc.HOMOG_GRID[1]} "
      f"XY grid of the usable floor, the variation along Y x{pc.HOMOG_Y:g}", "P-HOMOG"),
     ("center", f"{OBJ_W['center']:g} x q x part weight 'center'",

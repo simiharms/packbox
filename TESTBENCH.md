@@ -1,10 +1,10 @@
-# packbox testbench 4
+# knapsack testbench 4
 
 The testbench packs test jobs with the real engine and audits every finished layout against the rule book
-(`packbox_rules`, rule book 4.0: HP documents and HP partners only), one or more result rows per rule id - every rule
+(`knapsack_rules`, rule book 4.0: HP documents and HP partners only), one or more result rows per rule id - every rule
 1:1, **isolated** (one part per job, and scenarios that exercise one rule) and **holistic** (many parts per job). It
 answers two questions of the owner (requirement 2, 2026-10-17): **where does the code break** (FAIL / ERROR) and
-**where are the guides ambiguous** (AMBIG, with the conflict id K* of `packbox_rules.CONFLICTS`), plus the question
+**where are the guides ambiguous** (AMBIG, with the conflict id K* of `knapsack_rules.CONFLICTS`), plus the question
 of the v4 review: **did the packer really avoid stair-stepping?** (ORI-lock: the stair-stepping share of the chosen
 vs. the best orientation, per part and over the build).
 
@@ -15,7 +15,7 @@ python testbench.py --profile full                   # + qualities 0.2 / 0.8, ev
 python testbench.py PARTS_DIR --profile quick        # your own files too (optional PARTS_DIR/parts.csv)
 python testbench.py --profile quick --api            # + smoke test of the app endpoints
 python testbench.py --jobs parts,issue,region        # only the checks that do not pack (~20 s)
-python packbox_testparts.py -o parts_out             # generate the test parts and verify their analysis
+python knapsack_testparts.py -o parts_out             # generate the test parts and verify their analysis
 ```
 
 Options: `--jobs` (comma list: parts, issue, region, single, holistic, trap, robust, random, api), `--random N`
@@ -56,12 +56,12 @@ cross-section optimizer and the compactor (time budgets: results may differ from
 Single-part jobs take one format per class in turn; the analysis check (parts) covers every format. The quick profile
 judges every rule id at least once.
 
-* **parts** - `packbox_testparts` builds each class part with cadquery (STEP exact, STL and 3MF from its
+* **parts** - `knapsack_testparts` builds each class part with cadquery (STEP exact, STL and 3MF from its
   tessellation) and knows the analysis it must get from its own dimensions and the definitions of
-  `packbox_rules.UNDEFINED_TERMS`, not from `analyze()`. A mismatch is a finding about the rule book (the note names
-  the cause, see `packbox_testparts.KNOWN_FINDINGS`).
-* **issue** - the issue map (`packbox_rules.issue_map`) of class parts in known orientations
-  (`packbox_testparts.ISSUE_CASES`): plate flat -> flat top, plate tilted 10 deg -> stair-stepping, bracket with a
+  `knapsack_rules.UNDEFINED_TERMS`, not from `analyze()`. A mismatch is a finding about the rule book (the note names
+  the cause, see `knapsack_testparts.KNOWN_FINDINGS`).
+* **issue** - the issue map (`knapsack_rules.issue_map`) of class parts in known orientations
+  (`knapsack_testparts.ISSUE_CASES`): plate flat -> flat top, plate tilted 10 deg -> stair-stepping, bracket with a
   horizontal hole -> hole, thin vertical walls -> thin wall, plate facing Y in PA12W -> tiger stripes (none in PA12),
   picked cosmetic face up -> required face, embossed text up -> face, embossed text down -> none (K4 resolved: face
   down, HP56 p7-8 Fig 4), a TPU plate -> flat top like PA12 (K31), mushroom -> flat overhang (none when flipped);
@@ -84,7 +84,7 @@ judges every rule id at least once.
   | orient_norelax | as orient_relax, relax_orientation off | ORI-lock: the copies stay locked, the rest is unplaced; FLOOR judges the unplaced ones with the lock's tolerance |
 * **trap** - optimizer traps (requirement 3): instances where greedy placement with the centre pull of critical parts
   takes the middle with the first part and leaves no room for the rest; a known layout places everything.
-  Skipped with INFO while `packbox_optimizer` is not importable.
+  Skipped with INFO while `knapsack_optimizer` is not importable.
 * **robust** - open mesh, inverted normals, two bodies in one STL, two solids in one STEP, a 2 mm cube (cage), a
   700 mm bar (longer than the 577 mm usable space diagonal of the 5600 box: fits in no orientation; the ROBUST row
   expects it unplaced only when it is longer than the diagonal of the box in use), a bracket exported in inches; all
@@ -97,11 +97,11 @@ judges every rule id at least once.
 
 ## Checks
 
-Thresholds below are the audit's (`packbox_audit.py`); "weight" is the part's goal-mix weight of the term
-(`packbox_rules.part_weights`). An orientation rule that is not met gives WARN when its weight is >= 0.5 for the
+Thresholds below are the audit's (`knapsack_audit.py`); "weight" is the part's goal-mix weight of the term
+(`knapsack_rules.part_weights`). An orientation rule that is not met gives WARN when its weight is >= 0.5 for the
 part's goals (the note says whether the rule-book best candidate misses it too or which heavier terms it was traded
 against), INFO when the weight is lower. Orientation rules are judged once per template and up direction. Sources
-are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = packbox default, USER = the owner's decision).
+are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = knapsack default, USER = the owner's decision).
 
 ### L0 hard constraints and invariants
 
@@ -116,7 +116,7 @@ are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = packbox
 | C-PARALLEL | flat & thin parts, qty >= 4, mechanical share >= 0.5: nearest copy | >= dense_gap | - | closer | HP56 p19 |
 | INV-spin | spin-invariant terms of `hp_penalty` (all but longy, tiger; warp for small plates) after 37 / 113 deg about Z | unchanged (+-0.002) | - | changed: bug in the rule book | PB |
 | INV-summary | objective J = sum of its terms (within the reporting precision); J_final <= J_greedy (floor mode always: the stage before the settle pass, the settle rise is an INFO row); monotone best-J trace; templates list complete; v4 keys: rule_priority hp, zstagger_mm 0, `stagger` None, `relaxed_orientation` names parts of the job and is empty with relax_orientation off | consistent | - | inconsistent | PB, DESIGN 3.4-3.8 |
-| ISSUES | `issue_map` of every placed part in its final R (INFO: share per problem); consistency with `hp_penalty` | coloured faces (share >= 0.002) imply the term > 0; stair, tiger, top and thinwall > 0 imply coloured faces | - | the two disagree: bug in the rule book | PB, packbox_rules.ISSUES |
+| ISSUES | `issue_map` of every placed part in its final R (INFO: share per problem); consistency with `hp_penalty` | coloured faces (share >= 0.002) imply the term > 0; stair, tiger, top and thinwall > 0 imply coloured faces | - | the two disagree: bug in the rule book | PB, knapsack_rules.ISSUES |
 
 ### L1 explicit part requirements
 
@@ -162,7 +162,7 @@ are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = packbox
 | P-EDGE | parts in the band wall_xy .. 15 mm | none | a critical or dense part in the band, or any part in PA12S (lava, HP56 p39) | INFO other parts (soft cost, K15) | HP56 p12, p18, p28, p39, HP17 |
 | P-LOW | bottom height of warpage-prone, critical and accuracy parts (fraction of the build height) | lowest quarter (plates) / half or lower than the others | otherwise | INFO dense parts (K10) | HP56 p11, p14, p17-18, HP17 |
 | P-HOMOG | fused volume per 4 x 3 XY cell (solid voxels of the placed meshes): coefficient of variation | INFO | CV > 0.75 with >= 6 parts | - | HP56 p5-6, p9 |
-| P-JUMPS | fused-area profile from the meshes (each part's own area profile at the slice centres of the build, 1 mm), `profile_jumps`: rows interior (rel. change within 1 mm / 5 mm inside the build, relative to max(A(z), A(z+k), REL_FLOOR x reference area), REL_FLOOR = `packbox_core.REL_FLOOR`), peaks (A / reference > peak_x), onset / finish (first / last 3 mm > 1x the reference), gaps (> 5 mm below 2 % of the reference); reference area = the engine's `area_ref_cm2` | within the settings' limits (jump_1mm, +0.10 Fast; jump_5mm; peak_x) - packbox defaults, HP gives no number | a limit exceeded (K24 / K25) | - | HP56 p6 Fig 2, HP17, PB |
+| P-JUMPS | fused-area profile from the meshes (each part's own area profile at the slice centres of the build, 1 mm), `profile_jumps`: rows interior (rel. change within 1 mm / 5 mm inside the build, relative to max(A(z), A(z+k), REL_FLOOR x reference area), REL_FLOOR = `knapsack_core.REL_FLOOR`), peaks (A / reference > peak_x), onset / finish (first / last 3 mm > 1x the reference), gaps (> 5 mm below 2 % of the reference); reference area = the engine's `area_ref_cm2` | within the settings' limits (jump_1mm, +0.10 Fast; jump_5mm; peak_x) - knapsack defaults, HP gives no number | a limit exceeded (K24 / K25) | - | HP56 p6 Fig 2, HP17, PB |
 | JUMPS | engine `jumps`: limits = the settings, reference area = scarcity's = requested volume / H_min of the pre-pack, interior maxima / peak / onset / finish vs. the audit's, `ok` vs. its own violations, known kinds; cross-section optimizer before / after | consistent; largest interior violation and peak not raised | - | FAIL: engine ok while the meshes violate clearly, ok contradicts its violations, a wrong limit or reference area, the optimizer raised a violation; INFO values differ (sampling) | HP56 p6, HP17, PB, DESIGN 3.6 |
 | GROUP | grouped families: engine `groups` (levels_mm, per_level vs. the audit's levels; aligned count; orientation_same), long warpage-prone parts along Y | equal; along Y | long part off Y | FAIL engine report contradicts the layout | USER, HP56 p11 / p14 / p17 |
 | P-NOARRAY | grouped families: pairs whose bounding-box centres share an x or y line within 3 mm, copies straight above each other (footprints overlap, centres closer than max(5 mm, 10 % of the footprint)); scattered: the longest row on one line | none | aligned or stacked grouped copies; dense scattered rows of >= 3 | INFO scattered | HP56 p15 Fig 12, p17, p9 |
@@ -178,7 +178,7 @@ are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = packbox
 | id | measured | PASS | FAIL / WARN / INFO | sources |
 |---|---|---|---|---|
 | PARTS | `analyze` of every test part and format: classes, holes, cavities, watertight, thin share | equal / within the expected range | FAIL with the diagnosis | PB, UNDEFINED_TERMS |
-| ISSUE-MAP | `issue_map` of the ISSUE_CASES: expected problems coloured, unexpected ones not; consistency with `hp_penalty` as ISSUES | all | FAIL | PB, packbox_rules.ISSUES |
+| ISSUE-MAP | `issue_map` of the ISSUE_CASES: expected problems coloured, unexpected ones not; consistency with `hp_penalty` as ISSUES | all | FAIL | PB, knapsack_rules.ISSUES |
 | REGION | `seed_face` + `segment_region` from the picked point: area, largest angle to the seed normal, share of the part | area in range, angle <= drift + 1 deg, < 60 % of the part | FAIL | USER req. 4, HP56 p7-8 |
 | TRAP | parts placed and height in the trap job | all placed, every L0 check PASS | FAIL: the optimizer misses the known layout; INFO skipped (no optimizer) | USER req. 3, DESIGN 3.5 |
 | ROBUST | load of each robustness file (templates, watertight); oversize part unplaced | as expected | FAIL wrong result; WARN load refused with a message | PB |
@@ -188,8 +188,8 @@ are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = packbox
 
 ## Files
 
-* `packbox_audit.py` - `audit(summary, placed, unplaced, templates, settings)` -> rows; `issue_consistency(t, R,
+* `knapsack_audit.py` - `audit(summary, placed, unplaced, templates, settings)` -> rows; `issue_consistency(t, R,
   prio)`; `profile_jumps(A, A_ref, L1, L5, PX)` (the P-JUMPS measure, also used by the PDF report); `orient_tol(q)`.
-* `packbox_testparts.py` - parametric test parts (`make`, `all_parts`, `random_parts`, `robust_parts`,
+* `knapsack_testparts.py` - parametric test parts (`make`, `all_parts`, `random_parts`, `robust_parts`,
   `region_parts`, `issue_parts`), their expected analysis and `verify`.
 * `testbench.py` - jobs, profiles, scenarios (HOLISTIC), coverage and the report.

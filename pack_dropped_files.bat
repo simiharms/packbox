@@ -1,6 +1,6 @@
 @echo off
 rem  Drag STEP / STL / 3MF files onto this file to pack them (quantity 1 each).
-rem  For the browser interface use start_packbox_app.bat instead.
+rem  For the browser interface use start_knapsack_app.bat instead.
 rem  Settings:
 set BOX=380 284 380
 set GAP=5
@@ -19,9 +19,9 @@ set OUT=%~dp0packed_%DATE:~-4%%DATE:~3,2%%DATE:~0,2%_%TIME:~0,2%%TIME:~3,2%
 set OUT=%OUT: =0%
 
 rem  If you installed into a virtual environment, activate it here, e.g.:
-rem  call "%~dp0packbox-env\Scripts\activate.bat"
+rem  call "%~dp0knapsack-env\Scripts\activate.bat"
 
-python "%~dp0packbox.py" --box %BOX% --gap %GAP% --wall-xy %WALL_XY% --wall-z %WALL_Z% --quality %QUALITY% --priority %PRIORITY% --grouping %GROUPING% --cross-section %CROSS_SECTION% --cs-extra-height %EXTRA% -o "%OUT%" %*
+python "%~dp0knapsack.py" --box %BOX% --gap %GAP% --wall-xy %WALL_XY% --wall-z %WALL_Z% --quality %QUALITY% --priority %PRIORITY% --grouping %GROUPING% --cross-section %CROSS_SECTION% --cs-extra-height %EXTRA% -o "%OUT%" %*
 echo.
 echo Output: %OUT%.step / .3mf / _report.csv / _preview.png
 pause

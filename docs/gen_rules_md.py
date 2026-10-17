@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Writes RULES.md from the rule book (packbox_rules.py), so the documentation always matches the code.
+"""Writes RULES.md from the rule book (knapsack_rules.py), so the documentation always matches the code.
 
-    python docs/gen_rules_md.py            (from the packbox folder)
+    python docs/gen_rules_md.py            (from the knapsack folder)
 """
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import packbox_rules as pr  # noqa: E402
+import knapsack_rules as pr  # noqa: E402
 
 GOALS = pr.GOALS
 
@@ -20,13 +20,13 @@ def table(rows, head):
 
 def main():
     L = []
-    L.append(f"# Rule book of packbox {pr.RULEBOOK_VERSION}\n")
-    L.append("This file is generated from `packbox_rules.py` by `docs/gen_rules_md.py`; edit the code, not this file.\n")
+    L.append(f"# Rule book of knapsack {pr.RULEBOOK_VERSION}\n")
+    L.append("This file is generated from `knapsack_rules.py` by `docs/gen_rules_md.py`; edit the code, not this file.\n")
     L.append("## Sources\n")
     L.append(table([(k, v) for k, v in pr.SOURCES.items()], ["key", "document"]))
     L.append("\nHP56 page numbers are the PDF pages of the HP document; HP56 is quoted from the document itself. The "
              "other HP and HP-partner documents could only be read as search excerpts so far: those statements are "
-             "marked '(excerpt)' and their wording and page are to be checked. PB marks packbox defaults for numbers "
+             "marked '(excerpt)' and their wording and page are to be checked. PB marks knapsack defaults for numbers "
              "HP does not give - they are settings.\n")
     L.append("## Hierarchy: which rule wins\n")
     L.append("When two rules pull a part in different directions, the higher level wins. Inside levels 2 and 3 the "
@@ -47,7 +47,7 @@ def main():
             L.append(f"**{r['id']} — {r['title']}** (L{r['level']})  ")
             L.append(f"*Sources:* {'; '.join(r['sources'])}  ")
             L.append(f"*Rule:* {r['rule']}  ")
-            L.append(f"*packbox:* {r['impl']}" + (f"  \n*Terms:* {', '.join(r['terms'])}" if r["terms"] else "")
+            L.append(f"*knapsack:* {r['impl']}" + (f"  \n*Terms:* {', '.join(r['terms'])}" if r["terms"] else "")
                      + (f"  \n*Conflicts:* {', '.join(r['conflicts'])}" if r["conflicts"] else "") + "\n")
     L.append("## Weights per goal\n")
     L.append("Each orientation and placement term costs 0 (ideal) to about 1. A part's weight for a term is the "
@@ -76,9 +76,9 @@ def main():
         L.append(f"*HP56:* {c['hp']}  ")
         if c.get("other", "-") != "-":
             L.append(f"*Other HP / partner documents:* {c['other']}  ")
-        L.append(f"*packbox:* {c['resolution']['hp']}\n")
-    L.append("## Terms the guides do not define, and how packbox quantifies them\n")
-    L.append(table([(k, v) for k, v in pr.UNDEFINED_TERMS.items()], ["term", "packbox"]))
+        L.append(f"*knapsack:* {c['resolution']['hp']}\n")
+    L.append("## Terms the guides do not define, and how knapsack quantifies them\n")
+    L.append(table([(k, v) for k, v in pr.UNDEFINED_TERMS.items()], ["term", "knapsack"]))
     L.append("")
     Path(__file__).resolve().parent.parent.joinpath("RULES.md").write_text("\n".join(L) + "\n")
     print("RULES.md written")

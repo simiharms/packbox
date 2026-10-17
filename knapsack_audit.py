@@ -1,18 +1,18 @@
 """
-packbox_audit - rule audit of a finished packing job (rule book 4: HP and HP-partner documents only).
+knapsack_audit - rule audit of a finished packing job (rule book 4: HP and HP-partner documents only).
 
-    rows = packbox_audit.audit(summary, placed, unplaced, templates, settings)
+    rows = knapsack_audit.audit(summary, placed, unplaced, templates, settings)
     # [dict(rule, part, status, value, expected, note, source)]
 
-One or more rows for every rule id of the rule book (packbox_rules.RULES; an INFO 'not applicable' row with the reason
+One or more rows for every rule id of the rule book (knapsack_rules.RULES; an INFO 'not applicable' row with the reason
 when no part of the job falls under it), plus the invariants INV-count, INV-box, INV-gap, INV-spin, INV-summary,
-ORI-optimal, ORI-lock, AMB, JUMPS, GROUP, FLOOR and ISSUES (face-level problems of packbox_rules.issue_map per placed
+ORI-optimal, ORI-lock, AMB, JUMPS, GROUP, FLOOR and ISSUES (face-level problems of knapsack_rules.issue_map per placed
 part and their consistency with hp_penalty). Every row carries the sources of its rule.
 
 The audit measures the finished layout itself and does not trust the engine's bookkeeping: bounds, gaps (FCL on its
 own BVH models), the fused-area profile, the base levels of grouped families and the XY volume distribution are
 recomputed from the template meshes and each placement's R and t; orientation terms are recomputed with
-packbox_rules on the final R. Summary keys that the engine reports (jumps, groups, relaxed_orientation, scarcity,
+knapsack_rules on the final R. Summary keys that the engine reports (jumps, groups, relaxed_orientation, scarcity,
 density, objective, optimizer, conflicts_applied, templates) are compared with the measurement; a key the engine does
 not report gives an INFO row.
 
@@ -28,19 +28,19 @@ from types import SimpleNamespace
 import numpy as np
 import fcl
 
-import packbox_rules as pr
-from packbox_rules import RULES, RULE_BY_ID, CONFLICT_BY_ID, TERM_RULE, L1_WEIGHT
-from packbox_geom import area_profile, surface_points, fill_holes
+import knapsack_rules as pr
+from knapsack_rules import RULES, RULE_BY_ID, CONFLICT_BY_ID, TERM_RULE, L1_WEIGHT
+from knapsack_geom import area_profile, surface_points, fill_holes
 
 STATUSES = ("FAIL", "ERROR", "WARN", "AMBIG", "PASS", "INFO")
 TOL = 1e-3                       # mm, geometric tolerance of the box and gap checks
 GAP_FLOOR = 3.0                  # mm, K13: never below 3 mm between parts, whatever the gap settings (HPDG)
 CAGE_SOURCE = "(generated cage)"
 CS_DZ, CS_FINE = 1.0, 0.25       # mm, build profile resolution (DESIGN 3.4) and the per-part sampling below it
-J_ROUND, TERM_ROUND = 1e-3, 1e-4  # reporting precision of summary objective J and of its terms (packbox_core.objective)
+J_ROUND, TERM_ROUND = 1e-3, 1e-4  # reporting precision of summary objective J and of its terms (knapsack_core.objective)
 SPIN_DEG = (37.0, 113.0)         # INV-spin test rotations about Z
 SPIN_VARIANT = ("longy", "tiger")  # DESIGN 6: spin-dependent by definition (O-LONGY along Y, O-TIGER planes facing +-Y)
-# P-JUMPS (K24): packbox defaults where HP gives no number. The jump and peak limits come from the settings (jump_1mm,
+# P-JUMPS (K24): knapsack defaults where HP gives no number. The jump and peak limits come from the settings (jump_1mm,
 # +0.10 in Fast, jump_5mm, peak_x); start and finish small: the first / last ONSET_MM at most ONSET_X x the reference
 ONSET_MM, ONSET_X, GAP_MM = 3.0, 1.0, 5.0
 LEVEL_TOL = 1.0                  # mm, U-GROUP: bottoms within this share one level (UNDEFINED_TERMS 'level')
@@ -56,11 +56,11 @@ def orient_tol(q):
 
 
 def rel_floor():
-    """floor of the relative jump measure as a share of the reference area: packbox_core.REL_FLOOR when the engine
+    """floor of the relative jump measure as a share of the reference area: knapsack_core.REL_FLOOR when the engine
     defines it (v4: 1.0, a change is judged against the reference area as on the chart), else the earlier 0.25"""
     try:
-        import packbox_core
-        return float(getattr(packbox_core, "REL_FLOOR", 0.25))
+        import knapsack_core
+        return float(getattr(knapsack_core, "REL_FLOOR", 0.25))
     except Exception:
         return 0.25
 
@@ -138,13 +138,13 @@ INVARIANTS = {
               "long warpage-prone parts keep Y", RULE_BY_ID["U-GROUP"]["sources"]),
     "FLOOR": ("Scarcity: relaxed builds may be taller; scarce builds leave no droppable or fitting unplaced part",
               RULE_BY_ID["P-FLOOR"]["sources"]),
-    "ISSUES": ("Face-level problems of every placed part (packbox_rules.issue_map) and their consistency with the "
-               "penalty terms (hp_penalty)", ["PB", "packbox_rules.ISSUES"]),
+    "ISSUES": ("Face-level problems of every placed part (knapsack_rules.issue_map) and their consistency with the "
+               "penalty terms (hp_penalty)", ["PB", "knapsack_rules.ISSUES"]),
 }
 CHECK_IDS = [r["id"] for r in RULES] + list(INVARIANTS)
 ORIENT_IDS = tuple(r["id"] for r in RULES if r["scope"] == "orientation")
 
-# face-level problems of packbox_rules.issue_map and the penalty terms that cost the same faces. Coloured faces imply
+# face-level problems of knapsack_rules.issue_map and the penalty terms that cost the same faces. Coloured faces imply
 # a term > 0 (forward); for the problems whose face set is the term's own (ISSUE_REVERSE) a term > 0 also implies
 # coloured faces. Other terms weigh more than the coloured faces (smallup: height above the centre; cyl: any tilt;
 # faces: any non-down share; bleed / first: whole planar groups up to the stair limit) and are checked forward only.
@@ -155,8 +155,8 @@ ISSUE_TOL = 2e-3                 # area share / term value treated as zero (hp_p
 
 
 def issue_consistency(t, R, prio, im=None, terms=None):
-    """[(problem key or term, why)] where packbox_rules.issue_map and hp_penalty disagree for part t in orientation R
-    (empty = consistent). prio = packbox_rules.part_weights(t, settings)."""
+    """[(problem key or term, why)] where knapsack_rules.issue_map and hp_penalty disagree for part t in orientation R
+    (empty = consistent). prio = knapsack_rules.part_weights(t, settings)."""
     im = im if im is not None else pr.issue_map(t, R, prio=prio)
     terms = terms if terms is not None else pr.hp_penalty(t, R, prio)[1]
     share = {d["key"]: float(d["share"]) for d in im["issues"]}
@@ -204,7 +204,7 @@ def audit(summary, placed, unplaced, templates, settings):
 def _settings_ns(settings):
     """settings as attributes, from a Settings object, a dict (summary['settings']) or None, with the v4 defaults"""
     try:
-        from packbox_core import Settings
+        from knapsack_core import Settings
         d = dict(Settings().__dict__)
     except Exception:
         d = {}
@@ -254,7 +254,7 @@ RAY_DIRS = RAY_DIRS / np.linalg.norm(RAY_DIRS, axis=1)[:, None]
 
 def _inside_solid(V, F, p, chunk=200000):
     """point p inside the closed triangle mesh (V, F): ray parity (vectorised Moeller-Trumbore), majority of three
-    rays. Dependency-free; trimesh's mesh.contains needs rtree, which packbox does not require."""
+    rays. Dependency-free; trimesh's mesh.contains needs rtree, which knapsack does not require."""
     p = np.asarray(p, float)
     votes = 0
     for d in RAY_DIRS:
@@ -472,7 +472,7 @@ class _Audit:
         low = [f"{n} {v:g} < {m:g}" for n, v, m in (("side walls", s.wall_xy, 10.0), ("floor", s.wall_z, 5.0), ("ceiling", s.wall_top, 10.0))
                if float(v) < m - 1e-9]
         self.add("C-BOX", "settings", "WARN" if low else "PASS", f"wall_xy {s.wall_xy:g}, wall_z {s.wall_z:g}, wall_top {s.wall_top:g} mm",
-                 ">= 10 mm side walls (HP56 p39); floor 5 / ceiling 10 mm (packbox defaults)",
+                 ">= 10 mm side walls (HP56 p39); floor 5 / ceiling 10 mm (knapsack defaults)",
                  ("clearances below the defaults, allowed by the settings: " + ", ".join(low) + "; K15") if low else "K15")
 
     def c_gap(self):
@@ -760,7 +760,7 @@ class _Audit:
         if diffs:
             why = "bug in the rule book (hp_penalty)"
             if not t.mesh.is_watertight and all(d.startswith("xsec") for d in diffs):
-                why = ("bug in the rule book: packbox_rules.xsec_term runs area_profile on an open mesh, whose "
+                why = ("bug in the rule book: knapsack_rules.xsec_term runs area_profile on an open mesh, whose "
                        "slice polygons do not close - the shoelace sum then depends on the position; skip O-XSEC for open meshes")
         self.add("INV-spin", label, "FAIL" if diffs else "PASS", "; ".join(diffs[:4]) or "unchanged",
                  "spin-invariant terms equal after " + " / ".join(f"{d:g}" for d in SPIN_DEG) + " deg about Z",
@@ -981,7 +981,7 @@ class _Audit:
         gone = sorted({str(r.get("role")) for r in ((c.t.rules or {}).get("faces") or []) if isinstance(r, dict)
                        and r.get("role", "cosmetic") not in pr.FACE_ROLES})
         if gone:                                                  # e.g. a v3 'groove' role: not in rule book 4
-            self.add("U-FACE", c.label, "INFO", f"face role(s) {', '.join(gone)} ignored", "roles of packbox_rules.FACE_ROLES",
+            self.add("U-FACE", c.label, "INFO", f"face role(s) {', '.join(gone)} ignored", "roles of knapsack_rules.FACE_ROLES",
                      f"rule book {pr.RULEBOOK_VERSION} has no such role; the region is not judged")
         if not regs:
             return self.na("U-FACE", "no face roles set", c.label)
@@ -1310,7 +1310,7 @@ class _Audit:
         return np.interp(z, (np.arange(len(A)) + 0.5) * dz, A, left=0.0, right=0.0)
 
     def settings_limits(self):
-        """the P-JUMPS limits of the settings (K24, packbox defaults - HP gives no number): jump_1mm (+0.10 in the
+        """the P-JUMPS limits of the settings (K24, knapsack defaults - HP gives no number): jump_1mm (+0.10 in the
         Fast profile), jump_5mm, peak_x"""
         s = self.s
         return float(s.jump_1mm) + (0.10 if self.profile == "fast" else 0.0), float(s.jump_5mm), float(s.peak_x)
@@ -1356,15 +1356,15 @@ class _Audit:
         self.add("P-JUMPS", "interior", "PASS" if not nj else "WARN",
                  f"max rel. change {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm inside the build; {nj} run(s) over a limit"
                  + (f" (worst {max(v['value'] - v['limit'] for k in ('1mm', '5mm') for v in kinds.get(k, [])):+.2f} over)" if nj else ""),
-                 f"<= {L1:.2f} / 1 mm, <= {L5:.2f} / 5 mm (packbox defaults, HP gives no number)",
+                 f"<= {L1:.2f} / 1 mm, <= {L5:.2f} / 5 mm (knapsack defaults, HP gives no number)",
                  f"K24; change relative to max(A(z), A(z+k), {rel_floor():g} x reference area); {ref}")
         self.add("P-JUMPS", "peaks", "PASS" if not kinds.get("peak") else "WARN",
-                 f"largest layer {m['peak']:.2f} x the reference area{at('peak')}", f"<= {PX:g} x (peak_x, packbox default)",
+                 f"largest layer {m['peak']:.2f} x the reference area{at('peak')}", f"<= {PX:g} x (peak_x, knapsack default)",
                  "HP56 p6 Fig 2: no layers with many big cross-sections at once; " + ref)
         for kind, key, txt in (("onset", "onset", "start small"), ("finish", "finish", "finish small")):
             self.add("P-JUMPS", kind, "PASS" if not kinds.get(kind) else "WARN",
                      f"{'first' if kind == 'onset' else 'last'} {ONSET_MM:g} mm of the build: up to {m[key]:.2f} x the reference area",
-                     f"<= {ONSET_X:g} x ({txt}: HP56 p6, HP17; packbox default)", "K25; " + ref)
+                     f"<= {ONSET_X:g} x ({txt}: HP56 p6, HP17; knapsack default)", "K25; " + ref)
         self.add("P-JUMPS", "gaps", "PASS" if not m["gaps"] else "WARN", f"{len(m['gaps'])} near-zero gap(s){at('gap')}",
                  f"none (> {GAP_MM:g} mm below 2 % of the reference area)", "")
         self._jumps_engine(m, L1, L5, PX, aref)
@@ -1391,7 +1391,7 @@ class _Audit:
         if not isinstance(jr, dict) or not jr:
             return self.add("JUMPS", "-", "INFO", f"audit: max {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm, peak "
                             f"{m['peak']:.2f}", "-", "engine does not report jumps")
-        # limits: the settings' (K24 packbox defaults) and the fixed start / finish limit
+        # limits: the settings' (K24 knapsack defaults) and the fixed start / finish limit
         s1, s5, sp = self.settings_limits()
         exp = dict(limit_1mm=s1, limit_5mm=s5, limit_peak=sp, limit_onset=ONSET_X, limit_finish=ONSET_X)
         num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -1399,7 +1399,7 @@ class _Audit:
         self.add("JUMPS", "limits", "FAIL" if bad else "PASS", ", ".join(f"{k} {jr.get(k)}" for k in exp),
                  f"settings: jump_1mm {float(self.s.jump_1mm):g}{' + 0.10 (Fast)' if self.profile == 'fast' else ''}, "
                  f"jump_5mm {s5:g}, peak_x {sp:g}; start / finish {ONSET_X:g}",
-                 ("engine report: " + "; ".join(bad)) if bad else "K24 (packbox defaults, adjustable)")
+                 ("engine report: " + "; ".join(bad)) if bad else "K24 (knapsack defaults, adjustable)")
         # the reference area: the same in jumps and scarcity, = requested volume / compact height of the pre-pack
         sc = self.summ.get("scarcity") if isinstance(self.summ.get("scarcity"), dict) else {}
         ej, es, Hmin = jr.get("area_ref_cm2"), sc.get("area_ref_cm2"), sc.get("H_min_mm")
@@ -1968,7 +1968,7 @@ class _Audit:
             note = "; ".join(x for x in (("unknown or retired ids: " + ", ".join(map(str, unk))) if unk else "",
                                          ("mode / resolution not the rule book's: " + ", ".join(map(str, off))) if off else "") if x)
             self.add("AMB", "conflicts", "FAIL" if unk or off else "INFO", ids or "none",
-                     "ids and resolutions of packbox_rules.CONFLICTS", note or "conflicts the engine applied")
+                     "ids and resolutions of knapsack_rules.CONFLICTS", note or "conflicts the engine applied")
 
     def _summary_v4(self):
         """INV-summary 'v4': the HP-only rule book (no shop priority, no Z-stagger) and the relaxed-orientation list"""

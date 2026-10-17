@@ -1,17 +1,17 @@
 """
-packbox_core - packing engine with the HP Multi Jet Fusion rule book (packbox_rules).
+knapsack_core - packing engine with the HP Multi Jet Fusion rule book (knapsack_rules).
 
-Used by the command line (packbox.py) and the browser interface (packbox_app.py).
+Used by the command line (knapsack.py) and the browser interface (knapsack_app.py).
 All lengths in mm, box coordinates 0..X, 0..Y, 0..Z, Z = build height.
 
 Pipeline of pack() (docs/DESIGN_v3.md section 3):
   1. analysis and orientation candidates per part (rule book penalties, Monte Carlo refinement)
   2. scarcity: a quick compact pre-pack decides how much the build height matters (P-FLOOR)
   3. greedy placement (voxel FFT correlation, exact FCL gap check; thermal, grouping and placement rules)
-  4. global optimizer (packbox_optimizer): parallel tempering over part order, orientations and strategy
+  4. global optimizer (knapsack_optimizer): parallel tempering over part order, orientations and strategy
   5. relaxed searches, only for copies that fit in no orientation the quality filter allows (RELAX_STEPS)
   6. large neighbourhood search (ruin & recreate compaction), cross-section optimizer
-The learning data (packbox_learn) is written at the end; learned multipliers are used only when activated.
+The learning data (knapsack_learn) is written at the end; learned multipliers are used only when activated.
 Every layout is judged by one holistic objective J (objective(), section "holistic objective").
 """
 from __future__ import annotations
@@ -33,13 +33,13 @@ from scipy.spatial.transform import Rotation as Rot
 SUPPORTED = {".step", ".stp", ".stl", ".3mf"}
 TESS_TOL = 0.05                     # mm, B-rep -> mesh chordal tolerance (added to every safety check)
 
-from packbox_rules import (                                          # the rule book (v3)
+from knapsack_rules import (                                          # the rule book (v3)
     BOX_PRESETS, PRIORITIES, COSMETIC_W, HOLES_CRITICAL_X, GOALS, GOAL_LABELS, EMPHASIS_PRESETS, PRIORITY_LABELS,
     ORIENT_RULES, RULES, CONFLICTS, CONFLICT_BY_ID, TERM_WEIGHTS, TERM_RULE, MATERIALS, PRINT_PROFILES, GROUPING,
     goal_shares, mix_weights, part_shares, part_weights, part_quality, part_grouping, analyze, reclassify,
     candidate_orientations, allowed_orientation, orientation_penalties, hp_penalty, xsec_term, best_orientation, process_advice,
     dst_axis_name, rulebook_json, explain_terms, segment_region, seed_face, region_info, face_role_regions)
-from packbox_geom import pool2, ball, dilate, fill_holes, surface_points, surface_samples, area_profile
+from knapsack_geom import pool2, ball, dilate, fill_holes, surface_points, surface_samples, area_profile
 
 HP_RULES = RULES                                                     # v2 name
 GAP_MIN = 3.0                       # mm, L0 C-GAP floor of every gap: build, part and cage gaps (K13; HPDG 3 mm)
@@ -51,8 +51,8 @@ class Settings:
     box: tuple = (380.0, 284.0, 380.0)
     gap: float = 5.0                  # min distance between parts
     wall_xy: float = 10.0             # min distance to the side walls (HP56 p39: avoid the 10-15 mm edge)
-    wall_z: float = 5.0               # min distance to the floor (packbox default: HP gives no number)
-    wall_top: float = 10.0            # min distance below the maximum height (packbox default: HP gives no number)
+    wall_z: float = 5.0               # min distance to the floor (knapsack default: HP gives no number)
+    wall_top: float = 10.0            # min distance below the maximum height (knapsack default: HP gives no number)
     quality: float = 0.5              # 0 = max quantity (pure packing) ... 1 = max quality (HP rules dominate)
     priority: str = "balanced"        # preset: balanced | look | accuracy | mechanical | custom
     emphasis: dict = None             # custom goal emphasis {look, accuracy, mechanical} 0..100 (priority = custom)
@@ -72,7 +72,7 @@ class Settings:
     cage_gap: float = 3.0             # mm between the small parts and to the cage bars
     cage_opening: float = 0.0         # mm grid opening, 0 = automatic (smaller than the parts, >= 1.5 mm)
     fine_k: int = 6                   # fast search: orientations evaluated at full resolution per part
-    jump_1mm: float = 0.40            # fused-area jump limits (packbox defaults, HP gives no number - K24): within 1 mm
+    jump_1mm: float = 0.40            # fused-area jump limits (knapsack defaults, HP gives no number - K24): within 1 mm
                                       # (+0.10 in the Fast profile) ...
     jump_5mm: float = 0.25            # ... and within 5 mm
     peak_x: float = 1.5               # a layer above peak_x x the reference area is a peak
@@ -90,14 +90,14 @@ class Settings:
     floor_mode: str = "auto"          # auto: floor first only when the volume is scarce (USER) | always | off
     run_time: str = "normal"          # automatic budgets: normal (about 2x the greedy time, up to ~5 min) | quick
     relax_orientation: bool = True    # copies that fit in no allowed orientation: search again (RELAX_STEPS)
-    learn_log: bool = True            # write the job as learning data (packbox_learn; local folder learn_dir)
-    learn_dir: str = ""               # learning folder ("" = ~/.packbox/learning or PACKBOX_LEARN_DIR)
+    learn_log: bool = True            # write the job as learning data (knapsack_learn; local folder learn_dir)
+    learn_dir: str = ""               # learning folder ("" = ~/.knapsack/learning or KNAPSACK_LEARN_DIR)
     use_learned: str = "auto"         # learned weight multipliers: auto (if activated in the Learning page) | on | off
-    learned_weights: dict = None      # filled by pack() from packbox_learn: {"orient": {term: x}, "build": {term: x}}
+    learned_weights: dict = None      # filled by pack() from knapsack_learn: {"orient": {term: x}, "build": {term: x}}
     optimizer_time: float = 0.0       # s budget of the global optimizer, 0 = automatic (run_time)
     optimizer_evals: int = 0          # > 0: the optimizer stops after this many evaluations instead (same seed = same layout
                                       # on any machine and load; the time budget is then only a safety cap)
-    optimize: bool = True             # global optimizer (packbox_optimizer); off = v2 restarts ('attempts')
+    optimize: bool = True             # global optimizer (knapsack_optimizer); off = v2 restarts ('attempts')
     seed: int = 0                     # random seed of the optimizers (same seed and rounds = same layout)
 
     @staticmethod
@@ -383,7 +383,7 @@ ALIGN_MM = 3.0       # P-NOARRAY: centres of grouped copies closer than this in 
 HOMOG_GRID = (4, 3)  # P-HOMOG: XY cells of the usable floor (X x Y)
 HOMOG_Y = 1.5        # P-HOMOG: variation along Y counts 1.5x (HP56 p5: more noticeable in Y)
 # thermal quality of the fused-area profile (jump_terms). HP56 p5 / p6 Fig 2 ask for a homogeneous fused area over
-# the height and no large changes of the cross-section, without numbers: these limits are packbox defaults.
+# the height and no large changes of the cross-section, without numbers: these limits are knapsack defaults.
 JUMP_5MM = 0.25      # default of Settings.jump_5mm: largest relative change of the fused area within 5 mm
 PEAK_X = 1.5         # default of Settings.peak_x: a slice above 1.5 x the reference area is a peak
 PEAK_W = 0.25        # weight of the squared peak excess (per mm) in the jump cost
@@ -393,7 +393,7 @@ ONSET_MM = 3.0       # the start and the end of the build ...
 ONSET_X = 1.0        # ... should not carry more than the reference area (start and finish small, HP56 p6, HP17)
 ONSET_W = 0.25
 LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted mean height, 0..1)
-# weights of the terms of J (DESIGN_v3 3.4). packbox_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
+# weights of the terms of J (DESIGN_v3 3.4). knapsack_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
 OBJ_W = dict(unplaced=1000.0, height=100.0, quality=1.0, jumps=20.0, homog=5.0, center=2.0, low=2.0, group=2.0)
 # inside the 'group' term (x OBJ_W["group"]): a level beyond the needed ones (level_quota) costs 250 x 2 = 500,
 # half a part that does not fit - grouping is an explicit part requirement (U-GROUP, L1) and outranks the thermal
@@ -441,7 +441,7 @@ class JobContext:
 
     @property
     def L1(self):
-        """jump limit within 1 mm: Settings.jump_1mm, +0.10 in the Fast profile (packbox defaults, K24)"""
+        """jump limit within 1 mm: Settings.jump_1mm, +0.10 in the Fast profile (knapsack defaults, K24)"""
         return float(self.settings.jump_1mm) + (0.10 if self.settings.print_profile == "fast" else 0.0)
 
     @property
@@ -535,7 +535,7 @@ def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
     cross-section): the thermal quality of the build's fused-area profile A (mm² per CS_DZ slice).
       * jumps: relative change within 1 mm and within 5 mm inside the build,
             rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k), REL_FLOOR * A_ref),
-        over the limits L1 (per 1 mm) and L5 (per 5 mm) - packbox defaults, HP gives no number;
+        over the limits L1 (per 1 mm) and L5 (per 5 mm) - knapsack defaults, HP gives no number;
       * peaks: slices with more than PX x the reference area (many big cross-sections in the same layers);
       * onset / finish: the first / last ONSET_MM of the build carrying more than ONSET_X x the reference area
         (start and finish small, HP56 p6 Fig 2c, HP17);
@@ -801,7 +801,7 @@ def objective(placed, unplaced, ctx):
       center    2 x centre pull and border band (P-CENTER, P-EDGE)
       low       2 x heights of the P-LOW parts (+ tie-break)
       group     2 x grouped families (U-GROUP, P-NOARRAY)
-    With learned build multipliers (Settings.learned_weights["build"], packbox_learn) every term but 'unplaced' is
+    With learned build multipliers (Settings.learned_weights["build"], knapsack_learn) every term but 'unplaced' is
     scaled by its multiplier (bounded to LEARN_BOUNDS)."""
     s = ctx.settings
     terms = dict.fromkeys(OBJ_W, 0.0)
@@ -834,7 +834,7 @@ ORIENT_RELAX = 1.5                  # quality 0: tolerance above the best orient
 RELAX_STEPS = (0.35, 0.9)           # tolerances of the relaxed searches (copies that fit in no allowed orientation)
 RELAX_W = 3.0                       # placement cost per unit of penalty above the quality filter's limit (pen_lock) ...
 RELAX_J = 10.0                      # ... and in J: a relaxed orientation only where it makes a copy fit
-LEARN_BOUNDS = (0.5, 2.0)           # learned multipliers (packbox_learn) are clipped to this range
+LEARN_BOUNDS = (0.5, 2.0)           # learned multipliers (knapsack_learn) are clipped to this range
 ORIENT_STATE = ("orients", "penalty", "terms", "n_free", "spins", "spin_base", "kernels", "ext", "profiles", "reserve",
                 "pen_lock")
 
@@ -967,7 +967,7 @@ class Packer:
         fits = np.array([self._fits(t, R) for R in Rs])
         if fits.any() and not fits.all():
             if mode == "auto" and pen[~fits].min() < pen[fits].min() - 1e-9:
-                self.log(f"packbox:   {t.name}: HP-best orientation does not fit the box - using the best one that fits")
+                self.log(f"knapsack:   {t.name}: HP-best orientation does not fit the box - using the best one that fits")
             keep_i = np.flatnonzero(fits)
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
         if mode == "auto":
@@ -1190,8 +1190,11 @@ class Packer:
             idx = np.arange(Z)[:, None] + np.arange(-1, L + 1)[None, :]
             base = np.where(idx >= 0, np.r_[layer, np.zeros(L + 1)][np.maximum(idx, 0)], 0.0)
             new = base + np.r_[0.0, prof, 0.0][None, :]
-            th = np.where((idx >= wz) & (idx < wz + k_on), ONSET_X, float(s.peak_x))
-            f = lambda x: np.maximum(x / T_vox - th, 0.0) ** 2
+            # as jump_terms: peaks everywhere, and the start (first ONSET_MM) and the end (from the expected build
+            # top H_ref on) against 1 x the reference area - a big flat part is no cheaper on top of the build
+            ends = ((idx >= wz) & (idx < wz + k_on)) | (idx >= H_ref - k_on)
+            f = lambda x: (np.maximum(x / T_vox - float(s.peak_x), 0.0) ** 2
+                           + ends * np.maximum(x / T_vox - ONSET_X, 0.0) ** 2)
             inner, below = idx[:, 1:] > wz, idx[:, 1:] < H_ref
 
             def jc(x):
@@ -2490,8 +2493,8 @@ def groups_summary(placed, ctx):
 
 
 def conflicts_applied(placed, settings, advice=()):
-    """summary key 'conflicts_applied': the conflicts of the rule book (packbox_rules.CONFLICTS) that affected this
-    job, with packbox's resolution and the parts concerned ([] = the whole job)"""
+    """summary key 'conflicts_applied': the conflicts of the rule book (knapsack_rules.CONFLICTS) that affected this
+    job, with knapsack's resolution and the parts concerned ([] = the whole job)"""
     mode = "hp"
     used = []
     for p in placed:
@@ -2691,7 +2694,7 @@ def build_cage(small, settings, log=print):
             break
         L *= 1.2
     else:
-        log("packbox:   small parts cage: the small parts could not be packed")
+        log("knapsack:   small parts cage: the small parts could not be packed")
         return None
     lo = np.min([p.lo for p in placed], 0) - gap
     hi = np.max([p.hi for p in placed], 0) + gap
@@ -2710,7 +2713,7 @@ def build_cage(small, settings, log=print):
                     uid="small_parts_cage_block")
     analyze(comp); comp.info.update(classes=["cage"], dense=False, plate=False, long_thin=False, _cyl=[], holes=0)
     comp.info["cage_contents"] = sum(t.qty for t in small)
-    log(f"packbox:   small parts cage: {len(placed)} parts < {s.cage_volume:g} cm³ in a "
+    log(f"knapsack:   small parts cage: {len(placed)} parts < {s.cage_volume:g} cm³ in a "
         f"{inner[0] + 2 * bar:.0f} x {inner[1] + 2 * bar:.0f} x {inner[2] + 2 * bar:.0f} mm cage "
         f"(bars {bar:g} mm, openings {opening:.1f} mm, {len(cm.faces)} triangles)")
     return comp, cage_t, placed
@@ -2857,7 +2860,7 @@ def write_3mf(placed, templates, path, precision=4):
             w = lambda txt: f.write(txt.encode("utf-8"))
             w('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
               'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
-              '<metadata name="Application">packbox</metadata>\n<resources>\n<basematerials id="1">')
+              '<metadata name="Application">knapsack</metadata>\n<resources>\n<basematerials id="1">')
             for t in used:
                 c = (np.array(color[id(t)]) * 255).astype(int)
                 w(f'<base name="{_xml(t.name)}" displaycolor="#{c[0]:02X}{c[1]:02X}{c[2]:02X}FF"/>')
@@ -3015,7 +3018,7 @@ def render_preview(placed, box, summary, path, color):
     cs = summary.get("cross_section")
     fig = plt.figure(figsize=(21, 7.4), dpi=100)
     gs = fig.add_gridspec(1, 4, width_ratios=[1, 1, 1, 0.55] if cs else [1, 1, 1, 0.001])
-    fig.suptitle(f"packbox: {summary['placed']}/{summary['requested']} parts in {X:g} × {Y:g} × {Z:g} mm, "
+    fig.suptitle(f"knapsack: {summary['placed']}/{summary['requested']} parts in {X:g} × {Y:g} × {Z:g} mm, "
                  f"min gap {summary['min_gap_mm']:.1f} mm, used height {summary['used_height_mm']:.0f} mm, "
                  f"quality {summary['settings']['quality']:.2f}, {summary.get('priority_text', summary['settings']['priority'])}",
                  fontsize=12, weight="bold")
@@ -3105,13 +3108,13 @@ def auto_budget(stage, t, settings):
 def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
          formats=("step", "3mf", "png"), frames=None):
     if settings.learned_weights is None and settings.use_learned != "off":
-        try:                                               # learned multipliers: only if activated (packbox_learn)
-            import packbox_learn
-            settings.learned_weights = packbox_learn.learned_weights(settings)
+        try:                                               # learned multipliers: only if activated (knapsack_learn)
+            import knapsack_learn
+            settings.learned_weights = knapsack_learn.learned_weights(settings)
         except Exception as ex:
-            log(f"packbox: learned weights not loaded ({type(ex).__name__}: {ex}) - rule book weights")
+            log(f"knapsack: learned weights not loaded ({type(ex).__name__}: {ex}) - rule book weights")
     if settings.learned_weights:
-        log(f"packbox: learned weight multipliers v{settings.learned_weights.get('version')} in use "
+        log(f"knapsack: learned weight multipliers v{settings.learned_weights.get('version')} in use "
             f"(orientation {settings.learned_weights.get('orient') or {}}, build {settings.learned_weights.get('build') or {}})")
     relax_now = {}                                         # the relaxed search in progress (for the UI)
     if progress is not None:
@@ -3121,7 +3124,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             _progress(dict(d, relaxed=dict(relax_now)) if relax_now else d)
     pk = Packer(settings, log, progress, cancel)
     n_req = sum(t.qty for t in templates)
-    log(f"packbox: box {tuple(settings.box)} mm, gap {settings.gap} mm, walls {settings.wall_xy}/{settings.wall_z}/"
+    log(f"knapsack: box {tuple(settings.box)} mm, gap {settings.gap} mm, walls {settings.wall_xy}/{settings.wall_z}/"
         f"{settings.wall_top} mm (side/floor/ceiling), {n_req} parts, quality {settings.quality:.2f} ({settings.priority_text()}), "
         f"{settings.material} {settings.print_profile}, run time {settings.run_time}, "
         f"floor {settings.floor_mode}, voxel {pk.pitch:.2f} mm, cross-section optimizer {'on' if settings.cross_section else 'off'}")
@@ -3135,15 +3138,15 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 seen[base] += 1; t.name = f"{base}_{seen[base]}"
         seen.setdefault(t.name, 1)
     for c in getattr(settings, "clamped", None) or []:
-        log(f"packbox: {c}: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
+        log(f"knapsack: {c}: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
     if float(settings.gap) < GAP_MIN:                       # Settings not made by from_dict
-        log(f"packbox: gap {settings.gap:g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
+        log(f"knapsack: gap {settings.gap:g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
     for t in templates:
         t.pts = None; t.kernels = {}; t.profiles = {}; t.orients = None; t.ext = {}   # settings may have changed
         reclassify(t, settings)
         g_req = (t.rules or {}).get("gap")
         if g_req and float(g_req) < GAP_MIN:
-            log(f"packbox: {t.name}: part gap {float(g_req):g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
+            log(f"knapsack: {t.name}: part gap {float(g_req):g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, K13)")
         log(f"  {t.name:28s} x{t.qty:<3d} {t.info['dims']} mm  classes: {', '.join(t.info['classes']) or '-'}  "
             f"gap {pk.part_gap(t):g} mm  {part_grouping(t, settings)}")
     t0 = time.time()
@@ -3225,7 +3228,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             # a full-resolution decode with forced orientations: about the greedy run without its orientation ranking
             t_full = max(0.0, t_pack - pk.timing.get("coarse", 0.0))
             try:
-                import packbox_optimizer as po
+                import knapsack_optimizer as po
                 placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
                                                         progress=progress, cancel=cancel, frames=fr, seed=settings.seed,
                                                         evals=settings.optimizer_evals, t_full=t_full)
@@ -3394,7 +3397,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         comp, cage_t, sub = cage
         placed = expand_cage(placed, comp, cage_t, sub)
         if any(t is comp for t, c in unplaced):
-            log("packbox: the small-parts cage did not fit")
+            log("knapsack: the small-parts cage did not fit")
             unplaced = [(t, c) for t, c in unplaced if t is not comp] + [(q.template, q.copy) for q in sub]
         out_templates.append(cage_t)
     if progress:
@@ -3440,14 +3443,14 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                               for t in out_templates])
     if summary["min_gap_mm"] is None:
         summary["min_gap_mm"] = float("inf")
-    log(f"packbox: {summary['placed']}/{n_req} placed | min gap {summary['min_gap_mm']:.2f} mm | used height "
+    log(f"knapsack: {summary['placed']}/{n_req} placed | min gap {summary['min_gap_mm']:.2f} mm | used height "
         f"{summary['used_height_mm']:.0f} mm | packing density {100*density['used']:.1f} % of the used height "
         f"({100*summary['fill_ratio']:.1f} % of the box)"
         + (f" | lower third holds {100*density['thirds_share'][0]:.0f} % of the part volume" if density.get("thirds_share") else "")
         + f" | J {J_greedy:.1f} (greedy) -> {J_final:.1f}")
     if unplaced:
-        log("packbox: NOT placed: " + ", ".join(summary["unplaced"]))
-        log("packbox: fitted per part: " + ", ".join(f"{d['name']} {d['placed']}/{d['requested']}" for d in summary["per_part"]))
+        log("knapsack: NOT placed: " + ", ".join(summary["unplaced"]))
+        log("knapsack: fitted per part: " + ", ".join(f"{d['name']} {d['placed']}/{d['requested']}" for d in summary["per_part"]))
     if fr:
         fr.flush()
         fr.layout("final", placed, dict(J=round(J_final, 3), height_mm=round(used_h, 1), placed=summary["placed"]), force=True)
@@ -3463,9 +3466,9 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             Path(files["json"]).write_text(json.dumps(jd, indent=1, default=float))
         except Exception:
             pass
-    log("packbox: time " + ", ".join(f"{k} {v}{'' if k.endswith('_n') else ' s'}" for k, v in tm.items()))
+    log("knapsack: time " + ", ".join(f"{k} {v}{'' if k.endswith('_n') else ' s'}" for k, v in tm.items()))
     if settings.learn_log:                                 # learning data (separate from packing; never raises)
-        import packbox_learn
-        jid = packbox_learn.log_job(summary, placed, templates, settings, name=Path(str(out)).name, log=log)
+        import knapsack_learn
+        jid = knapsack_learn.log_job(summary, placed, templates, settings, name=Path(str(out)).name, log=log)
         summary["learning_job"] = jid
     return summary, placed, unplaced

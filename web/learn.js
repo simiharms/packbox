@@ -1,5 +1,5 @@
 /* the Learning view (menu > Learning): learning data and learned weights for the orientation and packing rules,
-   apart from the step flow (packbox_learn, /api/learn/...). Three tabs:
+   apart from the step flow (knapsack_learn, /api/learn/...). Three tabs:
    - Label orientations: two candidate orientations of one logged part side by side; A / B better, equal, both bad,
      optional defect tags and a note. Keys A B E X S, arrows, 1-4 views, F fit. "Label the current parts" records the
      parts of step 1 without packing.
@@ -290,8 +290,8 @@ async function loadJobs() {
     $('fb-hidden').textContent = hidden ? `${hidden} parts-only record${hidden === 1 ? '' : 's'} (orientation labels, nothing printed) not listed` : '';
     renderJobs();
     if (!jobs.length) {
-      $('fb-job').innerHTML = `<div class="lempty"><p>No packed build is logged yet. Every build packed in this app (or with packbox.py) is logged
-        here: pack one in the step flow, print it, then tell packbox here how each copy came out.</p></div>`;
+      $('fb-job').innerHTML = `<div class="lempty"><p>No packed build is logged yet. Every build packed in this app (or with knapsack.py) is logged
+        here: pack one in the step flow, print it, then tell knapsack here how each copy came out.</p></div>`;
       return;
     }
     if (!jobs.some((j) => j.id === jobSel)) jobSel = jobs[0].id;
@@ -542,7 +542,7 @@ async function renderModel() {
         <p class="muted small">The learned multipliers stay within ${s.bounds[0]}–${s.bounds[1]}× the rule-book weights. Hard constraints (L0), explicit part
           requirements (L1: face roles, load axis, holes critical) and unplaced copies are never learned.</p>
         <h3 class="sp">Data</h3>
-        <p class="small">Folder <span class="mono">${esc(s.dir)}</span><br><span class="muted">${s.app_dir ? 'set with --learn-dir' : 'PACKBOX_LEARN_DIR or ~/.packbox/learning; packbox_app.py --learn-dir DIR sets another'}</span></p>
+        <p class="small">Folder <span class="mono">${esc(s.dir)}</span><br><span class="muted">${s.app_dir ? 'set with --learn-dir' : 'KNAPSACK_LEARN_DIR or ~/.knapsack/learning; knapsack_app.py --learn-dir DIR sets another'}</span></p>
         <a class="ghost lbtn" href="/api/learn/export.zip" download id="md-export">Export data (zip)</a>
         <span class="muted small">job records, part meshes, labels and every trained model</span>
       </section>

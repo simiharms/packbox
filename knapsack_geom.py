@@ -1,5 +1,5 @@
 """
-packbox_geom - small geometry helpers shared by the rule book (packbox_rules) and the packing engine (packbox_core).
+knapsack_geom - small geometry helpers shared by the rule book (knapsack_rules) and the packing engine (knapsack_core).
 """
 from __future__ import annotations
 

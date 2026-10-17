@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-packbox app - local browser interface for packbox.
+knapsack app - local browser interface for knapsack.
 
-    python packbox_app.py            -> opens http://127.0.0.1:8765 in your browser
-    python packbox_app.py --port 9000 --no-browser
-    python packbox_app.py --learn-dir DIR     -> learning data folder (default PACKBOX_LEARN_DIR or ~/.packbox/learning)
+    python knapsack_app.py            -> opens http://127.0.0.1:8765 in your browser
+    python knapsack_app.py --port 9000 --no-browser
+    python knapsack_app.py --learn-dir DIR     -> learning data folder (default KNAPSACK_LEARN_DIR or ~/.knapsack/learning)
 
 Step flow: drop STEP / STL / 3MF files (each part opens its settings popup), set up the build, press Execute. While the
 engine packs, the build room shows the parts moving (live frames); the result has the downloads incl. the PDF report.
 Everything runs locally on this PC; uploaded parts and results live in a temporary work folder (shown in the console).
-The menu (☰) opens the rule book and the Learning view (packbox_learn): orientation labels, print feedback, training -
+The menu (☰) opens the rule book and the Learning view (knapsack_learn): orientation labels, print feedback, training -
 apart from the step flow; every packing job is logged there as learning data.
 """
 from __future__ import annotations
@@ -22,8 +22,8 @@ from urllib.parse import urlparse, parse_qs, unquote
 
 import numpy as np
 import trimesh
-import packbox_core as pc
-import packbox_rules as pr
+import knapsack_core as pc
+import knapsack_rules as pr
 
 WEB = Path(__file__).parent / "web"
 VERSION = pc.__version__
@@ -42,7 +42,7 @@ RELAX_START = re.compile(r"(\d+) copies did not fit - searching again with orien
 RELAX_END = re.compile(r"relaxed orientations (kept|not better)")
 # requests from other web sites (DESIGN 4.1): a POST / DELETE carries this header (web/util.js api(), the uploader) or
 # a JSON / binary Content-Type; a cross-site page can send neither without a CORS preflight, which is never answered
-CLIENT_HEADER = "X-Packbox"
+CLIENT_HEADER = "X-Knapsack"
 SIMPLE_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
 JSON_CAP = 32_000_000            # largest JSON request body (face roles with their face ids included)
 UPLOAD_CAP = 1_000_000_000       # largest part file of an upload
@@ -80,7 +80,7 @@ class State:
         self.load_jobs()
 
     def load_jobs(self):
-        """finished jobs of an earlier session in the same work folder (python packbox_app.py --work DIR)"""
+        """finished jobs of an earlier session in the same work folder (python knapsack_app.py --work DIR)"""
         for rep in sorted((self.work / "jobs").glob("*/*_report.json")):
             try:
                 summ = json.loads(rep.read_text())
@@ -388,7 +388,7 @@ def cached_orientation(t, settings, ckey, orient="best"):
     return hit
 
 
-# ---------- issue map (packbox_rules.issue_map): a bit per problem and face. The face order is the one of the part's
+# ---------- issue map (knapsack_rules.issue_map): a bit per problem and face. The face order is the one of the part's
 # mesh, i.e. of /api/part/<uid>/mesh.glb; the mask travels as base64 of uint16 (LE). v4: the map is shown in the Parts
 # step only (popup and part preview) - the packer is meant to fix what it shows, so build room and result go without.
 FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")   # terms the map colours
@@ -417,8 +417,8 @@ def issue_json(t, R, settings):
                 R=np.round(np.asarray(R, float), 6).tolist())
 
 
-# ---------- learning (packbox_learn): labelling, print feedback, training - the Learning view of the menu, apart from
-# the step flow. The folder: --learn-dir, else packbox_learn.default_dir() (PACKBOX_LEARN_DIR or ~/.packbox/learning);
+# ---------- learning (knapsack_learn): labelling, print feedback, training - the Learning view of the menu, apart from
+# the step flow. The folder: --learn-dir, else knapsack_learn.default_dir() (KNAPSACK_LEARN_DIR or ~/.knapsack/learning);
 # the packing jobs of the app log into the same folder (Settings.learn_log, on by default).
 LEARN_DIR = ""                   # --learn-dir
 LEARN_LOCK = threading.Lock()    # label appends, training and the active flag
@@ -429,9 +429,9 @@ NOTE_CAP = 500
 
 def _learn():
     try:
-        return importlib.import_module("packbox_learn")
+        return importlib.import_module("knapsack_learn")
     except Exception as ex:
-        raise Refused(501, f"learning not available: packbox_learn could not be loaded ({type(ex).__name__}: {ex})")
+        raise Refused(501, f"learning not available: knapsack_learn could not be loaded ({type(ex).__name__}: {ex})")
 
 
 def learn_store():
@@ -536,7 +536,7 @@ class Refused(Exception):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "packbox/4"
+    server_version = "knapsack/4"
 
     def log_message(self, fmt, *args):
         pass
@@ -604,7 +604,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_origin(self, write):
         """DNS rebinding: the Host must be this server (127.0.0.1 / localhost:<port>, or the --host address; any IP when
-        bound to all interfaces). Cross-site requests: a POST / DELETE needs the X-Packbox header or a non-simple
+        bound to all interfaces). Cross-site requests: a POST / DELETE needs the X-Knapsack header or a non-simple
         Content-Type, and its Origin, if any, must be this server."""
         host = (self.headers.get("Host") or "").strip().lower()
         m = re.fullmatch(r"(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::(\d+))?", host)
@@ -617,7 +617,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 pass
         if not ok or hport != port:
-            raise Refused(403, f"unknown host {host!r}: open packbox at http://127.0.0.1:{port}/")
+            raise Refused(403, f"unknown host {host!r}: open knapsack at http://127.0.0.1:{port}/")
         if not write:
             return
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -667,15 +667,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(f)
             return self._json({"error": "forbidden"}, 403)
         if p == "/api/config":
-            return self._json(dict(app="packbox", version=VERSION, busy=bool(STATE.busy), job=STATE.busy, presets=pc.BOX_PRESETS,
+            return self._json(dict(app="knapsack", version=VERSION, busy=bool(STATE.busy), job=STATE.busy, presets=pc.BOX_PRESETS,
                                    priorities=pc.PRIORITY_LABELS, orient_rules=pc.ORIENT_RULES, rules=pc.HP_RULES,
                                    goals=pc.GOAL_LABELS, emphasis_presets=pc.EMPHASIS_PRESETS,
                                    defaults=dataclasses.asdict(pc.Settings()), work=str(STATE.work),
                                    rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
                                    face_role_colors=FACE_ROLE_COLORS, floor_modes=FLOOR_MODES,
                                    run_times=RUN_TIMES, frames=FRAMES, upload_cap=UPLOAD_CAP,
-                                   pdf=importlib.util.find_spec("packbox_report") is not None,
-                                   learn=importlib.util.find_spec("packbox_learn") is not None))
+                                   pdf=importlib.util.find_spec("knapsack_report") is not None,
+                                   learn=importlib.util.find_spec("knapsack_learn") is not None))
         if p == "/api/parts":
             return self._json([STATE.part_json(STATE.parts[u_]) for u_ in STATE.order])
         m = re.match(r"^/api/part/([\w-]+)/mesh\.glb$", p)
@@ -789,7 +789,7 @@ class Handler(BaseHTTPRequestHandler):
             path = STATE.work / "learning_export.zip"
             with LEARN_LOCK:
                 pl.export_zip(st, path)
-            return self._file(path, f"packbox_learning_{time.strftime('%Y%m%d_%H%M')}.zip")
+            return self._file(path, f"knapsack_learning_{time.strftime('%Y%m%d_%H%M')}.zip")
         return self._json({"error": "not found"}, 404)
 
     def _learn_post(self, p):
@@ -961,11 +961,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post(self):
         u = urlparse(self.path); p = u.path; qs = parse_qs(u.query)
-        if p == "/api/shutdown":                       # a newer start of packbox takes over the port
+        if p == "/api/shutdown":                       # a newer start of knapsack takes over the port
             if STATE.busy:
                 return self._json({"error": "a packing job is running"}, 409)
             self._json(dict(ok=True))
-            print("packbox: another packbox window took over - this one stops now.")
+            print("knapsack: another knapsack window took over - this one stops now.")
             threading.Thread(target=SERVER.shutdown, daemon=True).start()
             return
         if p == "/api/upload":
@@ -1057,9 +1057,9 @@ class Handler(BaseHTTPRequestHandler):
                                         f"(the PDF report lists the unplaced parts)"}, 409)
         if kind == "pdf":
             try:
-                write_pdf = importlib.import_module("packbox_report").write_report_pdf
+                write_pdf = importlib.import_module("knapsack_report").write_report_pdf
             except Exception as ex:
-                return self._json({"error": f"PDF report not available: packbox_report could not be loaded "
+                return self._json({"error": f"PDF report not available: knapsack_report could not be loaded "
                                             f"({type(ex).__name__}: {ex})"}, 501)
         with job["export_lock"]:
             t0 = time.time()
@@ -1088,8 +1088,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
 
-def _packbox_at(host, port):
-    """config of a packbox already running on that port, or None"""
+def _knapsack_at(host, port):
+    """config of a knapsack already running on that port, or None"""
     import urllib.request
     try:
         with urllib.request.urlopen(f"http://{host}:{port}/api/config", timeout=1.5) as r:
@@ -1100,15 +1100,15 @@ def _packbox_at(host, port):
 
 
 def bind(host, port):
-    """Bind the port. If an idle packbox (2.1+) already runs there, it is asked to stop and the port is taken over;
-    an older packbox or another program keeps its port and the next free one is used."""
+    """Bind the port. If an idle knapsack (2.1+) already runs there, it is asked to stop and the port is taken over;
+    an older knapsack or another program keeps its port and the next free one is used."""
     for p in range(port, port + 20):
         try:
             return ThreadingHTTPServer((host, p), Handler), p
         except OSError as ex:
             if ex.errno not in (errno.EADDRINUSE, 48, 98, 10048):
                 raise
-        other = _packbox_at(host, p)
+        other = _knapsack_at(host, p)
         if other and other.get("version") and not other.get("busy"):
             import urllib.request
             try:
@@ -1123,19 +1123,19 @@ def bind(host, port):
             except Exception:
                 pass
         if other:
-            print(f"packbox: port {p} is used by another packbox window "
+            print(f"knapsack: port {p} is used by another knapsack window "
                   f"({'version ' + other['version'] if other.get('version') else 'older version'}"
                   f"{', packing' if other.get('busy') else ''}) - using the next port. Close that window to stop it.")
         else:
-            print(f"packbox: port {p} is used by another program - trying the next one.")
-    raise SystemExit(f"packbox: no free port between {port} and {port + 19}")
+            print(f"knapsack: port {p} is used by another program - trying the next one.")
+    raise SystemExit(f"knapsack: no free port between {port} and {port + 19}")
 
 
 def serve(work=None, host="127.0.0.1", port=8765):
     """set up the app state and bind the server: (server, port). The caller runs server.serve_forever() (the testbench
     uses this for its in-process API test; port 0 = any free port)."""
     global STATE, SERVER
-    work = Path(work) if work else Path(tempfile.mkdtemp(prefix="packbox_"))
+    work = Path(work) if work else Path(tempfile.mkdtemp(prefix="knapsack_"))
     STATE = State(work)
     if port == 0:
         srv = ThreadingHTTPServer((host, 0), Handler); port = srv.server_address[1]
@@ -1146,18 +1146,18 @@ def serve(work=None, host="127.0.0.1", port=8765):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="packbox browser interface")
+    ap = argparse.ArgumentParser(description="knapsack browser interface")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--work", help="work folder for uploads and results (default: a temp folder)")
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--learn-dir", help="learning data folder (default: PACKBOX_LEARN_DIR or ~/.packbox/learning)")
+    ap.add_argument("--learn-dir", help="learning data folder (default: KNAPSACK_LEARN_DIR or ~/.knapsack/learning)")
     a = ap.parse_args()
     global LEARN_DIR
     LEARN_DIR = a.learn_dir or ""
     srv, port = serve(a.work, a.host, a.port)
     url = f"http://{a.host}:{port}/"
-    print(f"packbox {VERSION} running at {url}   (work folder: {STATE.work})   Ctrl+C or close this window to stop")
+    print(f"knapsack {VERSION} running at {url}   (work folder: {STATE.work})   Ctrl+C or close this window to stop")
     if not a.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

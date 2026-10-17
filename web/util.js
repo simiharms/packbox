@@ -1,8 +1,8 @@
-/* small helpers shared by the modules of the packbox app */
+/* small helpers shared by the modules of the knapsack app */
 export const $ = (id) => document.getElementById(id);
 export const store = {
-  get(k, d) { try { const v = localStorage.getItem('packbox.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('packbox.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+  get(k, d) { try { const v = localStorage.getItem('knapsack.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('knapsack.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 export const GOALS = ['look', 'accuracy', 'mechanical'];
@@ -10,10 +10,10 @@ export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const fmt = (v, d = 1, unit = '') => (v === null || v === undefined || !isFinite(v) ? '–' : `${(+v).toFixed(d)}${unit}`);
 export const mmss = (x) => `${Math.floor(x / 60)}:${String(Math.round(x % 60)).padStart(2, '0')}`;
 
-/* every request of the app carries X-Packbox: the server refuses a POST / DELETE without it (a cross-site page
+/* every request of the app carries X-Knapsack: the server refuses a POST / DELETE without it (a cross-site page
    cannot send it without a CORS preflight); a JSON body is sent as application/json */
 export async function api(path, opt = {}) {
-  const init = { method: opt.method || (opt.body !== undefined ? 'POST' : 'GET'), headers: { 'X-Packbox': '1' } };
+  const init = { method: opt.method || (opt.body !== undefined ? 'POST' : 'GET'), headers: { 'X-Knapsack': '1' } };
   if (opt.body !== undefined) {
     const raw = opt.body instanceof Blob || opt.body instanceof ArrayBuffer;
     init.body = raw ? opt.body : JSON.stringify(opt.body);
@@ -26,7 +26,7 @@ export async function api(path, opt = {}) {
   return d;
 }
 
-/* goal shares (sum 1) as packbox_rules.goal_shares: a preset or a custom mix */
+/* goal shares (sum 1) as knapsack_rules.goal_shares: a preset or a custom mix */
 export function goalShares(priority, emphasis, presets) {
   const e = (priority !== 'custom' && presets[priority]) || emphasis || presets.balanced;
   const v = GOALS.map((g) => Math.max(0, +e[g] || 0)), tot = v.reduce((a, b) => a + b, 0);

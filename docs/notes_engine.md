@@ -1,10 +1,10 @@
-# ENGINE workstream notes (packbox_core.py, packbox_optimizer.py, packbox.py)
+# ENGINE workstream notes (knapsack_core.py, knapsack_optimizer.py, knapsack.py)
 
 ## Progress log
 * done (run 1, untested WIP): 3.1 settings, 3.2 grouping terms + stagger pass + `groups`, 3.3 scarcity pre-pack,
   3.4 objective J, 3.5 optimizer (parallel tempering, coarse decoder, prefix cache, best-K, full re-decode),
   3.6 cross-section objective = jump cost, 3.7 placement terms, 3.8 frames, 3.10 OBJECTIVE_DOC.
-* done (run 2): 3.9 CLI flags incl. `--report-pdf` (lazy import of packbox_report; a missing module prints a message).
+* done (run 2): 3.9 CLI flags incl. `--report-pdf` (lazy import of knapsack_report; a missing module prints a message).
 * done (run 2): the WIP code runs end to end; fixes:
   - decoder grids (optimizer chains, scarcity pre-pack) imitate the exact packer's expected gap (`Packer.approx`):
     with their own conservative dilation (2 extra coarse voxels) the decoder could not fit example_job (coarse
@@ -17,7 +17,7 @@
 * next: nothing open in the contract; see "open points".
 
 ## Self-tests (run 2, machine shared with 3 other agents, load average 3-4 on 4 cores)
-Jobs in the scratchpad (`dbg/*.json`), run through `packbox_core.pack` with frames on; "slack" = smallest
+Jobs in the scratchpad (`dbg/*.json`), run through `knapsack_core.pack` with frames on; "slack" = smallest
 (FCL distance - required gap) over all part pairs.
 * (a) test/job_rules.json, `--optimizer-time 30`, 2 workers: 11/11 (greedy 10/11), slack +3.5 mm, inside the box,
   J greedy 1611.7 -> optimizer 637.3 -> final 579.1, 62 s wall (< 90 s).
@@ -36,7 +36,7 @@ Jobs in the scratchpad (`dbg/*.json`), run through `packbox_core.pack` with fram
   and top is a 1 mm and five 5 mm violations (rel = 1 against an empty layer), so a flat plate costs ~6 x 20 = 120.
   That follows the DESIGN 3.4 formula and weight 20. It also makes the optimizer trade height for a smoother
   profile in relaxed builds (trap job in a 150 mm box: J 244 -> 142 but 57 -> 89 mm). If the owner wants the height to
-  weigh more, lower `OBJ_W["jumps"]` (packbox_core) - OBJECTIVE_DOC follows automatically.
+  weigh more, lower `OBJ_W["jumps"]` (knapsack_core) - OBJECTIVE_DOC follows automatically.
 * Deviation from the 3.4 formula: the height term has a second part above H_cap (see progress log). DESIGN 3.3 says
   the allowance is used by the objective but 3.4 does not say how; this is my reading.
 * The exact packer keeps ~8-10 mm between parts for a 5 mm gap (dilation ceil((gap + 0.75 pitch) / pitch) voxels,
@@ -58,7 +58,7 @@ Self-tests on the shared 4-core machine, small jobs and short budgets (scripts i
   search stops it and the best layouts found so far are still decoded. Injected faults: optimize raises -> greedy kept;
   Chain.step raises after 30 steps -> J 298.3 -> 257.6 from the layouts found so far; worker killed in round 2 -> its
   chain dropped, 32 rounds with the other one.
-* ENGINE-2 / TRAP-1: placement-policy gene per copy (packbox_core.PLACE_POLICIES: pull / band multiplier 1, 0 or 0.4,
+* ENGINE-2 / TRAP-1: placement-policy gene per copy (knapsack_core.PLACE_POLICIES: pull / band multiplier 1, 0 or 0.4,
   or an anchor corner of the free floor; ANCHOR_W 0.5). J still charges the full centre / band cost. Moves that give
   the same solution key are not decoded. trap_centre (two critical 60 x 60 x 30 blocks, 153 x 83 x 57, optimizer 6 s):
   before 1/2 placed, J 1205.2 (1034 evaluations, one distinct layout); after 2/2 placed (x 10.2 and 81.6), optimizer

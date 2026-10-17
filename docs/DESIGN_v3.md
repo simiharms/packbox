@@ -1,9 +1,9 @@
-# packbox 3 — design contract
+# knapsack 3 — design contract
 
-This file is the contract between the parts of packbox 3. Each workstream owns its files and may rely on the
+This file is the contract between the parts of knapsack 3. Each workstream owns its files and may rely on the
 interfaces below. If an interface must change, change it here first and say so in the commit message.
 
-Sources and rule decisions live in `packbox_rules.py` (rule catalogue `RULES`, hierarchy `LEVELS`, conflicts
+Sources and rule decisions live in `knapsack_rules.py` (rule catalogue `RULES`, hierarchy `LEVELS`, conflicts
 `CONFLICTS`, weights `TERM_WEIGHTS`). Read its module docstring first. Page numbers refer to:
 
 * **HP56** — HP Jet Fusion 5600 *Process recommendations for part quality* (Technical Newsletter, Ed. 3, Aug 2026),
@@ -40,11 +40,11 @@ the orientation and holistic factors and their weights.
 
 | file | owner | status |
 |---|---|---|
-| `packbox_rules.py`, `packbox_geom.py` | integrator | done — do not change public names or signatures; report bugs |
-| `packbox_core.py`, `packbox_optimizer.py` (new), `packbox.py` | ENGINE | |
-| `packbox_app.py`, `web/**` | UI | |
-| `packbox_report.py` (new) | REPORT | |
-| `packbox_audit.py` (new), `packbox_testparts.py` (new), `testbench.py`, `TESTBENCH.md` | AUDIT | |
+| `knapsack_rules.py`, `knapsack_geom.py` | integrator | done — do not change public names or signatures; report bugs |
+| `knapsack_core.py`, `knapsack_optimizer.py` (new), `knapsack.py` | ENGINE | |
+| `knapsack_app.py`, `web/**` | UI | |
+| `knapsack_report.py` (new) | REPORT | |
+| `knapsack_audit.py` (new), `knapsack_testparts.py` (new), `testbench.py`, `TESTBENCH.md` | AUDIT | |
 | `README.md`, `RULES.md`, `NOTES.md` | integrator (workstreams may append notes to `NOTES.md` under their own heading) | |
 
 Python 3.13 venv with the packages of `requirements.txt` (cadquery, trimesh, python-fcl, scipy, numpy, matplotlib,
@@ -54,13 +54,13 @@ lxml, networkx). No new runtime dependencies. The browser app must work offline 
 
 * `Template` (core): `name, source, mesh (trimesh), shape (cadquery or None), qty, rules (dict), info (dict), uid`,
   runtime caches `pts, bvh, orients, penalty, kernels, profiles, planar_groups`. `info` comes from
-  `packbox_rules.analyze`; keys without a leading `_` are JSON-safe and shown in the UI.
+  `knapsack_rules.analyze`; keys without a leading `_` are JSON-safe and shown in the UI.
   New `info` keys: `flat_panel, big, dense (by wall thickness), core_share, thick_max_mm, hollow, cavities, ribbed,
   thin_share, warp_prone, watertight`.
 * `rules` per part (all optional): `orientation` (auto|free|upright|fixed), `critical` (bool), `priority` /
   `emphasis` (own goal mix), `quality`, `gap`, `holes_critical`, **`grouping`** (build|grouped|scattered),
   **`faces`**: `[{role, point:[x,y,z], normal:[x,y,z], crease_deg, drift_deg, face_ids:[int]}]` in part coordinates
-  (`role` in `packbox_rules.FACE_ROLES`), **`load_axis`**: `[x,y,z]` in part coordinates, legacy `cosmetic`
+  (`role` in `knapsack_rules.FACE_ROLES`), **`load_axis`**: `[x,y,z]` in part coordinates, legacy `cosmetic`
   (list of normals).
 * `Placement` (core): `template, copy, R, t, gap, obj, orient_index, lo, hi, gap_req, abc, r` — keep.
 * `Settings` (core) — fields and meaning are in the dataclass. New in v3: `wall_top`, `material`, `print_profile`,
@@ -134,7 +134,7 @@ Summary key `scarcity`: `{s, sc, mode, H_min_mm, H_usable_mm, floor_weight, allo
   grouped families + stagger violations.
 Summary key `objective`: `{J, terms}`.
 
-### 3.5 Global optimizer (`packbox_optimizer.py`) — requirement 3 and 7
+### 3.5 Global optimizer (`knapsack_optimizer.py`) — requirement 3 and 7
 netfabb's Monte Carlo packer and NX's nesting optimisers search the space of part orders and orientations with a
 fast placement decoder. Do the same:
 * **Encoding**: a permutation of all copies + one orientation gene per copy (index into that template's allowed
@@ -173,7 +173,7 @@ Centre pull (`prio["center"]`) for critical (x3), warpage-prone, dense (not for 
 thin-walled parts (`thin_share >= 0.05`) and, with print_profile "balanced", parts taller than 100 mm in Z in their
 orientation (HP56 p14-15); the border band cost (to ~15 mm, K15) for every part; extra gravity (`prio["low"]`) for
 P-LOW parts (flat & thin parts aim for the lowest quarter of the build height, HP56 p17); an XY crowding cost
-(P-HOMOG) while placing. Conflicts K1-K30 in `packbox_rules.CONFLICTS` record how competing rules are resolved; the
+(P-HOMOG) while placing. Conflicts K1-K30 in `knapsack_rules.CONFLICTS` record how competing rules are resolved; the
 summary key `conflicts_applied` lists the ones that affected this job (`[{id, mode, parts}]`).
 
 ### 3.8 Frames (live part motion) — UX 2
@@ -187,23 +187,23 @@ Rate-limit "layout" frames to ~4 per second. Parallel worker processes do not em
 the best layout when it receives results. The summary gets `templates: [{key, name, color}]` so the UI can fetch
 each template's mesh (the cage is a template too).
 
-### 3.9 CLI (`packbox.py`)
+### 3.9 CLI (`knapsack.py`)
 New flags: `--material`, `--profile`, `--rule-priority hp|shop`, `--floor auto|always|off` (accept on → always),
 `--wall-top`, `--zstagger`, `--optimizer-time`, `--big-part`, `--thin-wall`, `--report-pdf` (writes the PDF via
-`packbox_report`); job files accept the new part rules.
+`knapsack_report`); job files accept the new part rules.
 
 ### 3.10 Performance
 `example_job.json` default settings: not slower than v2.5 (~300 s on 4 cores) and with an equal or lower J;
 `test/job_rules.json` < 90 s.
 
-## 4. UI (`packbox_app.py`, `web/`)
+## 4. UI (`knapsack_app.py`, `web/`)
 
 ### 4.1 Endpoints (existing ones keep working)
 Request rules (review APP-1): the Host must be `127.0.0.1` / `localhost:<port>` (or the `--host` address), else 403;
-POST / DELETE need the header `X-Packbox: 1` or a non-simple Content-Type such as `application/json` (a cross-site
+POST / DELETE need the header `X-Knapsack: 1` or a non-simple Content-Type such as `application/json` (a cross-site
 page cannot send either without a CORS preflight, which is never answered), and an `Origin`, if any, of this server;
 bodies: JSON <= 32 MB, uploads <= 1 GB (`upload_cap` in `/api/config`), else 413; a negative Content-Length 400.
-* `GET /api/config` adds `rulebook` (= `packbox_rules.rulebook_json()`), `settings_groups` (which settings belong to
+* `GET /api/config` adds `rulebook` (= `knapsack_rules.rulebook_json()`), `settings_groups` (which settings belong to
   which step/block) and `defaults`.
 * `GET /api/part/<uid>/mesh.glb` — the part in its own (imported) coordinates, for the popup, face picking and motion.
 * `GET /api/part/<uid>/glb?...` (best-orientation preview) also accepts `settings` (JSON of build settings) and
@@ -214,7 +214,7 @@ bodies: JSON <= 32 MB, uploads <= 1 GB (`upload_cap` in `/api/config`), else 413
 * `POST /api/pack` `{settings, parts:[{uid, qty, rules}], name, mesh_in_step}` (exists).
 * `GET /api/job/<id>/frames?since=N` → `{frames, next, status}`; `job["frames"]` is filled by the `frames` callback.
 * `GET /api/job/<id>/geom/<key>.glb` — mesh of a template used in the job (incl. the cage).
-* `POST /api/job/<id>/export/pdf` → `packbox_report.write_report_pdf(...)`; step / 3mf / png as before.
+* `POST /api/job/<id>/export/pdf` → `knapsack_report.write_report_pdf(...)`; step / 3mf / png as before.
 
 ### 4.2 Flow and look
 1. **Parts**: a large drop zone; part cards (thumbnail, name, qty, classes, settings summary, edit, remove).
@@ -233,13 +233,13 @@ bodies: JSON <= 32 MB, uploads <= 1 GB (`upload_cap` in `/api/config`), else 413
 * Keep: views 1-4, ortho, fit, section (S) with caps, edges (E), X-ray (X), outline (B), hover tooltip, double-click
   focus, dark mode.
 * Rendering (requirement 5): ambient occlusion (three r160 `GTAOPass` or `SAOPass` + `OutputPass`, vendored from
-  `/tmp/claude-0/-home-user-packbox/ecd1a126-06d3-52ab-b3d5-88a8ca0c278c/scratchpad/three/package/examples/jsm/`,
+  `/tmp/claude-0/-home-user-knapsack/ecd1a126-06d3-52ab-b3d5-88a8ca0c278c/scratchpad/three/package/examples/jsm/`,
   same version as `web/vendor/three.module.min.js`), switchable ("depth shading", key A); crisp feature edges per
   part; edges visible in X-ray. Disable AO while the camera moves if needed for speed.
 * A "Rules" view: the hierarchy, the weights per goal (bars) for orientation and placement terms, the conflicts with
   the active priority highlighted — from `rulebook`.
 
-## 5. REPORT (`packbox_report.py`)
+## 5. REPORT (`knapsack_report.py`)
 `write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> str`, matplotlib
 only (Agg, `PdfPages`), robust to missing summary keys. A4 pages:
 1. Cover: job name, date, printer / box, material, profile, rule priority, goal mix, key numbers (parts placed of
@@ -248,19 +248,19 @@ only (Agg, `PdfPages`), robust to missing summary keys. A4 pages:
    the violations marked.
 3+. Parts table: name, copies placed/requested, classes, orientation (Euler xyz), Z range, HP penalty and the top
    terms with rule ids, per-part settings (grouping, faces, load axis, critical).
-* Rule audit (from `audit` or `packbox_audit.audit(...)` when importable): status per rule id with sources.
-* Hierarchy and conflicts applied (`packbox_rules.LEVELS`, `CONFLICTS`, active `rule_priority`).
+* Rule audit (from `audit` or `knapsack_audit.audit(...)` when importable): status per rule id with sources.
+* Hierarchy and conflicts applied (`knapsack_rules.LEVELS`, `CONFLICTS`, active `rule_priority`).
 * Optimizer convergence (trace) and scarcity.
-* Process advice and the pre-slice checklist of SH 8.1, auto-filled where packbox knows the answer.
+* Process advice and the pre-slice checklist of SH 8.1, auto-filled where knapsack knows the answer.
 
 ## 6. AUDIT / TESTBENCH
-* `packbox_audit.audit(summary, placed, unplaced, templates, settings) -> list[dict(rule, part, status, value,
+* `knapsack_audit.audit(summary, placed, unplaced, templates, settings) -> list[dict(rule, part, status, value,
   expected, note, source)]`, statuses PASS / WARN / FAIL / AMBIG / INFO / ERROR. One or more rows for **every** id in
-  `packbox_rules.RULES` (or an INFO "not applicable" row), plus invariants INV-count, INV-box (incl. ceiling),
+  `knapsack_rules.RULES` (or an INFO "not applicable" row), plus invariants INV-count, INV-box (incl. ceiling),
   INV-gap (exact, every pair >= max gap), INV-spin (spin-invariant terms only: exclude `longy`, `tiger`),
   ORI-optimal, AMB, JUMPS (SH limits), GROUP (orientation same, neighbourhood, stagger), FLOOR (scarcity behaviour:
   relaxed builds may be taller, scarce builds must not leave droppable parts).
-* `packbox_testparts.py`: parametric generators (cadquery for STEP, trimesh export for STL / 3MF) for every rule
+* `knapsack_testparts.py`: parametric generators (cadquery for STEP, trimesh export for STL / 3MF) for every rule
   class: plate, flat panel, ribbed panel, rod (short / long), tube, bracket with holes, dense block, hollow box with
   an enclosed cavity, thin-wall box, block with pins (small features), cone, sphere, mushroom (bulk on a stem),
   plate with embossed / debossed relief, plus `random_parts(n, seed)` mixing kinds and sizes in all three formats;

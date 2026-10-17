@@ -1,15 +1,15 @@
 #!/bin/bash
-# packbox launcher for macOS (also works on Linux).
-#   Double-click in Finder, or run in Terminal:   sh ~/Desktop/packbox/start_packbox_app.command
-# First start: creates a private Python environment in ~/.packbox/venv and installs the packages
-# (a few minutes, ~350 MB download). Later starts take a few seconds. Ctrl+C or closing the window stops packbox.
+# knapsack launcher for macOS (also works on Linux).
+#   Double-click in Finder, or run in Terminal:   sh ~/Desktop/knapsack/start_knapsack_app.command
+# First start: creates a private Python environment in ~/.knapsack/venv and installs the packages
+# (a few minutes, ~350 MB download). Later starts take a few seconds. Ctrl+C or closing the window stops knapsack.
 
 cd "$(dirname "$0")" || exit 1
 chmod +x "$0" 2>/dev/null
-VENV="$HOME/.packbox/venv"
+VENV="$HOME/.knapsack/venv"
 PYV="$VENV/bin/python"
 
-fail() { echo; echo "packbox: $1"; echo "Press Enter to close."; read -r _; exit 1; }
+fail() { echo; echo "knapsack: $1"; echo "Press Enter to close."; read -r _; exit 1; }
 
 # Python 3.10-3.14 (3.14 only on Apple silicon - the CAD kernel has no Intel build for it yet)
 ok_py() {
@@ -31,7 +31,7 @@ setup() {
   done
   [ -n "$PY" ] || fail "no suitable Python found (need 3.10 - 3.13).
 Install Python 3.13 from https://www.python.org/downloads/macos/ and start this again."
-  echo "packbox: first start - setting up with $("$PY" --version) in $VENV"
+  echo "knapsack: first start - setting up with $("$PY" --version) in $VENV"
   echo "         (about 350 MB download, 2 GB on disk, a few minutes - only needed once)"
   rm -rf "$VENV"; mkdir -p "$(dirname "$VENV")"
   "$PY" -m venv "$VENV" || fail "could not create the Python environment"
@@ -43,9 +43,9 @@ if [ ! -x "$PYV" ] || ! deps_ok; then
   setup
   deps_ok || fail "packages installed but cannot be imported - see the messages above"
 fi
-echo "packbox: starting (first launch of the CAD kernel can take ~10 s) ..."
-"$PYV" packbox_app.py "$@"
+echo "knapsack: starting (first launch of the CAD kernel can take ~10 s) ..."
+"$PYV" knapsack_app.py "$@"
 rc=$?
 if [ $rc -ne 0 ] && [ $rc -ne 130 ]; then
-  echo; echo "packbox stopped with an error (see above). Press Enter to close."; read -r _
+  echo; echo "knapsack stopped with an error (see above). Press Enter to close."; read -r _
 fi

@@ -1,4 +1,4 @@
-/* packbox app: step flow Parts -> part popup -> Build -> Run (Execute) -> Build room (live part motion) -> Result */
+/* knapsack app: step flow Parts -> part popup -> Build -> Run (Execute) -> Build room (live part motion) -> Result */
 import { Viewer, THREE, VIEWS, Thumbnailer } from './viewer.js';
 import { Motion, Replay } from './motion.js';
 import { fusedAreaChart, densityGauge, sparkline, barRows, violText } from './charts.js';
@@ -284,7 +284,7 @@ const MATERIAL_HINT = {
   PA12W: 'PA12 W: no down-facing faces parallel to the bed, few planes facing front or rear (O-MATSURF, O-TIGER, HP56 p30-31).',
   PA12FR: 'PA12 FR: no horizontal top surfaces, no massive parts in the centre (O-MATSURF, K11, HP56 p30-31).',
 };
-const PROFILE_HINT = { fast: 'Fast: the jump limit within 1 mm is 10 % higher (packbox default, K24).', standard: 'Standard: less porosity on thin walls, bubbles more likely (HP56 p33).',
+const PROFILE_HINT = { fast: 'Fast: the jump limit within 1 mm is 10 % higher (knapsack default, K24).', standard: 'Standard: less porosity on thin walls, bubbles more likely (HP56 p33).',
   balanced: 'Balanced: tall parts centred (HP56 p14-15); stair-stepping below 25° up / 15° down for PA12.' };
 const FLOOR_HINT = {
   auto: 'The floor-first rule and the build height count only when the build volume is scarce (a quick compact pre-pack decides); with free volume parts may use a bit more height for quality (P-FLOOR, USER 2026-10-17, K7).',
@@ -322,7 +322,7 @@ function syncOutputs() {
   $('runtime-hint').textContent = RUNTIME_HINT[rt] || '';
   $('compact-time').disabled = !$('compact').checked; $('ct-wrap').classList.toggle('off', !$('compact').checked);
   $('cs-hint').textContent = `Its only goal: no large jumps of the fused area per layer (P-JUMPS, HP56 p6): ≤ ${+$('j1').value || 40} % within 1 mm, `
-    + `≤ ${+$('j5').value || 25} % within 5 mm, peaks ≤ ${+$('peakx').value || 1.5}× the reference area (packbox defaults, see Advanced run settings).`;
+    + `≤ ${+$('j5').value || 25} % within 5 mm, peaks ≤ ${+$('peakx').value || 1.5}× the reference area (knapsack defaults, see Advanced run settings).`;
   $('dense-gap').disabled = !$('dense').checked;
   $('material-hint').textContent = [MATERIAL_HINT[$('material').value], PROFILE_HINT[$('profile').value]].filter(Boolean).join(' ');
   $('floor-hint').textContent = FLOOR_HINT[segVal('floormode')] || '';
@@ -630,12 +630,12 @@ async function poll() {
   let d;
   try { d = await api(`/api/job/${j.id}?since=${logLen}`); } catch (e) {
     if (job !== j) return;
-    if (e.status === 404) {                         // packbox was restarted (or another window took the port over)
+    if (e.status === 404) {                         // knapsack was restarted (or another window took the port over)
       job = null; clearTimeout(frameTimer); pill('job lost', 'err');
-      $('room-note').innerHTML = '<span class="bad">⚠ the server no longer knows this job (packbox restarted?)</span> – press Execute to pack again.';
+      $('room-note').innerHTML = '<span class="bad">⚠ the server no longer knows this job (knapsack restarted?)</span> – press Execute to pack again.';
       syncNav(); return;
     }
-    if (++j.fails === 3) pill('packbox does not answer – retrying …', 'err');
+    if (++j.fails === 3) pill('knapsack does not answer – retrying …', 'err');
     setTimeout(poll, 1500); return;                 // one failed request must not stop the polling
   }
   if (job !== j) return;
@@ -749,7 +749,7 @@ async function exportFile(id, kind, btn) {
   const label = btn.textContent;
   $('dl-err').textContent = '';
   if (kind === 'pdf' && !CFG.pdf) {             // the server answers 501 here: say it without the failing request
-    $('dl-err').textContent = '⚠ PDF report not available: the report module (packbox_report.py) is not installed next to packbox.';
+    $('dl-err').textContent = '⚠ PDF report not available: the report module (knapsack_report.py) is not installed next to knapsack.';
     return;
   }
   btn.disabled = true; btn.textContent = `generating ${kind.toUpperCase()} …`;
@@ -855,7 +855,7 @@ function renderCS(s) {
     + (ends ? tile(`${fmt(Math.max(j.onset_max, j.finish_max), 1)}×`, `start ${fmt(j.onset_max, 1)}× · end ${fmt(j.finish_max, 1)}× the reference area (first / last 3 mm) · limit ${fmt(endLim, 1)}×`,
       Math.max(j.onset_max, j.finish_max) > endLim ? 'badt' : 'okt') : '')
     + `<div class="vlist">${jc.viol.length ? `<b class="bad">⚠ ${jc.viol.length} violation${jc.viol.length > 1 ? 's' : ''} of the fused-area limits</b><ul>${jc.viol.slice(0, 6).map((v) => `<li>${esc(violText(v))}</li>`).join('')}${jc.viol.length > 6 ? `<li>… ${jc.viol.length - 6} more</li>` : ''}</ul>`
-      : '<span class="ok">✓ within the fused-area limits</span>'}<div class="muted small">limits: packbox defaults, HP gives no number (K24)${jc.taper.length ? '; jumps against the empty powder below and above the build are judged by the first / last 3 mm instead (K25)' : ''}</div>${mb ? `<div class="muted small">optimizer: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm² in ${cs.runtime_s ?? '–'} s · height limit ${fmt(cs.height_limit_mm, 0)} mm</div>` : ''}</div>`;
+      : '<span class="ok">✓ within the fused-area limits</span>'}<div class="muted small">limits: knapsack defaults, HP gives no number (K24)${jc.taper.length ? '; jumps against the empty powder below and above the build are judged by the first / last 3 mm instead (K25)' : ''}</div>${mb ? `<div class="muted small">optimizer: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm² in ${cs.runtime_s ?? '–'} s · height limit ${fmt(cs.height_limit_mm, 0)} mm</div>` : ''}</div>`;
   $('cs-legend').innerHTML = (mb ? '<span><i class="base"></i>after packing</span><span><i class="now"></i>after optimizer</span>' : '<span><i class="now"></i>fused area</span>')
     + '<span><i class="r1"></i>change / 1 mm</span><span><i class="r5"></i>/ 5 mm</span><span><i class="lim"></i>jump limits</span>'
     + (jc.ref ? '<span><i class="limp"></i>peak limit</span>' : '');

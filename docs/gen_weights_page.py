@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Writes docs/rule_weights.html: the rule hierarchy and every orientation / placement weight of the rule book,
-for each goal, material and print profile. The numbers come from packbox_rules.part_weights, so the page always
+for each goal, material and print profile. The numbers come from knapsack_rules.part_weights, so the page always
 matches the code.
 
-    python docs/gen_weights_page.py            (from the packbox folder)
+    python docs/gen_weights_page.py            (from the knapsack folder)
 """
 from datetime import date
 from pathlib import Path
@@ -13,7 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import packbox_rules as pr  # noqa: E402
+import knapsack_rules as pr  # noqa: E402
 
 SHORT = {
     "stair": "Stair-stepping", "top": "Capillarity (small tops)", "last": "Finish small", "first": "Start small",
@@ -47,7 +47,7 @@ OBJECTIVE = [
 
 
 def objective_rows():
-    for mod in ("packbox_optimizer", "packbox_core"):
+    for mod in ("knapsack_optimizer", "knapsack_core"):
         try:
             m = __import__(mod)
         except Exception:

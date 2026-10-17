@@ -1,6 +1,6 @@
 /* the part popup: opens after each upload (one after the other) and on "Edit". 3D view of the part as imported and
    in its rule-book orientation (penalty + explanation), the part's settings and its face roles: pick a face -> the
-   server grows the smooth region around it up to sharp edges (packbox_rules.segment_region) -> choose its role.
+   server grows the smooth region around it up to sharp edges (knapsack_rules.segment_region) -> choose its role.
    Issues (I): the issue map of the part as imported and in the rule-book orientation, live with settings and faces. */
 import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
 import { $, esc, api, store, GOALS, fmt, penaltyWord } from './util.js';

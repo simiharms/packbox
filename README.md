@@ -1,6 +1,9 @@
-# packbox 4.0 — HP MJF 5600 build packer with a rule book
+# knapsack 4.0 — HP MJF 5600 build packer with a rule book
 
-You drop STEP, STL or 3MF parts in, tell packbox what each part needs, and press Execute. packbox orients every
+*knapsack is the new name of packbox (same project; the GitHub repository is still `simiharms/packbox`, so a
+`git clone` creates a folder named `packbox` - the instructions below call the folder `knapsack`).*
+
+You drop STEP, STL or 3MF parts in, tell knapsack what each part needs, and press Execute. knapsack orients every
 part by a rule book built from the official **HP Jet Fusion 5600 process recommendations** (HP56) and other HP and
 HP-partner documents, packs the build with a global optimizer, shows where each part may print badly, and returns:
 
@@ -15,14 +18,14 @@ Two guarantees hold for every output:
 
 The rules, their sources with page numbers, the hierarchy and the documented conflicts are in
 **[RULES.md](RULES.md)** (generated from the code). The weight of every rule per goal is shown on
-**[docs/rule_weights.html](docs/rule_weights.html)** (open it in a browser). Decisions packbox took for you, rendering
+**[docs/rule_weights.html](docs/rule_weights.html)** (open it in a browser). Decisions knapsack took for you, rendering
 costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weights: **[LEARNING.md](LEARNING.md)**.
 
 ## New in 4.0
 
 * **HP sources only.** The rules come from HP56 and from HP / HP-partner documents (HP tips & tricks hosted by
   Cimquest, HP's design guide, SmartStream, Forward AM for TPU); the shop handbook is no longer used. Numbers HP
-  does not give (fused-area limits, floor and top clearance) are labelled packbox defaults you can change.
+  does not give (fused-area limits, floor and top clearance) are labelled knapsack defaults you can change.
 * **Orientation as shown in Parts.** From quality 0.5 up every copy keeps the rule-book best orientation of the part
   popup; the packer only turns it about Z. Only copies that fit in no allowed orientation get a relaxed search, and
   a relaxed orientation costs extra per copy, so only the copies that need it change.
@@ -59,19 +62,19 @@ You need Python 3.10–3.13 (3.14 also works on Apple-silicon Macs). If you don'
 
 | system | how to start |
 |---|---|
-| **macOS** | Double-click `start_packbox_app.command`. If macOS blocks it, right-click → Open → Open, or run it once in Terminal: `sh ~/Desktop/packbox/start_packbox_app.command` (adjust the path to where the folder is). |
-| **Windows** | Double-click `start_packbox_app.bat`. |
-| **Linux** | `./start_packbox_app.sh` |
+| **macOS** | Double-click `start_knapsack_app.command`. If macOS blocks it, right-click → Open → Open, or run it once in Terminal: `sh ~/Desktop/knapsack/start_knapsack_app.command` (adjust the path to where the folder is). |
+| **Windows** | Double-click `start_knapsack_app.bat`. |
+| **Linux** | `./start_knapsack_app.sh` |
 
 What happens:
 
 * **First start:** the launcher creates a private Python environment and installs everything into it. This takes a few minutes, downloads about 350 MB and needs about 2 GB of disk space.
-  * macOS / Linux: `~/.packbox/venv`
-  * Windows: `%LOCALAPPDATA%\packbox\venv`
+  * macOS / Linux: `~/.knapsack/venv`
+  * Windows: `%LOCALAPPDATA%\knapsack\venv`
 
-  The environment is kept outside the packbox folder, so it is not synced to iCloud or OneDrive.
+  The environment is kept outside the knapsack folder, so it is not synced to iCloud or OneDrive.
 * **Later starts:** a few seconds. The browser opens **http://127.0.0.1:8765**.
-* **To stop packbox:** close the terminal window or press Ctrl+C.
+* **To stop knapsack:** close the terminal window or press Ctrl+C.
 
 The installation never changes your system Python. To reset it, delete the `venv` folder named above; the next start
 reinstalls.
@@ -79,16 +82,16 @@ reinstalls.
 **Manual install** (instead of the launchers):
 
 ```
-python3 -m venv ~/.packbox/venv
-~/.packbox/venv/bin/python -m pip install -r requirements.txt        (Windows: %LOCALAPPDATA%\packbox\venv\Scripts\python ...)
-~/.packbox/venv/bin/python packbox_app.py
+python3 -m venv ~/.knapsack/venv
+~/.knapsack/venv/bin/python -m pip install -r requirements.txt        (Windows: %LOCALAPPDATA%\knapsack\venv\Scripts\python ...)
+~/.knapsack/venv/bin/python knapsack_app.py
 ```
 
-The command-line tool runs on the same environment: `~/.packbox/venv/bin/python packbox.py ...`.
+The command-line tool runs on the same environment: `~/.knapsack/venv/bin/python knapsack.py ...`.
 
-**If packbox is already running** (an older Terminal window still open):
+**If knapsack is already running** (an older Terminal window still open):
 
-* An idle packbox 2.1 or later hands its port over to the new start.
+* An idle knapsack 2.1 or later hands its port over to the new start.
 * An older version, a running job or another program keeps port 8765. The new start then uses the next free port
   (8766, …) and opens the browser there.
 * To stop an old instance, close its Terminal window. You can also run this in Terminal:
@@ -97,7 +100,7 @@ The command-line tool runs on the same environment: `~/.packbox/venv/bin/python 
 ## 1. Browser interface (recommended)
 
 ```
-python packbox_app.py
+python knapsack_app.py
 ```
 
 Or use the launcher from the table above. This opens **http://127.0.0.1:8765** in your browser. Everything runs
@@ -108,7 +111,7 @@ The interface walks through six steps; the bar at the top shows where you are.
 
 | step | what you do |
 |---|---|
-| **1 Parts** | Drag STEP / STL / 3MF files onto the window. A multi-solid STEP or a 3MF build is split into its parts. Each part gets a card with thumbnail, quantity, the classes packbox recognised (plate, long & thin, dense, hollow, thin walls, ...) and a summary of its settings. |
+| **1 Parts** | Drag STEP / STL / 3MF files onto the window. A multi-solid STEP or a 3MF build is split into its parts. Each part gets a card with thumbnail, quantity, the classes knapsack recognised (plate, long & thin, dense, hollow, thin walls, ...) and a summary of its settings. |
 | **2 Part popup** | Opens after every upload (one after the other for several files). The 3D view shows the part as imported and in the orientation the rule book chooses, with the penalty explained term by term and the **print-risk colours** (**I**). Set the goal mix, quality, gap, orientation mode, grouped / scattered, critical, holes critical, the load axis, and pick **face roles** on the part (cosmetic, datum / sealing, embossed or debossed text). The orientation shown
 here is the one the packer uses. **Confirm** closes the popup; *Defaults for the other N* confirms this part and keeps the defaults for the rest. |
 | **3 Build** | Box preset, material, print profile, distances, the build's goal mix, floor mode and quality. Grouping is set per part (popup). The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
@@ -128,7 +131,7 @@ that one. Hovering a face lists all its problems with what happens and how to fi
 ## 2. Command line
 
 ```
-python packbox.py --box 380 284 380 --material PA12 --profile balanced --priority accuracy --quality 0.6 ^
+python knapsack.py --box 380 284 380 --material PA12 --profile balanced --priority accuracy --quality 0.6 ^
                   bracket.step:4  cover.stl:2  plates.3mf  -o build_042  --report-pdf build_042.pdf
 ```
 
@@ -137,7 +140,7 @@ python packbox.py --box 380 284 380 --material PA12 --profile balanced --priorit
 * A job file is the easier way for repeat jobs. Values given on the command line override the file:
 
 ```
-python packbox.py --job example_job.json -o out/build --report-pdf out/build.pdf
+python knapsack.py --job example_job.json -o out/build --report-pdf out/build.pdf
 ```
 
 ```json
@@ -156,16 +159,16 @@ python packbox.py --job example_job.json -o out/build --report-pdf out/build.pdf
 
 **Windows drag & drop**: edit the settings at the top of `pack_dropped_files.bat`, then drop files onto it.
 
-`python packbox.py --help` lists every option with its default. The most used:
+`python knapsack.py --help` lists every option with its default. The most used:
 
 | option | default | meaning |
 |---|---|---|
 | `--box X Y Z` | 380 284 380 | box size in mm; Z is the build height |
 | `--gap` | 5 | minimum distance between parts, mm (at least 3; dense parts `--dense-gap` 10) |
-| `--wall-xy` / `--wall-z` / `--wall-top` | 10 / 5 / 10 | distance to the side walls (HP56 p39) / floor / maximum height (packbox defaults) |
+| `--wall-xy` / `--wall-z` / `--wall-top` | 10 / 5 / 10 | distance to the side walls (HP56 p39) / floor / maximum height (knapsack defaults) |
 | `--material` / `--profile` | PA12 / balanced | material and print profile: stair-stepping limits, capillarity, porosity and advice |
 | `--run-time normal/quick` | normal | automatic time budgets: up to ~5 min, or v3's shorter ones |
-| `--jump-limits 1MM 5MM PEAK` | 0.40 0.25 1.5 | fused-area limits (packbox defaults; HP gives no number) |
+| `--jump-limits 1MM 5MM PEAK` | 0.40 0.25 1.5 | fused-area limits (knapsack defaults; HP gives no number) |
 | `--priority` / `--emphasis L A M` | balanced | goal preset or custom mix of look & feel, accuracy and mechanical |
 | `--quality` | 0.5 | 0 = most parts per build … 1 = best orientation for every part |
 | `--grouping scattered/grouped` | scattered | default for parts without their own grouping (set it per part in the job file or the app) |
@@ -213,7 +216,7 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 
 ## How it works
 
-1. **Analysis** (`packbox_rules.analyze`). Size, volume, wall thickness, holes and pins (exact from STEP faces,
+1. **Analysis** (`knapsack_rules.analyze`). Size, volume, wall thickness, holes and pins (exact from STEP faces,
    from facet strips for meshes), thin walls, enclosed cavities, ribs, and the classes the rules need: plate, flat
    panel, long & thin, cylindrical, dense, hollow, ribbed, thin walls. Terms the guides do not define (dense, big,
    thin, flat panel, scarce …) are quantified in RULES.md.
@@ -228,7 +231,7 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    correlation), with the placement rules of each class: sensitive parts towards the centre, away from the border,
    warpage-prone and accurate parts low, grouped copies side by side on one level, and a thermal term against
    peaks, a heavy start and jumps of the fused area. Every position is confirmed with an exact distance check (FCL).
-5. **Global optimizer** (`packbox_optimizer.py`). Parallel tempering: several chains change the order of the copies,
+5. **Global optimizer** (`knapsack_optimizer.py`). Parallel tempering: several chains change the order of the copies,
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
    gene (floor weight, corner bias, thermal strength), decode each candidate with the greedy placer on a coarse
    grid, accept by the build score J at their
@@ -252,12 +255,12 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 | homog | 5 | uneven part volume over the floor (Y counts 1.5×) |
 | center / low / group | 2 each | centre pull, low parts, grouped families (an extra level costs 500) |
 
-The exact formulas are in `packbox_optimizer.OBJECTIVE_DOC`, shown on `docs/rule_weights.html`.
+The exact formulas are in `knapsack_optimizer.OBJECTIVE_DOC`, shown on `docs/rule_weights.html`.
 
-**Local vs. global optimum.** Packing is NP-hard: no practical program can promise the global optimum, and packbox
+**Local vs. global optimum.** Packing is NP-hard: no practical program can promise the global optimum, and knapsack
 does not claim to. What it does is search much wider than one greedy pass and keep the exact guarantees. The
 testbench contains trap jobs built so that greedy placement fails: two critical blocks that only fit side by side
-(greedy 1 of 2, packbox: 2 of 2) and two flat plates that only fit stacked (greedy 9 of 12 parts, packbox:
+(greedy 1 of 2, knapsack: 2 of 2) and two flat plates that only fit stacked (greedy 9 of 12 parts, knapsack:
 12 of 12). Time-budget runs end on the wall clock; `--optimizer-evals` makes a run reproducible.
 
 ### Performance
@@ -282,7 +285,7 @@ measured independently of the engine (gaps with FCL, orientations re-scored, fus
 ```
 python testbench.py --profile quick --random 4 --api        # ~2 min: parts, issue map, regions, single and mixed jobs, traps, app
 python testbench.py --profile standard --random 8           # ~1 h: every part class x goal x quality x material
-python packbox_testparts.py -o testparts_out                 # generate the parametric test parts and check the analysis
+python knapsack_testparts.py -o testparts_out                 # generate the parametric test parts and check the analysis
 ```
 
 It writes `report.html` (rule × status matrix with sources, issues by severity), `results.csv/json` and `jobs.csv`;

@@ -1,4 +1,4 @@
-/* small SVG / HTML charts of the packbox app: fused area per height with the jump limits (packbox defaults, K24),
+/* small SVG / HTML charts of the knapsack app: fused area per height with the jump limits (knapsack defaults, K24),
    density against the HP56 targets, convergence sparkline and bar rows. Colours come from CSS custom properties
    (light / dark theme). */
 import { esc, fmt } from './util.js';
@@ -31,7 +31,7 @@ export function relJumps(A, dz, top) {
   return { r1: rel(k1), r5: rel(k5), k1, k5, mean, gaps };
 }
 
-/* the fused-area limits (P-JUMPS, K24: packbox defaults, Settings jump_1mm / jump_5mm / peak_x) and the violations:
+/* the fused-area limits (P-JUMPS, K24: knapsack defaults, Settings jump_1mm / jump_5mm / peak_x) and the violations:
    from the engine summary when it has them, else computed here */
 export function jumpCheck(cs, summ) {
   const st = summ.settings || {}, prof = (st.print_profile || 'balanced').toLowerCase();

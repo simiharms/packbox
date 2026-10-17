@@ -1,9 +1,9 @@
-# packbox — UI workstream notes
+# knapsack — UI workstream notes
 
 ## Progress log (newest first)
 
 * **v4 learning run (v4-learn-ui)** — the owner's "setup for data labelling and machine learning, separate from the
-  packing algorithm, apart in a menu" on top of `packbox_learn` (backend unchanged).
+  packing algorithm, apart in a menu" on top of `knapsack_learn` (backend unchanged).
   * Header: a menu button ☰ at the far right (after the theme toggle) with **Rule book** (the former "Rules" button,
     same `#rules-btn`) and **Learning**. When learned weights are switched on, the menu button carries a green dot and
     the Learning entry says "weights vN on". The step flow is unchanged; `#learning` in the URL opens the view.
@@ -28,7 +28,7 @@
       multipliers per term as one horizontal bar series on a log axis 0.5×–2× around 1× (dashed bounds, values as
       text, hover tip), the switch "Use learned weights in packing" (`Store.set_active`; disabled until a model
       exists), model version / date, the data folder and "Export data (zip)".
-  * Endpoints (`packbox_app.py`, same Host / X-Packbox / Origin / size rules as the rest of the API):
+  * Endpoints (`knapsack_app.py`, same Host / X-Knapsack / Origin / size rules as the rest of the API):
     `GET /api/learn/status` (Store.stats + decisive / print / other pair counts, rated builds, term lists),
     `GET /api/learn/next?n=&job=` (pairs with the part's classes, dims and the contributions of both sides),
     `GET /api/learn/view.glb?job=&part=&i=` (the stored mesh in candidate i, centred on the floor; X-Extents),
@@ -37,11 +37,11 @@
     `POST /api/learn/log-parts {settings, uids?}`, `POST /api/learn/print {job, items: [{part, copy, ok, defects,
     note}]}`, `POST /api/learn/build {job, rating, defects, note}`, `POST /api/learn/train`,
     `POST /api/learn/activate {on}` (409 without a model). Notes are cut at 500 characters, unknown tags dropped.
-    Folder: `--learn-dir DIR`, else `packbox_learn.default_dir()` (PACKBOX_LEARN_DIR or ~/.packbox/learning); a
+    Folder: `--learn-dir DIR`, else `knapsack_learn.default_dir()` (KNAPSACK_LEARN_DIR or ~/.knapsack/learning); a
     packing job of the app gets the same folder (Settings.learn_log stays on by default). `/api/config` has `learn`.
   * Self-tests: API checks 30/30 (status, log-parts with / without parts, next, view glb incl. 404 / 400, labels
     incl. bad winner / pair, defect filter, note cap, labelled pairs not offered again, train without data, activate
-    409, jobs, job, print / build incl. bad job / copy, export zip, missing X-Packbox / foreign Host / Origin 403).
+    409, jobs, job, print / build incl. bad job / copy, export zip, missing X-Knapsack / foreign Host / Origin 403).
     Playwright 43/43 at 1440x900 (+1024x720), light and dark, no console errors: upload clamp ring STL + F_upper
     STEP, confirm, menu (Escape, Rule book), Learning empty state, Label the current parts, 3 labels (key A, button
     B with a defect and a note, key E), skip, views, Train -> "Not enough data", 22 more labels via the API, Train ->
@@ -49,7 +49,7 @@
     the step flow (logged, learned weights v1 used), Print feedback (all OK, one copy with warpage + note, rating 4
     with thermal lines), layout highlight. Screenshots: docs/ui_learn_1_label.png, ui_learn_2_feedback.png,
     ui_learn_3_model.png, ui_learn_3b_model_dark.png.
-  * Wishes for packbox_learn (not changed here): `label_build` appends, and `_build_pairs` counts every rating of
+  * Wishes for knapsack_learn (not changed here): `label_build` appends, and `_build_pairs` counts every rating of
     a job - a re-rated build counts twice (the UI shows and counts the newest only); `Store.stats()` parses every job
     record to count them; `stats()` could report the training pair counts (the app calls `_pairs_from_labels`).
 * **v4 run (v4-ui)** — the browser app for rule book 4.0 (HP documents and HP partners only) and the owner's v3 feedback.
@@ -64,7 +64,7 @@
     Z-stagger progress stage, all shop-handbook references (hints, chart limits, density band). `SETTINGS_GROUPS` and
     `/api/config` follow Settings v4 (`run_times` instead of `rule_priorities`).
   * Advanced run settings: Run time "Normal (up to ~5 min)" / "Quick", "Relax orientation only when a part does not
-    fit" (`relax_orientation`), the fused-area limits `jump_1mm` / `jump_5mm` / `peak_x` (packbox defaults, K24), and a
+    fit" (`relax_orientation`), the fused-area limits `jump_1mm` / `jump_5mm` / `peak_x` (knapsack defaults, K24), and a
     compaction time field.
   * Relaxed searches: the app reads the engine's log lines ("... searching again with orientation tolerance X for ..."
     / "relaxed orientations kept | not better") and adds `progress.relaxed = {step, steps, delta, copies, parts}` while
@@ -76,7 +76,7 @@
     violation list; grouped parts with bottoms (levels_mm), copies per level, Z spins and "lined up" pairs; conflicts
     applied with the engine's resolution. The chart ⟷ section link is unchanged (hover cuts the 3D view, click pins
     the section, the section slider moves the chart's pin line).
-  * Rules view: conflicts as HP56 / other HP and partner documents / packbox (owner's decisions tagged), level 3 =
+  * Rules view: conflicts as HP56 / other HP and partner documents / knapsack (owner's decisions tagged), level 3 =
     other HP / partner documents, sources of rule book 4.0.
   * Self-tests: Playwright flow (upload clamp ring STL + F_upper STEP, popup issues imported / rule-book / isolate, face
     pick, grouped, confirm, parts preview issues, build, rules, run Quick with short budgets, Execute by double click,
@@ -86,7 +86,7 @@
     map); ui_issues_4 / 5 / 7 (job issue map) removed.
 * **review fix run (v3-fix-app)** — findings APP-1 .. APP-12 of the v3 review.
   * Requests (APP-1): the Host must be `127.0.0.1` / `localhost:<port>` (or the `--host` address; any IPv4 address
-    when bound to all interfaces), else 403 (DNS rebinding). POST / DELETE need `X-Packbox: 1` (sent by `api()` in
+    when bound to all interfaces), else 403 (DNS rebinding). POST / DELETE need `X-Knapsack: 1` (sent by `api()` in
     `web/util.js`, the uploader and the port takeover) or a non-simple Content-Type such as `application/json`, and
     an `Origin`, if any, of this server: a cross-site page cannot send either without a CORS preflight, which is
     never answered. Content-Length: not a number or negative 400; JSON above 32 MB or an upload above 1 GB 413
@@ -119,7 +119,7 @@
     Screenshot refreshed: `docs/ui_issues_6_result_hover_dark.png` (hover tip with HP penalty).
 * **continuation run (v3k-ui-cont)** — merged v3 (issue map in the rule book).
   * done: issue map endpoints and views (part popup, main view "Issues" mode, legend, hover); popup queue count
-    updates while uploads arrive; PDF button says "not available" without a failing request when packbox_report is
+    updates while uploads arrive; PDF button says "not available" without a failing request when knapsack_report is
     missing; `orienting` stage shown as "Placing"; legend placement and fold button, whole-part problems grouped per
     problem in the job legend; self-tests below (API smoke all passed with the v3k engine + report branches,
     Playwright flows at 1280x800 / 1440x900 / 1920x1080, light / dark, no console errors); screenshots
@@ -140,7 +140,7 @@
 | 4 Run | side panel | advanced run settings: run time (Normal / Quick), relax orientation, orientation search, search, attempts, optimizer time, workers, fused-area limits; compaction (+ time), cross-section + extra height, mesh in STEP; big Execute bottom right |
 | 5 Build room | `web/motion.js` | frames polled from `/frames`, parts glide (lerp / slerp), "show part motion" switch, stage list and progress |
 | 6 Result | `web/charts.js` | stats, relaxed-orientation note, density vs the HP56 targets, fused area per height with the jump / peak limits (hover = section), grouped parts, conflicts applied, advice, downloads incl. PDF, motion replay |
-| Rules (menu ☰) | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts (HP56 / other HP and partner documents / packbox), catalogue |
+| Rules (menu ☰) | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts (HP56 / other HP and partner documents / knapsack), catalogue |
 | Learning (menu ☰) | `web/learn.js` | label orientation pairs (A / B / equal / both bad), print feedback per copy and build, model: train, multipliers, "Use learned weights in packing", export |
 
 Viewer: views 1-4, ortho O, fit F, section S (caps, arrow keys), edges E, X-ray X (edges stay visible), outline B,
@@ -187,9 +187,9 @@ depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only),
 * v4 engine wish: the progress dicts of a relaxed search could carry `relaxed=dict(step, steps, delta, copies, parts)`
   themselves; the app then stops reading the engine's log lines (it already prefers an engine-given `relaxed`).
 
-* `testbench.py` `api_smoke` `call()`: send `X-Packbox: 1` with every request. Its JSON and binary POSTs pass by
+* `testbench.py` `api_smoke` `call()`: send `X-Knapsack: 1` with every request. Its JSON and binary POSTs pass by
   their Content-Type, but the body-less `POST /api/job/<id>/export/pdf` is refused with 403 without the header.
-* Colours (APP-4): `packbox_core.template_colors` should use `t.info['color']` (an RGB tuple of the palette, set by
+* Colours (APP-4): `knapsack_core.template_colors` should use `t.info['color']` (an RGB tuple of the palette, set by
   the app to the part-card colour) when a template has one, and give the others (the generated cage) the next
   palette colours no template of the job uses; without `info['color']` this is today's palette order. Until then
   the job stays self-consistent (build room, replay, PDF and the viewer / STEP / 3MF / PNG files all use the

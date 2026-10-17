@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-packbox testbench 4 - packs test jobs and audits every finished layout against the rule book, 1:1 per rule id
-(packbox_audit), isolated (one part per job, scenarios for one rule) and holistic (many parts per job), on parametric
-test parts of every rule class (packbox_testparts) and on your own files.
+knapsack testbench 4 - packs test jobs and audits every finished layout against the rule book, 1:1 per rule id
+(knapsack_audit), isolated (one part per job, scenarios for one rule) and holistic (many parts per job), on parametric
+test parts of every rule class (knapsack_testparts) and on your own files.
 
     python testbench.py --profile quick                  # smoke test: few classes, one format, short budgets
     python testbench.py --profile standard --random 8    # every class and goal, every scenario
@@ -11,7 +11,7 @@ test parts of every rule class (packbox_testparts) and on your own files.
 
 Jobs (--jobs, default all but api):
   parts    the rule-book analysis of every test part (classes, holes, cavities, thin walls) vs. what was built
-  issue    issue map (packbox_rules.issue_map) of test parts in known orientations, consistent with hp_penalty
+  issue    issue map (knapsack_rules.issue_map) of test parts in known orientations, consistent with hp_penalty
   region   face regions (segment_region): stop at sharp edges, do not swallow a smooth part
   single   one part per job: class x goal x quality, audited
   holistic many parts per job and rule scenarios: per-part grouping (one plane, further levels), thermal start /
@@ -26,7 +26,7 @@ PARTS_DIR/parts.csv sets quantities and part settings (v2 format, plus grouping)
     bracket.step,4,accuracy,1,1,,,,grouped
 
 Output (folder -o): report.html (rule x status matrix with sources, issues by severity, jobs), results.csv /
-results.json (one row per check), jobs.csv. Statuses as in packbox_audit: FAIL = hard rule broken or a bug, ERROR =
+results.json (one row per check), jobs.csv. Statuses as in knapsack_audit: FAIL = hard rule broken or a bug, ERROR =
 a check or a job raised, WARN = rule not met but allowed by the settings, AMBIG = the guides do not decide (K*),
 PASS, INFO = measurement / not applicable. Exit code 1 when any row is FAIL or ERROR.
 """
@@ -39,19 +39,19 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-import packbox_core as pc
-import packbox_audit as pa
-import packbox_testparts as tp
-from packbox_rules import RULE_BY_ID, EMPHASIS_PRESETS
+import knapsack_core as pc
+import knapsack_audit as pa
+import knapsack_testparts as tp
+from knapsack_rules import RULE_BY_ID, EMPHASIS_PRESETS
 
 STATUSES = pa.STATUSES
 SEVERITY = {s: i for i, s in enumerate(STATUSES)}
 # testbench checks besides the audit's rule ids and invariants: id -> (what is checked, sources)
 TB_CHECKS = {
     "PARTS": ("Test parts: the rule-book analysis finds the classes, holes, cavities and thin walls that were built",
-              ["PB", "packbox_rules.UNDEFINED_TERMS"]),
+              ["PB", "knapsack_rules.UNDEFINED_TERMS"]),
     "ISSUE-MAP": ("Issue map of test parts in known orientations: expected problems coloured, none unexpected, "
-                  "consistent with hp_penalty", ["PB", "packbox_rules.ISSUES"]),
+                  "consistent with hp_penalty", ["PB", "knapsack_rules.ISSUES"]),
     "REGION": ("Picked face region stops at sharp edges and does not swallow a smooth-everywhere part",
                ["USER 2026-10-17 (requirement 4)"] + RULE_BY_ID["U-FACE"]["sources"][:2]),
     "TRAP": ("Optimizer trap: the known better layout is found (all parts placed, height within the known one)",
@@ -109,7 +109,7 @@ HOLISTIC = {
                      "reference area), no peaks, interior jumps; big flat faces"),
     "jump_limits": ([("plate", 3, {}), ("hollow_box", 2, {}), ("cone", 2, {})],
                     dict(box=(300.0, 220.0, 220.0), print_profile="fast", jump_1mm=0.30, jump_5mm=0.20, peak_x=1.3),
-                    "P-JUMPS / JUMPS: adjustable packbox defaults reach the engine (Fast: 1 mm limit +0.10)"),
+                    "P-JUMPS / JUMPS: adjustable knapsack defaults reach the engine (Fast: 1 mm limit +0.10)"),
     "orient_lock": ([("bracket", 2, dict(load_axis=[1.0, 0.0, 0.0])), ("rod_short", 2, {}), ("relief_deboss", 1, {}),
                      ("cone", 1, {})], dict(box=(300.0, 220.0, 220.0), quality=0.8),
                     "ORI-lock: quality 0.8, roomy box - every copy in its best orientation (+ Z spins); U-LOAD"),
@@ -162,7 +162,7 @@ def load_part(part, fmt, qty=1, rules=None):
 
 
 def optimizer_available():
-    return importlib.util.find_spec("packbox_optimizer") is not None
+    return importlib.util.find_spec("knapsack_optimizer") is not None
 
 
 # =========================================================================== jobs
@@ -201,7 +201,7 @@ def run_job(name, templates, settings, outdir, log, write_files=False, kind="sin
 
 
 def job_parts_check(parts, formats, log):
-    """PARTS rows: packbox_testparts.verify of every class part in the given formats"""
+    """PARTS rows: knapsack_testparts.verify of every class part in the given formats"""
     sub = []
     for p in parts:
         sub.append(tp.TestPart(p.kind, p.name, {f: v for f, v in p.files.items() if f in formats}, p.expect, p.rules,
@@ -288,7 +288,7 @@ def job_robust(a, prof, out, log):
 
 
 def job_trap(name, a, prof, out, log):
-    """the trap job; without packbox_optimizer the trap is skipped (INFO) and only the greedy result is reported, to
+    """the trap job; without knapsack_optimizer the trap is skipped (INFO) and only the greedy result is reported, to
     show the instance is a trap for this engine"""
     kind, params, qty, rules, box, known = TRAPS[name]
     part = tp.make(kind, out / "trap", ("stl",), name=f"trap_{name}", **params)
@@ -301,7 +301,7 @@ def job_trap(name, a, prof, out, log):
     got = f"{jr['placed']}/{qty} placed, height {jr['height_mm']} mm, optimizer {jr['optimizer'] or '-'}"
     if not optimizer_available():
         res.append(row(f"trap_{name}", part.name, "TRAP", "INFO", got, known,
-                       "packbox_optimizer is not importable yet (DESIGN 3.5): trap skipped; "
+                       "knapsack_optimizer is not importable yet (DESIGN 3.5): trap skipped; "
                        + ("greedy placement already finds the layout" if ok else "greedy placement misses it: the trap holds")))
         return res, jr
     l0 = [r for r in res if r["rule"] in ("INV-box", "INV-gap", "C-BOX", "C-GAP") and r["status"] == "FAIL"]
@@ -319,9 +319,9 @@ def _free_port():
 
 def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
     """the app's endpoints on an in-process server. Every endpoint is part of DESIGN 4.1: 404 / 501 (a lost route, a
-    module the app could not load - the PDF export answers 501 without packbox_report) is a FAIL; lenient=True
+    module the app could not load - the PDF export answers 501 without knapsack_report) is a FAIL; lenient=True
     (--lenient, for a partial app) makes it INFO and skips the endpoint."""
-    import packbox_app as app
+    import knapsack_app as app
     rows = []
     work = out / "api_work"
     app.STATE = app.State(work)
@@ -332,7 +332,7 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
 
     def call(method, path, body=None, ctype="application/json"):
         data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
-        hdr = {"X-Packbox": "1", **({"Content-Type": ctype} if data else {})}   # the app refuses requests without it
+        hdr = {"X-Knapsack": "1", **({"Content-Type": ctype} if data else {})}   # the app refuses requests without it
         rq = urllib.request.Request(base + path, data=data, method=method, headers=hdr)
         try:
             with urllib.request.urlopen(rq, timeout=60) as r:
@@ -515,7 +515,7 @@ def write_report(outdir, results, jobs, meta):
                     + "</tr>" for j in jobs)
     tot = {s: sum(1 for r in results if r["status"] == s) for s in STATUSES}
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>packbox testbench</title><style>
+<title>knapsack testbench</title><style>
 :root{{--bg:#f6f7f9;--panel:#fff;--ink:#1d2330;--muted:#6b7280;--line:#e3e5ea;--fail:#c2410c;--warn:#a16207;--ambig:#7c3aed;--pass:#15803d}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#12151b;--panel:#1a1e26;--ink:#e6e8ec;--muted:#9aa3b2;--line:#2a303b;--fail:#fb923c;--warn:#facc15;--ambig:#c4b5fd;--pass:#4ade80}}}}
 body{{font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:var(--bg);color:var(--ink)}}
@@ -527,7 +527,7 @@ td.n{{text-align:right;font-variant-numeric:tabular-nums}} td.src{{color:var(--m
 .tile b{{display:block;font-size:20px}} td.fail,tr.fail td:first-child,td.error,tr.error td:first-child{{color:var(--fail);font-weight:700}}
 td.warn,tr.warn td:first-child{{color:var(--warn);font-weight:600}} td.ambig,tr.ambig td:first-child{{color:var(--ambig);font-weight:600}}
 td.pass{{color:var(--pass)}}</style></head><body><main>
-<h1>packbox testbench</h1><div class="muted">{e(meta['when'])} · profile {e(meta['profile'])} · {meta['n_jobs']} jobs ·
+<h1>knapsack testbench</h1><div class="muted">{e(meta['when'])} · profile {e(meta['profile'])} · {meta['n_jobs']} jobs ·
 {meta['seconds']:.0f} s · rule book {e(meta['rulebook'])} · engine {e(meta['version'])} · box {e(meta['box'])}</div>
 <div class="tiles">{''.join(f"<div class='tile'><b>{tot[s]}</b><span class='muted'>{s}</span></div>" for s in STATUSES)}</div>
 <h2>Rules and checks (status counts over all jobs)</h2><div class="wrap"><table><tr><th>id</th><th>level</th><th>what is checked</th>
@@ -545,7 +545,7 @@ describes each id.</p></main></body></html>"""
 
 # =========================================================================== main
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="packbox testbench 4 (rule audit of finished jobs, isolated and holistic)")
+    ap = argparse.ArgumentParser(description="knapsack testbench 4 (rule audit of finished jobs, isolated and holistic)")
     ap.add_argument("folders", nargs="*", help="folders with STEP / STL / 3MF parts (optional parts.csv)")
     ap.add_argument("--profile", choices=list(PROFILES), default="standard")
     ap.add_argument("--jobs", default="parts,issue,region,single,holistic,trap,robust,random",
@@ -639,7 +639,7 @@ def main(argv=None):
             results += api_smoke(out, pf, log, lenient=a.lenient)
         except Exception as ex:
             results.append(row("api", "-", "API", "ERROR", f"{type(ex).__name__}: {ex}", "server starts", traceback.format_exc()[-900:]))
-    import packbox_rules as pr
+    import knapsack_rules as pr
     meta = dict(when=time.strftime("%Y-%m-%d %H:%M"), profile=a.profile, n_jobs=len(jobs), seconds=time.time() - t0,
                 box=" x ".join(f"{x:g}" for x in a.box), version=getattr(pc, "__version__", "?"), rulebook=pr.RULEBOOK_VERSION,
                 random=a.random, seed=a.seed)

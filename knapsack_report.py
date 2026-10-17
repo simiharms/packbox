@@ -1,23 +1,23 @@
 """
-packbox_report - the PDF report of a packed build (docs/DESIGN_v3.md section 5).
+knapsack_report - the PDF report of a packed build (docs/DESIGN_v3.md section 5).
 
     write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> path
 
 A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
   cover            job, printer / box, material, profile, rule book, goal mix, key numbers, unplaced parts
   build views      iso / top / front with the part colours of the app, box and wall clearances
-  fused area       area per height against the packbox default limits (HP gives no number; K24): jumps within 1 mm
+  fused area       area per height against the knapsack default limits (HP gives no number; K24): jumps within 1 mm
                    (40 %, +10 % Fast) and 5 mm (25 %), peaks (1.5 x the reference area), start and finish small (first
                    / last 3 mm <= 1 x), near-zero gaps; violations marked
   parts            one block per part: classes, settings, relaxed orientation, every copy with orientation, Z range, HP
                    penalty and the largest rule terms (paginated), families with their base levels
   print risks      every part type with problems in its build orientation, faces coloured per problem
-                   (packbox_rules.issue_map / ISSUES), area shares and fixes, plus the part-level terms
-  rule audit       the given audit rows, else packbox_audit.audit(...) when importable, else a note
-  rules            hierarchy (packbox_rules.LEVELS) and the conflicts that apply, with the rule book's resolution
+                   (knapsack_rules.issue_map / ISSUES), area shares and fixes, plus the part-level terms
+  rule audit       the given audit rows, else knapsack_audit.audit(...) when importable, else a note
+  rules            hierarchy (knapsack_rules.LEVELS) and the conflicts that apply, with the rule book's resolution
   holistic layout  objective terms, optimizer convergence, scarcity, stage results
   pre-slice        process advice and a pre-slice checklist built on the HP guide (HP56 pages), auto-filled where
-                   packbox knows the answer
+                   knapsack knows the answer
 
 Every key the v3 engine adds to the summary is optional: a missing key gives "-" or a note, never an error. The
 report also works for empty jobs, unplaced-only jobs and jobs restored from disk (summary only). A section that
@@ -46,10 +46,10 @@ from matplotlib.patches import FancyBboxPatch, Rectangle
 from matplotlib.textpath import TextToPath
 from scipy.spatial.transform import Rotation as Rot
 
-import packbox_rules as rb
-from packbox_geom import area_profile
+import knapsack_rules as rb
+from knapsack_geom import area_profile
 
-log = logging.getLogger("packbox.report")
+log = logging.getLogger("knapsack.report")
 
 # =========================================================================== look (tokens of web/style.css)
 INK, MUTED, LINE, GRID, CHIP = "#1d2330", "#6b7280", "#e3e5ea", "#e9ebef", "#eef0f4"
@@ -70,7 +70,7 @@ CW = PAGE_W - 2 * MX                                # content width
 TOP, BOTTOM = 25.0, 279.0                           # content area
 PT = 25.4 / 72.0                                    # mm per point
 VIEW_DPI = 190                                      # build views (rendered at 2x and averaged down)
-LAYER_MM = 0.08                                     # MJF layer thickness, for the build-time hint (packbox default)
+LAYER_MM = 0.08                                     # MJF layer thickness, for the build-time hint (knapsack default)
 ONSET_MM, ONSET_X = 3.0, 1.0                        # start / finish small: first / last 3 mm <= 1 x the reference area
 
 
@@ -352,7 +352,7 @@ class _Doc:
         n = len(self.pages)
         for i, p in enumerate(self.pages, 1):
             p.hline(MX, PAGE_W - MX, 15.0, LINE, 0.6)
-            p.text(MX, 12.0, "packbox  ·  build report", 7.0, self.ty.semibold, MUTED)
+            p.text(MX, 12.0, "knapsack  ·  build report", 7.0, self.ty.semibold, MUTED)
             nm = self.job_name if self.ty.width(self.job_name, 7.0) < 110 else self.ty.wrap(self.job_name, 105, 7.0)[0] + " ..."
             p.text(PAGE_W - MX, 12.0, nm, 7.0, "normal", MUTED, ha="right")
             p.hline(MX, PAGE_W - MX, 284.5, LINE, 0.6)
@@ -601,7 +601,7 @@ class _Job:
         return dict(dz=dz, A=A, before=None, source="report")
 
     def jump_limits(self):
-        """(L1, L5, PX) of P-JUMPS (K24, packbox defaults - HP gives no number): the engine's report, else the
+        """(L1, L5, PX) of P-JUMPS (K24, knapsack defaults - HP gives no number): the engine's report, else the
         settings jump_1mm (+0.10 in the Fast profile), jump_5mm, peak_x"""
         eng = self.s.get("jumps") if isinstance(self.s.get("jumps"), dict) else {}
         fast = str(self.cfg.get("print_profile", "balanced")).lower() == "fast"
@@ -620,14 +620,14 @@ class _Job:
         return None
 
     def _jumps(self):
-        """P-JUMPS check of the profile the chart shows, with the rule book's definition (packbox_audit.profile_jumps,
-        which uses packbox_core.REL_FLOOR like the engine): jumps within 1 mm / 5 mm inside the build (relative to
+        """P-JUMPS check of the profile the chart shows, with the rule book's definition (knapsack_audit.profile_jumps,
+        which uses knapsack_core.REL_FLOOR like the engine): jumps within 1 mm / 5 mm inside the build (relative to
         the larger area, at least REL_FLOOR x the reference area), peaks (> PX x the reference area), start / finish
         (the first / last 3 mm above 1 x the reference area), near-zero gaps. The windows that reach into the empty
         powder below / above the build are no jumps (the start / finish terms judge them). So tiles, markers and the
         checklist agree with the curves. The engine's windows there (kind 'taper', or in older engines plain 1mm /
         5mm windows touching the first or last fused slice) are kept apart in 'taper'. Without a profile (or without
-        packbox_audit) the engine's figures are used."""
+        knapsack_audit) the engine's figures are used."""
         L1, L5, PX = self.jump_limits()
         eng = self.s.get("jumps") if isinstance(self.s.get("jumps"), dict) else None
         out = dict(limit_1mm=L1, limit_5mm=L5, limit_peak=PX, limit_end=ONSET_X, source="report", rel=None, taper=[],
@@ -636,7 +636,7 @@ class _Job:
         viol, span, m = [], None, None
         if pr is not None and len(pr["A"]) and pr["A"].max() > 0:
             try:
-                from packbox_audit import profile_jumps
+                from knapsack_audit import profile_jumps
                 m = profile_jumps(pr["A"], out["A_ref"], L1, L5, PX, dz=pr["dz"])
             except Exception as e:
                 log.debug("jump check of the profile: %s", e)
@@ -722,7 +722,7 @@ class _Job:
 
 def _palette():
     try:
-        import packbox_core as pc                       # lazy: packbox_core may import this module
+        import knapsack_core as pc                       # lazy: knapsack_core may import this module
         return list(pc.PALETTE)
     except Exception:
         return [(0.40, 0.45, 0.55), (0.85, 0.85, 0.80), (0.30, 0.55, 0.85), (0.95, 0.60, 0.20), (0.45, 0.70, 0.40),
@@ -983,7 +983,7 @@ def _views(job):
 # =========================================================================== part terms (largest rule terms)
 def _copy_terms(job, budget_s=8.0):
     """{id(placement): (penalty, [(rule, term, contribution)], exact)}: the rule-book penalty of the placed orientation
-    (packbox_rules.hp_penalty) and its largest weighted terms. The slow O-XSEC term depends on the Z direction only and
+    (knapsack_rules.hp_penalty) and its largest weighted terms. The slow O-XSEC term depends on the Z direction only and
     is computed once per part and direction while the time budget lasts (exact = False after that)."""
     out, cache, xs, t0 = {}, {}, {}, time.time()
     for p in job.placed:
@@ -1229,7 +1229,7 @@ def page_profile(doc, job):
     L1, L5, PX = jm["limit_1mm"], jm["limit_5mm"], jm["limit_peak"]
     fast = str(job.cfg.get("print_profile", "balanced")).lower() == "fast"
     p.intro(f"The fused area per layer should change gradually, have no peaks, and the build should start and finish "
-            f"with small areas (HP56 p5-6 Fig 2, HP17). HP gives no numbers; packbox defaults, adjustable (K24): at most "
+            f"with small areas (HP56 p5-6 Fig 2, HP17). HP gives no numbers; knapsack defaults, adjustable (K24): at most "
             f"{100 * L1:.0f} % within 1 mm{' (Fast profile: +10 %)' if fast else ''}, {100 * L5:.0f} % over 5 mm, no layer "
             f"above {PX:g} x the reference area, the first and last {ONSET_MM:g} mm at most {ONSET_X:g} x, no near-zero gaps. "
             f"The reference area is the parts' volume over the compact build height"
@@ -1539,7 +1539,7 @@ def page_groups(doc, job):
 # =========================================================================== print-risk areas (coloured part views)
 # hp_penalty terms whose problem sits on faces (coloured in the views); the other terms concern the whole part
 FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")
-ISSUE_BASE = (0.80, 0.80, 0.78)                     # neutral faces (packbox_rules.issue_colors default)
+ISSUE_BASE = (0.80, 0.80, 0.78)                     # neutral faces (knapsack_rules.issue_colors default)
 ISSUE_VW, ISSUE_VH = 36.0, 33.0                     # one part view (mm)
 PART_TERM_MIN = 0.1                                 # weighted contribution from which a part-level term is listed
 
@@ -1564,7 +1564,7 @@ def _issue_views(mesh, R, rgb):
 
 
 def _part_issues(job, terms, budget_s=25.0):
-    """one entry per placed part type: the face problems of its first copy's orientation (packbox_rules.issue_map),
+    """one entry per placed part type: the face problems of its first copy's orientation (knapsack_rules.issue_map),
     the part-level terms (explain_terms, via _copy_terms) and the two coloured views while the time budget lasts"""
     t0 = time.time()
     by_t = {}
@@ -1693,7 +1693,7 @@ def _issue_block(doc, job, e):
 def page_issues(doc, job, issues):
     p = doc.page("Print-risk areas", "Parts", section="Print-risk areas", flow=0.0 if issues else 60.0)
     p.intro("Each part type in the build orientation of its first copy, seen from above and from below. Faces are coloured "
-            "by the problem they get when printed this way (packbox_rules.issue_map: the thresholds of the rule-book "
+            "by the problem they get when printed this way (knapsack_rules.issue_map: the thresholds of the rule-book "
             "penalty), grey faces are fine; a face with several problems takes the colour that comes first in the key. "
             "Problems of the whole part (warpage, cross-section changes, height, ...) have no face and are listed with "
             "their weighted penalty.")
@@ -1734,22 +1734,22 @@ def _audit_rows(audit, summary, placed, unplaced, templates, settings):
     if not placed and not unplaced:
         return None, "the audit needs the packed parts (this report was made from a summary only)"
     try:
-        import packbox_audit
+        import knapsack_audit
     except Exception as e:
-        return None, f"packbox_audit is not available ({type(e).__name__}: {e})"
+        return None, f"knapsack_audit is not available ({type(e).__name__}: {e})"
     try:
-        return [r for r in packbox_audit.audit(summary, placed, unplaced, templates, settings) if isinstance(r, dict)], \
-            "packbox_audit.audit"
+        return [r for r in knapsack_audit.audit(summary, placed, unplaced, templates, settings) if isinstance(r, dict)], \
+            "knapsack_audit.audit"
     except Exception as e:
-        log.exception("packbox_audit.audit failed")
-        return None, f"packbox_audit.audit failed: {type(e).__name__}: {e}"
+        log.exception("knapsack_audit.audit failed")
+        return None, f"knapsack_audit.audit failed: {type(e).__name__}: {e}"
 
 
 def _invariant_title(rid):
-    """title of an audit invariant (packbox_audit.INVARIANTS: INV-*, ORI-*, JUMPS, GROUP, ...) or '' """
+    """title of an audit invariant (knapsack_audit.INVARIANTS: INV-*, ORI-*, JUMPS, GROUP, ...) or '' """
     try:
-        import packbox_audit
-        return str(packbox_audit.title_of(rid) or "")[:110]
+        import knapsack_audit
+        return str(knapsack_audit.title_of(rid) or "")[:110]
     except Exception:
         return ""
 
@@ -1757,7 +1757,7 @@ def _invariant_title(rid):
 def page_audit(doc, job, rows, how):
     p = doc.page("Rule audit", "Rules", section="Rule audit", flow=60.0)
     if rows is None:
-        p.intro("Every rule of the rule book is checked against the packed build by packbox_audit (statuses PASS, WARN, "
+        p.intro("Every rule of the rule book is checked against the packed build by knapsack_audit (statuses PASS, WARN, "
                 "FAIL, AMBIG, INFO, ERROR).", gap=3.5)
         p.note_box(f"The rule audit was not run: {how}.", "INFO")
         return
@@ -1856,7 +1856,7 @@ def page_rules(doc, job):
     p = doc.page("Rule hierarchy and conflicts", "Rules", section="Hierarchy and conflicts", flow=110.0)
     mode = "hp"                                         # rule book 4: one resolution per conflict
     p.intro(f"Rule book {rb.RULEBOOK_VERSION}: HP documents and HP partners only - the official 5600 guide (HP56) first, "
-            f"other HP / HP-partner documents only where HP56 is silent; packbox defaults (PB) where HP gives no number. "
+            f"other HP / HP-partner documents only where HP56 is silent; knapsack defaults (PB) where HP gives no number. "
             f"When two rules pull a part in different directions the higher level wins; within L2 / L3 the part's goal mix "
             f"weights the terms.", gap=3.0)
     # hierarchy ladder
@@ -2060,8 +2060,8 @@ def page_optimizer(doc, job):
 
 
 # =========================================================================== pre-slice checklist (HP guide)
-# (item, source): what to confirm before slicing, from the HP guide for the 5600 (HP56 pages as in packbox_rules) and
-# the HP / HP-partner documents of the rule book; PB = packbox's own check (no HP statement)
+# (item, source): what to confirm before slicing, from the HP guide for the 5600 (HP56 pages as in knapsack_rules) and
+# the HP / HP-partner documents of the rule book; PB = knapsack's own check (no HP statement)
 CHECKLIST = [
     ("Every requested copy placed", "PB"),
     ("Meshes closed (no open edges, no flipped normals)", "PB"),
@@ -2085,7 +2085,7 @@ CHECKLIST = [
 
 
 def _checklist(job, terms):
-    """packbox's answer to every CHECKLIST item: (status, evidence); status PASS / FAIL / WARN, or None = the operator
+    """knapsack's answer to every CHECKLIST item: (status, evidence); status PASS / FAIL / WARN, or None = the operator
     ticks it. Items that the rule audit judges take its worst status when the rows are known (job.audit_rows)."""
     s, cfg = job.s, job.cfg
     material = str(cfg.get("material", "PA12")).upper()
@@ -2127,7 +2127,7 @@ def _checklist(job, terms):
     # 2 mesh errors
     open_ = [t.name for t in job.templates if (t.info or {}).get("watertight") is False and not job.is_cage(t)]
     out.append(("WARN" if open_ else None, f"open meshes: {_short_list(open_, 4)} - repair before slicing" if open_ else
-                "packbox found closed meshes; confirm in the slicer's mesh check"))
+                "knapsack found closed meshes; confirm in the slicer's mesh check"))
     # 3 material, 4 print profile
     out.append((None, f"packed for {rb.MATERIALS.get(material, material)}"
                 + (" (Forward AM TPU01 for the horizontal sections, K31)" if material == "TPU" else "")))
@@ -2154,7 +2154,7 @@ def _checklist(job, terms):
         out.append((st, f"envelope {lo[0]:.1f}-{hi[0]:.1f} × {lo[1]:.1f}-{hi[1]:.1f} × {lo[2]:.1f}-{hi[2]:.1f} mm in "
                         f"{X:g} × {Y:g} × {Z:g} mm; walls {dw:.1f} mm, floor {df:.1f} mm, ceiling {dt:.1f} mm (settings "
                         f"{_f(cfg.get('wall_xy'), 0)} / {_f(cfg.get('wall_z'), 0)} / {_f(cfg.get('wall_top', cfg.get('wall_z')), 0)} "
-                        f"mm; floor and ceiling are packbox defaults)"))
+                        f"mm; floor and ceiling are knapsack defaults)"))
     # 6 clearances
     gs = job.gap_stats()
     if gs is not None:                                  # per part against its own requirement, cage pairs apart
@@ -2203,7 +2203,7 @@ def _checklist(job, terms):
             if tm.get("load", 0) > 0.18:                # more than ~10 deg out of the XY plane
                 bad_l.append(p.name)
     parts_ = [f"face roles on {n_f} copies" + (f", off for {_short_list(bad_f, 3)}" if bad_f else " as set")
-              if n_f else "no face roles set (cosmetic faces not known to packbox)"]
+              if n_f else "no face roles set (cosmetic faces not known to knapsack)"]
     if n_l:
         parts_.append(f"load axis on {n_l} copies" + (f", out of XY for {_short_list(bad_l, 3)}" if bad_l else " in XY"))
     out.append(("WARN" if bad_f or bad_l else ("PASS" if n_f or n_l else None), "; ".join(parts_)))
@@ -2273,12 +2273,12 @@ def _checklist(job, terms):
     h = job.height or 0.0
     out.append((None, f"build height {h:.0f} mm ≈ {h / LAYER_MM:.0f} layers of {LAYER_MM:g} mm" if h else "no build height"))
     # 18 job name
-    out.append((None, f"packbox job: {job.name}"))
+    out.append((None, f"knapsack job: {job.name}"))
     return out
 
 
 def _tick(page, x, y, status):
-    """tick box (y = baseline of the row text): empty for the operator, check / cross / ! filled by packbox"""
+    """tick box (y = baseline of the row text): empty for the operator, check / cross / ! filled by knapsack"""
     s = 3.4
     y0 = y - 2.7
     if status is None:
@@ -2331,10 +2331,10 @@ def page_checklist(doc, job, terms):
         p.y += h
     doc.need(50)
     p = doc.cur
-    p.h2("Pre-slice checklist", "HP guide (HP56 pages)  ·  filled in by packbox where it knows the answer; tick the rest")
+    p.h2("Pre-slice checklist", "HP guide (HP56 pages)  ·  filled in by knapsack where it knows the answer; tick the rest")
     items = _checklist(job, terms)
     cols = [_Col("n", "#", 6, "right"), _Col("item", "Check item", 60), _Col("src", "Source", 22, color=MUTED),
-            _Col("pb", "packbox", 80), _Col("box", "", 10)]
+            _Col("pb", "knapsack", 80), _Col("box", "", 10)]
     rows = [dict(n=str(i), item=label, src=src, pb={"text": ev, "color": INK if st else MUTED}, box={"tick": st})
             for i, ((label, src), (st, ev)) in enumerate(zip(CHECKLIST, items), 1)]
     table(doc, cols, rows, size=6.6, pad=1.1)
@@ -2350,21 +2350,21 @@ def page_checklist(doc, job, terms):
 
 # =========================================================================== entry point
 def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> str:
-    """write the PDF report of a packed build and return its path. summary: the dict of packbox_core.pack (any v3 key
+    """write the PDF report of a packed build and return its path. summary: the dict of knapsack_core.pack (any v3 key
     optional); placed: [Placement] (may be empty or None for a summary-only report); unplaced: [(Template, copy)] or
     names; templates: [Template] (the cage is added from the placements); settings: Settings, dict or None (then
-    summary['settings']); audit: rows of packbox_audit.audit, else it is run when importable."""
+    summary['settings']); audit: rows of knapsack_audit.audit, else it is run when importable."""
     t0 = time.time()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        import packbox_core as pc
+        import knapsack_core as pc
         version = getattr(pc, "__version__", "?")
     except Exception:
         version = "?"
     job = _Job(summary, placed, unplaced, templates, settings, title, path)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    doc = _Doc(job.name, f"packbox {version}  ·  rule book {rb.RULEBOOK_VERSION}  ·  generated {stamp}")
+    doc = _Doc(job.name, f"knapsack {version}  ·  rule book {rb.RULEBOOK_VERSION}  ·  generated {stamp}")
     rc = {"font.family": doc.ty.family, "pdf.fonttype": doc.ty.fonttype, "axes.unicode_minus": False,
           "pdf.compression": 9, "font.size": 7.0, "axes.titlesize": 7.0, "legend.fontsize": 6.4}
     timing = {}
@@ -2415,9 +2415,9 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
         section(page_checklist, terms, name="Pre-slice checklist")
         cover_contents(doc)
         doc.finish()
-        with PdfPages(str(path), metadata={"Title": f"packbox build report - {job.name}", "Author": "packbox",
+        with PdfPages(str(path), metadata={"Title": f"knapsack build report - {job.name}", "Author": "knapsack",
                                            "Subject": "HP Multi Jet Fusion build report",
-                                           "Creator": f"packbox {version} (rule book {rb.RULEBOOK_VERSION})"}) as pdf:
+                                           "Creator": f"knapsack {version} (rule book {rb.RULEBOOK_VERSION})"}) as pdf:
             for p in doc.pages:
                 pdf.savefig(p.fig)
     timing["total"] = time.time() - t0

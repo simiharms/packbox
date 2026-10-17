@@ -14,7 +14,7 @@
   * ORI-optimal: the v4 tolerance (orient_tol); a relaxed part may be up to the relaxed search's 0.9 above (WARN)
   * P-JUMPS: own profile from the meshes at the slice centres (a slice mean turned the bottoms / tops of parts inside
     the first / last slice into interior jumps - found on a box-shaped profile), `profile_jumps` with the reference
-    area of the engine (`area_ref_cm2`) and `packbox_core.REL_FLOOR` (0.25 until the engine defines it; the
+    area of the engine (`area_ref_cm2`) and `knapsack_core.REL_FLOOR` (0.25 until the engine defines it; the
     coordinator's v4 change sets 1.0): rows interior / peaks / onset / finish / gaps against the settings' limits
     (jump_1mm +0.10 Fast, jump_5mm, peak_x; start / finish 1x, 3 mm)
   * JUMPS: the engine's limits = the settings, area_ref in jumps = scarcity = requested volume / H_min of the pre-pack,
@@ -44,16 +44,16 @@
 
 | where | finding | reproduction | proposed fix |
 |---|---|---|---|
-| packbox_core.py `pack` relaxed search | the relaxed search misses an orientation that makes a copy fit: 7 of 9 plates placed (standing), an eighth fits lying flat on top (FLOOR FAIL: its bounding box is free at z 73 mm with every gap) | `python testbench.py --profile quick --jobs holistic` (orient_relax: 9 plates 80 x 60 x 4, box 90 x 110 x 87, quality 0.8); time budgets: seen in 2 of 4 runs | in the relaxed step, place the left-over copies into the finished layout with the relaxed orientations (greedy fill on top of the locked copies) before searching again |
-| packbox_core.py `pack` relaxed search | the relaxed result is kept although it places no more copies: all 7 placed plates move from the locked orientation (standing) to a relaxed one (flat, stacked), still 2 unplaced (J 3097 -> 2895: the height / thermal terms outweigh RELAX_J = 10 per unit above the lock); "a relaxed orientation only where it makes a copy fit" does not hold (ORI-lock WARN 0 of 7 within the lock, ORI-optimal WARN) | the same job, the other 2 of 4 runs | keep the relaxed layout only when it places more copies (compare the unplaced count first), or relax only the copies that did not fit |
-| packbox_core.py placement of grouped families | 12 grouped pins blocks in 150 x 110 x 80: 5 base levels (5.1 / 7.0 / 10.0 / 28.0 / 33.0 mm) with [4, 1, 1, 1, 5] copies - not a similar number per level (HP56 p17), three of the levels are copies nested 2-5 mm above the base | holistic group_levels (U-GROUP level WARN) | snap the bottoms of a family to its levels (one plane per level) and fill a level before opening the next; or a stronger balance term |
-| packbox_core.py placement of grouped families | in a roomy box one copy of a grouped family lands away from the others (6 plates, 300 x 220 x 220: five at x 22-78 mm, one at x 211 mm; U-GROUP neighbourhood WARN, 2 clusters); seen once, not in every run | 6 grouped plates + 2 brackets + debossed relief + cone, fast orientation search, optimizer 3 s | a hard neighbourhood for the last copies of a family while space is left next to it |
-| packbox_core.py `settle_pass` (floor mode always) | lowers parts without the thermal terms and doubles J (TPU job: 76.9 -> 151.8, 3 parts lowered 8.9 mm in total): the start of the build becomes big (onset 2.6x) | holistic tpu (floor mode always) | keep a settle move only if it does not raise the onset / peak terms, or judge it with J |
-| packbox_core.py greedy placement with unplaced copies | the budgets do not bound the run time: 9 plates in 100 x 115 x 85 took 101 s (FFT placement 60 s, 365 FFTs) with optimizer 3 s, compaction and cross-section 2 s | the orient_relax job in a 100 x 115 x 85 box | stop trying a copy's orientations once the previous copy of the same part did not fit in them |
-| packbox_core.py `objective` docstring, `pack` log line | "group: U-GROUP, P-ZSTAGGER, P-NOARRAY"; the log says "rules hp first" | - | drop P-ZSTAGGER and the rule-priority text |
-| packbox.py `--material` help | "TPU: every gap >= 6 mm" (v4: the normal gap) | `python packbox.py -h` | "TPU (not covered by HP56)" |
+| knapsack_core.py `pack` relaxed search | the relaxed search misses an orientation that makes a copy fit: 7 of 9 plates placed (standing), an eighth fits lying flat on top (FLOOR FAIL: its bounding box is free at z 73 mm with every gap) | `python testbench.py --profile quick --jobs holistic` (orient_relax: 9 plates 80 x 60 x 4, box 90 x 110 x 87, quality 0.8); time budgets: seen in 2 of 4 runs | in the relaxed step, place the left-over copies into the finished layout with the relaxed orientations (greedy fill on top of the locked copies) before searching again |
+| knapsack_core.py `pack` relaxed search | the relaxed result is kept although it places no more copies: all 7 placed plates move from the locked orientation (standing) to a relaxed one (flat, stacked), still 2 unplaced (J 3097 -> 2895: the height / thermal terms outweigh RELAX_J = 10 per unit above the lock); "a relaxed orientation only where it makes a copy fit" does not hold (ORI-lock WARN 0 of 7 within the lock, ORI-optimal WARN) | the same job, the other 2 of 4 runs | keep the relaxed layout only when it places more copies (compare the unplaced count first), or relax only the copies that did not fit |
+| knapsack_core.py placement of grouped families | 12 grouped pins blocks in 150 x 110 x 80: 5 base levels (5.1 / 7.0 / 10.0 / 28.0 / 33.0 mm) with [4, 1, 1, 1, 5] copies - not a similar number per level (HP56 p17), three of the levels are copies nested 2-5 mm above the base | holistic group_levels (U-GROUP level WARN) | snap the bottoms of a family to its levels (one plane per level) and fill a level before opening the next; or a stronger balance term |
+| knapsack_core.py placement of grouped families | in a roomy box one copy of a grouped family lands away from the others (6 plates, 300 x 220 x 220: five at x 22-78 mm, one at x 211 mm; U-GROUP neighbourhood WARN, 2 clusters); seen once, not in every run | 6 grouped plates + 2 brackets + debossed relief + cone, fast orientation search, optimizer 3 s | a hard neighbourhood for the last copies of a family while space is left next to it |
+| knapsack_core.py `settle_pass` (floor mode always) | lowers parts without the thermal terms and doubles J (TPU job: 76.9 -> 151.8, 3 parts lowered 8.9 mm in total): the start of the build becomes big (onset 2.6x) | holistic tpu (floor mode always) | keep a settle move only if it does not raise the onset / peak terms, or judge it with J |
+| knapsack_core.py greedy placement with unplaced copies | the budgets do not bound the run time: 9 plates in 100 x 115 x 85 took 101 s (FFT placement 60 s, 365 FFTs) with optimizer 3 s, compaction and cross-section 2 s | the orient_relax job in a 100 x 115 x 85 box | stop trying a copy's orientations once the previous copy of the same part did not fit in them |
+| knapsack_core.py `objective` docstring, `pack` log line | "group: U-GROUP, P-ZSTAGGER, P-NOARRAY"; the log says "rules hp first" | - | drop P-ZSTAGGER and the rule-priority text |
+| knapsack.py `--material` help | "TPU: every gap >= 6 mm" (v4: the normal gap) | `python knapsack.py -h` | "TPU (not covered by HP56)" |
 | web/app.js:355, :396 | TPU hint cites the removed handbook and K29 with the 6 mm gap; the grouping hint promises a Z-stagger (P-ZSTAGGER) | - | v4 texts: TPU uses the normal gap (K31); grouped copies on one plane, a further level only when needed (U-GROUP) |
-| packbox_core.py `jump_terms` | REL_FLOOR is still 0.25 inline at 7d2a8e3; the audit and the report read `packbox_core.REL_FLOOR` (fallback 0.25) | - | define the module constant REL_FLOOR = 1.0 (coordinator's change) |
+| knapsack_core.py `jump_terms` | REL_FLOOR is still 0.25 inline at 7d2a8e3; the audit and the report read `knapsack_core.REL_FLOOR` (fallback 0.25) | - | define the module constant REL_FLOOR = 1.0 (coordinator's change) |
 
 issue_map vs. hp_penalty: consistent on every test case (17 cases x 2 formats) and on every placed part of the test
 jobs.
@@ -72,7 +72,7 @@ jobs.
 
 ## Self-test results (2026-10-17, v4 engine 7d2a8e3)
 
-* `python packbox_testparts.py`: 328 checks, 0 not PASS (classes, issue map 17 cases x STEP / STL, face regions).
+* `python knapsack_testparts.py`: 328 checks, 0 not PASS (classes, issue map 17 cases x STEP / STL, face regions).
 * `python testbench.py --profile quick --random 4 --no-files --box 300 220 220` (247 s, 18 packing jobs): 2360
   checks, FAIL 0, ERROR 0, WARN 158, AMBIG 1, PASS 1204, INFO 997; exit code 0; 51 of 51 rule ids judged (37 in
   isolated, 51 in holistic jobs).
@@ -84,5 +84,5 @@ jobs.
   * an earlier run of the same command (before the quick profile got pa12w, flat_parallel, orient_lock): FAIL 1 -
     FLOOR orient_relax, the unplaced plate that fits flat on top (table above); never judged then: C-PARALLEL,
     U-LOAD, O-TIGER (now covered)
-* `packbox.py --job example_job.json` with short budgets (docs/sample_report.pdf): 16 / 16 placed only after the
+* `knapsack.py --job example_job.json` with short budgets (docs/sample_report.pdf): 16 / 16 placed only after the
   relaxed search at 0.9 for all four parts (the locked orientations leave 2 copies out), build height 278 mm.
