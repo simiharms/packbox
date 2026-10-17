@@ -51,7 +51,8 @@ INVARIANTS = {
     "INV-count": ("Every requested copy is placed or reported as unplaced, exactly once", ["PB"]),
     "INV-box": ("Every placed part inside the box clearances, ceiling included (recomputed from the mesh)",
                 RULE_BY_ID["C-BOX"]["sources"]),
-    "INV-gap": ("Every pair >= max(gap_i, gap_j): exact FCL distance from the placements; no part inside another",
+    "INV-gap": ("Every pair >= max(gap_i, gap_j), never below 3 mm outside the cage (K13): exact FCL distance from "
+                "the placements; no part inside another",
                 RULE_BY_ID["C-GAP"]["sources"] + RULE_BY_ID["C-DENSEGAP"]["sources"][:1]),
     "INV-spin": ("Spin-invariant orientation terms unchanged by a rotation about Z (all but longy, tiger)", ["PB"]),
     "INV-summary": ("Summary keys consistent with the layout: counts, objective J, optimizer, templates",
