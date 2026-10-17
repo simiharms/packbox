@@ -133,7 +133,7 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 | id | measured | PASS | WARN | FAIL / AMBIG / INFO | sources |
 |---|---|---|---|---|---|
 | P-CENTER | XY centre distance of parts that want the centre (critical, warpage-prone, dense - not in PA12FR -, thin-walled, tall in Balanced) | <= 0.35 or not worse than the others + 0.05 | otherwise (INFO at quality 0) | INFO list of parts without a centre class | HP56 p7-34, SH 3.3, 10.2 |
-| P-EDGE | parts in the band wall_xy .. 15 mm | none | dense / critical / warpage-prone part in the band | INFO other parts (soft cost, K15) | HP56 p12, p18, p28, p39 |
+| P-EDGE | parts in the band wall_xy .. 15 mm | none | a critical or dense part in the band, or any part in PA12S (lava, HP56 p39) | INFO other parts (soft cost, K15) | HP56 p12, p18, p28, p39 |
 | P-LOW | bottom height of warpage-prone, critical and accuracy parts (fraction of the build height) | lowest quarter or lower than the others | otherwise | INFO other parts | HP56 p11, p14, p17-18 |
 | P-HOMOG | fused volume per 4 x 3 XY cell (solid voxels of the placed meshes): coefficient of variation | INFO | CV > 0.75 with >= 6 parts | - | HP56 p5-6, p9, SH 10.1 |
 | P-JUMPS | fused-area profile per 1 mm from the meshes: rel. change per 1 mm and per 5 mm, near-zero gaps (> 5 mm under 2 % of the mean) | <= 0.40 (0.50 Fast) / 1 mm, <= 0.25 / 5 mm, no gap | violations (K24); INFO the start / end taper | - | HP56 p6, SH 5.1.4, 8.3.2-8.3.4 |
