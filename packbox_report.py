@@ -1261,7 +1261,7 @@ def page_profile(doc, job):
     xmax = max(10.0, top * 1.04)
     # three panels sharing the height axis: area, change within 1 mm, change over 5 mm
     aw = CW - 22.0
-    ax = p.axes(MX + 12.0, p.y, aw, 52.0)
+    ax = p.axes(MX + 12.0, p.y, aw, 47.0)
     _style_axes(ax)
     if pr.get("before") is not None and len(pr["before"]):
         zb = (np.arange(len(pr["before"])) + 0.5) * dz
@@ -1297,7 +1297,7 @@ def page_profile(doc, job):
             labels.append("peak / start / finish")
         ax.legend(handles, labels, loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=3, frameon=False,
                   handlelength=1.6, borderaxespad=0.2, prop=doc.ty.prop(6.4))
-    p.y += 54.0
+    p.y += 49.0
     rel = jm.get("rel") or {}
     for kind, lim, lab in (("1mm", L1, "within 1 mm"), ("5mm", L5, "over 5 mm")):
         ax2 = p.axes(MX + 12.0, p.y, aw, 21.0)
@@ -1357,6 +1357,7 @@ def page_profile(doc, job):
             cols += [_Col(f"z{g}", "Height", 12.5, "right", weight=doc.ty.semibold), _Col(f"k{g}", "Check", 16.0),
                      _Col(f"v{g}", "Value / limit", 16.0, "right", color=MUTED)]
         # as many as fit on the page; beyond that the worst ones by value / limit, listed by height
+        doc.need(26)                                    # the heading and the first rows on one page
         viol = list(jm["violations"])
         room = BOTTOM - doc.cur.y - 9.0 - 5.0
         fit = max(3, int(room // (6.6 * PT * 1.36 + 2.0))) * 4
@@ -1384,7 +1385,6 @@ def page_profile(doc, job):
             for g, (zt, kt, vt) in enumerate(cells[i:i + 4]):
                 row.update({f"z{g}": zt, f"k{g}": kt, f"v{g}": vt})
             rows.append(row)
-        doc.need(30)
         n_all = len(jm["violations"])
         doc.cur.h2("Violations", f"{n_all} found" + (f", the {len(viol)} largest (value / limit) listed" if len(viol) < n_all else ""))
         table(doc, cols, rows, size=6.6, pad=1.0)
@@ -2338,9 +2338,9 @@ def page_checklist(doc, job, terms):
     rows = [dict(n=str(i), item=label, src=src, pb={"text": ev, "color": INK if st else MUTED}, box={"tick": st})
             for i, ((label, src), (st, ev)) in enumerate(zip(CHECKLIST, items), 1)]
     table(doc, cols, rows, size=6.6, pad=1.1)
-    doc.need(26)
+    doc.need(17)
     p = doc.cur
-    p.y += 6.0
+    p.y += 3.0
     for i, lab in enumerate(("Operator", "Date", "Signature")):
         x = MX + i * (CW / 3)
         p.hline(x, x + CW / 3 - 8.0, p.y + 10.0, INK, 0.5)
