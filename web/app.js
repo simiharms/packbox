@@ -217,7 +217,8 @@ function showTip(hit, ev) {
   const p = partOf(name); if (p?._el) p._el.classList.add('hot');
   const row = lastResult && (kind === 'result' || kind === 'issues') ? (lastResult.s.parts || []).find((x) => x.part === name) : null;
   let html = `<b>${esc(name)}</b>`;
-  if (row) html += `<br><span class="k">HP penalty</span> ${row.hp_penalty} · <span class="k">nearest part</span> ${row.nearest_part_mm} mm`
+  const near = row && (row.nearest_part_mm >= 1e5 ? 'none' : `${row.nearest_part_mm} mm`);   // 1e6: the part has no neighbour
+  if (row) html += `<br><span class="k">HP penalty</span> ${row.hp_penalty} · <span class="k">nearest part</span> ${near}`
     + (row.classes ? `<br><span class="k">classes</span> ${esc(row.classes)}` : '');
   if (kind === 'motion') html += `<br><span class="k">stage</span> ${esc(motion.stage || '–')}`;
   html += `<br><span class="k">height at cursor</span> ${hit.point.z.toFixed(1)} mm`;
