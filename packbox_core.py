@@ -692,6 +692,7 @@ class Packer:
         self.q = float(s.quality)
         self.timing = {}
         self.done_offset, self.total_all, self.estimate_s = 0, 0, None
+        self.approx = False               # decoder grids (optimizer, scarcity pre-pack): expected, not guaranteed gaps
 
     def walls(self, arr, v=True):
         """mark the clearances to the side walls, the floor and the ceiling in a grid"""
@@ -723,6 +724,11 @@ class Packer:
         return bool(t.info.get("plate")) and t.qty >= 4 and part_shares(t, self.s)["mechanical"] >= 0.5
 
     def dil_of(self, gap):
+        """voxels of dilation for a gap: conservative (the exact check confirms it), or with approx the expected
+        distance of two voxel sets r empty voxels apart, (r + 1) x pitch - a coarse decoder that keeps 2 extra voxels
+        between parts would fill a scarce box much worse than the exact packer and rank layouts wrongly"""
+        if self.approx:
+            return max(0, int(math.ceil(gap / self.pitch - 1.0)))
         return int(math.ceil((gap + 0.75 * self.pitch) / self.pitch))
 
     def prepare(self, t: Template):
@@ -2002,6 +2008,7 @@ def scarcity(work, settings, log=None, cancel=None):
                                   compact=False, cross_section=False, optimize=False))
     clones = [clone_template(t, share=False) for t in work]
     pk = Packer(sub, log=None, cancel=cancel)
+    pk.approx = True
     placed, unplaced = pk.run(clones, make_orders(clones, sub, 1)[0], exact=False)
     Hu = max(1.0, float(s.box[2]) - s.wall_z - s.wall_top)
     H_min = max((float(p.hi[2]) for p in placed), default=s.wall_z) - s.wall_z

@@ -8,7 +8,7 @@ orientations with a fast placement decoder. packbox does the same:
             the quality tolerance; a grouped family shares one gene and its copies use the Z spins of it) + a
             strategy gene (floor-weight multiplier, corner bias)
   decoder   the greedy placer packbox_core.Packer.run with forced orientations, on a 2x coarser voxel grid, with the
-            voxel check only: about one FFT pair per copy. The decoder state after every position is cached, so a
+            voxel check only and expected (not guaranteed) gaps: about one FFT pair per copy. The decoder state after every position is cached, so a
             change at position k re-decodes from k only.
   search    parallel tempering: C chains (C = 'attempts', in up to 'workers' processes) at geometric temperatures,
             Metropolis acceptance on the holistic objective J (packbox_core.objective); moves: swap two copies, move a
@@ -253,6 +253,7 @@ class Host:
             t.ext = dict(d.get("ext") or {})
         self.settings = pc.Settings.from_dict(sdict)
         self.pk = pc.Packer(self.settings, log=None, ctx=ctx)
+        self.pk.approx = True                               # expected gaps on the coarse grid (pc.Packer.dil_of)
         self.prob = Problem(self.templates, ctx)
         self.chains = {c: Chain(c, self.prob, self.pk, self.templates, Solution(*inits[c]), seed) for c in chain_ids}
 
