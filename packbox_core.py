@@ -2095,7 +2095,7 @@ def scarcity(work, settings, log=None, cancel=None):
     orientation penalty, ...) - a centred first part must not leave the others out of a box they fit in.
       s = H_min / H_usable (1 if a part did not fit), sc = clip((s - 0.4) / 0.4, 0, 1)
       floor weight: auto = floor_weight x max(sc, 0.05), always = floor_weight, off = 0
-      height allowance = min(H_usable - H_min, max(10, 0.25 H_min)) x (1 - sc) (0 when scarce) + cs_extra_height
+      height allowance = min(H_usable - H_min, max(10, 0.25 H_min)) x (1 - sc) (0 when scarce or floor mode always) + cs_extra_height
     Returns (JobContext, summary dict)."""
     t0 = time.time()
     s = settings
@@ -2114,7 +2114,7 @@ def scarcity(work, settings, log=None, cancel=None):
     ratio = 1.0 if unplaced else H_min / Hu
     sc = float(np.clip((ratio - 0.4) / 0.4, 0.0, 1.0))
     fw = {"auto": float(s.floor_weight) * max(sc, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
-    allow = 0.0 if sc >= 1.0 else max(0.0, min(Hu - H_min, max(10.0, 0.25 * H_min)) * (1.0 - sc))
+    allow = 0.0 if (sc >= 1.0 or s.floor_mode == "always") else max(0.0, min(Hu - H_min, max(10.0, 0.25 * H_min)) * (1.0 - sc))
     allow += float(s.cs_extra_height or 0)
     ctx = JobContext(s, sc=sc, s=ratio, H_min=H_min, pre_unplaced=len(unplaced), floor_weight=fw, allowance=allow)
     info = dict(s=round(ratio, 3), sc=round(sc, 3), mode=s.floor_mode, H_min_mm=round(H_min, 1), H_usable_mm=round(Hu, 1),
@@ -2457,7 +2457,18 @@ def set_step_schema(tessellated):
 
 
 def template_colors(templates):
-    return {id(t): PALETTE[i % len(PALETTE)] for i, t in enumerate(templates)}
+    """colour per template: the app's part-card colour (t.info['color']) where set, so build views, exports and
+    report match the part list; the others (e.g. the cage) take the palette colours no template of the job uses"""
+    own = {id(t): tuple(t.info["color"]) for t in templates if (t.info or {}).get("color") is not None}
+    used = set(own.values())
+    free = [c for c in PALETTE if tuple(c) not in used] or list(PALETTE)
+    out, k = {}, 0
+    for t in templates:
+        if id(t) in own:
+            out[id(t)] = own[id(t)]
+        else:
+            out[id(t)] = free[k % len(free)]; k += 1
+    return out
 
 
 def _T(p):

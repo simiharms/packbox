@@ -1934,7 +1934,9 @@ def page_optimizer(doc, job):
             t_ = np.array([_num(r[0]) for r in tr]); J_ = np.array([_num(r[1]) for r in tr])
             H_ = np.array([(_num(r[2]) if len(r) > 2 and _num(r[2]) is not None else np.nan) for r in tr])
             P_ = np.array([(_num(r[3]) if len(r) > 3 and _num(r[3]) is not None else np.nan) for r in tr])
-            panels = [("best J", J_, ACCENT, "{:.1f}"), ("build height [mm]", H_, INK, "{:.0f}")]
+            tc = [(_num(r[0]), _num(r[1])) for r in (opt.get("trace_coarse") or [])
+                  if isinstance(r, (list, tuple)) and len(r) >= 2 and _num(r[0]) is not None and _num(r[1]) is not None]
+            panels = [("best J (full resolution)", J_, ACCENT, "{:.1f}"), ("build height [mm]", H_, INK, "{:.0f}")]
             if np.isfinite(P_).any() and np.nanmax(P_) != np.nanmin(P_):
                 panels.append(("parts placed", P_, INK, "{:.0f}"))
             pw = (CW - 12.0 - 8.0 * (len(panels) - 1)) / len(panels)
@@ -1942,6 +1944,11 @@ def page_optimizer(doc, job):
                 ax = p.axes(MX + 10.0 + i * (pw + 8.0), p.y + 2.0, pw, 38.0)
                 _style_axes(ax)
                 ok = np.isfinite(v)
+                if i == 0 and tc:                      # the search itself: best J of the coarse decoder per round
+                    xs, ys = _step_xy(np.array([r[0] for r in tc]), np.array([r[1] for r in tc]))
+                    ax.plot(xs, ys, color=MUTED, lw=0.9, ls=(0, (2, 1.5)), solid_joinstyle="round")
+                    ax.text(0.98, 0.94, "dashed: search (coarse decoder J)", transform=ax.transAxes, ha="right",
+                            va="top", fontsize=5.6, color=MUTED, fontfamily=doc.ty.family)
                 if ok.any():
                     xs, ys = _step_xy(t_[ok], v[ok])
                     ax.plot(xs, ys, color=col, lw=1.3, solid_joinstyle="round")
