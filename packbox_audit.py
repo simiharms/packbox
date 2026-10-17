@@ -6,7 +6,8 @@ packbox_audit - rule audit of a finished packing job.
 
 One or more rows for every rule id of the rule book (packbox_rules.RULES; an INFO 'not applicable' row with the reason
 when no part of the job falls under it), plus the invariants INV-count, INV-box, INV-gap, INV-spin, INV-summary,
-ORI-optimal, AMB, JUMPS, GROUP and FLOOR. Every row carries the sources of its rule.
+ORI-optimal, AMB, JUMPS, GROUP, FLOOR and ISSUES (face-level problems of packbox_rules.issue_map per placed part and
+their consistency with hp_penalty). Every row carries the sources of its rule.
 
 The audit measures the finished layout itself and does not trust the engine's bookkeeping: bounds, gaps (FCL on its
 own BVH models), the fused-area profile and the XY volume distribution are recomputed from the template meshes and
@@ -62,8 +63,41 @@ INVARIANTS = {
               RULE_BY_ID["U-GROUP"]["sources"] + RULE_BY_ID["P-ZSTAGGER"]["sources"][:1]),
     "FLOOR": ("Scarcity: relaxed builds may be taller; scarce builds leave no droppable or fitting unplaced part",
               RULE_BY_ID["P-FLOOR"]["sources"]),
+    "ISSUES": ("Face-level problems of every placed part (packbox_rules.issue_map) and their consistency with the "
+               "penalty terms (hp_penalty)", ["PB", "packbox_rules.ISSUES"]),
 }
 CHECK_IDS = [r["id"] for r in RULES] + list(INVARIANTS)
+
+# face-level problems of packbox_rules.issue_map and the penalty terms that cost the same faces. Coloured faces imply
+# a term > 0 (forward); for the problems whose face set is the term's own (ISSUE_REVERSE) a term > 0 also implies
+# coloured faces. Other terms weigh more than the coloured faces (smallup: height above the centre; cyl: any tilt;
+# faces: any non-down share; bleed / first: whole planar groups up to the stair limit) and are checked forward only.
+ISSUE_TERMS = {"stair": ("stair",), "capil": ("top", "first"), "bleed": ("bleed",), "thinwall": ("thinwall",),
+               "smallup": ("smallup",), "hole": ("cyl",), "face": ("faces",), "tiger": ("tiger",)}
+ISSUE_REVERSE = {"stair": ("stair",), "tiger": ("tiger",), "top": ("capil", "stair")}
+ISSUE_TOL = 2e-3                 # area share / term value treated as zero (hp_penalty rounds its terms to 1e-3)
+
+
+def issue_consistency(t, R, prio, im=None, terms=None):
+    """[(problem key or term, why)] where packbox_rules.issue_map and hp_penalty disagree for part t in orientation R
+    (empty = consistent). prio = packbox_rules.part_weights(t, settings)."""
+    im = im if im is not None else pr.issue_map(t, R, prio=prio)
+    terms = terms if terms is not None else pr.hp_penalty(t, R, prio)[1]
+    share = {d["key"]: float(d["share"]) for d in im["issues"]}
+    nf = {d["key"]: int(d["faces"]) for d in im["issues"]}
+    out = []
+    for key, tk in ISSUE_TERMS.items():
+        v = max(float(terms.get(k, 0.0)) for k in tk)
+        if share.get(key, 0.0) >= ISSUE_TOL and v <= 0.0:
+            out.append((key, f"{100 * share[key]:.1f} % of the surface coloured, {' / '.join(tk)} = 0"))
+    rev = dict(ISSUE_REVERSE)
+    if prio.get("_mode", "hp") == "hp":
+        rev["thinwall"] = ("thinwall",)                       # shop first: 1 - |nz| of every thin face, no face set
+    for term, keys in rev.items():
+        v = float(terms.get(term, 0.0))
+        if v >= ISSUE_TOL and not any(nf.get(k, 0) for k in keys):
+            out.append((term, f"term {v:.3f} > 0, no face coloured {' / '.join(keys)}"))
+    return out
 
 
 def sources_of(rule_id):
@@ -480,6 +514,14 @@ class _Audit:
             self._amb(t, label, Rs, ctot, cterms, prio, mode)
         # ---- INV-spin
         self._spin(t, R, label, prio, terms)
+        # ---- ISSUES: coloured faces of the final orientation; copies spun about Z differ only in tiger stripes
+        spins = {}
+        for k in ks:
+            spins.setdefault(tuple(np.round(self.geo[k]["R"], 3).ravel()), []).append(k)
+        for sk in spins.values():
+            Rk = self.geo[sk[0]]["R"]
+            self._issues(t, Rk, label if len(spins) == 1 else self.geo[sk[0]]["name"] + ("" if len(sk) == 1 else f" (+{len(sk) - 1})"),
+                         prio, terms if np.abs(Rk - R).max() < 1e-9 else self.full_terms(t, Rk, prio)[1])
         # ---- rule rows
         ctx = SimpleNamespace(t=t, R=R, ks=ks, label=label, prio=prio, q=q, sh=sh, terms=terms, best=bterms, Rb=Rs[ib],
                               mode=mode, info=info, th_up=prio["_stair"][0], th_dn=prio["_stair"][1])
@@ -539,6 +581,15 @@ class _Audit:
                  "spin-invariant terms equal after " + " / ".join(f"{d:g}" for d in SPIN_DEG) + " deg about Z",
                  ("bug in the rule book (hp_penalty)" if diffs else "") + ("; warp excluded for small plates (spin-dependent "
                                                                               "'sideways along Y' target)" if "warp" in skip else ""))
+
+    def _issues(self, t, R, label, prio, terms):
+        im = pr.issue_map(t, R, self.s, prio)
+        sh = [(d["key"], d["rule"], d["share"]) for d in im["issues"] if d["faces"]]
+        self.add("ISSUES", label, "INFO", ", ".join(f"{k} {100 * v:.1f} % ({rid})" for k, rid, v in sh) or "no coloured faces",
+                 "-", "share of the part's surface per problem (a face can carry several)")
+        bad = issue_consistency(t, R, prio, im, terms)
+        self.add("ISSUES", label, "FAIL" if bad else "PASS", "; ".join(f"{k}: {why}" for k, why in bad) or "consistent",
+                 "coloured faces <=> penalty term > 0", "rule book: issue_map and hp_penalty disagree" if bad else "")
 
     # ---- generic judgement of an orientation rule
     def judge(self, rid, c, ok, value, expected, terms=(), note="", active=None):

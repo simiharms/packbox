@@ -403,7 +403,97 @@ def region_parts(out_dir):
     return out
 
 
+# =========================================================================== issue-map parts (packbox_rules.issue_map)
+# A class part in a known orientation (Euler xyz deg applied to the part as generated) and the face-level problems
+# the issue map must colour (want) and must not colour (never). Settings select the material / rule priority.
+ISSUE_CASES = {
+    "plate_flat":          ("plate", (0, 0, 0), {}, ("capil",), ("stair", "tiger"), "flat plate: horizontal top"),
+    "plate_tilt10":        ("plate", (10, 0, 0), {}, ("stair",), ("capil",),
+                            "10 deg tilt: inside the stair band (25 deg up / 15 deg down, PA12 Balanced)"),
+    "plate_tilt30":        ("plate", (30, 0, 0), {}, (), ("stair", "capil"), "30 deg tilt: above both stair limits"),
+    "bracket_xhole":       ("bracket", (0, 0, 0), {}, ("hole",), (), "the upright's hole axis lies along X"),
+    "bracket_upright":     ("bracket", (0, 90, 0), {}, ("hole",), (), "base on its side: the two base holes horizontal"),
+    "thinwall_vertical":   ("thinwall_box", (0, 0, 0), {}, ("thinwall",), (), "1.5 mm walls standing vertical"),
+    "thinwall_tilt30":     ("thinwall_box", (30, 0, 0), {}, ("thinwall", "smallup"), (),
+                            "tilted 30 deg about X: the long walls lean, thin faces point up"),
+    "plate_y_pa12w":       ("plate", (90, 0, 0), dict(material="PA12W"), ("tiger",), (), "big faces facing +-Y in PA12W"),
+    "plate_y_pa12":        ("plate", (90, 0, 0), dict(material="PA12"), (), ("tiger",), "tiger stripes only for PA12S / PA12W"),
+    "panel_cosmetic_up":   ("flat_panel", (180, 0, 0), {}, ("face",), (), "picked cosmetic face turned up"),
+    "panel_cosmetic_down": ("flat_panel", (0, 0, 0), {}, (), ("face",), "picked cosmetic face down, exactly flat"),
+    "deboss_down":         ("relief_deboss", (180, 0, 0), {}, ("face",), (), "debossed text must face up: turned down"),
+    "emboss_up_hp":        ("relief_emboss", (0, 0, 0), dict(rule_priority="hp"), ("face",), (),
+                            "embossed text up: wrong for HP56 p7 (K4)"),
+    "emboss_up_shop":      ("relief_emboss", (0, 0, 0), dict(rule_priority="shop"), (), ("face",),
+                            "embossed text up: right for SH 5.4 (K4, shop first)"),
+    "mushroom":            ("mushroom", (0, 0, 0), {}, ("bleed",), (), "flat underside of the cap above the stem"),
+    "mushroom_flipped":    ("mushroom", (180, 0, 0), {}, (), ("bleed",), "cap down: the bulk at the bottom"),
+}
+
+
+def issue_parts(out_dir, formats=("step", "stl")):
+    """the issue-map cases as TestParts (group 'issue'); expect = euler, settings, want, never"""
+    out = []
+    made = {}
+    for name, (kind, euler, st, want, never, note) in ISSUE_CASES.items():
+        if kind not in made:
+            made[kind] = make(kind, out_dir, formats, name=f"issue_{kind}")
+        base = made[kind]
+        out.append(TestPart(kind, f"issue_{name}", dict(base.files), dict(euler=list(euler), settings=dict(st), want=list(want),
+                                                                           never=list(never)),
+                            dict(base.rules), dict(base.params), "issue", note))
+    return out
+
+
+def check_issue_part(tp, fmt, template=None):
+    """issue map of an issue-map part in its case orientation: rows dict(part, kind, format, check, status, value,
+    expected, note) - wanted / unwanted problems and the consistency with hp_penalty (packbox_audit)"""
+    import packbox_rules as pr
+    import packbox_audit as pa
+    from scipy.spatial.transform import Rotation as Rot
+    if template is None:
+        import packbox_core as pc
+        template = pc.load_file(tp.files[fmt], 1, "solid", dict(tp.rules))[0]
+    settings = pa._settings_ns(tp.expect["settings"])
+    pr.reclassify(template, settings)
+    R = Rot.from_euler("xyz", tp.expect["euler"], degrees=True).as_matrix()
+    prio = pr.part_weights(template, settings)
+    im = pr.issue_map(template, R, settings, prio)
+    share = {d["key"]: d["share"] for d in im["issues"]}
+    nf = {d["key"]: d["faces"] for d in im["issues"]}
+    got = ", ".join(f"{k} {100 * v:.1f} %" for k, v in share.items() if nf[k]) or "none"
+    miss = [k for k in tp.expect["want"] if not nf[k]]
+    extra = [k for k in tp.expect["never"] if nf[k]]
+    rows = [dict(part=tp.name, kind=tp.kind, format=fmt, check="issue_map", status="FAIL" if miss or extra else "PASS",
+                 value=got, expected=f"{' + '.join(tp.expect['want']) or '-'}; never {' / '.join(tp.expect['never']) or '-'}",
+                 note=tp.note + (f"; missing {', '.join(miss)}" if miss else "") + (f"; unexpected {', '.join(extra)}" if extra else ""))]
+    terms = pr.hp_penalty(template, R, prio)[1]
+    bad = pa.issue_consistency(template, R, prio, im, terms)
+    rows.append(dict(part=tp.name, kind=tp.kind, format=fmt, check="issue_vs_penalty", status="FAIL" if bad else "PASS",
+                     value="; ".join(f"{k}: {why}" for k, why in bad) or "consistent",
+                     expected="coloured faces <=> penalty term > 0 (packbox_audit.ISSUE_TERMS)",
+                     note="rule book: issue_map and hp_penalty disagree" if bad else ""))
+    return rows
+
+
 # =========================================================================== verification against the rule book
+# Mismatches found by this module (run 2026-10-17): the expectation stays (it follows the rule book's own
+# definitions); the note names the cause, so the testbench report shows the diagnosis next to the FAIL.
+KNOWN_FINDINGS = {
+    ("dense_block", "classes"): "rule book: packbox_geom.py:94 voxelize_solid - surface samples a hair below the "
+                                "origin floor to index -1 and wrap to the far side, the shell gets a hole and the fill "
+                                "leaks, so a plain box gives only a shell (core share 0). Fix: clamp idx at 0",
+    ("hollow_box", "classes"): "rule book: packbox_rules.py:736 _thickness - voxelize_solid fills the enclosed cavity "
+                               "(fill_holes), so 4 mm walls measure as a solid block: dense. Fix: voxelize each body "
+                               "and combine by parity (inner shells subtract)",
+    ("pins_block", "classes"): "rule book: packbox_rules.py:752-771 thin_faces - samples are deduplicated per cell, "
+                               "sliver triangles of a finely tessellated pin keep no sample and get share 0 (only "
+                               "~20 % of the pin flanks flagged). Fix: share from all samples (np.unique inverse)",
+    ("pins_block", "thin_share"): "rule book: packbox_rules.py:752-771 thin_faces (see classes)",
+    ("sphere", "watertight"): "engine: packbox_core.py:162 _mesh_from_shape builds the STEP mesh without "
+                              "validate=True; degenerate pole triangles leave it open. Fix: process=True, validate=True",
+}
+
+
 def verify(parts, settings=None, log=None):
     """load every file of the class parts with packbox_core.load_file and compare packbox_rules.analyze with the
     expectation. Returns rows dict(part, kind, format, check, status, value, expected, note)."""
@@ -438,6 +528,8 @@ def compare(tp, fmt, info):
     e, out = tp.expect, []
 
     def row(check, ok, value, expected, note=""):
+        if not ok and (tp.kind, check) in KNOWN_FINDINGS:
+            note = KNOWN_FINDINGS[(tp.kind, check)]
         out.append(dict(part=tp.name, kind=tp.kind, format=fmt, check=check, status="PASS" if ok else "FAIL",
                         value=str(value), expected=str(expected), note=note))
     got = list(info.get("classes") or [])
@@ -484,11 +576,19 @@ def main(argv=None):
     for tp in regions:
         st, val, exp = check_region(tp)
         rows.append(dict(part=tp.name, kind=tp.kind, format="stl", check="region", status=st, value=val, expected=exp, note=tp.note))
+    issues = issue_parts(out / "issue")
+    for tp in issues:
+        for fmt in tp.files:
+            try:
+                rows += check_issue_part(tp, fmt)
+            except Exception as ex:
+                rows.append(dict(part=tp.name, kind=tp.kind, format=fmt, check="issue_map", status="ERROR",
+                                 value=f"{type(ex).__name__}: {ex}", expected="runs", note=""))
     robust = robust_parts(out / "robust")
-    (out / "parts.json").write_text(json.dumps([tp.json() for tp in parts + regions + robust], indent=1))
+    (out / "parts.json").write_text(json.dumps([tp.json() for tp in parts + regions + issues + robust], indent=1))
     bad = [r for r in rows if r["status"] != "PASS"]
     for r in rows:
-        if r["status"] != "PASS" or r["check"] in ("classes", "region"):
+        if r["status"] != "PASS" or r["check"] in ("classes", "region", "issue_map"):
             print(f"{r['status']:5s} {r['part']:28s} {r['format']:4s} {r['check']:10s} got {r['value']}  expected {r['expected']}")
     print(f"{len(rows)} checks, {len(bad)} not PASS; files in {out}")
     return 1 if bad else 0
