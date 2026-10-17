@@ -215,7 +215,7 @@ def clone_template(t, share=True):
 def _mesh_from_shape(shape):
     verts, tris = shape.tessellate(TESS_TOL, 0.2)
     v = np.array([p.toTuple() for p in verts], float)
-    return trimesh.Trimesh(v, np.array(tris, int), process=True)
+    return trimesh.Trimesh(v, np.array(tris, int), process=True, validate=True)   # validate drops degenerate pole / apex triangles
 
 
 def load_file(path, qty=1, step_mode="solid", rules=None, name=None) -> list[Template]:

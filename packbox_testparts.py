@@ -479,8 +479,6 @@ def check_issue_part(tp, fmt, template=None):
 # Mismatches found by this module (run 2026-10-17): the expectation stays (it follows the rule book's own
 # definitions); the note names the cause, so the testbench report shows the diagnosis next to the FAIL.
 KNOWN_FINDINGS = {
-    ("sphere", "watertight"): "engine: packbox_core.py _mesh_from_shape builds the STEP mesh without "
-                              "validate=True; degenerate pole triangles leave it open. Fix: process=True, validate=True",
 }
 
 
