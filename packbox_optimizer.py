@@ -194,6 +194,13 @@ class Chain:
                 return kind, sol, k
         return None, None, None
 
+    def _blocked(self, seq):
+        """U-GROUP: the copies of a grouped family are decoded one after the other (at its first copy's position),
+        so the family is placed while there is room for it in one plane. Returns (seq, first changed position)."""
+        new = _block(self.prob, seq)
+        k = next((n for n, (a, b) in enumerate(zip(self.sol.seq, new)) if a != b), len(new))
+        return new, k
+
     def _neighbour(self):
         prob, sol, rng = self.prob, self.sol, self.rng
         L = len(sol.seq)
@@ -207,7 +214,8 @@ class Chain:
                 if prob.tmpl[a] == prob.tmpl[b] and genes[a] == genes[b] and pol[a] == pol[b]:
                     continue
                 seq[i], seq[j] = b, a
-                return kind, Solution(seq, genes, strat, pol), i
+                seq, k = self._blocked(seq)
+                return kind, Solution(seq, genes, strat, pol), k
             if kind == "insert" and L > 1:
                 n = rng.choice((1, 1, 2, 3))
                 n = min(n, L - 1)
@@ -216,7 +224,8 @@ class Chain:
                 j = rng.randrange(len(rest) + 1)
                 if j == i:
                     continue
-                return kind, Solution(rest[:j] + block + rest[j:], genes, strat, pol), min(i, j)
+                seq, k = self._blocked(rest[:j] + block + rest[j:])
+                return kind, Solution(seq, genes, strat, pol), k
             if kind == "gene":
                 cs = [c for c in range(L) if len(prob.choices[prob.tmpl[c]]) > 1]
                 if not cs:
@@ -344,6 +353,19 @@ def _coarse_payload(pk, templates, ctx, inits, seed, fft_workers):
     return dict(tdata=tdata, settings=pc.asdict(sub), ctx=ctx, inits=inits, seed=seed, fft_workers=fft_workers, pitch=pk.pitch)
 
 
+def _block(prob, seq):
+    """seq with the copies of every grouped family moved to the position of its first copy (in their order)"""
+    out, seen = [], set()
+    for c in seq:
+        ti = prob.tmpl[c]
+        if not prob.grouped[ti]:
+            out.append(c)
+        elif ti not in seen:
+            seen.add(ti)
+            out.extend(c2 for c2 in seq if prob.tmpl[c2] == ti)
+    return out
+
+
 def _initial(prob, templates, settings, order0, placed, seed, C):
     """start solutions: the greedy run (order, its orientations, strategy 0, full pull), the order by size, then
     shuffles with a random strategy and random placement policies"""
@@ -363,7 +385,7 @@ def _initial(prob, templates, settings, order0, placed, seed, C):
     for ti in order0:
         count[ti] = count.get(ti, 0) + 1
         seq0.append(prob.copy_id(ti, count[ti]))
-    out = [(seq0, genes, 0)]
+    out = [(_block(prob, seq0), genes, 0)]
     orders = pc.make_orders(templates, settings, max(2, C))
     rng = random.Random(seed)
     for k in range(1, C):
@@ -374,6 +396,7 @@ def _initial(prob, templates, settings, order0, placed, seed, C):
                 seq.append(prob.copy_id(ti, count[ti]))
         else:
             seq = list(seq0); rng.shuffle(seq)
+        seq = _block(prob, seq)
         if k == 1:
             out.append((seq, list(genes), 0))
         else:                                             # half of the copies with a random placement policy

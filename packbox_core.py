@@ -393,9 +393,10 @@ ONSET_W = 0.25
 LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted mean height, 0..1)
 # weights of the terms of J (DESIGN_v3 3.4). packbox_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
 OBJ_W = dict(unplaced=1000.0, height=100.0, quality=1.0, jumps=20.0, homog=5.0, center=2.0, low=2.0, group=2.0)
-# inside the 'group' term (x OBJ_W["group"]): a level beyond the needed ones costs 25 x 2 = 50 - grouping is an
-# explicit part requirement (U-GROUP, L1): only lack of room in the plane justifies a second level
-GROUP_W = dict(spread=1.0, level=25.0, over=10.0, balance=0.5, align=0.25, stack=0.5, orient=3.0)
+# inside the 'group' term (x OBJ_W["group"]): a level beyond the needed ones (level_quota) costs 250 x 2 = 500,
+# half a part that does not fit - grouping is an explicit part requirement (U-GROUP, L1) and outranks the thermal
+# profile (L4, 'jumps'), which can otherwise pay for splitting a family; only lack of room justifies more levels
+GROUP_W = dict(spread=1.0, level=250.0, over=100.0, balance=0.5, align=0.25, stack=0.5, orient=3.0)
 LEVEL_TOL = 1.0                     # mm: grouped copies whose bottoms differ by less share one level (plane)
 GROUP_SPLIT = False                 # True: split grouped families into levels of a similar number of copies so that
                                     # no level makes a fused-area peak (HP56 p17 Fig 13: 10 plates, 2 per level).
@@ -704,13 +705,21 @@ def family_levels(zb, tol=LEVEL_TOL):
 
 
 def level_quota(t, i, ctx, n):
-    """(copies per level, levels) of a grouped family of n copies in orientation i: all n in one plane, or with
-    GROUP_SPLIT as many side by side as the level's fused area allows (LEVEL_FILL x peak_x x reference area over the
-    copy's largest cross-section), the levels then filled evenly - 7 copies at 3 per level give 3 / 2 / 2"""
-    if n <= 1 or not ctx.A_ref or not GROUP_SPLIT:
+    """(copies per level, levels) of a grouped family of n copies in orientation i: as many side by side in one plane
+    as the usable floor holds in a grid (footprint + gap, either way round), with GROUP_SPLIT also no more than the
+    level's fused area allows (LEVEL_FILL x peak_x x reference area over the copy's largest cross-section); the
+    levels are then filled evenly (HP56 p17: a similar number at each level) - 7 copies at 3 per level: 3 / 2 / 2"""
+    if n <= 1:
         return max(n, 1), 1
-    a = float(np.max(orient_profile(t, i)))
-    q = max(1, int(LEVEL_FILL * float(ctx.settings.peak_x) * float(ctx.A_ref) / max(a, 1e-9)))
+    s = ctx.settings
+    lo, hi = orient_ext(t, i)
+    f = hi[:2] - lo[:2]
+    g = max(float((t.rules or {}).get("gap") or s.gap), GAP_MIN)
+    W = np.array(s.box[:2], float) - 2 * s.wall_xy + g
+    q = max(1, max(int(W[0] // (a + g)) * int(W[1] // (b + g)) for a, b in ((f[0], f[1]), (f[1], f[0]))))
+    if GROUP_SPLIT and ctx.A_ref:
+        a = float(np.max(orient_profile(t, i)))
+        q = min(q, max(1, int(LEVEL_FILL * float(s.peak_x) * float(ctx.A_ref) / max(a, 1e-9))))
     if q >= n:
         return n, 1
     lv = -(-n // q)
