@@ -46,10 +46,11 @@ import packbox_rules as pr
 
 SCHEMA = 1
 BOUNDS = (0.5, 2.0)              # a learned multiplier stays within these factors of the rule-book weight
-L2_PRIOR = 2.0                   # pull of log(multiplier) towards 0 (the rule book)
+L2_PRIOR = 0.5                   # pull of log(multiplier) towards 0 (the rule book)
 MIN_PAIRS = 20                   # orientation pairs needed before a model is trained
 MIN_BUILDS = 8                   # rated builds needed before build-score multipliers are trained
 N_CAND = 12                      # candidate orientations kept per part in a job record
+RESERVE_I = 1000                 # candidate index of the k-th orientation the quality filter rejected
 ORIENT_TERMS = tuple(pr.ORIENT_TERMS)                         # L2 / L3 orientation terms (L1 terms are fixed)
 BUILD_TERMS = ("height", "quality", "jumps", "homog", "center", "low", "group")   # not 'unplaced' (L0)
 DEFECTS = {                      # print defect -> the rule-book terms that should have prevented it
@@ -203,7 +204,10 @@ def job_record(summary, placed, templates, settings, store, name=""):
             weights={k: round(float(prio.get(k, 0.0)), 4) for k in ORIENT_TERMS},
             quality=float(pr.part_quality(t, settings)), rules={k: v for k, v in (t.rules or {}).items() if k != "faces"},
             candidates=[dict(i=i, R=np.round(np.asarray(t.orients[i]), 6).tolist(), pen=round(float(t.penalty[i]), 4),
-                             terms=_terms_vec(t.terms[i] if t.terms and i < len(t.terms) else None)) for i in keep],
+                             terms=_terms_vec(t.terms[i] if t.terms and i < len(t.terms) else None)) for i in keep]
+            # the orientations the quality filter rejected (index RESERVE_I + k): the alternatives worth labelling
+            + [dict(i=RESERVE_I + k, R=np.round(np.asarray(R), 6).tolist(), pen=round(float(p_), 4), terms=_terms_vec(tm))
+               for k, (R, p_, tm) in enumerate(getattr(t, "reserve", None) or [])],
             copies=[dict(copy=int(p.copy), i=int(p.orient_index), lo=np.round(p.lo, 2).tolist(),
                          hi=np.round(p.hi, 2).tolist()) for p in ps]))
     obj = (summary.get("objective") or {}).get("terms") or {}
@@ -233,6 +237,24 @@ def log_job(summary, placed, templates, settings, name="", log=None):
         if log:
             log(f"packbox: learning data not written ({type(ex).__name__}: {ex})")
         return None
+
+
+def log_parts(templates, settings, name="parts", store=None):
+    """learning data without packing: the candidate orientations of the given parts (no placed copies), so they
+    can be labelled right away (the app's 'Label these parts'). Works on copies; the templates are not changed."""
+    import packbox_core as pc
+    st = store or Store(default_dir(settings))
+    pk = pc.Packer(settings)
+    work = []
+    for t in templates:
+        c = pc.clone_template(t, share=False)
+        pr.reclassify(c, settings)
+        pk.orientations(c, delta=1.0)                            # a wide choice to label
+        work.append(c)
+    summary = dict(settings=dict((k, getattr(settings, k, None)) for k in ("box", "gap", "quality", "priority",
+                                                                          "material", "print_profile")),
+                   requested=sum(t.qty for t in templates), placed=0)
+    return st.log_job(job_record(summary, [], work, settings, st, name))
 
 
 def learned_weights(settings):
