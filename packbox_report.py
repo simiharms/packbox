@@ -39,7 +39,7 @@ import matplotlib
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.font_manager import FontProperties, findfont
-from matplotlib.patches import FancyBboxPatch, Rectangle, Polygon
+from matplotlib.patches import FancyBboxPatch, Rectangle
 from matplotlib.textpath import TextToPath
 from scipy.spatial.transform import Rotation as Rot
 
@@ -1624,7 +1624,7 @@ def page_issues(doc, job, issues):
 
 
 def _audit_rows(audit, summary, placed, unplaced, templates, settings):
-    if audit is not None:
+    if isinstance(audit, (list, tuple)):
         return [r for r in audit if isinstance(r, dict)], "given to the report"
     if not placed and not unplaced:
         return None, "the audit needs the packed parts (this report was made from a summary only)"
