@@ -746,11 +746,13 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._export(m.group(1), m.group(2))
         m = re.match(r"^/api/part/([\w-]+)/rules$", p)
-        if m and m.group(1) in STATE.parts:
-            t, rules = STATE.parts[m.group(1)], part_rules(self._jbody())
+        if m and m.group(1) in STATE.parts:                     # {rule keys..., qty?}: the part's settings
+            d = self._jbody()
+            t, rules = STATE.parts[m.group(1)], part_rules(d)
+            qty = int(np.clip(int(d["qty"]), 0, 9999)) if d.get("qty") is not None else t.qty
             with STATE.preview_lock:                                # a preview sets the part's rules for a moment
-                t.rules = rules
-            return self._json(dict(ok=True, rules=rules))
+                t.rules, t.qty = rules, qty
+            return self._json(dict(ok=True, rules=rules, qty=qty))
         m = re.match(r"^/api/part/([\w-]+)/region$", p)
         if m:
             return self._region(m.group(1))

@@ -550,7 +550,7 @@ function renderCount() {
   syncNav();
 }
 async function saveRules(p) {
-  try { await api(`/api/part/${p.uid}/rules`, { body: p.rules }); } catch { /* offline */ }
+  try { await api(`/api/part/${p.uid}/rules`, { body: { ...p.rules, qty: p.qty } }); } catch { /* offline */ }
 }
 async function removePart(p) {
   try { await api(`/api/part/${p.uid}`, { method: 'DELETE' }); } catch { /* already gone */ }
@@ -578,9 +578,9 @@ async function runQueue() {
     const { p, fresh } = editQueue.shift();
     if (!parts.includes(p)) continue;
     const how = await editPart(p, { queued: editQueue.length, fresh });
-    if (how === 'confirm') { await saveRules(p); renderParts(); preview(p); }
+    if (how === 'confirm' || how === 'rest') { await saveRules(p); renderParts(); preview(p); }
     else if (how === 'remove') await removePart(p);
-    else if (how === 'rest') editQueue.length = 0;
+    if (how === 'rest') editQueue.length = 0;
   }
   editing = false;
 }
