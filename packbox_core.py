@@ -1170,6 +1170,7 @@ class Packer:
         top_cur, top_occ = st.top_cur, st.top_occ                 # build top / top of the dilated occupancy (voxels)
         lim_lo, lim_hi = self.lim_lo, self.lim_hi
         base_gap = min(self.part_gap(t) for t in templates)
+        failed = set()                                            # (part, orientation set) that found no place
         t0 = time.time()
         cen_box = (N - 1) / 2.0
         wz = int(self.w_lo[2])
@@ -1288,6 +1289,11 @@ class Packer:
                     sc = sc + self._group_score(t, i, fam, feas, cx, cy)
                 return sc
 
+            # an earlier copy of this part found no place with the same orientations, and the box only fills up
+            # during one run: no search again (keeps the run time bounded when copies do not fit)
+            fkey = (id(t), frozenset(i for _, i in todo))
+            if fkey in failed:
+                todo = []
             if s.search == "fast" and primary is None and len(todo) > max(1, s.fine_k) and placed:
                 todo = self._coarse_rank(t, todo, occ, score, max(1, s.fine_k), top_occ)
             space = None
@@ -1341,6 +1347,7 @@ class Packer:
                     heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
             if not ok:
                 unplaced.append((t, copies[ti]))
+                failed.add(fkey)
                 self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {t.name}_{copies[ti]:<3d} DOES NOT FIT")
             if snapshots is not None:
                 snapshots[n + 1] = PackState(n + 1, occ.copy(), raw.copy(), layer.copy(), cells.copy(), list(placed),
@@ -2168,6 +2175,8 @@ class FloorCompactor:
         ois = [int(i) for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)])][:max(1, self.s.fine_k)]
         if p is not None and p.orient_index not in ois:
             ois = [p.orient_index] + ois[:-1]
+        if p is None:                                    # leftover copies: the rejected orientations last
+            ois = ois + list(getattr(self, "extra", {}).get(id(t), []))
         return ois
 
     def ruin_recreate(self, k):
@@ -2304,14 +2313,70 @@ class FloorCompactor:
 
 
 # =========================================================================== settle pass, scarcity, job summary helpers
+SNAP_MM = 15.0                      # a grouped copy this close to another level of its family tries to move onto it
+
+
+def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
+    """U-GROUP: a copy of a grouped family whose bottom lies within SNAP_MM of a fuller level of its family moves
+    straight up or down onto that level when the exact check allows and J does not rise - so the copies of a level
+    share one plane (bottoms within LEVEL_TOL), not a few mm apart."""
+    log = log or (lambda *a: None)
+    res = dict(moves=0)
+    fams = {}
+    for p in placed:
+        if ctx.part(p.template)["grouped"]:
+            fams.setdefault(id(p.template), []).append(p)
+    for ps in fams.values():
+        if len(ps) < 2:
+            continue
+        for _ in range(3):
+            moved = False
+            lab, lv = family_levels([float(p.lo[2]) for p in ps])
+            cnt = np.bincount(lab, minlength=len(lv))
+            for k, p in enumerate(ps):
+                if cancel and cancel():
+                    raise Cancelled()
+                own = lab[k]
+                targets = sorted((j for j in range(len(lv)) if j != own and cnt[j] >= cnt[own]
+                                  and abs(lv[j] - float(p.lo[2])) <= SNAP_MM), key=lambda j: (-cnt[j], abs(lv[j] - float(p.lo[2]))))
+                for j in targets:
+                    dz = lv[j] - float(p.lo[2])
+                    off = np.array([0.0, 0.0, dz])
+                    if p.lo[2] + dz < pk.lim_lo[2] - 1e-6 or p.hi[2] + dz > pk.lim_hi[2] + 1e-6:
+                        continue
+                    others = [q for q in placed if q is not p]
+                    chk = pk.check(p.template, p.R, p.t + off, p.lo + off, p.hi + off, others, p.gap_req)
+                    if chk is None:
+                        continue
+                    J0 = objective(placed, unplaced, ctx)[0]
+                    saved = (p.t, p.lo, p.hi, p.gap, p.obj, p.abc)
+                    p.t, p.lo, p.hi, p.gap, p.obj = p.t + off, p.lo + off, p.hi + off, chk[0], chk[1]
+                    p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(dz / pk.pitch))) if p.abc else p.abc
+                    if objective(placed, unplaced, ctx)[0] > J0 + 1e-6:
+                        p.t, p.lo, p.hi, p.gap, p.obj, p.abc = saved
+                        continue
+                    res["moves"] += 1; moved = True
+                    log(f"    level snap: {p.name:28s} {dz:+6.1f} mm -> bottom {p.lo[2]:6.1f} mm")
+                    break
+                if moved:
+                    break
+            if not moved:
+                break
+    return res
+
+
 def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
     """P-FLOOR with floor mode 'always' (floor first, whatever the scarcity): every part that is not a copy of a
     grouped family (a family keeps its common levels, U-GROUP) is lowered straight down as far as the exact check
     allows, bottom parts first. The objective has no gravity term, so the optimizer may leave a small part floating
-    where it smooths the fused-area profile; with 'always' the floor wins."""
+    where it smooths the fused-area profile; with 'always' the floor wins - but a move that makes the start of the
+    build or a peak of the fused area worse than before (and above its limit) is undone (P-JUMPS, L4 before L5)."""
     log = log or (lambda *a: None)
-    res = dict(moves=0, lowered_mm=0.0)
+    res = dict(moves=0, lowered_mm=0.0, refused=0)
     floor = float(pk.lim_lo[2])
+    PX = float(ctx.settings.peak_x)
+    th = lambda: (lambda j: (j["peak_max"], j["onset_max"]))(jump_terms(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw))
+    pk0, on0 = th()
     for p in sorted(placed, key=lambda q: float(q.lo[2])):
         if cancel and cancel():
             raise Cancelled()
@@ -2338,8 +2403,15 @@ def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
         if best is None or best[0] > -0.5:
             continue
         dz, chk, off = best
+        saved = (p.t, p.lo, p.hi, p.gap, p.obj, p.abc)
         p.t, p.lo, p.hi, p.gap, p.obj = p.t + off, p.lo + off, p.hi + off, chk[0], chk[1]
         p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(dz / pk.pitch))) if p.abc else p.abc
+        pk1, on1 = th()
+        if (pk1 > max(pk0, PX) + 1e-6) or (on1 > max(on0, ONSET_X) + 1e-6):
+            p.t, p.lo, p.hi, p.gap, p.obj, p.abc = saved
+            res["refused"] += 1
+            continue
+        pk0, on0 = max(pk0, pk1), max(on0, on1)
         res["moves"] += 1; res["lowered_mm"] = round(res["lowered_mm"] - dz, 1)
         log(f"    settle: {p.name:28s} {dz:+6.1f} mm -> bottom {p.lo[2]:6.1f} mm")
         if on_move is not None:
@@ -3041,6 +3113,12 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     if settings.learned_weights:
         log(f"packbox: learned weight multipliers v{settings.learned_weights.get('version')} in use "
             f"(orientation {settings.learned_weights.get('orient') or {}}, build {settings.learned_weights.get('build') or {}})")
+    relax_now = {}                                         # the relaxed search in progress (for the UI)
+    if progress is not None:
+        _progress = progress
+
+        def progress(d):
+            _progress(dict(d, relaxed=dict(relax_now)) if relax_now else d)
     pk = Packer(settings, log, progress, cancel)
     n_req = sum(t.qty for t in templates)
     log(f"packbox: box {tuple(settings.box)} mm, gap {settings.gap} mm, walls {settings.wall_xy}/{settings.wall_z}/"
@@ -3194,17 +3272,23 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             pk.reorient(t, max(orient_delta(part_quality(t, settings)), delta))
         log(f"  {len(unplaced)} copies did not fit - searching again with orientation tolerance {delta:g} for "
             f"{', '.join(t.name for t in tight)}")
+        relax_now.update(step=step + 1, steps=len(RELAX_STEPS), delta=delta, copies=len(unplaced),
+                         parts=[t.name for t in tight])
         res_b = search(0.4, f" (relaxed {delta:g})", cap=max(10.0, left - 2.5 * t_pack) if settings.optimizer_time <= 0
                        else float("inf"))
+        relax_now.clear()
         J_b = objective(res_b[0], res_b[1], ctx)[0]
-        if J_b < J_a - 1e-6:
+        n_un = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
+        # the relaxed search exists to fit copies: its layout is kept only if it places more of them
+        if n_un(res_b[1]) < n_un(unplaced) and J_b < J_a - 1e-6:
             placed, unplaced, J_greedy, opt_res, _, orders, results = res_b
             relaxed = sorted(set(relaxed) | {t.name for t in tight})
             log(f"  relaxed orientations kept: J {J_a:.2f} -> {J_b:.2f}, {len(placed)} placed")
         else:
             for t in tight:
                 orient_state(t, prev[id(t)])
-            log(f"  relaxed orientations not better (J {J_b:.2f} vs {J_a:.2f}) - layout kept")
+            log(f"  relaxed orientations place no more copies ({len(res_b[1])} vs {len(unplaced)} left over, J {J_b:.2f} "
+                f"vs {J_a:.2f}) - layout kept")
     # ---- large neighbourhood search: ruin & recreate compaction judged by J
     comp_res = None
     if settings.compact and placed and (len(placed) > 1 or unplaced):
@@ -3220,6 +3304,32 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             f"moves {comp_res['moves']} ({comp_res['tried']} tried) in {comp_res['runtime_s']} s")
         pk.timing["compaction"] = time.time() - tcm
         stages.append(dict(stage="compaction", J=round(objective(placed, unplaced, ctx)[0], 3)))
+    # ---- grouped families: copies a few mm off a fuller level of their family onto it (one plane per level)
+    if placed and any(ctx.part(t)["grouped"] for t in work):
+        snap = snap_levels(pk, placed, unplaced, ctx, log, cancel)
+        if snap["moves"]:
+            log(f"  level snap: {snap['moves']} grouped copies moved onto their family's level")
+            stages.append(dict(stage="level snap", J=round(objective(placed, unplaced, ctx)[0], 3)))
+    # ---- leftover copies: their rejected orientations (t.reserve) appended after the others (placed copies keep
+    # their index), one refill on top of the finished layout; a copy placed this way counts as relaxed
+    if unplaced and placed and settings.relax_orientation:
+        extra = {}
+        for t in {id(t): t for t, _ in unplaced}.values():
+            if t.reserve:
+                n0 = len(t.orients)
+                for R, p_, tm in t.reserve:
+                    t.orients.append(R); t.terms.append(tm); t.penalty = np.r_[t.penalty, p_]
+                extra[id(t)] = (t, list(range(n0, len(t.orients))))
+        if extra:
+            fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel, seed=settings.seed, ctx=ctx)
+            fc.extra = {k: v[1] for k, v in extra.items()}
+            n0 = len(fc.placed)
+            fc.refill()
+            if len(fc.placed) > n0:
+                placed, unplaced = fc.placed, fc.unplaced
+                relaxed = sorted(set(relaxed) | {p.template.name for p in placed[n0:]})
+                log(f"  leftover copies: {len(placed) - n0} more placed in a rejected orientation")
+                stages.append(dict(stage="leftover", J=round(objective(placed, unplaced, ctx)[0], 3)))
     # ---- cross-section optimizer (P-JUMPS): jump cost only, height limit H0 + allowance
     cs = None
     if placed:

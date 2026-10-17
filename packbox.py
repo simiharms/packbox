@@ -30,7 +30,7 @@ def main(argv=None):
     ap.add_argument("--wall-z", type=float, help=f"min distance to the floor, mm (default {d.wall_z:g}; v2: also the top if "
                                                  "--wall-top is not given)")
     ap.add_argument("--wall-top", type=float, help=f"min distance below the maximum build height, mm (default {d.wall_top:g}, packbox default)")
-    ap.add_argument("--material", choices=sorted(pc.MATERIALS), type=str.upper, help="material (TPU: every gap >= 6 mm; default PA12)")
+    ap.add_argument("--material", choices=sorted(pc.MATERIALS), type=str.upper, help="material (default PA12; TPU is not covered by HP56)")
     ap.add_argument("--profile", choices=sorted(pc.PRINT_PROFILES), type=str.lower,
                     help="print profile: stair-stepping limits and advice (default balanced)")
     ap.add_argument("--quality", type=float, help="0 = max quantity (pure packing) ... 1 = max quality (HP rules), default 0.5")
