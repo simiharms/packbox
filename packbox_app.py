@@ -297,7 +297,9 @@ def run_job(job_id, payload):
         job["error"] = f"{type(ex).__name__}: {ex}"
         job["log"].append(traceback.format_exc())
     finally:
-        STATE.busy = None
+        with STATE.lock:
+            if STATE.busy == job_id:
+                STATE.busy = None
 
 
 def rule_book_orientation(t, settings):
@@ -733,13 +735,14 @@ class Handler(BaseHTTPRequestHandler):
                     out.append(STATE.part_json(t))
             return self._json(out)
         if p == "/api/pack":
-            if STATE.busy:
-                return self._json({"error": "a packing job is already running"}, 409)
             payload = self._jbody()
             job_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:4]
             name = re.sub(r"[^\w.-]+", "_", str(payload.get("name") or "build"))[:80] or "build"
-            STATE.jobs[job_id] = new_job(name=name)
-            STATE.busy = job_id
+            with STATE.lock:                                # one job at a time: check and claim in one step
+                if STATE.busy:
+                    return self._json({"error": "a packing job is already running"}, 409)
+                STATE.jobs[job_id] = new_job(name=name)
+                STATE.busy = job_id
             threading.Thread(target=run_job, args=(job_id, payload), daemon=True).start()
             return self._json(dict(id=job_id, frames_supported=FRAMES))
         m = re.match(r"^/api/job/([\w-]+)/export/(step|3mf|png|pdf)$", p)

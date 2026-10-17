@@ -7,7 +7,7 @@ import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neu
 import { initRules, openRules } from './rulesview.js';
 import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord } from './util.js';
 
-let CFG = null, parts = [], step = 'parts', job = null, lastResult = null, currentPreview = null;
+let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
 const STEPS = ['parts', 'build', 'run', 'room', 'result'];
 const STAGES = [['placing', 'Placing'], ['optimizing', 'Global optimizer'], ['compaction', 'Compaction'],
   ['cross-section', 'Cross-section'], ['stagger', 'Z-stagger'], ['final', 'Final check & files']];
@@ -307,8 +307,8 @@ function syncNav() {
   if (step === 'parts') { next.textContent = 'Next: Build ▸'; next.disabled = !ok; next.onclick = () => setStep('build'); }
   else if (step === 'build') { next.textContent = 'Next: Run ▸'; next.onclick = () => setStep('run'); }
   else if (step === 'run') {
-    next.textContent = job ? 'Packing …' : '▶ Execute'; next.classList.add('execute');
-    next.disabled = !ok || !!job; next.title = ok ? 'pack the parts with these settings' : 'add parts with a quantity > 0 first';
+    next.textContent = job || starting ? 'Packing …' : '▶ Execute'; next.classList.add('execute');
+    next.disabled = !ok || !!job || starting; next.title = ok ? 'pack the parts with these settings' : 'add parts with a quantity > 0 first';
     next.onclick = execute;
   } else if (step === 'room') {
     next.classList.toggle('hidden', !job); next.textContent = '■ Cancel'; next.className = 'stage-btn danger next'; next.onclick = cancelJob;
@@ -637,14 +637,16 @@ function pill(text, cls) { const el = $('status-pill'); el.textContent = text; e
 let logLen = 0, placeT0 = null, frameTimer = null, jobTemplates = [];
 
 async function execute() {
-  if (job) return;
+  if (job || starting) return;
   const payload = {
     settings: gatherSettings(), mesh_in_step: $('meshstep').value,
     name: 'build_' + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, ''),
     parts: parts.filter((p) => !p.loading && p.qty > 0).map((p) => ({ ...p.rules, uid: p.uid, qty: p.qty })),
   };
   let d;
+  starting = true; syncNav();                         // the request is on its way: a double click sends no second one
   try { d = await api('/api/pack', { body: payload }); } catch (e) { pill(e.message, 'err'); return; }
+  finally { starting = false; syncNav(); }
   startJob(d.id, d.frames_supported);
 }
 function startJob(id, framesSupported) {
