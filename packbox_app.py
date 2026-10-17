@@ -4,10 +4,13 @@ packbox app - local browser interface for packbox.
 
     python packbox_app.py            -> opens http://127.0.0.1:8765 in your browser
     python packbox_app.py --port 9000 --no-browser
+    python packbox_app.py --learn-dir DIR     -> learning data folder (default PACKBOX_LEARN_DIR or ~/.packbox/learning)
 
 Step flow: drop STEP / STL / 3MF files (each part opens its settings popup), set up the build, press Execute. While the
 engine packs, the build room shows the parts moving (live frames); the result has the downloads incl. the PDF report.
 Everything runs locally on this PC; uploaded parts and results live in a temporary work folder (shown in the console).
+The menu (☰) opens the rule book and the Learning view (packbox_learn): orientation labels, print feedback, training -
+apart from the step flow; every packing job is logged there as learning data.
 """
 from __future__ import annotations
 
@@ -281,6 +284,8 @@ def run_job(job_id, payload):
     job = STATE.jobs[job_id]
     try:
         settings = pc.Settings.from_dict(payload.get("settings", {}))
+        if LEARN_DIR and not settings.learn_dir:                   # the job's learning data: the folder of the view
+            settings.learn_dir = LEARN_DIR
         templates = []
         for p in payload.get("parts", []):
             t, qty = STATE.parts.get(p.get("uid")), int(p.get("qty", 0))
@@ -410,6 +415,117 @@ def issue_json(t, R, settings):
     d = pr.issue_map(t, R, settings)
     return dict(faces=int(len(d["mask"])), mask=mask_b64(d["mask"]), issues=clean(d["issues"]), precedence=d["precedence"],
                 R=np.round(np.asarray(R, float), 6).tolist())
+
+
+# ---------- learning (packbox_learn): labelling, print feedback, training - the Learning view of the menu, apart from
+# the step flow. The folder: --learn-dir, else packbox_learn.default_dir() (PACKBOX_LEARN_DIR or ~/.packbox/learning);
+# the packing jobs of the app log into the same folder (Settings.learn_log, on by default).
+LEARN_DIR = ""                   # --learn-dir
+LEARN_LOCK = threading.Lock()    # label appends, training and the active flag
+LEARN_MESH: dict = {}            # mesh hash -> trimesh of the stored part (a few, for the pair views)
+LEARN_GLB: dict = {}             # (job, part, candidate) -> glb of the pair view
+NOTE_CAP = 500
+
+
+def _learn():
+    try:
+        return importlib.import_module("packbox_learn")
+    except Exception as ex:
+        raise Refused(501, f"learning not available: packbox_learn could not be loaded ({type(ex).__name__}: {ex})")
+
+
+def learn_store():
+    pl = _learn()
+    return pl.Store(LEARN_DIR or pl.default_dir())
+
+
+def _lru(d, key, make, keep):
+    v = d.get(key)
+    if v is None:
+        v = d[key] = make()
+        while len(d) > keep:
+            d.pop(next(iter(d)))
+    return v
+
+
+def _tags(v, allowed):
+    return [str(x) for x in (v if isinstance(v, (list, tuple)) else []) if str(x) in allowed][:20]
+
+
+def learn_status(st):
+    """Store.stats() plus the counts the Learning view shows: decisive orientation pairs (a / b; ties and 'both bad'
+    are kept but do not train), pairs from print feedback, rated builds (one per job, the newest rating counts)"""
+    pl = _learn()
+    d = st.stats()
+    lab = st.labels()
+    pairs = [r for r in lab if r.get("kind") == "orient_pair"]
+    decisive = sum(1 for r in pairs if r.get("winner") in ("a", "b"))
+    try:
+        from_prints = sum(1 for r in pl._pairs_from_labels(st) if r[2] == "print")
+    except Exception:
+        from_prints = 0
+    d.update(pairs_decisive=decisive, pairs_print=from_prints, pairs_train=decisive + from_prints,
+             pairs_other=len(pairs) - decisive, rated_builds=len({r.get("job") for r in lab if r.get("kind") == "build"}),
+             prints=sum(1 for r in lab if r.get("kind") == "print"), orient_terms=list(pl.ORIENT_TERMS),
+             build_terms=list(pl.BUILD_TERMS), app_dir=bool(LEARN_DIR))
+    return d
+
+
+def learn_pair_json(st, p, cache):
+    """a pair of next_pairs with what the view shows: the part's weights, the rule-book contributions w x term of both
+    orientations (largest first), its classes and size"""
+    rec = cache.get(p["job"]) or cache.setdefault(p["job"], st.job(p["job"]) or {})
+    part = next((q for q in rec.get("parts", []) if q["key"] == p["part"]), {})
+    w = part.get("weights") or {}
+
+    def contrib(terms):
+        rows = [(k, round(float(w.get(k, 0.0)) * float(v), 4), float(v), float(w.get(k, 0.0))) for k, v in (terms or {}).items()]
+        return [r for r in sorted(rows, key=lambda r: -r[1]) if r[1] > 0.004]
+    return dict(job=p["job"], part=p["part"], name=p["name"], mesh=p["mesh"], ia=p["ia"], ib=p["ib"],
+                pen_a=p["pen_a"], pen_b=p["pen_b"], contrib_a=contrib(p["terms_a"]), contrib_b=contrib(p["terms_b"]),
+                classes=part.get("classes") or [], dims=part.get("dims") or [], job_name=rec.get("name", ""),
+                job_time=rec.get("time"), rejected_a=p["ia"] >= _learn().RESERVE_I, rejected_b=p["ib"] >= _learn().RESERVE_I)
+
+
+def learn_view_glb(st, job, key, i):
+    """the stored part mesh in candidate orientation i of a logged job, centred on the floor (as the part preview)"""
+    rec = st.job(job)
+    part = next((q for q in (rec or {}).get("parts", []) if q["key"] == key), None)
+    cand = next((c for c in (part or {}).get("candidates", []) if int(c["i"]) == i), None)
+    if cand is None:
+        return None, None
+    f = st.mesh_path(part["mesh"])
+    if f is None:
+        return None, None
+    mesh = _lru(LEARN_MESH, part["mesh"], lambda: trimesh.load(str(f), file_type="stl", force="mesh"), 4)
+    mm = mesh.copy(); T = np.eye(4); T[:3, :3] = np.asarray(cand["R"], float); mm.apply_transform(T)
+    mm.apply_translation(-np.array([*(mm.bounds[0][:2] + mm.bounds[1][:2]) / 2, mm.bounds[0][2]]))
+    data = glb_bytes(mm, (143, 163, 191, 255))
+    return data, [round(float(x), 1) for x in mm.extents]
+
+
+def learn_job_json(st, jid):
+    """a logged job for the print feedback: parts with their copies (number, orientation, position) and the feedback
+    given so far (newest per copy, newest build rating)"""
+    rec = st.job(jid)
+    if rec is None:
+        return None
+    prints, build = {}, None
+    for r in st.labels():
+        if r.get("job") != jid:
+            continue
+        if r.get("kind") == "print":
+            prints.setdefault(r["part"], {})[str(r["copy"])] = {k: r.get(k) for k in ("ok", "defects", "note", "time")}
+        elif r.get("kind") == "build":
+            build = {k: r.get(k) for k in ("rating", "defects", "note", "time")}
+    parts = []
+    for p in rec.get("parts", []):
+        pen = {c["i"]: c.get("pen") for c in p.get("candidates", [])}
+        parts.append(dict(key=p["key"], name=p["name"], qty=p.get("qty"), classes=p.get("classes") or [], dims=p.get("dims"),
+                          copies=[dict(c, pen=pen.get(c["i"])) for c in p.get("copies", [])], feedback=prints.get(p["key"], {})))
+    return dict(id=rec["id"], name=rec.get("name", ""), time=rec.get("time"), settings=rec.get("settings") or {},
+                build={k: v for k, v in (rec.get("build") or {}).items() if k != "jumps"}, learned=rec.get("learned"),
+                parts=parts, feedback_build=build)
 
 
 class Refused(Exception):
@@ -558,7 +674,8 @@ class Handler(BaseHTTPRequestHandler):
                                    rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
                                    face_role_colors=FACE_ROLE_COLORS, floor_modes=FLOOR_MODES,
                                    run_times=RUN_TIMES, frames=FRAMES, upload_cap=UPLOAD_CAP,
-                                   pdf=importlib.util.find_spec("packbox_report") is not None))
+                                   pdf=importlib.util.find_spec("packbox_report") is not None,
+                                   learn=importlib.util.find_spec("packbox_learn") is not None))
         if p == "/api/parts":
             return self._json([STATE.part_json(STATE.parts[u_]) for u_ in STATE.order])
         m = re.match(r"^/api/part/([\w-]+)/mesh\.glb$", p)
@@ -621,6 +738,133 @@ class Handler(BaseHTTPRequestHandler):
             if not f:
                 return self._json({"error": "no such file"}, 404)
             return self._file(Path(f), None if m.group(2) == "glb" else Path(f).name)
+        if p.startswith("/api/learn/"):
+            return self._learn_get(p[len("/api/learn/"):], qs)
+        return self._json({"error": "not found"}, 404)
+
+    # ---------- learning view (menu > Learning)
+    def _learn_get(self, p, qs):
+        """GET /api/learn/status | next?n=&job= | view.glb?job=&part=&i= | jobs | job/<id> | export.zip"""
+        pl, st = _learn(), learn_store()
+        q = lambda k, d="": qs.get(k, [d])[0]
+        if p == "status":
+            return self._json(learn_status(st))
+        if p == "next":
+            n = int(np.clip(int(q("n", "8") or 8), 1, 50))
+            cache = {}
+            pairs = [learn_pair_json(st, x, cache) for x in pl.next_pairs(st, n, job=q("job") or None)]
+            return self._json(dict(pairs=pairs))
+        if p == "view.glb":
+            try:
+                i = int(q("i"))
+            except ValueError:
+                return self._json({"error": "candidate index i expected"}, 400)
+            key = (q("job"), q("part"), i)
+            hit = LEARN_GLB.get(key)
+            if hit is None:
+                hit = learn_view_glb(st, *key)
+                if hit[0] is None:
+                    return self._json({"error": "unknown job, part or orientation (or its mesh is not stored)"}, 404)
+                _lru(LEARN_GLB, key, lambda: hit, 12)
+            return self._send(hit[0], "model/gltf-binary", 200, {"X-Extents": json.dumps(hit[1])})
+        if p == "jobs":
+            per = {}
+            for r in st.labels():
+                if r.get("kind") in ("print", "build"):
+                    e = per.setdefault(r.get("job"), dict(prints=set(), rating=None))
+                    if r["kind"] == "print":
+                        e["prints"].add((r.get("part"), r.get("copy")))
+                    else:
+                        e["rating"] = r.get("rating")
+            out = []
+            for j in reversed(st.jobs()):                          # newest first (the ids start with the time)
+                e = per.get(j["id"], {})
+                out.append(dict(j, feedback=len(e.get("prints", ())), rating=e.get("rating")))
+            return self._json(dict(jobs=out, dir=str(st.root)))
+        m = re.match(r"^job/([\w-]+)$", p)
+        if m:
+            d = learn_job_json(st, m.group(1))
+            return self._json(d) if d else self._json({"error": "unknown job"}, 404)
+        if p == "export.zip":
+            path = STATE.work / "learning_export.zip"
+            with LEARN_LOCK:
+                pl.export_zip(st, path)
+            return self._file(path, f"packbox_learning_{time.strftime('%Y%m%d_%H%M')}.zip")
+        return self._json({"error": "not found"}, 404)
+
+    def _learn_post(self, p):
+        """POST /api/learn/label | log-parts | print | build | train | activate (JSON bodies, see web/learn.js)"""
+        pl, st = _learn(), learn_store()
+        d = self._jbody()
+        note = str(d.get("note") or "")[:NOTE_CAP]
+        if p == "label":
+            pair = d.get("pair") if isinstance(d.get("pair"), dict) else {}
+            try:
+                pair = dict(job=str(pair["job"]), part=str(pair["part"]), ia=int(pair["ia"]), ib=int(pair["ib"]))
+            except (KeyError, TypeError, ValueError):
+                return self._json({"error": "pair {job, part, ia, ib} expected"}, 400)
+            try:
+                with LEARN_LOCK:
+                    lid = pl.label_pair(st, pair, str(d.get("winner")), note, _tags(d.get("defects"), pl.DEFECTS))
+            except (ValueError, KeyError) as ex:
+                return self._json({"error": f"label not stored: {ex}"}, 400)
+            return self._json(dict(ok=True, id=lid, status=learn_status(st)))
+        if p == "log-parts":
+            settings = pc.Settings.from_dict(d.get("settings") if isinstance(d.get("settings"), dict) else {})
+            uids = d.get("uids") if isinstance(d.get("uids"), list) else list(STATE.order)
+            with STATE.preview_lock:                                # a preview sets a part's rules for a moment
+                ts = [pc.clone_template(STATE.parts[u], share=False) for u in uids if u in STATE.parts]
+            for t in ts:                                            # own rules / info: the part stays as it is
+                t.rules, t.info, t.qty = dict(t.rules or {}), dict(t.info), max(1, int(t.qty or 0))
+            if not ts:
+                return self._json({"error": "no parts: add parts in step 1 first"}, 409)
+            t0 = time.time()
+            jid = pl.log_parts(ts, settings, name=str(d.get("name") or "parts")[:80], store=st)
+            rec = st.job(jid) or {}
+            return self._json(dict(ok=True, job=jid, parts=len(rec.get("parts", [])), seconds=round(time.time() - t0, 1),
+                                   pairs=len(pl.next_pairs(st, 200, job=jid))))
+        if p in ("print", "build"):
+            jid = str(d.get("job") or "")
+            rec = st.job(jid) if re.fullmatch(r"[\w-]+", jid) else None
+            if rec is None:
+                return self._json({"error": "unknown job"}, 404)
+            if p == "build":
+                try:
+                    rating = int(d.get("rating"))
+                except (TypeError, ValueError):
+                    return self._json({"error": "rating 1-5 expected"}, 400)
+                with LEARN_LOCK:
+                    lid = pl.label_build(st, jid, rating, _tags(d.get("defects"), pl.BUILD_DEFECTS), note)
+                return self._json(dict(ok=True, ids=[lid]))
+            items = d.get("items") if isinstance(d.get("items"), list) else [d]
+            keys = {q["key"]: {int(c["copy"]) for c in q.get("copies", [])} for q in rec.get("parts", [])}
+            ids = []
+            with LEARN_LOCK:
+                for it in items[:2000]:
+                    if not isinstance(it, dict) or it.get("part") not in keys:
+                        continue
+                    try:
+                        copy = int(it.get("copy"))
+                    except (TypeError, ValueError):
+                        continue
+                    if copy not in keys[it["part"]]:
+                        continue
+                    ids.append(pl.label_print(st, jid, it["part"], copy, bool(it.get("ok")), _tags(it.get("defects"), pl.DEFECTS),
+                                              str(it.get("note") or "")[:NOTE_CAP]))
+            if not ids:
+                return self._json({"error": "no known part copy in the feedback"}, 400)
+            return self._json(dict(ok=True, ids=ids))
+        if p == "train":
+            lines = []
+            with LEARN_LOCK:
+                m = pl.train(st, log=lines.append)
+            return self._json(dict(ok=m is not None, log=lines, model=m, status=learn_status(st)))
+        if p == "activate":
+            with LEARN_LOCK:
+                if d.get("on") and not st.model():
+                    return self._json({"error": "no trained model yet - train first"}, 409)
+                st.set_active(bool(d.get("on")))
+            return self._json(dict(ok=True, active=st.active(), status=learn_status(st)))
         return self._json({"error": "not found"}, 404)
 
     def _part_preview(self, uid, qs):
@@ -777,6 +1021,8 @@ class Handler(BaseHTTPRequestHandler):
         if m and m.group(1) in STATE.jobs:
             STATE.jobs[m.group(1)]["cancel"] = True
             return self._json(dict(ok=True))
+        if p.startswith("/api/learn/"):
+            return self._learn_post(p[len("/api/learn/"):])
         return self._json({"error": "not found"}, 404)
 
     def _region(self, uid):
@@ -905,7 +1151,10 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--work", help="work folder for uploads and results (default: a temp folder)")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--learn-dir", help="learning data folder (default: PACKBOX_LEARN_DIR or ~/.packbox/learning)")
     a = ap.parse_args()
+    global LEARN_DIR
+    LEARN_DIR = a.learn_dir or ""
     srv, port = serve(a.work, a.host, a.port)
     url = f"http://{a.host}:{port}/"
     print(f"packbox {VERSION} running at {url}   (work folder: {STATE.work})   Ctrl+C or close this window to stop")
