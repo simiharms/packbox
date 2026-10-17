@@ -1,22 +1,23 @@
 """
-packbox_audit - rule audit of a finished packing job.
+packbox_audit - rule audit of a finished packing job (rule book 4: HP and HP-partner documents only).
 
     rows = packbox_audit.audit(summary, placed, unplaced, templates, settings)
     # [dict(rule, part, status, value, expected, note, source)]
 
 One or more rows for every rule id of the rule book (packbox_rules.RULES; an INFO 'not applicable' row with the reason
 when no part of the job falls under it), plus the invariants INV-count, INV-box, INV-gap, INV-spin, INV-summary,
-ORI-optimal, AMB, JUMPS, GROUP, FLOOR and ISSUES (face-level problems of packbox_rules.issue_map per placed part and
-their consistency with hp_penalty). Every row carries the sources of its rule.
+ORI-optimal, ORI-lock, AMB, JUMPS, GROUP, FLOOR and ISSUES (face-level problems of packbox_rules.issue_map per placed
+part and their consistency with hp_penalty). Every row carries the sources of its rule.
 
 The audit measures the finished layout itself and does not trust the engine's bookkeeping: bounds, gaps (FCL on its
-own BVH models), the fused-area profile and the XY volume distribution are recomputed from the template meshes and
-each placement's R and t; orientation terms are recomputed with packbox_rules on the final R. Summary keys that the
-engine reports (jumps, groups, scarcity, objective, optimizer, conflicts_applied, templates) are compared with the
-measurement; a key the engine does not report gives an INFO row.
+own BVH models), the fused-area profile, the base levels of grouped families and the XY volume distribution are
+recomputed from the template meshes and each placement's R and t; orientation terms are recomputed with
+packbox_rules on the final R. Summary keys that the engine reports (jumps, groups, relaxed_orientation, scarcity,
+density, objective, optimizer, conflicts_applied, templates) are compared with the measurement; a key the engine does
+not report gives an INFO row.
 
 Statuses: FAIL = a hard rule (L0) is broken or a bug (engine bookkeeping, rule book, an optimizer guarantee);
-WARN = a rule is not met, but the settings allow it (goal mix, quality, rule disabled); AMBIG = the guides do not
+WARN = a rule is not met, but the settings allow it (goal mix, quality, a soft term traded); AMBIG = the guides do not
 decide (the conflict id K* is cited); PASS; INFO = measurement or not applicable; ERROR = the check itself raised.
 """
 from __future__ import annotations
@@ -33,18 +34,85 @@ from packbox_geom import area_profile, surface_points, fill_holes
 
 STATUSES = ("FAIL", "ERROR", "WARN", "AMBIG", "PASS", "INFO")
 TOL = 1e-3                       # mm, geometric tolerance of the box and gap checks
-GAP_FLOOR, TPU_GAP = 3.0, 6.0    # mm, K13: never below 3 mm between parts, whatever the gap settings; TPU >= 6 mm
+GAP_FLOOR = 3.0                  # mm, K13: never below 3 mm between parts, whatever the gap settings (HPDG)
 CAGE_SOURCE = "(generated cage)"
 CS_DZ, CS_FINE = 1.0, 0.25       # mm, build profile resolution (DESIGN 3.4) and the per-part sampling below it
 J_ROUND, TERM_ROUND = 1e-3, 1e-4  # reporting precision of summary objective J and of its terms (packbox_core.objective)
 SPIN_DEG = (37.0, 113.0)         # INV-spin test rotations about Z
 SPIN_VARIANT = ("longy", "tiger")  # DESIGN 6: spin-dependent by definition (O-LONGY along Y, O-TIGER planes facing +-Y)
+# P-JUMPS (K24): packbox defaults where HP gives no number. The jump and peak limits come from the settings (jump_1mm,
+# +0.10 in Fast, jump_5mm, peak_x); start and finish small: the first / last ONSET_MM at most ONSET_X x the reference
+ONSET_MM, ONSET_X, GAP_MM = 3.0, 1.0, 5.0
+LEVEL_TOL = 1.0                  # mm, U-GROUP: bottoms within this share one level (UNDEFINED_TERMS 'level')
+ALIGN_MM = 3.0                   # mm, P-NOARRAY: centres closer than this in x or y share an XY line (HP56 p17)
+STAIR_SLACK = 0.01               # ORI-lock: stair-stepping share above the best orientation's that still counts as equal
+RELAX_TOL = (0.35, 0.9)          # tolerances of the engine's relaxed searches (copies that fit in no locked orientation)
 
 
-def quality_tol(q):
-    """orientation tolerance of the quality slider (packbox_core.Packer.prepare): q = 1 keeps only orientations
-    within 0.08 of the best penalty, q = 0 within 3.08"""
-    return 3.0 * (1.0 - q) ** 2 + 0.08
+def orient_tol(q):
+    """orientation tolerance of the quality filter (DESIGN 2, v4): 0.05 above the rule-book best from quality 0.5 up
+    (the orientation lock: the best orientation and its Z spins), growing to 1.55 at quality 0"""
+    return 0.05 + 1.5 * max(0.0, 1.0 - 2.0 * float(q)) ** 2
+
+
+def rel_floor():
+    """floor of the relative jump measure as a share of the reference area: packbox_core.REL_FLOOR when the engine
+    defines it (v4: 1.0, a change is judged against the reference area as on the chart), else the earlier 0.25"""
+    try:
+        import packbox_core
+        return float(getattr(packbox_core, "REL_FLOOR", 0.25))
+    except Exception:
+        return 0.25
+
+
+def profile_jumps(A, A_ref=None, L1=0.40, L5=0.25, PX=1.5, dz=CS_DZ, floor=None):
+    """P-JUMPS measure of a fused-area profile A (mm2 per dz slice), the definition of the rule book (K24): relative
+    change rel_k = |A(z+k) - A(z)| / max(A(z), A(z+k), floor x A_ref) within 1 mm and 5 mm, only windows inside the
+    build (from the first to the last fused slice: the empty powder below / above is the taper, judged by the onset /
+    finish terms); peaks A / A_ref > PX; onset / finish: the first / last ONSET_MM above ONSET_X x A_ref; gaps: more
+    than GAP_MM below 2 % of A_ref. A_ref: the reference area (the parts' volume over the compact height), else the
+    mean of the profile. Returns None for an empty profile, else dict(max1, max5, peak, onset, finish, viol, gaps,
+    worst, A_ref, z0, z1, r1, r5 (window centre z, value), ratio)."""
+    A = np.asarray(A, float)
+    nzr = np.flatnonzero(A > 1e-6)
+    if not len(nzr):
+        return None
+    floor = rel_floor() if floor is None else float(floor)
+    k0, k1 = int(nzr[0]), int(nzr[-1]) + 1
+    a = A[k0:k1]
+    m = float(A_ref) if A_ref else float(a.mean())
+    out = dict(A_ref=m, z0=k0 * dz, z1=k1 * dz, viol=[], L1=L1, L5=L5, PX=PX)
+    for kind, mm, lim in (("1mm", 1.0, L1), ("5mm", 5.0, L5)):
+        k = max(1, int(round(mm / dz)))
+        x0, x1 = a[:-k], a[k:]
+        r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), floor * m) if len(a) > k else np.zeros(0)
+        zc = (k0 + np.arange(len(r)) + 0.5 * k + 0.5) * dz         # centre of the window
+        out["r" + kind[0]] = (zc, r)
+        out["max" + kind[0]] = float(r.max()) if len(r) else 0.0
+        for run in _runs(r > lim + 1e-9):
+            j = run[0] + int(np.argmax(r[run]))
+            out["viol"].append(dict(z_mm=round(float(zc[j]), 1), kind=kind, value=round(float(r[j]), 3), limit=lim))
+    ratio = a / max(m, 1e-9)
+    n_on = max(1, int(round(ONSET_MM / dz)))
+    out.update(ratio=ratio, peak=float(ratio.max()), onset=float(ratio[:n_on].max()), finish=float(ratio[-n_on:].max()))
+    for kind, sel, lim, off in (("peak", ratio > PX + 1e-9, PX, 0), ("onset", ratio[:n_on] > ONSET_X + 1e-9, ONSET_X, 0),
+                                ("finish", ratio[-n_on:] > ONSET_X + 1e-9, ONSET_X, len(ratio) - len(ratio[-n_on:]))):
+        for run in _runs(sel):
+            j = off + run[0] + int(np.argmax(ratio[off + run]))
+            out["viol"].append(dict(z_mm=round(float((k0 + j + 0.5) * dz), 1), kind=kind, value=round(float(ratio[j]), 3), limit=lim))
+    out["gaps"] = [run for run in _runs(a < 0.02 * m) if len(run) * dz > GAP_MM]
+    for run in out["gaps"]:
+        out["viol"].append(dict(z_mm=round(float((k0 + run[0] + 0.5 * len(run)) * dz), 1), kind="gap", value=round(len(run) * dz, 1),
+                                limit=GAP_MM))
+    out["viol"].sort(key=lambda v: v["z_mm"])
+    out["worst"] = max([v["value"] - v["limit"] for v in out["viol"] if v["kind"] in ("1mm", "5mm")] or [0.0])
+    return out
+
+
+def _runs(mask):
+    """index arrays of the runs of True in a boolean array"""
+    idx = np.flatnonzero(np.asarray(mask, bool))
+    return np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(idx) else []
 
 
 INVARIANTS = {
@@ -55,16 +123,19 @@ INVARIANTS = {
                 "the placements; no part inside another",
                 RULE_BY_ID["C-GAP"]["sources"] + RULE_BY_ID["C-DENSEGAP"]["sources"][:1]),
     "INV-spin": ("Spin-invariant orientation terms unchanged by a rotation about Z (all but longy, tiger)", ["PB"]),
-    "INV-summary": ("Summary keys consistent with the layout: counts, objective J, optimizer, templates",
-                    ["PB", "DESIGN 3.4-3.8"]),
-    "ORI-optimal": ("Final orientation within the quality tolerance of the rule-book optimum (two-stage, O-XSEC incl.)",
-                    ["PB", "DESIGN 2 (orientation_penalties)"]),
+    "INV-summary": ("Summary keys consistent with the layout: counts, objective J, optimizer, templates, v4 settings "
+                    "(HP rule book only, no Z-stagger)", ["PB", "DESIGN 3.4-3.8"]),
+    "ORI-optimal": ("Final orientation within the quality tolerance of the rule-book optimum (two-stage, O-XSEC incl.; "
+                    "relaxed parts within the relaxed search's tolerance)", ["PB", "DESIGN 2 (orientation_penalties)"]),
+    "ORI-lock": ("Orientation lock: every copy within its part's best orientation + the quality tolerance unless the "
+                 "part is listed in relaxed_orientation; stair-stepping share of the chosen vs. the best orientation",
+                 ["HP56 p7", "HP56 p24", "HP56 p11 (keep the orientation constant)", "PB (tolerance)"]),
     "AMB": ("Orientation ties between physically different orientations (AMBIG when a guide conflict spans the rules "
-            "pulling apart, INFO for a tie of the rule book's weights); conflicts that applied", ["CONFLICTS K1-K30"]),
-    "JUMPS": ("Fused-area profile from the meshes vs. the SH limits; engine report and optimizer guarantee",
-              RULE_BY_ID["P-JUMPS"]["sources"]),
-    "GROUP": ("Grouped families: one orientation up to Z, one neighbourhood, one level, Z-stagger, shuffled XY",
-              RULE_BY_ID["U-GROUP"]["sources"] + RULE_BY_ID["P-ZSTAGGER"]["sources"][:1]),
+            "pulling apart, INFO for a tie of the rule book's weights); conflicts that applied", ["CONFLICTS K1-K31"]),
+    "JUMPS": ("Fused-area profile from the meshes vs. the engine report: limits, reference area, interior jumps, peaks, "
+              "start and finish; the cross-section optimizer's guarantee", RULE_BY_ID["P-JUMPS"]["sources"]),
+    "GROUP": ("Grouped families: engine report (orientation, levels, copies per level, aligned pairs) vs. the layout; "
+              "long warpage-prone parts keep Y", RULE_BY_ID["U-GROUP"]["sources"]),
     "FLOOR": ("Scarcity: relaxed builds may be taller; scarce builds leave no droppable or fitting unplaced part",
               RULE_BY_ID["P-FLOOR"]["sources"]),
     "ISSUES": ("Face-level problems of every placed part (packbox_rules.issue_map) and their consistency with the "
@@ -79,7 +150,7 @@ ORIENT_IDS = tuple(r["id"] for r in RULES if r["scope"] == "orientation")
 # faces: any non-down share; bleed / first: whole planar groups up to the stair limit) and are checked forward only.
 ISSUE_TERMS = {"stair": ("stair",), "capil": ("top", "first"), "bleed": ("bleed",), "thinwall": ("thinwall",),
                "smallup": ("smallup",), "hole": ("cyl",), "face": ("faces",), "tiger": ("tiger",)}
-ISSUE_REVERSE = {"stair": ("stair",), "tiger": ("tiger",), "top": ("capil", "stair")}
+ISSUE_REVERSE = {"stair": ("stair",), "tiger": ("tiger",), "top": ("capil", "stair"), "thinwall": ("thinwall",)}
 ISSUE_TOL = 2e-3                 # area share / term value treated as zero (hp_penalty rounds its terms to 1e-3)
 
 
@@ -95,10 +166,7 @@ def issue_consistency(t, R, prio, im=None, terms=None):
         v = max(float(terms.get(k, 0.0)) for k in tk)
         if share.get(key, 0.0) >= ISSUE_TOL and v <= 0.0:
             out.append((key, f"{100 * share[key]:.1f} % of the surface coloured, {' / '.join(tk)} = 0"))
-    rev = dict(ISSUE_REVERSE)
-    if prio.get("_mode", "hp") == "hp":
-        rev["thinwall"] = ("thinwall",)                       # shop first: 1 - |nz| of every thin face, no face set
-    for term, keys in rev.items():
+    for term, keys in ISSUE_REVERSE.items():
         v = float(terms.get(term, 0.0))
         if v >= ISSUE_TOL and not any(nf.get(k, 0) for k in keys):
             out.append((term, f"term {v:.3f} > 0, no face coloured {' / '.join(keys)}"))
@@ -134,7 +202,7 @@ def audit(summary, placed, unplaced, templates, settings):
 
 # =========================================================================== helpers
 def _settings_ns(settings):
-    """settings as attributes, from a Settings object, a dict (summary['settings']) or None, with the v3 defaults"""
+    """settings as attributes, from a Settings object, a dict (summary['settings']) or None, with the v4 defaults"""
     try:
         from packbox_core import Settings
         d = dict(Settings().__dict__)
@@ -146,9 +214,10 @@ def _settings_ns(settings):
         d.update({k: v for k, v in vars(settings).items() if v is not None})
     d.setdefault("box", (380.0, 284.0, 380.0))
     for k, v in dict(wall_xy=10.0, wall_z=5.0, wall_top=10.0, gap=5.0, dense_gap=10.0, quality=0.5, material="PA12",
-                     print_profile="balanced", rule_priority="hp", zstagger_mm=5.0, floor_mode="auto", floor_weight=6.0,
-                     cs_extra_height=0.0, cage_gap=3.0, cage_volume=1.0, cage_small=True, orient_level="normal",
-                     big_part_mm=200.0, diag_finish=True, grouping="scattered", pitch=None).items():
+                     print_profile="balanced", floor_mode="auto", floor_weight=6.0, cs_extra_height=0.0, cage_gap=3.0,
+                     cage_volume=1.0, cage_small=True, orient_level="normal", big_part_mm=200.0, grouping="scattered",
+                     jump_1mm=0.40, jump_5mm=0.25, peak_x=1.5, relax_orientation=True, run_time="normal",
+                     pitch=None).items():
         d.setdefault(k, v)
     d["box"] = tuple(float(x) for x in d["box"])
     return SimpleNamespace(**d)
@@ -233,7 +302,6 @@ class _Audit:
         self.lim_hi = self.box - np.array([s.wall_xy, s.wall_xy, s.wall_top], float)
         self.H_usable = float(self.box[2] - s.wall_z - s.wall_top)
         self.pitch = float(s.pitch) if s.pitch else float(np.clip(self.box.max() / 150.0, 0.5, 5.0))
-        self.mode = "shop" if str(s.rule_priority).lower() == "shop" else "hp"
         self.material = str(s.material).upper()
         self.profile = str(s.print_profile).lower()
         self._bvh, self._prof, self._pts, self._cand, self._fit = {}, {}, {}, {}, {}
@@ -245,6 +313,8 @@ class _Audit:
                         for g, c in zip(self.geo, self.is_cage)]
         self.parts = [k for k in range(len(self.placed)) if not self.is_cage[k]]     # real parts (no cage)
         self.H_used = max((g["hi"][2] for g in self.geo), default=0.0)
+        rel = self.summ.get("relaxed_orientation")
+        self.relaxed = set(rel) if isinstance(rel, (list, tuple, set)) else set()
 
     # ---- rows
     def add(self, rule, part, status, value="", expected="", note=""):
@@ -275,9 +345,10 @@ class _Audit:
         checks = [(("INV-count",), self.c_count), (("INV-box", "C-BOX"), self.c_box),
                   (("INV-gap", "C-GAP", "C-DENSEGAP", "C-PARALLEL"), self.c_gap),
                   (("ORI-optimal", "AMB", "INV-spin", "ISSUES") + ORIENT_IDS, self.c_orientation),
+                  (("ORI-lock",), self.c_lock),
                   (("U-CRIT",), self.c_critical), (("P-CENTER",), self.c_center), (("P-EDGE",), self.c_edge),
                   (("P-LOW",), self.c_low), (("P-HOMOG",), self.c_homog), (("JUMPS", "P-JUMPS"), self.c_jumps),
-                  (("GROUP", "U-GROUP", "P-ZSTAGGER", "P-NOARRAY"), self.c_group), (("FLOOR", "P-FLOOR"), self.c_floor),
+                  (("GROUP", "U-GROUP", "P-NOARRAY"), self.c_group), (("FLOOR", "P-FLOOR"), self.c_floor),
                   (("B-DENSITY",), self.c_density), (("B-COOLING", "B-PROFILE"), self.c_advice),
                   (("B-CAGE",), self.c_cage), (("INV-summary",), self.c_summary)]
         for rids, fn in checks:
@@ -319,16 +390,13 @@ class _Audit:
 
     def base_gap(self, t):
         """C-GAP requirement of a part outside the cage: its own gap or the build gap, never below the K13 floor
-        (a part or build gap setting below 3 mm does not lower it); TPU >= 6 mm (SH 2.2.1, 6.2)"""
-        g = max(float((t.rules or {}).get("gap") or self.s.gap), GAP_FLOOR)
-        return max(g, TPU_GAP) if self.material == "TPU" else g
+        (a part or build gap setting below 3 mm does not lower it). Every material alike: v4 has no TPU gap (K31)."""
+        return max(float((t.rules or {}).get("gap") or self.s.gap), GAP_FLOOR)
 
     def req_gap(self, k):
         t, s = self.placed[k].template, self.s
         if self.in_cage[k] or self.is_cage[k]:
-            g = float(s.cage_gap)
-            if self.material == "TPU":
-                g = max(g, TPU_GAP)
+            g = max(float(s.cage_gap), GAP_FLOOR)
         else:
             g = self.base_gap(t)
             if s.dense_gap and (t.info.get("dense") or self.parallel(t)):
@@ -338,7 +406,7 @@ class _Audit:
     def pair_need(self, i, j):
         inside = (self.in_cage[i] or self.is_cage[i]) and (self.in_cage[j] or self.is_cage[j])
         if inside:                                                # cage contents among themselves and to the bars
-            return max(float(self.s.cage_gap), 6.0 if self.material == "TPU" else 0.0)
+            return max(float(self.s.cage_gap), GAP_FLOOR)
         out = max(float(self.s.gap), GAP_FLOOR)                  # cage contents to the parts outside: the build gap
         return max(self.req_gap(i) if not self.in_cage[i] else out, self.req_gap(j) if not self.in_cage[j] else out)
 
@@ -404,7 +472,8 @@ class _Audit:
         low = [f"{n} {v:g} < {m:g}" for n, v, m in (("side walls", s.wall_xy, 10.0), ("floor", s.wall_z, 5.0), ("ceiling", s.wall_top, 10.0))
                if float(v) < m - 1e-9]
         self.add("C-BOX", "settings", "WARN" if low else "PASS", f"wall_xy {s.wall_xy:g}, wall_z {s.wall_z:g}, wall_top {s.wall_top:g} mm",
-                 ">= 10 / 5 / 10 mm (SH 6.2)", ("clearances below SH 6.2, allowed by the settings: " + ", ".join(low)) if low else "K15")
+                 ">= 10 mm side walls (HP56 p39); floor 5 / ceiling 10 mm (packbox defaults)",
+                 ("clearances below the defaults, allowed by the settings: " + ", ".join(low) + "; K15") if low else "K15")
 
     def c_gap(self):
         s, P, G = self.s, self.placed, self.geo
@@ -450,21 +519,22 @@ class _Audit:
                and float(P[k].gap_req) < self.req_gap(k) - 1e-9]
         if low:
             self.add("INV-gap", "-", "FAIL", f"{len(low)} parts with a smaller engine gap requirement", "engine gap_req >= rule gap",
-                     "engine bookkeeping / DESIGN 3.1 (K13 floor 3 mm, TPU 6 mm, dense gap): " + ", ".join(low[:6]))
-        # settings: the build gap and every part's own gap (a per-part gap below 3 mm breaks K13 as the build gap does)
+                     "engine bookkeeping / DESIGN 3.1 (K13 floor 3 mm, dense gap): " + ", ".join(low[:6]))
+        # settings: the build gap and every part's own gap. A setting below 3 mm is clamped to 3 mm by the engine (K13):
+        # the layout must keep 3 mm (base_worst measures that), the setting itself is a WARN
         own = {t.name: float(t.rules["gap"]) for t in self.templates if (t.rules or {}).get("gap")}
         gmin = min([float(s.gap)] + list(own.values()))
         small = [f"{n} {g:g}" for n, g in own.items() if g < 5.0 - 1e-9]
-        st = "FAIL" if base_worst < -TOL or gmin < GAP_FLOOR - 1e-9 else ("WARN" if gmin < 5.0 - 1e-9 else "PASS")
-        note = "K13, K14"
+        st = "FAIL" if base_worst < -TOL else ("WARN" if gmin < 5.0 - 1e-9 else "PASS")
+        note = "K13, K14" + ("; same gap for every material (no TPU gap in v4, K31)" if self.material == "TPU" else "")
         if base_viol:
             note += "; closer than the pair's requirement (never < 3 mm): " + ", ".join(base_viol[:6])
         if gmin < GAP_FLOOR - 1e-9:
-            note += "; a gap setting below the 3 mm floor (K13)"
+            note += "; a gap setting below the 3 mm floor: packed with 3 mm (K13)"
         elif st == "WARN":
-            note += "; gap below HP56's 5 mm, allowed by the settings (SH 6.2 allows 3 mm)"
+            note += "; gap below HP56's 5 mm, allowed by the settings (HPDG allows 3 mm)"
         self.add("C-GAP", "-", st, f"min pair distance margin {_f(base_worst)} mm; build gap {float(s.gap):g} mm"
-                 + (f", part gaps {', '.join(small[:4])} mm" if small else "") + (", TPU >= 6 mm" if self.material == "TPU" else ""),
+                 + (f", part gaps {', '.join(small[:4])} mm" if small else ""),
                  ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)", note)
         dense = [k for k in self.parts if P[k].template.info.get("dense") and not self.in_cage[k]]
         if not dense:
@@ -567,11 +637,16 @@ class _Audit:
             self.add("ORI-optimal", label, "INFO", f"penalty {tot:.3f} (best candidate {best:.3f})", "-",
                      f"orientation '{mode}': the rule book is not applied to this part by its setting")
         else:
-            tol = quality_tol(q)
+            tol = orient_tol(q)
             regret = tot - best
             st = "PASS" if regret <= tol + 0.03 else "FAIL"
             note = ""
-            if st == "FAIL":
+            if st == "FAIL" and t.name in self.relaxed and regret <= max(tol, RELAX_TOL[1]) + 0.03:
+                # L0 before O-*: copies that fit in no locked orientation may take a relaxed one (relax_orientation)
+                st, note = "WARN", (f"relaxed orientation (summary relaxed_orientation): the copies did not fit in the "
+                                    f"orientations within {tol:.2f} of the best; the relaxed search allows up to "
+                                    f"{RELAX_TOL[1]:g}; top terms: {self._top(terms, prio)}")
+            elif st == "FAIL":
                 fast = pr.hp_penalty(t, R, prio)[0]
                 fbest = float(np.min([pr.hp_penalty(t, X, prio)[0] for X in Rs]))
                 note = ("outside the quality tolerance; without O-XSEC it is inside: the engine does not score the "
@@ -619,7 +694,7 @@ class _Audit:
                               mode=mode, info=info, th_up=prio["_stair"][0], th_dn=prio["_stair"][1])
         for fn in (self.o_stair, self.o_capil, self.o_last, self.o_first, self.o_xsec, self.o_bleed, self.o_height,
                    self.o_warp, self.o_long, self.o_longy, self.o_holes, self.o_small, self.o_thinwall, self.o_ribs,
-                   self.o_hollow, self.o_dense, self.o_diag, self.o_tiger, self.o_matsurf, self.u_face, self.u_holes,
+                   self.o_hollow, self.o_dense, self.o_tiger, self.o_matsurf, self.u_face, self.u_holes,
                    self.u_load):
             try:
                 fn(ctx)
@@ -669,7 +744,7 @@ class _Audit:
     def _spin(self, t, R, label, prio, terms):
         info = t.info
         skip = set(SPIN_VARIANT)
-        if info.get("plate") and not info.get("big") and not (self.mode == "shop" and info.get("flat_panel")):
+        if info.get("plate") and not info.get("big"):
             skip.add("warp")                                      # small plates: 'sideways along Y' target (O-WARP)
         diffs = []
         xs = len(t.mesh.faces) <= 60000 and prio.get("xsec", 0) > 0
@@ -685,7 +760,7 @@ class _Audit:
         if diffs:
             why = "bug in the rule book (hp_penalty)"
             if not t.mesh.is_watertight and all(d.startswith("xsec") for d in diffs):
-                why = ("bug in the rule book: xsec_term (packbox_rules.py:1252) runs area_profile on an open mesh, whose "
+                why = ("bug in the rule book: packbox_rules.xsec_term runs area_profile on an open mesh, whose "
                        "slice polygons do not close - the shoelace sum then depends on the position; skip O-XSEC for open meshes")
         self.add("INV-spin", label, "FAIL" if diffs else "PASS", "; ".join(diffs[:4]) or "unchanged",
                  "spin-invariant terms equal after " + " / ".join(f"{d:g}" for d in SPIN_DEG) + " deg about Z",
@@ -720,7 +795,7 @@ class _Audit:
         v = c.terms["stair"]
         self.judge("O-STAIR", c, v <= 0.05, f"{100 * v:.1f} % of the surface in the stepping band",
                    f"<= 5 % (up < {c.th_up:g} deg, down < {c.th_dn:g} deg x0.3, 0-1 deg x2)", ("stair",),
-                   "K12" if c.info.get("flat_panel") else "")
+                   "K1" if c.info.get("plate") else "")
 
     def o_capil(self, c):
         v = c.terms["top"]
@@ -765,19 +840,16 @@ class _Audit:
             return self.na("O-WARP", "not flat & thin", c.label)
         phi = _ang(c.R @ np.array(info["_thin_axis"]), [0, 0, 1]); phi = min(phi, 180 - phi)
         la = c.R @ np.array(info["_long_axis"])
-        if self.mode == "shop" and info.get("flat_panel"):
-            ok, exp = 3.0 - 0.5 <= phi <= 5.0 + 0.5, "3-5 deg tilt (SH 5.1.3, shop first)"
-        elif info.get("length", 0) > float(self.s.big_part_mm):
+        if info.get("length", 0) > float(self.s.big_part_mm):
             ok, exp = phi <= 3.0, "flat (HP56 p14, big part)"
         else:
             side = phi >= 85.0 and abs(la[1]) >= math.cos(math.radians(15)) * np.linalg.norm(la[:2])
             ok, exp = phi <= 3.0 or side, "flat, or sideways with the long axis along Y (HP56 p15 / p17)"
-        self.judge("O-WARP", c, ok, f"thin axis {phi:.1f} deg from vertical (0 = lying flat)", exp, ("warp",), "K1, K12, K17")
-        if info.get("flat_panel"):
-            hp_ok = phi <= 3.0; shop_ok = 2.5 <= phi <= 5.5
-            if hp_ok != shop_ok and c.prio.get("warp", 0) >= 0.5:
-                self.add("O-WARP", c.label, "AMBIG", f"tilt {phi:.1f} deg: {'HP56' if hp_ok else 'SH'} satisfied",
-                         "HP56 p14 flat / SH 5.1.3 3-5 deg", f"K1: the guides contradict; rule priority '{self.mode}' decides")
+        note = "K1, K17"
+        if not ok and phi >= c.th_up and c.sh["look"] >= 0.5:
+            # K1 resolved by the goal mix: look & feel tilts flat parts beyond the stair-stepping limits (HP56 p17, p24)
+            note = f"K1: tilted beyond the {c.th_up:g} deg stair limit for look & feel (the goal mix decides); K17"
+        self.judge("O-WARP", c, ok, f"thin axis {phi:.1f} deg from vertical (0 = lying flat)", exp, ("warp",), note)
         if info.get("plate") and not info.get("big") and info.get("thin_share", 0) >= 0.05:
             self.add("O-WARP", c.label, "AMBIG", f"thin axis {phi:.0f} deg", "sideways (HP56 p15) / not vertical (p30-34)",
                      "K17: small thin part - sideways along Y vs. no vertical thin walls; the goal weights decide")
@@ -789,9 +861,9 @@ class _Audit:
         a = _from_vertical(c.R @ np.array(info["_long_axis"]))
         big_mm = float(c.prio.get("_big_mm", self.s.big_part_mm))
         big = info.get("length", 0) > big_mm
-        # K2 as the rule book resolves it: the long axis horizontal in both modes (HP56 p14 along Y, p18 'minimize Z',
-        # 'vertical (sideways)' = on its side, p15 / p17; SH 5.4). HP first, a strip (middle >= 1.5 x thin dimension)
-        # stands on its edge when small and lies flat when big; shop first, the other rules decide.
+        # K2 as the rule book resolves it: the long axis horizontal (HP56 p14 along Y, p18 'minimize Z', 'vertical
+        # (sideways)' = on its side, p15 / p17); a strip (middle >= 1.5 x thin dimension) stands on its edge when small
+        # and lies flat when big (big_part_mm: HP56 defines no size, HP17 used 200 mm)
         d = info.get("dims") or [1.0, 1.0, 1.0]
         strip = d[1] >= 1.5 * d[2]
         value = f"long axis {a:.0f} deg from vertical, length {info.get('length', 0):.0f} mm"
@@ -800,15 +872,10 @@ class _Audit:
             e = _from_vertical(c.R @ np.array(info["_thin_axis" if big else "_mid_axis"]))
             value += f", {'thin' if big else 'middle'} axis {e:.0f} deg from vertical"
         edge = "flat (thin axis vertical)" if big else "on its edge (middle axis vertical)"
-        ok = a >= 80.0 and (self.mode == "shop" or e is None or e <= 10.0)
-        self.judge("O-LONG", c, ok, value, "long axis horizontal (>= 80 deg)" + (f", the strip {edge}" if strip and
-                                                                               self.mode != "shop" else ""), ("long",), "K2, K20")
-        if strip:                                                 # K2: where HP first and shop first still differ
-            other = "shop" if self.mode == "hp" else "hp"
-            self.add("O-LONG", c.label, "INFO", value, f"{other} variant: " + (f"strip {edge} (HP56 p14-18, size threshold "
-                     f"big_part_mm {big_mm:g} mm: HP56 defines none)" if other == "hp" else "horizontal, edge or flat as the "
-                     "other rules decide (SH 5.4)"), f"K2 resolved by rule priority '{self.mode}'; the {other} variant is "
-                     + ("met" if (a >= 80.0 and (other == "shop" or e <= 10.0)) else "not met"))
+        ok = a >= 80.0 and (e is None or e <= 10.0)
+        self.judge("O-LONG", c, ok, value, "long axis horizontal (>= 80 deg)" + (f", the strip {edge} (big_part_mm "
+                                                                               f"{big_mm:g} mm)" if strip else ""),
+                   ("long",), "K2, K20")
         if info.get("cylindrical") and (c.t.rules or {}).get("load_axis") is None:
             self.add("O-LONG", c.label, "INFO", f"long axis {a:.0f} deg from vertical", "-",
                      "K20: shaft-like part - the long rule decides over 'cylinders vertical'")
@@ -856,20 +923,9 @@ class _Audit:
         m = c.t.mesh; a = m.area_faces[tfi]
         nz = np.abs(m.face_normals[tfi] @ c.R[2])
         vert = float(a[nz < math.sin(math.radians(15))].sum() / a.sum())
-        # horizontal as the rule book's issue map has it for shop first (packbox_rules.issue_map: thin faces more than
-        # 15 deg from horizontal are coloured); K1's 3-5 deg panel tilt stays horizontal
-        horiz = float(a[nz >= math.cos(math.radians(15)) - 1e-9].sum() / a.sum())
-        value = f"{100 * vert:.0f} % of the thin walls within 15 deg of vertical, {100 * horiz:.0f} % within 15 deg of horizontal"
-        # K9, resolved by the rule priority (packbox_rules: hp_penalty's thinwall term follows the same variant)
-        variants = {"hp": (vert <= 0.25, "<= 25 % within 15 deg of vertical (HP56 p32 / p34, HP first)"),
-                    "shop": (horiz >= 0.75, ">= 75 % horizontal, face-down rather than inclined (SH 3.3 / 10.6, shop first)")}
-        ok, expected = variants[self.mode]
-        self.judge("O-THINWALL", c, ok, value, expected, ("thinwall",),
-                   f"K9; thinwall term {c.terms.get('thinwall', 0.0):.3f}")
-        other = "shop" if self.mode == "hp" else "hp"
-        if variants[other][0] != ok:
-            self.add("O-THINWALL", c.label, "INFO", value, f"{other} variant: {variants[other][1]}",
-                     f"K9 resolved by rule priority '{self.mode}': the {other} variant is {'met' if variants[other][0] else 'not met'}")
+        value = f"{100 * vert:.0f} % of the thin walls within 15 deg of vertical"
+        self.judge("O-THINWALL", c, vert <= 0.25, value, "<= 25 % within 15 deg of vertical (HP56 p32 / p34)", ("thinwall",),
+                   f"K17; thinwall term {c.terms.get('thinwall', 0.0):.3f}")
 
     def o_ribs(self, c):
         ru = c.info.get("_rib_up")
@@ -892,16 +948,7 @@ class _Audit:
         ax = np.array(c.info["_obb_axes"]) @ c.R[2]
         a = float(np.degrees(np.arccos(np.clip(np.abs(ax).max(), 0, 1))))
         self.judge("O-DENSE", c, a >= 20.0, f"closest box axis {a:.0f} deg from vertical", ">= 20 deg (at an angle)", ("dense",),
-                   "SH 10.3: 20-45 deg")
-
-    def o_diag(self, c):
-        if not self.s.diag_finish:
-            return self.na("O-DIAG", "diagonal finish switched off in the settings", c.label)
-        if not c.info.get("_planes"):
-            return self.na("O-DIAG", "no big planar faces (>= 3 % of the surface)", c.label)
-        v = c.terms["diag"]
-        self.judge("O-DIAG", c, v <= 0.10, f"deviation {v:.2f} from {self.s.diag_min:g}-{self.s.diag_max:g} deg", "<= 0.10",
-                   ("diag",), "shop rule, look & feel only")
+                   "HP56 p15: at an angle, not along clear array patterns; 20 deg is the audit's threshold")
 
     def o_tiger(self, c):
         if self.material not in ("PA12S", "PA12W"):
@@ -921,19 +968,28 @@ class _Audit:
         elif self.material == "PA12FR":
             v = c.terms["top"]
             self.judge("O-MATSURF", c, v <= 0.10, f"{100 * v:.1f} % horizontal top area", "<= 10 % (PA12FR)", ("top",))
+        elif self.material == "TPU":
+            v = c.terms["matsurf"]
+            self.judge("O-MATSURF", c, v <= 0.10, f"{100 * v:.1f} % horizontal area (up and down, < 5 deg)",
+                       "<= 10 % (TPU: no large horizontal cross-sections, FAM-TPU)", ("matsurf",),
+                       "K31: TPU is not covered by HP56; the horizontal-area term counts, no TPU gap or density")
         else:
-            self.na("O-MATSURF", f"material {self.material} (PA12W / PA12FR only)", c.label)
+            self.na("O-MATSURF", f"material {self.material} (PA12W / PA12FR / TPU only)", c.label)
 
     def u_face(self, c):
         regs = pr.face_role_regions(c.t)
+        gone = sorted({str(r.get("role")) for r in ((c.t.rules or {}).get("faces") or []) if isinstance(r, dict)
+                       and r.get("role", "cosmetic") not in pr.FACE_ROLES})
+        if gone:                                                  # e.g. a v3 'groove' role: not in rule book 4
+            self.add("U-FACE", c.label, "INFO", f"face role(s) {', '.join(gone)} ignored", "roles of packbox_rules.FACE_ROLES",
+                     f"rule book {pr.RULEBOOK_VERSION} has no such role; the region is not judged")
         if not regs:
             return self.na("U-FACE", "no face roles set", c.label)
         m = c.t.mesh
-        roles = [r for r, _ in regs]
         for role, f in regs:
             inf = pr.region_info(m, f)
             nb = c.R @ np.array(inf["normal"], float)
-            up = role in ("text_debossed", "groove") or (role == "text_embossed" and self.mode == "shop")
+            up = role == "text_debossed"                         # K4: embossed text faces down (HP56 p7-8 Fig 4)
             tilt = _ang(nb, [0, 0, 1] if up else [0, 0, -1])
             th = c.th_up if up else c.th_dn
             a = m.area_faces[f]
@@ -950,14 +1006,8 @@ class _Audit:
                      f"wrong-facing share {wrong:.2f}", f"facing {'up' if up else 'down'}, flat or tilted >= {th:g} deg",
                      (note + "; " if note else "") + ("K8" if role in ("cosmetic", "datum") else ""))
             if role == "text_embossed":
-                self.add("U-FACE", c.label, "AMBIG", f"embossed text {tilt:.0f} deg from {'up' if up else 'down'}",
-                         "HP56 p7-8 Fig 4 down / SH 5.4 up", f"K4: the guides contradict; rule priority '{self.mode}' decides")
-        if "groove" in roles and "datum" in roles:
-            self.add("U-FACE", c.label, "AMBIG", "groove (up) and datum / sealing face (down) on one part", "-",
-                     "K22: separate roles; their regions pull in opposite directions")
-        if c.info.get("flat_panel") and c.sh["look"] >= 0.3 and c.sh["accuracy"] >= 0.3:
-            self.add("U-FACE", c.label, "AMBIG", "thin cosmetic panel with look and accuracy goals", "-",
-                     "K26: 3-5 deg (SH accuracy) vs. >= 20 deg (HP56 p8 look); the goal mix decides")
+                self.add("U-FACE", c.label, "INFO", f"embossed text {tilt:.0f} deg from down", "HP56 p7-8 Fig 4 down (p11: up)",
+                         "K4 resolved: face down - HP56 p7 and Fig 4 agree, p11 says the opposite (probably a typo)")
 
     def u_holes(self, c):
         if not (c.t.rules or {}).get("holes_critical"):
@@ -979,6 +1029,107 @@ class _Audit:
         a = 90.0 - _from_vertical(v)
         self.add("U-LOAD", c.label, "PASS" if a <= 10.0 else "WARN", f"load axis {a:.0f} deg out of the XY plane", "<= 10 deg",
                  "K20" if c.info.get("long_thin") else "")
+
+    # =========================================================================== orientation lock (ORI-lock)
+    def c_lock(self):
+        """the orientation lock of v4: every copy keeps its part's rule-book best orientation within the quality
+        filter's tolerance (orient_tol: 0.05 from quality 0.5 up) and its Z spins, unless the engine lists the part in
+        summary relaxed_orientation (copies that fit in no locked orientation, L0 before O-*). Engine bookkeeping:
+        every copy's penalty <= t.pen_lock, pen_lock >= the best penalty + orient_tol(q). Then the owner's question
+        'did you really avoid stair-stepping?': the O-STAIR share of the chosen orientation vs. the best one, per part
+        and over the build (rule-book terms recomputed on the final R)."""
+        by_t = {}
+        for k in self.parts:
+            by_t.setdefault(id(self.placed[k].template), []).append(k)
+        if not by_t:
+            return self.na("ORI-lock", "nothing placed")
+        relax_on = bool(getattr(self.s, "relax_orientation", True))
+        n_all = a_chosen = a_best = 0.0
+        for ks in by_t.values():
+            t = self.placed[ks[0]].template
+            mode = (t.rules or {}).get("orientation", "auto")
+            if mode != "auto":
+                self.add("ORI-lock", t.name, "INFO", f"orientation '{mode}'", "-", "the part's setting: the rule book does not choose")
+                continue
+            if all(self.in_cage[k] for k in ks):
+                self.add("ORI-lock", t.name, "INFO", f"{len(ks)} copies in the small-parts cage", "-", "oriented by the cage packing")
+                continue
+            ks = [k for k in ks if not self.in_cage[k]]
+            label = t.name + (f" ({len(ks)} copies)" if len(ks) > 1 else "")
+            q = pr.part_quality(t, self.s)
+            tol = orient_tol(q)
+            prio = pr.part_weights(t, self.s)
+            relaxed = t.name in self.relaxed
+            pen, orients = getattr(t, "penalty", None), list(getattr(t, "orients", None) or [])
+            lock = float(getattr(t, "pen_lock", float("inf")))
+            Rbest, above = None, []
+            if pen is None or not len(pen) or len(orients) != len(pen):
+                self.add("ORI-lock", label, "INFO", "no orientation list", "-", "the engine keeps no penalties for this part")
+            else:
+                pen = np.asarray(pen, float)
+                Rbest = np.asarray(orients[int(np.argmin(pen))], float)
+                foreign = []
+                for k in ks:
+                    oi = int(getattr(self.placed[k], "orient_index", -1))
+                    if not 0 <= oi < len(pen) or np.abs(np.asarray(orients[oi], float) - self.geo[k]["R"]).max() > 1e-6:
+                        foreign.append(self.geo[k]["name"])
+                    elif float(pen[oi]) > lock + 1e-6:
+                        above.append((self.geo[k]["name"], float(pen[oi]) - lock))
+                if foreign:
+                    self.add("ORI-lock", label, "FAIL", f"{len(foreign)} copies whose R is not orients[orient_index]",
+                             "R = the engine's orientation of the copy", "engine bookkeeping: " + ", ".join(foreign[:4]))
+                if not np.isfinite(lock):
+                    self.add("ORI-lock", label, "FAIL", "pen_lock not set", f"best + {tol:.2f}",
+                             "engine bookkeeping: an auto-oriented part without the quality filter's limit")
+                else:
+                    if lock - float(pen.min()) < tol - 1e-6:
+                        self.add("ORI-lock", label, "FAIL", f"pen_lock {lock:.3f}, best kept penalty {pen.min():.3f}",
+                                 f"pen_lock >= best + {tol:.2f} (quality {q:.2f})",
+                                 "engine bookkeeping: the lock is tighter than the quality filter (best orientation missing)")
+                    val = f"{len(ks) - len(above)} of {len(ks)} copies within the lock {lock:.3f} (best {pen.min():.3f} + {tol:.2f})"
+                    if not above:
+                        self.add("ORI-lock", label, "PASS", val, "every copy <= pen_lock",
+                                 "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
+                                 ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5 else
+                                  f"quality {q:.2f} < 0.5: the filter allows worse orientations for the packing"))
+                    elif relaxed and relax_on:
+                        self.add("ORI-lock", label, "WARN", val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}",
+                                 "every copy <= pen_lock unless the part is relaxed",
+                                 "relaxed_orientation: copies that fit in no locked orientation (L0 before O-*), each "
+                                 "charged per unit above the lock: " + ", ".join(n for n, _ in above[:4]))
+                    else:
+                        self.add("ORI-lock", label, "FAIL", val + f"; {len(above)} above, up to +{max(d for _, d in above):.2f}",
+                                 "every copy <= pen_lock unless the part is relaxed",
+                                 ("relax_orientation is off" if relaxed else "the part is not listed in relaxed_orientation")
+                                 + ": the orientation lock is broken (" + ", ".join(n for n, _ in above[:4]) + ")")
+            # ---- stair-stepping of the chosen vs. the best orientation (spin-invariant: one value per Z direction)
+            Rs, _, cterms = self.candidates(t, prio)
+            if Rbest is None:
+                Rbest = Rs[int(np.argmin(self._cand[id(t)][1]))]
+            sb = float(pr.hp_penalty(t, Rbest, prio)[1]["stair"])
+            smin = min(float(x["stair"]) for x in cterms)
+            cache, sc = {}, []
+            for k in ks:
+                key = tuple(np.round(self.geo[k]["R"][2], 4))
+                if key not in cache:
+                    cache[key] = float(pr.hp_penalty(t, self.geo[k]["R"], prio)[1]["stair"])
+                sc.append(cache[key])
+            area = float(t.mesh.area)
+            n_all += area * len(sc); a_chosen += area * sum(sc); a_best += area * sb * len(sc)
+            ok = max(sc) <= sb + STAIR_SLACK
+            note = (f"least stair-stepping of any candidate {100 * smin:.1f} %: the best orientation trades it against other "
+                    f"rules" if smin < sb - STAIR_SLACK else "")
+            if not ok:
+                why = "relaxed orientation" if relaxed and above else f"within the quality tolerance {tol:.2f} (quality {q:.2f})"
+                note = why + ("; " + note if note else "")
+            self.add("ORI-lock", label + ": stair", "PASS" if ok else "WARN",
+                     f"stair-stepping {100 * float(np.mean(sc)):.1f} % of the surface (worst copy {100 * max(sc):.1f} %)",
+                     f"<= the best orientation's {100 * sb:.1f} % (+{100 * STAIR_SLACK:g} % slack)", note)
+        if n_all > 0:
+            ch, be = a_chosen / n_all, a_best / n_all
+            self.add("ORI-lock", "build: stair", "PASS" if ch <= be + STAIR_SLACK else "WARN",
+                     f"stair-stepping {100 * ch:.2f} % of the placed surface", f"<= the best orientations' {100 * be:.2f} % "
+                     f"(+{100 * STAIR_SLACK:g} % slack)", "O-STAIR term (shallow up x1, down x0.3, 0-1 deg x2), area-weighted over every copy")
 
     # =========================================================================== placement
     def _dxy(self, k):
@@ -1131,20 +1282,22 @@ class _Audit:
 
     # =========================================================================== fused-area profile (P-JUMPS)
     def build_profile(self):
-        """fused area (mm2) per CS_DZ slice of the whole box, from every placed mesh"""
+        """fused area (mm2) of the whole box at the centre of every CS_DZ slice (the layer there, as the rule book's
+        profile defines it: a slice mean would turn the part bottoms and tops inside the first / last slice into
+        jumps), from every placed mesh: its own per-part profile (CS_FINE) at the placement's bottom height"""
         nz = int(math.ceil(self.box[2] / CS_DZ))
-        sub = int(round(CS_DZ / CS_FINE))
-        zc = ((np.arange(nz * sub) + 0.5) * CS_FINE)
-        A = np.zeros(nz * sub)
+        zc = (np.arange(nz) + 0.5) * CS_DZ
+        A = np.zeros(nz)
         for k, p in enumerate(self.placed):
             t, g = p.template, self.geo[k]
             key = (id(t), tuple(np.round(g["R"][2], 6)))
             if key not in self._prof:
                 self._prof[key] = area_profile(t.mesh, g["R"], CS_FINE)
             Ar = self._prof[key]
-            zs = g["lo"][2] + (np.arange(len(Ar)) + 0.5) * CS_FINE
-            A += np.interp(zc, zs, Ar, left=0.0, right=0.0)
-        return A.reshape(nz, sub).mean(1)
+            j = np.floor((zc - g["lo"][2]) / CS_FINE).astype(int)
+            ok = (j >= 0) & (j < len(Ar))
+            A[ok] += Ar[j[ok]]
+        return A
 
     @staticmethod
     def _resample(A, dz):
@@ -1156,31 +1309,32 @@ class _Audit:
         z = (np.arange(int(math.ceil(len(A) * dz / CS_DZ))) + 0.5) * CS_DZ
         return np.interp(z, (np.arange(len(A)) + 0.5) * dz, A, left=0.0, right=0.0)
 
+    def settings_limits(self):
+        """the P-JUMPS limits of the settings (K24, packbox defaults - HP gives no number): jump_1mm (+0.10 in the
+        Fast profile), jump_5mm, peak_x"""
+        s = self.s
+        return float(s.jump_1mm) + (0.10 if self.profile == "fast" else 0.0), float(s.jump_5mm), float(s.peak_x)
+
+    def jump_limits(self):
+        """the limits P-JUMPS judges with: the summary's (limit_1mm, limit_5mm, limit_peak) when the engine reports
+        them, else the settings'. JUMPS checks the summary's against the settings."""
+        jr = self.summ.get("jumps") if isinstance(self.summ.get("jumps"), dict) else {}
+        own = self.settings_limits()
+        return tuple(float(jr[k]) if isinstance(jr.get(k), (int, float)) else d
+                     for k, d in zip(("limit_1mm", "limit_5mm", "limit_peak"), own))
+
+    def area_ref(self):
+        """(A_ref in mm2 or None, source): the engine's reference area (the parts' volume over the compact height of
+        its pre-pack, summary jumps / scarcity area_ref_cm2); None = the mean of the profile (jump_terms' fallback)"""
+        for key in ("jumps", "scarcity"):
+            v = (self.summ.get(key) or {}).get("area_ref_cm2") if isinstance(self.summ.get(key), dict) else None
+            if v:
+                return 100.0 * float(v), f"{key}.area_ref_cm2"
+        return None, "mean of the profile (the engine reports no reference area)"
+
     def jump_metrics(self, A):
-        L1 = 0.5 if self.profile == "fast" else 0.4
-        L5 = 0.25
-        nzr = np.flatnonzero(A > 1e-6)
-        if not len(nzr):
-            return None
-        k0, k1 = int(nzr[0]), int(nzr[-1])
-        a = A[k0:k1 + 1]
-        mean = float(a.mean())
-        fl = 0.25 * mean
-        rel = lambda x, y: np.abs(y - x) / np.maximum(np.maximum(x, y), fl)
-        r1 = rel(a[:-1], a[1:]) if len(a) > 1 else np.zeros(0)
-        r5 = rel(a[:-5], a[5:]) if len(a) > 5 else np.zeros(0)
-        viol = [dict(z_mm=round((k0 + i + 1) * CS_DZ, 1), kind="1mm", value=round(float(v), 3), limit=L1) for i, v in enumerate(r1) if v > L1]
-        viol += [dict(z_mm=round((k0 + i + 5) * CS_DZ, 1), kind="5mm", value=round(float(v), 3), limit=L5) for i, v in enumerate(r5) if v > L5]
-        low = a < 0.02 * mean
-        gaps, run = 0, 0
-        for x in low:
-            run = run + 1 if x else 0
-            if run == 6:                                          # > 5 mm of < 2 % of the mean area
-                gaps += 1
-        start = float(min(1.0, a[0] / max(a[0], fl))); end = float(min(1.0, a[-1] / max(a[-1], fl)))
-        worst = max([v["value"] - v["limit"] for v in viol] or [0.0])
-        return dict(L1=L1, L5=L5, max1=float(r1.max()) if len(r1) else 0.0, max5=float(r5.max()) if len(r5) else 0.0,
-                    viol=viol, gaps=gaps, start=start, end=end, mean=mean, k0=k0, k1=k1, worst=worst)
+        L1, L5, PX = self.jump_limits()
+        return profile_jumps(A, self.area_ref()[0], L1, L5, PX)
 
     def c_jumps(self):
         if not self.placed:
@@ -1191,56 +1345,109 @@ class _Audit:
         m = self.jump_metrics(A)
         if m is None:
             return self.add("JUMPS", "-", "ERROR", "empty fused-area profile", "area > 0", "meshes not closed?")
-        nv1 = sum(1 for v in m["viol"] if v["kind"] == "1mm"); nv5 = len(m["viol"]) - nv1
-        ok = not m["viol"] and not m["gaps"]
-        wz = max(m["viol"], key=lambda v: v["value"] - v["limit"])["z_mm"] if m["viol"] else None
-        self.add("P-JUMPS", "-", "PASS" if ok else "WARN",
-                 f"max rel. change {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm; {nv1} + {nv5} violations"
-                 + (f" (worst at {wz:g} mm)" if wz is not None else "") + f", {m['gaps']} near-zero gap(s)",
-                 f"<= {m['L1']:.2f} / 1 mm, <= {m['L5']:.2f} / 5 mm, no near-zero gaps", "K24")
-        self.add("P-JUMPS", "ends", "INFO", f"start {m['start']:.2f}, end {m['end']:.2f} of the floor area (0.25 x mean)",
-                 "taper at both ends (SH 8.3.2)", "first / last layer jump from empty powder; not counted as a violation")
-        jr = self.summ.get("jumps")
-        if not jr:
-            self.add("JUMPS", "-", "INFO", f"audit: max {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm", "-",
-                     "engine does not report jumps")
-        else:
-            # like with like: the audit measures interior windows only. Newer engines report the interior figures
-            # (max_rel_*_interior, ok_interior; onset / end windows kind 'taper'); older ones only figures that
-            # include the jump from empty powder at the onset / end, which is no violation (SH 8.3.2)
-            inner = "max_rel_1mm_interior" in jr or "ok_interior" in jr
-            sfx = "_interior" if inner else ""
-            e1, e5 = jr.get("max_rel_1mm" + sfx, jr.get("max_rel_1mm")), jr.get("max_rel_5mm" + sfx, jr.get("max_rel_5mm"))
-            eok = jr.get("ok_interior", jr.get("ok"))
-            off = [x for x, y in ((e1, m["max1"]), (e5, m["max5"])) if x is not None and abs(float(x) - y) > 0.15]
-            contra = eok is True and m["worst"] > 0.10
-            lim = (jr.get("limit_1mm"), jr.get("limit_5mm"))
-            st = "FAIL" if (off and contra) else ("INFO" if off else "PASS")
-            self.add("JUMPS", "-", st, f"engine{' (interior)' if inner else ''}: {e1} / 1 mm, {e5} / 5 mm, ok={eok}, "
-                     f"limits {lim}; audit: {m['max1']:.2f} / {m['max5']:.2f}, {len(m['viol'])} violations",
-                     "engine report = the final layout", "engine reports no violation the meshes show" if st == "FAIL" else
-                     ("values differ (" + ("profile definition or the stagger pass after the report" if inner else
-                                           "the engine's figures include the onset / end of the build") + ")" if off else ""))
-            if lim[0] is not None and abs(float(lim[0]) - m["L1"]) > 1e-6:
-                self.add("JUMPS", "-", "FAIL", f"engine 1 mm limit {lim[0]}", f"{m['L1']:.2f} ({self.profile})", "SH 8.3.3 / DESIGN 3.4")
+        L1, L5, PX = self.jump_limits()
+        aref, asrc = self.area_ref()
+        kinds = {}
+        for v in m["viol"]:
+            kinds.setdefault(v["kind"], []).append(v)
+        at = lambda k: (" at " + ", ".join(f"{v['z_mm']:g}" for v in kinds[k][:4]) + " mm") if kinds.get(k) else ""
+        ref = f"reference area {m['A_ref'] / 100:.1f} cm2 ({asrc})"
+        nj = len(kinds.get("1mm", [])) + len(kinds.get("5mm", []))
+        self.add("P-JUMPS", "interior", "PASS" if not nj else "WARN",
+                 f"max rel. change {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm inside the build; {nj} run(s) over a limit"
+                 + (f" (worst {max(v['value'] - v['limit'] for k in ('1mm', '5mm') for v in kinds.get(k, [])):+.2f} over)" if nj else ""),
+                 f"<= {L1:.2f} / 1 mm, <= {L5:.2f} / 5 mm (packbox defaults, HP gives no number)",
+                 f"K24; change relative to max(A(z), A(z+k), {rel_floor():g} x reference area); {ref}")
+        self.add("P-JUMPS", "peaks", "PASS" if not kinds.get("peak") else "WARN",
+                 f"largest layer {m['peak']:.2f} x the reference area{at('peak')}", f"<= {PX:g} x (peak_x, packbox default)",
+                 "HP56 p6 Fig 2: no layers with many big cross-sections at once; " + ref)
+        for kind, key, txt in (("onset", "onset", "start small"), ("finish", "finish", "finish small")):
+            self.add("P-JUMPS", kind, "PASS" if not kinds.get(kind) else "WARN",
+                     f"{'first' if kind == 'onset' else 'last'} {ONSET_MM:g} mm of the build: up to {m[key]:.2f} x the reference area",
+                     f"<= {ONSET_X:g} x ({txt}: HP56 p6, HP17; packbox default)", "K25; " + ref)
+        self.add("P-JUMPS", "gaps", "PASS" if not m["gaps"] else "WARN", f"{len(m['gaps'])} near-zero gap(s){at('gap')}",
+                 f"none (> {GAP_MM:g} mm below 2 % of the reference area)", "")
+        self._jumps_engine(m, L1, L5, PX, aref)
         cs = self.summ.get("cross_section") or {}
         if cs.get("before") and cs.get("after"):
-            mb = self.jump_metrics(self._resample(cs["before"], cs.get("dz_mm")))
-            # the pass's own result: 'after' also holds the later stagger / settle moves (floor mode 'always' may
-            # raise a jump on purpose - the floor wins there)
-            ma = self.jump_metrics(self._resample(cs.get("after_pass") or cs["after"], cs.get("dz_mm")))
+            # engine profiles in cm2 per dz; the pass's own result: 'after' also holds the later settle moves (floor
+            # mode 'always' may raise a jump on purpose - the floor wins there)
+            mb = self.jump_metrics(100.0 * self._resample(cs["before"], cs.get("dz_mm")))
+            ma = self.jump_metrics(100.0 * self._resample(cs.get("after_pass") or cs["after"], cs.get("dz_mm")))
             if mb and ma:
-                up = ma["worst"] > mb["worst"] + 1e-3
+                up = [f"{lab} {b:.3f} -> {a:.3f}" for lab, b, a in (("largest interior violation", mb["worst"], ma["worst"]),
+                                                                   ("peak", mb["peak"], ma["peak"])) if a > b + 1e-3]
                 self.add("JUMPS", "optimizer", "FAIL" if up else "PASS",
-                         f"largest violation {mb['worst']:.3f} -> {ma['worst']:.3f} (engine profiles)", "never raised (DESIGN 3.6)",
-                         f"{sum((cs.get('moves') or {}).values())} moves" + ("; engine: the cross-section optimizer accepted "
-                                                                             "moves that raise the largest jump" if up else ""))
+                         f"largest interior violation {mb['worst']:.3f} -> {ma['worst']:.3f}, peak {mb['peak']:.2f} -> "
+                         f"{ma['peak']:.2f} x (engine profiles)", "never raised (DESIGN 3.6)",
+                         f"{sum((cs.get('moves') or {}).values())} moves" + ("; reverted by the engine" if cs.get("reverted") else "")
+                         + ("; engine: the cross-section optimizer accepted moves that raise " + ", ".join(up) if up else ""))
         elif cs and not cs.get("enabled", True):
             self.add("JUMPS", "optimizer", "INFO", "cross-section optimizer off", "-", "")
 
-    # =========================================================================== grouping (U-GROUP, P-ZSTAGGER, P-NOARRAY)
+    def _jumps_engine(self, m, L1, L5, PX, aref):
+        """JUMPS: the engine's summary 'jumps' and its reference area against the audit's measurement"""
+        jr = self.summ.get("jumps")
+        if not isinstance(jr, dict) or not jr:
+            return self.add("JUMPS", "-", "INFO", f"audit: max {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm, peak "
+                            f"{m['peak']:.2f}", "-", "engine does not report jumps")
+        # limits: the settings' (K24 packbox defaults) and the fixed start / finish limit
+        s1, s5, sp = self.settings_limits()
+        exp = dict(limit_1mm=s1, limit_5mm=s5, limit_peak=sp, limit_onset=ONSET_X, limit_finish=ONSET_X)
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        bad = [f"{k} {jr.get(k)} != {v:g}" for k, v in exp.items() if not num(jr.get(k)) or abs(float(jr[k]) - v) > 1e-6]
+        self.add("JUMPS", "limits", "FAIL" if bad else "PASS", ", ".join(f"{k} {jr.get(k)}" for k in exp),
+                 f"settings: jump_1mm {float(self.s.jump_1mm):g}{' + 0.10 (Fast)' if self.profile == 'fast' else ''}, "
+                 f"jump_5mm {s5:g}, peak_x {sp:g}; start / finish {ONSET_X:g}",
+                 ("engine report: " + "; ".join(bad)) if bad else "K24 (packbox defaults, adjustable)")
+        # the reference area: the same in jumps and scarcity, = requested volume / compact height of the pre-pack
+        sc = self.summ.get("scarcity") if isinstance(self.summ.get("scarcity"), dict) else {}
+        ej, es, Hmin = jr.get("area_ref_cm2"), sc.get("area_ref_cm2"), sc.get("H_min_mm")
+        vol = 0.0
+        for t in self.templates:
+            v = (t.info or {}).get("volume_cm3")
+            vol += int(t.qty) * (1000.0 * float(v) if v else abs(float(t.mesh.volume)) if t.mesh.is_watertight
+                                 else float(t.mesh.convex_hull.volume))
+        own = vol / max(float(Hmin), 1.0) / 100.0 if Hmin is not None else None
+        bad = []
+        if ej is not None and es is not None and abs(float(ej) - float(es)) > 0.011:
+            bad.append(f"jumps {ej} != scarcity {es} cm2")
+        caged = any(self.is_cage)
+        if own is not None and ej is not None and not caged and abs(float(ej) - own) > 0.011 + 0.01 * own:
+            bad.append(f"{ej} cm2 != requested volume {vol / 1000:.1f} cm3 / H_min {float(Hmin):g} mm = {own:.2f} cm2")
+        self.add("JUMPS", "reference", "FAIL" if bad else ("PASS" if ej is not None else "INFO"),
+                 f"area_ref {ej} cm2 (scarcity {es}), audit {own:.2f} cm2" if own is not None else f"area_ref {ej} cm2",
+                 "parts' volume / compact height of the pre-pack (the same for every layout of the job)",
+                 "; ".join(bad) or ("the cage replaces its contents in the pre-pack: volume not compared" if caged else ""))
+        # the figures: interior maxima, peak, start, finish (engine: slice centres of its per-part profiles; audit: slice
+        # means of its own - small differences are expected)
+        pairs = (("max_rel_1mm_interior", m["max1"], 0.15), ("max_rel_5mm_interior", m["max5"], 0.15),
+                 ("peak_max", m["peak"], 0.1 + 0.1 * m["peak"]), ("onset_max", m["onset"], 0.1 + 0.1 * m["onset"]),
+                 ("finish_max", m["finish"], 0.1 + 0.1 * m["finish"]))
+        off = [f"{k} {jr.get(k)} vs {v:.3f}" for k, v, tol in pairs if jr.get(k) is not None and abs(float(jr[k]) - v) > tol]
+        ev = [v for v in (jr.get("violations") or []) if isinstance(v, dict)]
+        known = {"1mm", "5mm", "taper", "gap", "peak", "onset", "finish"}
+        unk = sorted({str(v.get("kind")) for v in ev} - known)
+        eok = jr.get("ok")
+        self_bad = eok is not None and bool(eok) != (not any(v.get("kind") != "taper" for v in ev))
+        audit_bad = (m["worst"] > 0.10 or m["peak"] > PX + 0.15 or m["onset"] > ONSET_X + 0.15
+                     or m["finish"] > ONSET_X + 0.15 or bool(m["gaps"]))
+        contra = eok is True and audit_bad
+        st = "FAIL" if contra or self_bad or unk else ("INFO" if off else "PASS")
+        ekinds = {}
+        for v in ev:
+            ekinds[v.get("kind")] = ekinds.get(v.get("kind"), 0) + 1
+        self.add("JUMPS", "-", st, f"engine: ok={eok}, " + (", ".join(f"{k} {n}" for k, n in sorted(ekinds.items())) or "no runs")
+                 + f"; audit: {len([v for v in m['viol'] if v['kind'] != 'gap'])} runs over a limit",
+                 "engine report = the final layout",
+                 "; ".join(x for x in ("engine reports ok, the meshes show a violation" if contra else "",
+                                       "engine ok disagrees with its own violations" if self_bad else "",
+                                       ("unknown violation kinds " + ", ".join(unk)) if unk else "",
+                                       ("values differ: " + "; ".join(off)) if off else "") if x))
+
+    # =========================================================================== grouping (U-GROUP, P-NOARRAY)
     def _neigh(self, i, j):
-        """XY footprints closer than their own size (UNDEFINED_TERMS 'neighbour (Z-stagger)')"""
+        """XY footprints closer than their own size (UNDEFINED_TERMS 'neighbour')"""
         gi, gj = self.geo[i], self.geo[j]
         d = _box_dist(gi["lo"][:2], gi["hi"][:2], gj["lo"][:2], gj["hi"][:2])
         size = min(float(np.max(gi["hi"][:2] - gi["lo"][:2])), float(np.max(gj["hi"][:2] - gj["lo"][:2])))
@@ -1253,10 +1460,9 @@ class _Audit:
                 fam.setdefault(id(self.placed[k].template), []).append(k)
         fam = {i: ks for i, ks in fam.items() if len(ks) >= 2}
         if not fam:
-            for rid in ("U-GROUP", "P-ZSTAGGER", "P-NOARRAY", "GROUP"):
+            for rid in ("U-GROUP", "P-NOARRAY", "GROUP"):
                 self.na(rid, "no part with two or more placed copies")
             return
-        zs = float(self.s.zstagger_mm or 0.0)
         rep = {g.get("template"): g for g in (self.summ.get("groups") or []) if isinstance(g, dict)}
         any_grouped = False
         for ks in fam.values():
@@ -1264,35 +1470,39 @@ class _Audit:
             mode = pr.part_grouping(t, self.s)
             G = [self.geo[k] for k in ks]
             n = len(ks)
+            mid = [(g["lo"] + g["hi"]) / 2.0 for g in G]                  # bounding-box centres: the XY lines of HP56 p17
             pairs = [(a, b) for a in range(n) for b in range(a + 1, n)]
             nb = [(a, b) for a, b in pairs if self._neigh(ks[a], ks[b])]
-            aligned = [(a, b) for a, b in pairs if min(abs(G[a]["c"][0] - G[b]["c"][0]), abs(G[a]["c"][1] - G[b]["c"][1])) < 3.0]
+            aligned = [(a, b) for a, b in pairs if min(abs(mid[a][0] - mid[b][0]), abs(mid[a][1] - mid[b][1])) < ALIGN_MM]
+            # straight above: footprints overlap, Z ranges apart, centres closer than 5 mm or 10 % of the footprint
             stacked = [(a, b) for a, b in pairs if _box_dist(G[a]["lo"][:2], G[a]["hi"][:2], G[b]["lo"][:2], G[b]["hi"][:2]) == 0
-                       and (G[a]["lo"][2] >= G[b]["hi"][2] or G[b]["lo"][2] >= G[a]["hi"][2])]
-            stack_bad = [(a, b) for a, b in stacked if np.linalg.norm(G[a]["c"][:2] - G[b]["c"][:2]) < 3.0]
+                       and (G[a]["lo"][2] >= G[b]["hi"][2] - 1e-6 or G[b]["lo"][2] >= G[a]["hi"][2] - 1e-6)]
+            fpm = min(float(np.min(g["hi"][:2] - g["lo"][:2])) for g in G)
+            stack_bad = [(a, b) for a, b in stacked if np.linalg.norm(mid[a][:2] - mid[b][:2]) < max(5.0, 0.1 * fpm)]
             if mode != "grouped":
                 spread = float(np.mean([np.linalg.norm(g["c"][:2] - np.mean([x["c"][:2] for x in G], 0)) for g in G]))
                 self.add("U-GROUP", t.name, "INFO", f"scattered: {n} copies, mean distance to their centroid {spread:.0f} mm",
                          "copies fill gaps anywhere", "per-part setting" if (t.rules or {}).get("grouping") else "build setting")
-                self.add("P-ZSTAGGER", t.name, "INFO", "not applicable", "", "scattered copies are not staggered")
                 arr = self._array_rows(G)
                 st = "WARN" if t.info.get("dense") and arr >= 3 else "INFO"
                 self.add("P-NOARRAY", t.name, st, f"{len(aligned)} aligned pair(s), largest row of {arr} copies on one X / Y line",
                          "no array pattern for dense parts (HP56 p15)", "dense" if t.info.get("dense") else "")
                 continue
             any_grouped = True
+            r = rep.get(t.name) or rep.get(getattr(t, "uid", None) or t.name)
             # one orientation up to a rotation about Z (K19)
             ups = [g["R"][2] for g in G]
             dev = max(_ang(u, ups[0]) for u in ups)
             same = dev <= 2.0
-            r = rep.get(t.name) or rep.get(getattr(t, "uid", None) or t.name)
             note = "K19"
-            st = "PASS" if same else "WARN"
+            if not same:
+                note = ("relaxed orientation: copies that fit in no locked orientation; K19" if t.name in self.relaxed else
+                        "another orientation is allowed only when none of the family's fits; K19")
+            self.add("U-GROUP", f"{t.name}: orientation", "PASS" if same else "WARN",
+                     f"up direction spread {dev:.1f} deg over {n} copies", "<= 2 deg (same up to a Z rotation, HP56 p11)", note)
             if r is not None and r.get("orientation_same") is True and dev > 5.0:
-                st, note = "FAIL", "engine reports one orientation, the layout has several (bookkeeping)"
-            elif not same:
-                note = "another orientation is allowed only when none of the family's fits (logged by the engine); K19"
-            self.add("GROUP", t.name, st, f"up direction spread {dev:.1f} deg over {n} copies", "<= 2 deg (same up to a Z rotation)", note)
+                self.add("GROUP", t.name, "FAIL", f"engine orientation_same True, layout spread {dev:.1f} deg", "equal",
+                         "engine bookkeeping: one orientation reported, the layout has several")
             if t.info.get("warp_prone") and (t.info.get("long_thin") or t.info.get("big")):
                 worst = 0.0
                 for g in G:
@@ -1303,35 +1513,78 @@ class _Audit:
                          f"long axis share along X {worst:.2f} (worst copy)", "<= 0.26: long warpage-prone parts keep Y", "K19, HP56 p14")
             # one neighbourhood: the neighbour graph is connected
             comp = self._components(n, nb)
-            self.add("GROUP", t.name, "PASS" if comp == 1 else "WARN", f"{comp} cluster(s) of neighbouring copies",
-                     "1 (one neighbourhood)", "neighbour = XY footprints closer than their own size")
+            self.add("U-GROUP", f"{t.name}: neighbourhood", "PASS" if comp == 1 else "WARN",
+                     f"{comp} cluster(s) of neighbouring copies", "1 (side by side in one neighbourhood)",
+                     "neighbour = XY footprints closer than their own size (UNDEFINED_TERMS)")
+            # one base plane (LEVEL_TOL); a further level only when the base level is full, similar counts (HP56 p17)
             bot = np.array([g["lo"][2] for g in G])
-            spread = float(np.ptp(bot))
-            self.add("GROUP", t.name, "PASS" if spread <= 2 * zs + 2.0 else "WARN", f"bottoms span {spread:.1f} mm",
-                     f"<= {2 * zs + 2:g} mm (one level +- zstagger)", "HP56 p17 / K6")
-            # Z-stagger of XY neighbours
-            if zs <= 0:
-                self.add("P-ZSTAGGER", t.name, "INFO", "zstagger_mm = 0", "", "Z-stagger switched off in the settings")
-            elif not nb:
-                self.add("P-ZSTAGGER", t.name, "INFO", "no XY-neighbouring copies", f">= {zs:g} mm between neighbours", "")
+            lab, lv = self.levels(bot)
+            cnt = np.bincount(lab).tolist()
+            span = max(float(np.ptp(bot[lab == j])) for j in range(len(lv)))
+            val = (f"{len(lv)} level(s) at {', '.join(f'{z:.1f}' for z in lv)} mm, copies per level {cnt}, "
+                   f"bottoms within a level {span:.2f} mm")
+            if len(lv) == 1:
+                st = "PASS" if span <= LEVEL_TOL + 1e-6 else "WARN"
+                self.add("U-GROUP", f"{t.name}: level", st, val, f"one plane: bottoms within {LEVEL_TOL:g} mm",
+                         "K6 (USER 2026-10-17, HP56 p17)" + ("" if st == "PASS" else "; the bottoms drift along a chain"))
             else:
-                dz = [abs(bot[a] - bot[b]) for a, b in nb]
-                low = sum(1 for d in dz if d < zs - 0.5)
-                self.add("P-ZSTAGGER", t.name, "PASS" if not low else "WARN",
-                         f"{len(nb) - low} of {len(nb)} neighbour pairs staggered, min dz {min(dz):.1f} mm", f">= {zs:g} mm",
-                         "K6" + ("; may be skipped where the lift would exceed the height limit" if low else ""))
-                if r is not None and r.get("min_neighbour_dz_mm") is not None:
-                    self.add("GROUP", t.name, "INFO", f"engine min neighbour dz {r.get('min_neighbour_dz_mm')} mm, audit {min(dz):.1f} mm",
-                             "-", "engine 'groups' report")
-            self.add("P-NOARRAY", t.name, "PASS" if not aligned and not stack_bad else "WARN",
-                     f"{len(aligned)} pair(s) with centres within 3 mm in X or Y, {len(stack_bad)} stacked pair(s) not offset",
-                     "0 (shuffled XY, HP56 p17)", "small cost only")
-            self.add("U-GROUP", t.name, "PASS" if same and comp == 1 else "WARN", f"grouped: {n} copies, {comp} cluster(s), "
-                     f"orientation {'same' if same else 'differs'}", "one neighbourhood, one orientation", "")
-            if r is None and self.summ.get("groups") is None:
+                up = [ks[i] for i in range(n) if lab[i] > 0]
+                fits = [self.geo[k]["name"] for k in up[:6] if self._fits_level(k, lv[0])]
+                diff = max(cnt) - min(cnt)
+                similar = diff <= max(1, round(0.25 * max(cnt)))
+                st = "PASS" if not fits and similar and span <= LEVEL_TOL + 1e-6 else "WARN"
+                why = []
+                if fits:
+                    why.append(f"a further level although {', '.join(fits[:3])} fit(s) on the base level")
+                if not similar:
+                    why.append(f"copies per level {cnt}: not a similar number")
+                if span > LEVEL_TOL + 1e-6:
+                    why.append(f"bottoms within a level span {span:.2f} mm")
+                self.add("U-GROUP", f"{t.name}: level", st, val, "a further level only when the base level is full, a similar "
+                         "number per level", ("; ".join(why) or "further level needed: no room for those copies on the base "
+                                              "level") + "; K6 (HP56 p17)")
+            # the engine's report of the family
+            if r is not None:
+                bad = []
+                elv = [float(z) for z in (r.get("levels_mm") or [])]
+                if len(elv) != len(lv) or any(abs(a - b) > 0.2 for a, b in zip(elv, lv)):
+                    bad.append(f"levels_mm {[round(z, 1) for z in elv]} vs {[round(z, 1) for z in lv]}")
+                if r.get("per_level") is not None and list(r["per_level"]) != cnt:
+                    bad.append(f"per_level {r['per_level']} vs {cnt}")
+                al = int(sum(1 for a, b in pairs for ax in (0, 1) if abs(mid[a][ax] - mid[b][ax]) < ALIGN_MM))
+                note = "; ".join(bad) or "engine 'groups' report"
+                if r.get("aligned") is not None and int(r["aligned"]) != al:
+                    note += f"; aligned {r['aligned']} vs {al} (pair x axis)"
+                self.add("GROUP", t.name, "FAIL" if bad else "PASS", f"engine levels {r.get('levels_mm')}, per level "
+                         f"{r.get('per_level')}, aligned {r.get('aligned')}, spread {r.get('spread')}",
+                         "= the layout (levels, copies per level)", ("engine bookkeeping: " + note) if bad else note)
+            elif self.summ.get("groups") is None:
                 self.add("GROUP", t.name, "INFO", "-", "-", "engine does not report groups")
+            # shuffled XY: no common x / y lines, no copy straight above another
+            self.add("P-NOARRAY", t.name, "PASS" if not aligned and not stack_bad else "WARN",
+                     f"{len(aligned)} pair(s) with centres within {ALIGN_MM:g} mm in X or Y, {len(stack_bad)} copy pair(s) "
+                     f"straight above each other", "0 (shuffled XY, HP56 p17; Z spins allowed, p9)",
+                     "K6; a soft cost of J (group term)" if aligned or stack_bad else "K6")
         if not any_grouped:
             self.add("GROUP", "-", "INFO", "not applicable", "", "no grouped family (all scattered)")
+
+    @staticmethod
+    def levels(bot, tol=LEVEL_TOL):
+        """base levels of a family: the copies' bottoms sorted and split where two neighbours differ by more than tol
+        (UNDEFINED_TERMS 'level': bottoms within 1 mm share one plane). (level of every copy, median height of each)"""
+        bot = np.asarray(bot, float)
+        o = np.argsort(bot)
+        lab = np.zeros(len(bot), int)
+        lab[o] = np.r_[0, np.cumsum(np.diff(bot[o]) > tol)]
+        return lab, [float(np.median(bot[lab == j])) for j in range(int(lab.max()) + 1)]
+
+    def _fits_level(self, k, z):
+        """the bounding box of placement k fits at bottom height z (the family's base level) somewhere in XY, keeping
+        every other part's gap requirement (the part itself left out)"""
+        g = self.geo[k]
+        others = [j for j in range(len(self.placed)) if j != k]
+        return self._aabb_free(g["hi"] - g["lo"], [self.pair_need(k, j) for j in others],
+                               [(self.geo[j]["lo"], self.geo[j]["hi"]) for j in others], z_at=z) is not None
 
     def _array_rows(self, G):
         best = 1
@@ -1403,9 +1656,10 @@ class _Audit:
         self._drop_test(scarce, why)
         self._unplaced_test()
 
-    def _aabb_free(self, size, need, others, z_below=None, step=None):
+    def _aabb_free(self, size, need, others, z_below=None, step=None, z_at=None):
         """lowest box position (x, y, z) where an AABB of `size` keeps `need[j] + margin` from every other AABB and
-        stays inside the clearances, on a grid; None if there is none (below z_below if given)"""
+        stays inside the clearances, on a grid; None if there is none (below z_below if given; only at bottom height
+        z_at if given)"""
         step = step or max(self.pitch, 4.0)
         margin = 2.0 * self.pitch                     # beyond the voxel conservativeness of the engine
         hi = self.lim_hi - size
@@ -1414,6 +1668,9 @@ class _Audit:
         axes = [np.arange(self.lim_lo[j], hi[j] + 1e-9, step) for j in range(3)]
         if z_below is not None:
             axes[2] = axes[2][axes[2] < z_below]
+        if z_at is not None:
+            z = max(float(z_at), float(self.lim_lo[2]))
+            axes[2] = np.array([z]) if z <= hi[2] + 1e-9 else np.zeros(0)
         if not len(axes[2]):
             return None
         X, Y = np.meshgrid(axes[0], axes[1], indexing="ij")
@@ -1507,8 +1764,11 @@ class _Audit:
             except Exception:
                 Rs, tot = [np.eye(3)], np.zeros(1)
             mode = (t.rules or {}).get("orientation", "auto")
-            keep = [R for R, v in zip(Rs, tot) if mode != "auto" or v <= tot.min() + quality_tol(pr.part_quality(t, self.s))]
-            req = float(t.rules.get("gap") or self.s.gap)
+            # allowed: the locked orientations, or with relax_orientation every one the relaxed searches may take
+            q = pr.part_quality(t, self.s)
+            tol = max(orient_tol(q), RELAX_TOL[1]) if self.s.relax_orientation else orient_tol(q)
+            keep = [R for R, v in sorted(zip(Rs, tot), key=lambda x: x[1]) if mode != "auto" or v <= tot.min() + tol]
+            req = self.base_gap(t)
             if t.info.get("dense") and self.s.dense_gap:
                 req = max(req, float(self.s.dense_gap))
             others = [(g["lo"], g["hi"]) for g in self.geo]
@@ -1522,33 +1782,37 @@ class _Audit:
             n = sum(1 for tt, _ in self.unplaced if tt is t)
             if hit is None:
                 self.add("FLOOR", f"{t.name} (x{n} unplaced)", "PASS", "no free region for its box in any allowed orientation",
-                         "unplaced parts do not fit", "")
+                         "unplaced parts do not fit", f"orientations within {tol:.2f} of the best"
+                         + (" (relaxed searches included)" if self.s.relax_orientation else " (relax_orientation off)"))
             else:
                 self.add("FLOOR", f"{t.name} (x{n} unplaced)", "FAIL", f"its bounding box fits at {np.round(hit[1], 0).tolist()} mm",
-                         "unplaced parts do not fit", "the packer left out a part that fits into free space (allowed orientation)")
+                         "unplaced parts do not fit", f"the packer left out a part that fits into free space (an orientation "
+                         f"within {tol:.2f} of the best" + (", the relaxed searches included)" if self.s.relax_orientation else ")"))
 
     # =========================================================================== process
     def c_density(self):
         if not self.placed:
             return self.na("B-DENSITY", "nothing placed")
+        # as SmartStream measures it (HPSS, K5): the occupied share of the build volume up to the highest part - the
+        # volume of every printed solid (the cage included) over the platform area times the top of the highest part
         vol = sum(abs(float(p.template.mesh.volume)) for p in self.placed)
         X, Y = self.box[:2]
         dens = vol / (X * Y * self.H_used) if self.H_used > 0 else 0.0
         used = [p.template for k, p in enumerate(self.placed) if not self.is_cage[k]]
         dense = any(t.info.get("dense") for t in used)
         mech = any(pr.part_shares(t, self.s)["mechanical"] >= 0.5 for t in used)
-        hp = (0.08, 0.10) if (dense or mech) else (0.08, 0.12)
-        shop = (0.12, 0.22) if (dense or mech) else (0.15, 0.22)
-        in_hp, in_sh = hp[0] <= dens <= hp[1], shop[0] <= dens <= shop[1]
-        st = "WARN" if dens > 0.20 and dense else ("AMBIG" if in_hp != in_sh else "INFO")
-        self.add("B-DENSITY", "-", st, f"{100 * dens:.1f} % of the used height ({100 * vol / float(np.prod(self.box)):.1f} % of the box)",
-                 f"HP56 {100 * hp[0]:.0f}-{100 * hp[1]:.0f} % / SH {100 * shop[0]:.0f}-{100 * shop[1]:.0f} %",
-                 ("K5: inside one source's band only" if st == "AMBIG" else "K5") + ("; > 20 % with dense parts (HP56 p15)" if st == "WARN" else ""))
+        lo, hi = (0.08, 0.10) if (dense or mech) else (0.08, 0.12)
+        st = "WARN" if dens > 0.20 else ("PASS" if lo <= dens <= hi else "INFO")
+        self.add("B-DENSITY", "-", st, f"{100 * dens:.1f} % of the build volume up to the highest part ({self.H_used:.1f} mm; "
+                 f"{100 * vol / float(np.prod(self.box)):.1f} % of the box)",
+                 f"{100 * lo:.0f}-{100 * hi:.0f} % (HP56 p5" + (", p16 / p19: dense or mechanical" if dense or mech else "")
+                 + "), > 20 % strongly discouraged (HP56 p16)",
+                 "K5 (HPSS definition)" + ("; above 20 %" if st == "WARN" else "; outside the band: advice only (L5)" if st == "INFO" else ""))
         dn = (self.summ.get("density") or {}).get("used")
         if dn is not None and dens > 0:
             rel = abs(float(dn) - dens) / dens
             self.add("B-DENSITY", "summary", "FAIL" if rel > 0.05 else "PASS", f"engine {100 * float(dn):.2f} %, audit {100 * dens:.2f} %",
-                     "equal (+-5 %)", "engine bookkeeping" if rel > 0.05 else "")
+                     "equal (+-5 %)", "engine bookkeeping: density.used is not the SmartStream measure" if rel > 0.05 else "")
         A = getattr(self, "_A", None)
         if A is not None:
             nzr = np.flatnonzero(A > 1e-6)
@@ -1556,7 +1820,7 @@ class _Audit:
                 k0, k1 = nzr[0], nzr[-1]
                 mid = A[int(k0 + 0.2 * (k1 - k0)):int(k0 + 0.8 * (k1 - k0)) + 1] / (X * Y)
                 self.add("B-DENSITY", "layers", "INFO", f"fused area per layer in the middle 60 %: {100 * mid.min():.1f}-{100 * mid.max():.1f} %",
-                         "SH 8.3.2: 15-22 %", "K25")
+                         "as even as possible (HP56 Fig 2d); HP gives no band", "K25")
 
     def c_advice(self):
         adv = self.summ.get("advice")
@@ -1660,8 +1924,18 @@ class _Audit:
         else:
             bad = []
             Jg, Jf = op.get("J_greedy"), op.get("J_final")
-            if Jg is not None and Jf is not None and float(Jf) > float(Jg) + 1e-6:
-                bad.append(f"J_final {Jf} > J_greedy {Jg}")
+            # floor mode 'always': the settle pass after the optimizers lowers every free part on purpose (the floor
+            # wins, DESIGN 3.3) and may raise J; the guarantee holds up to the stage before it
+            stages = [x for x in ((ob or {}).get("stages") or []) if isinstance(x, dict) and x.get("J") is not None]
+            Jc = Jf
+            if stages and stages[-1].get("stage") == "settle" and len(stages) > 1:
+                Jc = stages[-2]["J"]
+                if Jf is not None and float(Jf) > float(Jc) + 1e-6:
+                    self.add("INV-summary", "settle", "INFO", f"J {Jc} -> {Jf} by the settle pass "
+                             f"({(S.get('settle') or {}).get('moves', '?')} moves, {(S.get('settle') or {}).get('lowered_mm', '?')} mm)",
+                             "floor mode 'always': the floor wins", "the settle pass ignores the thermal terms of J (P-JUMPS)")
+            if Jg is not None and Jc is not None and float(Jc) > float(Jg) + 1e-6:
+                bad.append(f"J_final {Jc} > J_greedy {Jg}" + (" (before the settle pass)" if Jc != Jf else ""))
             tr = op.get("trace") or []
             bj = [float(x[1]) for x in tr if isinstance(x, (list, tuple)) and len(x) > 1 and x[1] is not None]
             if any(b > a + 1e-6 for a, b in zip(bj[:-1], bj[1:])):
@@ -1680,11 +1954,44 @@ class _Audit:
                            and p.template.name not in keys})
             self.add("INV-summary", "templates", "FAIL" if miss else "PASS", f"{len(tl)} templates reported",
                      "every placed template (cage included)", ("missing: " + ", ".join(miss[:5])) if miss else "")
+        self._summary_v4()
         ca = S.get("conflicts_applied")
         if ca is None:
             self.add("AMB", "conflicts", "INFO", "-", "-", "engine does not report conflicts_applied")
         else:
+            # rule book 4: resolution {"hp": ...} only; the ids of retired (shop-handbook) conflicts are unknown
             unk = [c.get("id") for c in ca if isinstance(c, dict) and c.get("id") not in CONFLICT_BY_ID]
-            ids = ", ".join(f"{c.get('id')} ({c.get('mode')})" for c in ca if isinstance(c, dict))
-            self.add("AMB", "conflicts", "FAIL" if unk else "INFO", ids or "none", "ids from packbox_rules.CONFLICTS",
-                     ("unknown ids: " + ", ".join(map(str, unk))) if unk else "conflicts the engine applied")
+            off = [c.get("id") for c in ca if isinstance(c, dict) and c.get("id") in CONFLICT_BY_ID
+                   and (c.get("mode", "hp") != "hp" or (c.get("resolution") is not None
+                                                        and c["resolution"] != CONFLICT_BY_ID[c["id"]]["resolution"].get("hp")))]
+            ids = ", ".join(str(c.get("id")) for c in ca if isinstance(c, dict))
+            note = "; ".join(x for x in (("unknown or retired ids: " + ", ".join(map(str, unk))) if unk else "",
+                                         ("mode / resolution not the rule book's: " + ", ".join(map(str, off))) if off else "") if x)
+            self.add("AMB", "conflicts", "FAIL" if unk or off else "INFO", ids or "none",
+                     "ids and resolutions of packbox_rules.CONFLICTS", note or "conflicts the engine applied")
+
+    def _summary_v4(self):
+        """INV-summary 'v4': the HP-only rule book (no shop priority, no Z-stagger) and the relaxed-orientation list"""
+        S, bad = self.summ, []
+        st = S.get("settings") if isinstance(S.get("settings"), dict) else {}
+        if str(st.get("rule_priority", "hp")).lower() != "hp":
+            bad.append(f"rule_priority {st.get('rule_priority')} (v4: HP documents only)")
+        if float(st.get("zstagger_mm") or 0.0) != 0.0:
+            bad.append(f"zstagger_mm {st.get('zstagger_mm')} (v4: no Z-stagger)")
+        if S.get("stagger") is not None:
+            bad.append("summary stagger is set (v4 has no Z-stagger pass)")
+        rel = S.get("relaxed_orientation")
+        names = {t.name for t in self.templates} | {p.template.name for p in self.placed}
+        if rel is not None:
+            if not isinstance(rel, (list, tuple)):
+                bad.append(f"relaxed_orientation {type(rel).__name__}, not a list")
+            else:
+                unk = [n for n in rel if n not in names]
+                if unk:
+                    bad.append("relaxed_orientation names unknown parts: " + ", ".join(map(str, unk[:4])))
+                if rel and not self.s.relax_orientation:
+                    bad.append("relaxed_orientation is not empty with relax_orientation off")
+        self.add("INV-summary", "v4", "FAIL" if bad else "PASS",
+                 f"rule_priority {st.get('rule_priority', '-')}, zstagger_mm {st.get('zstagger_mm', '-')}, stagger "
+                 f"{S.get('stagger')}, relaxed_orientation {rel if rel is not None else '-'}, run_time {st.get('run_time', '-')}",
+                 "hp, 0, None; relaxed parts are parts of the job", "; ".join(bad) or ("relaxed: " + ", ".join(rel) if rel else ""))

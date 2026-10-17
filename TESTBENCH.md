@@ -1,13 +1,16 @@
-# packbox testbench 3
+# packbox testbench 4
 
 The testbench packs test jobs with the real engine and audits every finished layout against the rule book
-(`packbox_rules`), one or more result rows per rule id. It answers two questions of the owner (requirement 2,
-2026-10-17): **where does the code break** (FAIL / ERROR) and **where are the guides ambiguous** (AMBIG, with the
-conflict id K* of `packbox_rules.CONFLICTS`).
+(`packbox_rules`, rule book 4.0: HP documents and HP partners only), one or more result rows per rule id - every rule
+1:1, **isolated** (one part per job, and scenarios that exercise one rule) and **holistic** (many parts per job). It
+answers two questions of the owner (requirement 2, 2026-10-17): **where does the code break** (FAIL / ERROR) and
+**where are the guides ambiguous** (AMBIG, with the conflict id K* of `packbox_rules.CONFLICTS`), plus the question
+of the v4 review: **did the packer really avoid stair-stepping?** (ORI-lock: the stair-stepping share of the chosen
+vs. the best orientation, per part and over the build).
 
 ```
-python testbench.py --profile quick                  # smoke test: 6 classes, STL, short budgets (~10 min)
-python testbench.py --profile standard --random 8    # every class in STEP / STL / 3MF, goals, HP / shop rules
+python testbench.py --profile quick                  # smoke test: 6 classes, STL, every rule id, short budgets
+python testbench.py --profile standard --random 8    # every class in STEP / STL / 3MF and goal, every scenario
 python testbench.py --profile full                   # + qualities 0.2 / 0.8, every holistic job and trap
 python testbench.py PARTS_DIR --profile quick        # your own files too (optional PARTS_DIR/parts.csv)
 python testbench.py --profile quick --api            # + smoke test of the app endpoints
@@ -16,55 +19,72 @@ python packbox_testparts.py -o parts_out             # generate the test parts a
 ```
 
 Options: `--jobs` (comma list: parts, issue, region, single, holistic, trap, robust, random, api), `--random N`
-and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps use their own boxes), `--workers`
-(engine processes per job, default 1), `--no-files` (no preview images), `-o` (output folder).
+and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps and the scenarios that need a
+particular box use their own), `--workers` (engine processes per job, default 1), `--no-files` (no preview images),
+`-o` (output folder).
 
 Output in `-o` (default `testbench_out`): **report.html** (status tiles, the rule x status matrix with level, what is
-checked and the sources, every FAIL / ERROR / WARN / AMBIG row sorted by severity with its diagnosis, the job table),
-**results.csv** / **results.json** (one row per check: job, part, rule, status, value, expected, note, source),
-**jobs.csv** (one row per packing job; `density_pct` is the packing density of the used build height as B-DENSITY
-and the report use it, `box_fill_pct` the part volume over the whole box). Exit code 1 when any row is FAIL or ERROR.
+checked, the sources and the number of isolated / holistic jobs that judged the rule, the rule ids never judged, every
+FAIL / ERROR / WARN / AMBIG row sorted by severity with its diagnosis, the job table), **results.csv** /
+**results.json** (one row per check: job, part, rule, status, value, expected, note, source), **jobs.csv** (one row per
+packing job; `density_pct` is the packing density as SmartStream measures it - the part volume over the build volume
+up to the highest part, as B-DENSITY and the report use it -, `box_fill_pct` the part volume over the whole box). The
+console ends with the coverage line ("N of 51 rule ids judged (... isolated, ... holistic); never judged: ..."). Exit
+code 1 when any row is FAIL or ERROR.
 
 ## Statuses
 
 | status | meaning |
 |---|---|
-| FAIL | a hard rule (L0) is broken, or a bug: engine bookkeeping that contradicts the layout, a rule-book function that contradicts itself, an optimizer guarantee that does not hold, a test part the rule book misclassifies |
+| FAIL | a hard rule (L0) is broken, or a bug: engine bookkeeping that contradicts the layout, a rule-book function that contradicts itself, an optimizer guarantee that does not hold, the orientation lock broken for a part that is not relaxed, a test part the rule book misclassifies |
 | ERROR | a check or a packing job raised an exception (traceback in the note); every rule the crashed check owns and had not judged yet gets an ERROR row too (never 'not applicable') |
-| WARN | a rule is not met, but the settings allow it (goal mix, quality slider, a rule switched off, the trade-off against a heavier term is named in the note) |
-| AMBIG | the guides do not decide: the conflict id (K1-K30) is cited. A conflict the active `rule_priority` resolves (K2, K9) and a tie of the rule book's own weights are INFO |
+| WARN | a rule is not met, but the settings allow it (goal mix, quality slider, a relaxed orientation, a soft term of J traded against a heavier one - the note names it) |
+| AMBIG | the guides do not decide: the conflict id (K1-K31) is cited. A conflict the rule book resolves (K2, K4) and a tie of the rule book's own weights are INFO |
 | PASS | the rule is met |
-| INFO | a measurement, a rule that does not apply to this job (with the reason), or a summary key the engine does not report yet |
+| INFO | a measurement, a rule that does not apply to this job (with the reason), or a summary key the engine does not report |
 
 ## Profiles and jobs
 
-| profile | single-part jobs | holistic jobs | traps | formats | budget per stage |
+| profile | single-part jobs (isolated) | holistic jobs and scenarios | traps | formats | budget per stage |
 |---|---|---|---|---|---|
-| quick | plate, bracket, rod_short, thinwall_box, mushroom, relief_emboss x balanced x q 0.5 x HP | mix, tpu_shop | centre | STL | 4 s, orientation search fast |
-| standard | all 16 classes x look / accuracy / mechanical x q 0.5 x HP / shop | mix, floor_always, floor_off, pa12w, tpu_shop, scarce, flat_parallel | centre, plates | STEP, STL, 3MF | 15 s |
-| full | all 16 classes x balanced / look / accuracy / mechanical x q 0.2 / 0.8 x HP / shop | all (+ dense_fr, critical) | all | STEP, STL, 3MF | 40 s |
+| quick | plate, bracket, rod_short, thinwall_box, mushroom, relief_emboss x balanced x q 0.5 | mix, tpu, pa12w, flat_parallel, group_plane, group_levels, thermal_ends, orient_lock, orient_relax | centre | STL | 4 s, orientation search fast |
+| standard | all 16 classes x look / accuracy / mechanical x q 0.5 | mix, floor_always, floor_off, pa12w, tpu, scarce, flat_parallel, group_plane, group_levels, thermal_ends, jump_limits, orient_lock, orient_relax, orient_norelax | centre, plates | STEP, STL, 3MF | 15 s |
+| full | all 16 classes x balanced / look / accuracy / mechanical x q 0.2 / 0.8 | all (+ dense_fr, critical) | all | STEP, STL, 3MF | 40 s |
 
-Every job runs with 1 attempt (deterministic), `--workers` processes and the profile's budget for the optimizer,
-the cross-section optimizer and the compactor. Single-part jobs take one format per class in turn; the analysis
-check (parts) covers every format.
+Every job runs with 1 attempt, `--workers` processes and the profile's time budget for the optimizer, the
+cross-section optimizer and the compactor (time budgets: results may differ from run to run on a loaded machine).
+Single-part jobs take one format per class in turn; the analysis check (parts) covers every format. The quick profile
+judges every rule id at least once.
 
 * **parts** - `packbox_testparts` builds each class part with cadquery (STEP exact, STL and 3MF from its
   tessellation) and knows the analysis it must get from its own dimensions and the definitions of
   `packbox_rules.UNDEFINED_TERMS`, not from `analyze()`. A mismatch is a finding about the rule book (the note names
-  the cause and the line, see `packbox_testparts.KNOWN_FINDINGS`).
+  the cause, see `packbox_testparts.KNOWN_FINDINGS`).
 * **issue** - the issue map (`packbox_rules.issue_map`) of class parts in known orientations
   (`packbox_testparts.ISSUE_CASES`): plate flat -> flat top, plate tilted 10 deg -> stair-stepping, bracket with a
   horizontal hole -> hole, thin vertical walls -> thin wall, plate facing Y in PA12W -> tiger stripes (none in PA12),
-  picked cosmetic face up -> required face, embossed text up -> face (HP first) / none (shop first, K4), mushroom ->
-  flat overhang (none when flipped); plus the consistency with `hp_penalty` (below).
+  picked cosmetic face up -> required face, embossed text up -> face, embossed text down -> none (K4 resolved: face
+  down, HP56 p7-8 Fig 4), a TPU plate -> flat top like PA12 (K31), mushroom -> flat overhang (none when flipped);
+  plus the consistency with `hp_penalty` (below).
 * **region** - face picking (requirement 4) on the engine's own mesh of STEP and STL files.
 * **single** - one part per job, audited: every orientation rule of its class in isolation.
-* **holistic** - many parts per job, audited: per-part grouping (grouped plates, scattered rods), floor modes,
-  materials (PA12, PA12W, TPU, PA12FR), rule priorities, a scarce box, C-PARALLEL, critical parts.
+* **holistic** - many parts per job, audited. The general jobs: per-part grouping (mix: grouped plates, scattered
+  rods), floor modes (floor_always: the settle pass may raise J on purpose, INV-summary judges the stage before it),
+  materials (pa12w, tpu - the normal gap, no TPU gap in v4 -, dense_fr), a scarce box, C-PARALLEL (flat_parallel),
+  critical parts. The scenarios of the v4 rules:
+
+  | scenario | parts, settings | rule exercised |
+  |---|---|---|
+  | group_plane | 6 brackets + 4 tubes grouped, 2 spheres; 300 x 220 x 220 | U-GROUP: side by side, bottoms in one plane (1 mm), one orientation up to Z spins; P-NOARRAY shuffled XY; GROUP engine report |
+  | group_levels | 12 pins blocks grouped; 150 x 110 x 80 | U-GROUP: a family that does not fit one level - a further level only when the base level is full (the audit tries every copy above the base on the base level), a similar number per level |
+  | thermal_ends | ribbed panel, 3 plates, 2 cones, 2 spheres; 300 x 220 x 220 | P-JUMPS: start and finish small (first / last 3 mm <= 1x the reference area), peaks, interior jumps; JUMPS reference area |
+  | jump_limits | 3 plates, 2 hollow boxes, 2 cones; Fast, jump_1mm 0.30, jump_5mm 0.20, peak_x 1.3 | JUMPS: the adjustable limits reach the engine's report (1 mm limit 0.40 with Fast's +0.10) |
+  | orient_lock | 2 brackets with a load axis, 2 rods, debossed relief, cone; quality 0.8, roomy box | ORI-lock: every copy in its best orientation (+ Z spins); U-LOAD |
+  | orient_relax | 9 plates 80 x 60 x 4; 90 x 110 x 87, quality 0.8 | ORI-lock: the standing plates fill the floor, a further plate fits only lying flat on top - the relaxed search (relax_orientation) |
+  | orient_norelax | as orient_relax, relax_orientation off | ORI-lock: the copies stay locked, the rest is unplaced; FLOOR judges the unplaced ones with the lock's tolerance |
 * **trap** - optimizer traps (requirement 3): instances where greedy placement with the centre pull of critical parts
   takes the middle with the first part and leaves no room for the rest; a known layout places everything.
-  Skipped with INFO while `packbox_optimizer` is not importable; the job still runs and the INFO row says whether
-  greedy placement misses the layout (with the v2.5 engine it places 1 of 2 and 1 of 4 parts: the traps hold).
+  Skipped with INFO while `packbox_optimizer` is not importable.
 * **robust** - open mesh, inverted normals, two bodies in one STL, two solids in one STEP, a 2 mm cube (cage), a
   700 mm bar (longer than the 577 mm usable space diagonal of the 5600 box: fits in no orientation; the ROBUST row
   expects it unplaced only when it is longer than the diagonal of the box in use), a bracket exported in inches; all
@@ -72,87 +92,86 @@ check (parts) covers every format.
 * **random** - `--random N` parts of random kinds, sizes, orientations in the file and formats: analysis check plus
   one audited holistic job.
 * **api** - in-process app server on a free port: config, upload, part mesh / preview, region, rules, pack, job,
-  frames, job geometry, PDF export. An endpoint answering 404 / 501 (a lost route, or a module the app could not
-  load: the PDF export answers 501 without packbox_report) is a FAIL; `--lenient` makes it INFO "not implemented:
-  skipped" for a partial app. The config check FAILs without the `rulebook` key.
+  frames, job geometry, PDF export. An endpoint answering 404 / 501 is a FAIL; `--lenient` makes it INFO "not
+  implemented: skipped" for a partial app. The config check FAILs without the `rulebook` key.
 
 ## Checks
 
 Thresholds below are the audit's (`packbox_audit.py`); "weight" is the part's goal-mix weight of the term
 (`packbox_rules.part_weights`). An orientation rule that is not met gives WARN when its weight is >= 0.5 for the
 part's goals (the note says whether the rule-book best candidate misses it too or which heavier terms it was traded
-against), INFO when the weight is lower. Orientation rules are judged once per template and up direction.
+against), INFO when the weight is lower. Orientation rules are judged once per template and up direction. Sources
+are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = packbox default, USER = the owner's decision).
 
 ### L0 hard constraints and invariants
 
 | id | measured (independently of the engine's bookkeeping) | PASS | WARN | FAIL | sources |
 |---|---|---|---|---|---|
 | INV-count | placed copies (cage excluded) + unplaced vs. requested; summary `placed` / `requested` | equal, no copy twice | - | a copy missing, duplicated or both placed and unplaced; summary disagrees | PB |
-| INV-box | bounds of every placed mesh from R, t (ceiling included); det(R); engine lo / hi | all inside `wall_xy` / `wall_z` / `wall_top` (+-0.001 mm) | - | a part outside; R not a rotation; stale lo / hi | SH 6.2 p19, HP56 p39, HP56 p28 |
-| C-BOX | same, per clearance; the clearance settings | inside | a clearance below the guides (10 / 5 / 10 mm) | outside | SH 6.2 p19, HP56 p39, HP56 p28 |
-| INV-gap | exact mesh distance (FCL on the audit's own BVH models) of every pair vs. max(gap_i, gap_j), each never below 3 mm (K13); containment (own ray-parity test, no rtree) | every pair >= its requirement | - | a pair too close or one part inside another; engine gap requirement below the rule's | HP56 p5, SH 6.2 |
-| C-GAP | the same minimum without the dense rule (part gap or build gap, never below 3 mm, TPU 6 mm); the build gap and every part's own gap | >= 5 mm | a gap setting 3-5 mm (K13) | a pair below its requirement, or a gap setting below 3 mm | HP56 p5, SH 6.2 p19 |
-| C-DENSEGAP | nearest neighbour of every dense part (TPU: 6 mm everywhere) | >= dense_gap | dense gap switched off | < dense_gap | HP56 p5 / p7 / p15 / p27, SH 10.2 |
+| INV-box | bounds of every placed mesh from R, t (ceiling included); det(R); engine lo / hi | all inside `wall_xy` / `wall_z` / `wall_top` (+-0.001 mm) | - | a part outside; R not a rotation; stale lo / hi | HP56 p39, p28 Fig 25, HP17, PB |
+| C-BOX | same, per clearance; the clearance settings | inside | a clearance below 10 mm side walls (HP56 p39) or the floor / ceiling defaults 5 / 10 mm (PB) | outside | HP56 p39, p28, HP17, PB |
+| INV-gap | exact mesh distance (FCL on the audit's own BVH models) of every pair vs. max(gap_i, gap_j), each never below 3 mm (K13); containment (own ray-parity test, no rtree) | every pair >= its requirement | - | a pair too close or one part inside another; engine gap requirement below the rule's | HP56 p5, HPDG, HP1200 |
+| C-GAP | the same minimum without the dense rule (part gap or build gap, never below 3 mm; every material alike - no TPU gap in v4, K31); the build gap and every part's own gap | >= 5 mm | a gap setting below 5 mm (HPDG allows 3 mm; a setting below 3 mm is packed with 3 mm, K13) | a pair below its requirement | HP56 p5, HPDG, HP1200 |
+| C-DENSEGAP | nearest neighbour of every dense part | >= dense_gap | dense gap switched off | < dense_gap | HP56 p5 / p7 / p16 / p27, HP17 |
 | C-PARALLEL | flat & thin parts, qty >= 4, mechanical share >= 0.5: nearest copy | >= dense_gap | - | closer | HP56 p19 |
 | INV-spin | spin-invariant terms of `hp_penalty` (all but longy, tiger; warp for small plates) after 37 / 113 deg about Z | unchanged (+-0.002) | - | changed: bug in the rule book | PB |
-| INV-summary | objective J = sum of its terms (within the reporting precision: J 1e-3, terms 1e-4); J_final <= J_greedy; monotone best-J trace; templates list complete; J consistent | consistent | - | inconsistent | PB, DESIGN 3.4-3.8 |
-| ISSUES | `issue_map` of every placed part in its final R (INFO: share per problem); consistency with `hp_penalty` | coloured faces (share >= 0.002) imply the term > 0; stair, tiger, top (and thinwall with HP first) > 0 imply coloured faces | - | the two disagree: bug in the rule book | PB, packbox_rules.ISSUES |
+| INV-summary | objective J = sum of its terms (within the reporting precision); J_final <= J_greedy (floor mode always: the stage before the settle pass, the settle rise is an INFO row); monotone best-J trace; templates list complete; v4 keys: rule_priority hp, zstagger_mm 0, `stagger` None, `relaxed_orientation` names parts of the job and is empty with relax_orientation off | consistent | - | inconsistent | PB, DESIGN 3.4-3.8 |
+| ISSUES | `issue_map` of every placed part in its final R (INFO: share per problem); consistency with `hp_penalty` | coloured faces (share >= 0.002) imply the term > 0; stair, tiger, top and thinwall > 0 imply coloured faces | - | the two disagree: bug in the rule book | PB, packbox_rules.ISSUES |
 
 ### L1 explicit part requirements
 
 | id | measured | PASS | WARN | AMBIG / INFO | sources |
 |---|---|---|---|---|---|
-| U-FACE | every face role region (`face_role_regions`) in the final R: wrong-facing share and stepping band | region faces the right way, outside the band | otherwise | AMBIG K4 (embossed text), K22 (groove + sealing face), K26 (thin cosmetic panel) | HP56 p7-8, HP56 p10, SH 5.2.1, SH 5.4, SH 12 |
-| U-HOLES | hole axes of parts with "holes critical" | <= 10 deg from vertical | otherwise | INFO no holes detected | HP56 p11, SH 5.2.4, SH 5.4 |
-| U-LOAD | load axis out of the XY plane | <= 10 deg | otherwise | - | SH 5.1.1, SH 2.2.1, SH 5.4 |
-| U-CRIT | XY centre distance (0 = centre, 1 = wall) and bottom height of critical parts | <= 0.35 or better than the others, and lowest quarter, within 5 mm of the floor clearance or lower than the others (no other part: the absolute limits only) | otherwise | - | HP56 p11-12 |
-| U-GROUP | grouped families: same up direction, one cluster of neighbours; scattered: spread (INFO) | both | otherwise | - | USER 2026-10-17, HP56 p11 / p17, SH 5.5 |
+| U-FACE | every face role region (`face_role_regions`) in the final R: wrong-facing share and stepping band; debossed text up, every other role down | region faces the right way, outside the band | otherwise (PA12W: a down face must be tilted, K23) | INFO K4 resolved for embossed text (HP56 p7 / Fig 4 down, p11 up); INFO a role rule book 4 does not know (e.g. v3 'groove') | HP56 p7-8 Fig 4, p10, p24 |
+| U-HOLES | hole axes of parts with "holes critical" | <= 10 deg from vertical | otherwise | INFO no holes detected | HP56 p11, p16, HP17 |
+| U-LOAD | load axis out of the XY plane | <= 10 deg | otherwise | - | USER, HP56 p19-20 |
+| U-CRIT | XY centre distance (0 = centre, 1 = corner) and bottom height of critical parts | <= 0.35 or better than the others, and lowest quarter, within 5 mm of the floor clearance or lower than the others | otherwise | - | HP56 p11-12 |
+| U-GROUP | grouped families, one row each: orientation (up direction spread over the copies), neighbourhood (clusters of copies whose footprints are closer than their own size), level (base levels: bottoms sorted and split where they differ by more than LEVEL_TOL 1 mm; copies per level; every copy above the base level is tried on the base level - its bounding box at that height in free space, every gap kept); scattered: spread (INFO) | <= 2 deg; one cluster; one plane (bottoms within 1 mm), or further levels that were needed (no copy above fits on the base) with a similar number per level (max - min <= max(1, 25 % of the largest)) | otherwise; the note names the copies that fit on the base level | - | USER 2026-10-17, HP56 p17, p11, p9 |
 
 ### L2 / L3 orientation (per template and up direction)
 
 | id | measured on the final R (`hp_penalty` term) | PASS when | AMBIG | sources |
 |---|---|---|---|---|
-| ORI-optimal | penalty with O-XSEC vs. the best allowed candidate that fits the box (`orientation_penalties`, two-stage) | regret <= quality tolerance 3 (1 - q)^2 + 0.08 (+0.03); FAIL otherwise (note: whether the engine skipped O-XSEC); FAIL when the engine's stored penalty of the orientation index matches neither the exact O-XSEC nor the one the engine used; INFO 'estimated O-XSEC' when it ranked by orientation_penalties' estimate | - | PB, DESIGN 2 |
+| ORI-optimal | penalty with O-XSEC vs. the best allowed candidate that fits the box (`orientation_penalties`, two-stage) | regret <= the quality tolerance 0.05 + 1.5 max(0, 1 - 2q)^2 (+0.03); WARN for a part in `relaxed_orientation` within the relaxed search's 0.9; FAIL otherwise; FAIL when the engine's stored penalty of the orientation index matches neither the exact O-XSEC nor the one the engine used | - | PB, DESIGN 2 |
+| ORI-lock | the engine's orientation lock per part: every copy's penalty `t.penalty[orient_index]` <= `t.pen_lock`, the lock >= best + tolerance, R = orients[orient_index]; then the O-STAIR share of the chosen orientation vs. the engine's best orientation (and the least any candidate allows), per part and area-weighted over the build | every copy within the lock; stair-stepping <= the best orientation's + 1 % of the surface | a relaxed part with copies above the lock; more stair-stepping than the best (relaxed, or traded within the quality tolerance) | FAIL: a copy above the lock that is not relaxed (or relax_orientation off), bookkeeping | HP56 p7, p24, p11, PB |
 | AMB | candidates within 0.03 (2 %) of the best with up axes > 25 deg apart and different terms | one clear optimum | AMBIG: tie, the terms pulling apart and a conflict listed by two of their rules; INFO 'rule-book tie' otherwise | CONFLICTS |
-| O-STAIR | stair (shallow up x1, down x0.3, 0-1 deg x2) | <= 5 % | - (K12 noted for flat panels) | HP56 p7, p24, SH 5.1.2, 5.2.4 |
-| O-CAPIL | top (near-horizontal up-facing area) | <= 10 % | - | HP56 p28, SH 5.2.2, 10.4 |
-| O-LAST | last (planar up faces in the top 3 mm) | <= 8 % | - | HP56 p7, p10, p18, p28, p33, SH 5.2.2 / 5.2.5 / 10.5 |
-| O-FIRST | first (planar down faces in the bottom 3 mm) | <= 8 % | K3 when no candidate has both a small start and no overhang | HP56 p28-29, SH 5.2.5 |
-| O-XSEC | xsec (part's own area profile) | <= 0.05 | - | SH 5.1.4, 8.3.3 / 8.3.4, HP56 p13 |
-| O-BLEED | bleed (flat overhang above the base) | <= 5 % | (K3, see O-FIRST) | HP56 p26 |
-| O-HEIGHT | height / length | <= lowest candidate + 0.05 | - | HP56 p18-20, SH 5.3 |
-| O-WARP | tilt of the thin axis of flat & thin parts | flat (<= 3 deg); small parts also sideways along Y; shop first + flat panel: 3-5 deg | K1 (HP flat vs. SH 3-5 deg) for flat panels, K17 (small thin parts with thin walls) | HP56 p11, p14-17, SH 2.1.1, 5.1.3, 5.4, 11 |
-| O-LONG | long axis of thin & long parts; for strips (middle >= 1.5 x thin) the middle / thin axis | long axis horizontal (>= 80 deg) in both modes; HP first a strip on its edge when <= big_part_mm, flat when bigger (<= 10 deg) | INFO K2 'resolved by rule priority' for strips (other variant met or not); INFO K20 for shafts | HP56 p13, p18, SH 5.4, HP17 |
+| O-STAIR | stair (shallow up x1, down x0.3, 0-1 deg x2) | <= 5 % | - (K1 noted for flat parts) | HP56 p7, p24, HP17 |
+| O-CAPIL | top (near-horizontal up-facing area) | <= 10 % | - | HP56 p28, HP17 |
+| O-LAST | last (planar up faces in the top 3 mm) | <= 8 % | - | HP56 p7, p10, p18, p28, p33, HP17 |
+| O-FIRST | first (planar down faces in the bottom 3 mm) | <= 8 % | K3 when no candidate has both a small start and no overhang | HP56 p28-29 Fig 27, HP17 |
+| O-XSEC | xsec (part's own area profile) | <= 0.05 | - | HP56 p6 Fig 2, p13, PB |
+| O-BLEED | bleed (flat overhang above the base) | <= 5 % | (K3, see O-FIRST) | HP56 p26 Fig 23 |
+| O-HEIGHT | height / length | <= lowest candidate + 0.05 | - | HP56 p18-20 |
+| O-WARP | tilt of the thin axis of flat & thin parts | big: flat (<= 3 deg); small: flat or sideways along Y | K17 (small thin parts with thin walls); K1 noted when look & feel tilts a flat part beyond the stair limit | HP56 p11, p14-17, HP17 |
+| O-LONG | long axis of thin & long parts; for strips (middle >= 1.5 x thin) the middle / thin axis | long axis horizontal (>= 80 deg); a strip on its edge when <= big_part_mm, flat when bigger (<= 10 deg) | INFO K20 for shafts | HP56 p13-15, p17-18, HP17 |
 | O-LONGY | share of the long axis along X (every copy) | <= sin 15 deg | - | HP56 p14 |
-| O-HOLES | every cylinder / hole cluster axis | <= 10 deg from vertical | (K18 noted) | HP56 p11, p16, SH 5.2.4, 5.4 |
+| O-HOLES | every cylinder / hole cluster axis | <= 10 deg from vertical | (K18 noted) | HP56 p11, p16, HP17 |
 | O-SMALL | area-weighted height of thin regions from the part centre | <= 0 (pointing down) | - | HP56 p7, p10-11, p33 |
-| O-THINWALL | thin-wall area within 15 deg of vertical / within 15 deg of horizontal (as issue_map colours them) | HP first: <= 25 % vertical; shop first: >= 75 % horizontal (K9 resolution) | INFO K9 when the other variant disagrees | HP56 p32, p34, SH 3.3, 10.6 |
-| O-RIBS | normal of the big flat face of ribbed parts | z >= 0.87 (face up, ribs down) | - | HP56 p14 |
+| O-THINWALL | thin-wall area within 15 deg of vertical | <= 25 % | (K17 noted) | HP56 p32, p34 |
+| O-RIBS | normal of the big flat face of ribbed parts | z >= 0.87 (face up, ribs down) | - | HP56 p14 Fig 11 |
 | O-HOLLOW | horizontal area of parts with an enclosed cavity | <= 5 % | - | HP56 p35-36 |
-| O-DENSE | angle of the closest box axis to vertical | >= 20 deg | - | HP56 p15, SH 10.3 |
-| O-DIAG | deviation of big planar faces from diag_min-diag_max | <= 0.10 | - | SH 5.2.5, 5.4, 10.4, HP56 p8 |
+| O-DENSE | angle of the closest box axis to vertical | >= 20 deg (the audit's threshold) | - | HP56 p15 |
 | O-TIGER | PA12S / PA12W: surface facing +-Y (every copy) | <= 5 % | - | HP56 p31 |
-| O-MATSURF | PA12W: horizontal down-facing area; PA12FR: horizontal top area | <= 2 % / <= 10 % | - | HP56 p30 |
+| O-MATSURF | PA12W: horizontal down-facing area; PA12FR: horizontal top area; TPU: horizontal area up and down (< 5 deg) | <= 2 % / <= 10 % / <= 10 % | (K23, K31 noted) | HP56 p30, FAM-TPU |
 
 ### Placement and build (L2-L5)
 
 | id | measured | PASS | WARN | FAIL / AMBIG / INFO | sources |
 |---|---|---|---|---|---|
-| P-CENTER | XY centre distance of parts that want the centre (critical, warpage-prone, dense - not in PA12FR -, thin-walled, tall in Balanced) | <= 0.35 or not worse than the others + 0.05 | otherwise (INFO at quality 0) | INFO list of parts without a centre class | HP56 p7-34, SH 3.3, 10.2 |
-| P-EDGE | parts in the band wall_xy .. 15 mm | none | a critical or dense part in the band, or any part in PA12S (lava, HP56 p39) | INFO other parts (soft cost, K15) | HP56 p12, p18, p28, p39 |
-| P-LOW | bottom height of warpage-prone, critical and accuracy parts (fraction of the build height) | lowest quarter or lower than the others | otherwise | INFO other parts | HP56 p11, p14, p17-18 |
-| P-HOMOG | fused volume per 4 x 3 XY cell (solid voxels of the placed meshes): coefficient of variation | INFO | CV > 0.75 with >= 6 parts | - | HP56 p5-6, p9, SH 10.1 |
-| P-JUMPS | fused-area profile per 1 mm from the meshes: rel. change per 1 mm and per 5 mm, near-zero gaps (> 5 mm under 2 % of the mean) | <= 0.40 (0.50 Fast) / 1 mm, <= 0.25 / 5 mm, no gap | violations (K24); INFO the start / end taper | - | HP56 p6, SH 5.1.4, 8.3.2-8.3.4 |
-| JUMPS | engine `jumps` (its interior figures `*_interior` / `ok_interior` when reported; older engines' figures include the onset / end) vs. the audit's profile; engine limits; cross-section optimizer before / after | consistent; largest violation not raised | - | FAIL: engine reports ok but the meshes violate by > 0.10; wrong limit; the optimizer raised the largest violation. INFO: key missing | SH 5.1.4, 8.3, DESIGN 3.6 |
-| GROUP | grouped families: up direction spread, long warpage-prone parts along Y, neighbour clusters, bottoms span, engine `groups` | <= 2 deg; along Y; one cluster; span <= 2 zstagger + 2 mm | otherwise | INFO engine values / key missing | USER, HP56 p11 / p17, SH 5.5 |
-| P-ZSTAGGER | bottom-height difference of XY-neighbouring grouped copies | >= zstagger_mm - 0.5 | otherwise | INFO off / no neighbours / scattered | SH 5.5, 6.3, 11, HP56 p17 |
-| P-NOARRAY | copies whose centre x or y lies within 3 mm of another's; stacked copies offset in XY | none (grouped) | aligned grouped copies; dense scattered rows of >= 3 | INFO scattered | HP56 p9, p15, p17 |
-| P-FLOOR / FLOOR | scarcity report (s, sc = clip((s - 0.4) / 0.4), floor weight, allowance); drop test: can a part move down (its bounding box fits lower, exact FCL check); unplaced parts whose box fits in free space | scarcity consistent; scarce build without a droppable part; unplaced parts that do not fit | droppable part in a scarce build when only possible (not definite) | FAIL: scarcity numbers inconsistent, definite drop in a scarce build, an unplaced part that fits; INFO relaxed builds (taller allowed) and missing key | USER 2026-10-17, SH 6.3, HP56 p15 / p19 |
-| B-DENSITY | part volume / (X Y used height); summary density; fused area per layer in the middle 60 % | INFO | > 20 % with dense parts | AMBIG K5: inside one source's band only; FAIL summary off by > 5 % | HP56 p5 / p15 / p19, SH 6.1, 8.3.2 |
-| B-COOLING | advice text vs. the parts: CONFLICT for mechanical + warpage-prone, +50 % cooling, fast cooling, natural cooling, Extract | advice present | advice missing | FAIL: no CONFLICT for mechanical + warpage-prone | HP56 p9, p15, p17, p19-20, p43 |
-| B-PROFILE | advice for dense PA12, tall parts in Balanced, thin walls, mechanical + accurate parts | advice present | missing | INFO nothing profile-specific | HP56 p14-16, p33-34, SH 7 |
+| P-CENTER | XY centre distance of parts that want the centre (critical, warpage-prone, dense - not in PA12FR -, thin-walled, tall in Balanced) | <= 0.35 or not worse than the others + 0.05 | otherwise (INFO at quality 0) | INFO PA12FR dense parts (K11) | HP56 p7-34, HP17 |
+| P-EDGE | parts in the band wall_xy .. 15 mm | none | a critical or dense part in the band, or any part in PA12S (lava, HP56 p39) | INFO other parts (soft cost, K15) | HP56 p12, p18, p28, p39, HP17 |
+| P-LOW | bottom height of warpage-prone, critical and accuracy parts (fraction of the build height) | lowest quarter (plates) / half or lower than the others | otherwise | INFO dense parts (K10) | HP56 p11, p14, p17-18, HP17 |
+| P-HOMOG | fused volume per 4 x 3 XY cell (solid voxels of the placed meshes): coefficient of variation | INFO | CV > 0.75 with >= 6 parts | - | HP56 p5-6, p9 |
+| P-JUMPS | fused-area profile from the meshes (each part's own area profile at the slice centres of the build, 1 mm), `profile_jumps`: rows interior (rel. change within 1 mm / 5 mm inside the build, relative to max(A(z), A(z+k), REL_FLOOR x reference area), REL_FLOOR = `packbox_core.REL_FLOOR`), peaks (A / reference > peak_x), onset / finish (first / last 3 mm > 1x the reference), gaps (> 5 mm below 2 % of the reference); reference area = the engine's `area_ref_cm2` | within the settings' limits (jump_1mm, +0.10 Fast; jump_5mm; peak_x) - packbox defaults, HP gives no number | a limit exceeded (K24 / K25) | - | HP56 p6 Fig 2, HP17, PB |
+| JUMPS | engine `jumps`: limits = the settings, reference area = scarcity's = requested volume / H_min of the pre-pack, interior maxima / peak / onset / finish vs. the audit's, `ok` vs. its own violations, known kinds; cross-section optimizer before / after | consistent; largest interior violation and peak not raised | - | FAIL: engine ok while the meshes violate clearly, ok contradicts its violations, a wrong limit or reference area, the optimizer raised a violation; INFO values differ (sampling) | HP56 p6, HP17, PB, DESIGN 3.6 |
+| GROUP | grouped families: engine `groups` (levels_mm, per_level vs. the audit's levels; aligned count; orientation_same), long warpage-prone parts along Y | equal; along Y | long part off Y | FAIL engine report contradicts the layout | USER, HP56 p11 / p14 / p17 |
+| P-NOARRAY | grouped families: pairs whose bounding-box centres share an x or y line within 3 mm, copies straight above each other (footprints overlap, centres closer than max(5 mm, 10 % of the footprint)); scattered: the longest row on one line | none | aligned or stacked grouped copies; dense scattered rows of >= 3 | INFO scattered | HP56 p15 Fig 12, p17, p9 |
+| P-FLOOR / FLOOR | scarcity report (s, sc = clip((s - 0.4) / 0.4), floor weight, allowance); drop test: can a part move down (its bounding box fits lower, exact FCL check); unplaced parts whose box fits in free space in an allowed orientation (within the lock's tolerance, or the relaxed searches' 0.9 with relax_orientation) | scarcity consistent; scarce build without a droppable part; unplaced parts that do not fit | droppable part in a scarce build when only possible (not definite) | FAIL: scarcity numbers inconsistent, definite drop in a scarce build, an unplaced part that fits; INFO relaxed builds (taller allowed) and missing key | USER 2026-10-17, HP56 p15 / p19 |
+| B-DENSITY | as SmartStream measures it: the volume of every printed solid (cage included) over the platform area x the top of the highest part; summary density; fused area per layer in the middle 60 % | inside 8-12 % (dense / mechanical 8-10 %) | above 20 % | INFO outside the band (advice only); FAIL summary off by > 5 % | HP56 p5 / p16 / p19, HPSS |
+| B-COOLING | advice text vs. the parts: CONFLICT for mechanical + warpage-prone, +50 % cooling, fast cooling, natural cooling, Extract | advice present | advice missing | FAIL: no CONFLICT for mechanical + warpage-prone | HP56 p9, p15, p17, p19-20, p43, HP17 |
+| B-PROFILE | advice for dense PA12, tall parts in Balanced, thin walls, mechanical + accurate parts | advice present | missing | INFO nothing profile-specific | HP56 p14-16, p33-34 |
 | B-CAGE | small parts (< cage_volume) inside a cage (measured bounds); cages; fragile parts | every small copy caged | cage switched off | FAIL a small copy outside the cage; INFO cages, fragile parts | HP56 p37, PB |
-| B-ENV | not measurable from a layout | - | - | INFO (report checklist) | HP56 p4, p33-35, SH 3 |
+| B-ENV | not measurable from a layout | - | - | INFO (report checklist) | HP56 p4, p33-35 |
 
 ### Testbench checks
 
@@ -160,8 +179,8 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 |---|---|---|---|---|
 | PARTS | `analyze` of every test part and format: classes, holes, cavities, watertight, thin share | equal / within the expected range | FAIL with the diagnosis | PB, UNDEFINED_TERMS |
 | ISSUE-MAP | `issue_map` of the ISSUE_CASES: expected problems coloured, unexpected ones not; consistency with `hp_penalty` as ISSUES | all | FAIL | PB, packbox_rules.ISSUES |
-| REGION | `seed_face` + `segment_region` from the picked point: area, largest angle to the seed normal, share of the part (fillet box: top + fillet bands to 70 deg; chamfer box and pocket: exactly the planar face; sphere: the 70 deg cap; filleted cylinder: disc + torus band) | area in range, angle <= drift + 1 deg, < 60 % of the part | FAIL | USER req. 4, HP56 p7-8 |
-| TRAP | parts placed and height in the trap job | all placed, every L0 check PASS | FAIL: the optimizer misses the known layout; INFO skipped (no optimizer, greedy result shown) | USER req. 3, DESIGN 3.5 |
+| REGION | `seed_face` + `segment_region` from the picked point: area, largest angle to the seed normal, share of the part | area in range, angle <= drift + 1 deg, < 60 % of the part | FAIL | USER req. 4, HP56 p7-8 |
+| TRAP | parts placed and height in the trap job | all placed, every L0 check PASS | FAIL: the optimizer misses the known layout; INFO skipped (no optimizer) | USER req. 3, DESIGN 3.5 |
 | ROBUST | load of each robustness file (templates, watertight); oversize part unplaced | as expected | FAIL wrong result; WARN load refused with a message | PB |
 | LOAD | your folders' files load (watertight) | loads | WARN open mesh; ERROR load failed | PB |
 | CRASH | the packing job | no exception (packing and audit time in the value) | ERROR with the traceback | PB |
@@ -170,7 +189,7 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 ## Files
 
 * `packbox_audit.py` - `audit(summary, placed, unplaced, templates, settings)` -> rows; `issue_consistency(t, R,
-  prio)`; also used by the PDF report (`packbox_report`).
+  prio)`; `profile_jumps(A, A_ref, L1, L5, PX)` (the P-JUMPS measure, also used by the PDF report); `orient_tol(q)`.
 * `packbox_testparts.py` - parametric test parts (`make`, `all_parts`, `random_parts`, `robust_parts`,
   `region_parts`, `issue_parts`), their expected analysis and `verify`.
-* `testbench.py` - jobs, profiles and the report.
+* `testbench.py` - jobs, profiles, scenarios (HOLISTIC), coverage and the report.

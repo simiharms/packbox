@@ -170,7 +170,7 @@ KIND_RULES = {
     "ribbed_panel": "O-RIBS",
     "rod_short": "O-LONG (K2: on its side, along Y)", "rod_long": "O-LONG, O-LONGY", "tube": "O-HOLES",
     "bracket": "O-HOLES, U-HOLES", "dense_block": "C-DENSEGAP, O-DENSE", "hollow_box": "O-HOLLOW",
-    "thinwall_box": "O-THINWALL (K9)", "pins_block": "O-SMALL", "cone": "O-STAIR, O-LAST", "sphere": "control",
+    "thinwall_box": "O-THINWALL (K17)", "pins_block": "O-SMALL", "cone": "O-STAIR, O-LAST", "sphere": "control",
     "mushroom": "O-BLEED / O-FIRST (K3)", "relief_emboss": "U-FACE text_embossed (K4)",
     "relief_deboss": "U-FACE text_debossed",
 }
@@ -207,7 +207,7 @@ def _expect(kind, p):
     """analysis the rule book must find, from the part's own dimensions and the definitions the rule book documents
     (UNDEFINED_TERMS) read against the guides, not from its code: flat & thin = middle / smallest >= 10, thin & long =
     longest / middle >= 10, flat panel = flat & thin with span >= 100 mm or a planar face >= 80 cm2 - the span is the
-    longest in-plane dimension (SH 5.1.3: span or diameter), dense = >= half of the material inside walls thicker than
+    longest in-plane dimension (packbox class, no rule of its own), dense = >= half of the material inside walls thicker than
     dense_wall (10 mm; a solid rod's wall is its diameter), thin walls = >= 5 % of the surface on walls thinner than
     thin_wall_mm."""
     e = dict(classes=[], holes=(0, 0), cavities=0, watertight=True, thin_share=(0.0, 0.02))
@@ -419,7 +419,7 @@ def region_parts(out_dir):
 
 # =========================================================================== issue-map parts (packbox_rules.issue_map)
 # A class part in a known orientation (Euler xyz deg applied to the part as generated) and the face-level problems
-# the issue map must colour (want) and must not colour (never). Settings select the material / rule priority.
+# the issue map must colour (want) and must not colour (never). Settings select the material.
 ISSUE_CASES = {
     "plate_flat":          ("plate", (0, 0, 0), {}, ("capil",), ("stair", "tiger"), "flat plate: horizontal top"),
     "plate_tilt10":        ("plate", (10, 0, 0), {}, ("stair",), ("capil",),
@@ -435,10 +435,11 @@ ISSUE_CASES = {
     "panel_cosmetic_up":   ("flat_panel", (180, 0, 0), {}, ("face",), (), "picked cosmetic face turned up"),
     "panel_cosmetic_down": ("flat_panel", (0, 0, 0), {}, (), ("face",), "picked cosmetic face down, exactly flat"),
     "deboss_down":         ("relief_deboss", (180, 0, 0), {}, ("face",), (), "debossed text must face up: turned down"),
-    "emboss_up_hp":        ("relief_emboss", (0, 0, 0), dict(rule_priority="hp"), ("face",), (),
-                            "embossed text up: wrong for HP56 p7 (K4)"),
-    "emboss_up_shop":      ("relief_emboss", (0, 0, 0), dict(rule_priority="shop"), (), ("face",),
-                            "embossed text up: right for SH 5.4 (K4, shop first)"),
+    "emboss_up":           ("relief_emboss", (0, 0, 0), {}, ("face",), (),
+                            "embossed text up: wrong for HP56 p7-8 Fig 4 (K4 resolved: face down)"),
+    "emboss_down":         ("relief_emboss", (180, 0, 0), {}, (), ("face",), "embossed text face down, exactly flat (K4)"),
+    "plate_tpu":           ("plate", (0, 0, 0), dict(material="TPU"), ("capil",), ("tiger",),
+                            "TPU: the flat top shows capillarity like PA12 (no TPU-specific face problem; K31)"),
     "mushroom":            ("mushroom", (0, 0, 0), {}, ("bleed",), (), "flat underside of the cap above the stem"),
     "mushroom_flipped":    ("mushroom", (180, 0, 0), {}, (), ("bleed",), "cap down: the bulk at the bottom"),
 }

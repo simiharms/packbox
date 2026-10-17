@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-packbox testbench 3 - packs test jobs and audits every finished layout against the rule book, 1:1 per rule id
-(packbox_audit), on parametric test parts of every rule class (packbox_testparts) and on your own files.
+packbox testbench 4 - packs test jobs and audits every finished layout against the rule book, 1:1 per rule id
+(packbox_audit), isolated (one part per job, scenarios for one rule) and holistic (many parts per job), on parametric
+test parts of every rule class (packbox_testparts) and on your own files.
 
     python testbench.py --profile quick                  # smoke test: few classes, one format, short budgets
-    python testbench.py --profile standard --random 8    # every class, goals, HP / shop rules, holistic jobs
+    python testbench.py --profile standard --random 8    # every class and goal, every scenario
     python testbench.py PARTS_DIR --profile quick        # your STEP / STL / 3MF files too (optional parts.csv)
     python testbench.py --profile quick --api            # plus a smoke test of the app endpoints
 
@@ -12,8 +13,9 @@ Jobs (--jobs, default all but api):
   parts    the rule-book analysis of every test part (classes, holes, cavities, thin walls) vs. what was built
   issue    issue map (packbox_rules.issue_map) of test parts in known orientations, consistent with hp_penalty
   region   face regions (segment_region): stop at sharp edges, do not swallow a smooth part
-  single   one part per job: class x goal x quality x rule priority, audited
-  holistic many parts per job: per-part grouping, floor modes, materials, rule priorities, scarce volume, audited
+  single   one part per job: class x goal x quality, audited
+  holistic many parts per job and rule scenarios: per-part grouping (one plane, further levels), thermal start /
+           finish, orientation lock and relaxed search, floor modes, materials, scarce volume, audited
   trap     optimizer traps: instances with a known better layout that greedy placement misses
   robust   open mesh, inverted normals, multi-body, tiny, oversize, inch-scale: load and pack without a crash
   random   --random N parts of random kinds, sizes, orientations and formats: analysis + one holistic job
@@ -63,36 +65,59 @@ ALL_IDS = list(pa.CHECK_IDS) + list(TB_CHECKS)
 
 ALL_KINDS = tuple(tp.KINDS)
 PROFILES = {
-    # single-part jobs: kinds x goals x qualities x rule priorities; holistic jobs and traps by name; formats of the
+    # single-part jobs: kinds x goals x qualities; holistic jobs (rule scenarios) and traps by name; formats of the
     # test parts (single jobs use one per kind, in turn); engine: orientation search and the time budget per stage (s)
     "quick": dict(kinds=("plate", "bracket", "rod_short", "thinwall_box", "mushroom", "relief_emboss"),
-                  goals=("balanced",), qualities=(0.5,), priorities=("hp",), holistic=("mix", "tpu_shop"),
+                  goals=("balanced",), qualities=(0.5,),
+                  holistic=("mix", "tpu", "pa12w", "flat_parallel", "group_plane", "group_levels", "thermal_ends",
+                            "orient_lock", "orient_relax"),
                   traps=("centre",), formats=("stl",), orient="fast", budget=4.0),
-    "standard": dict(kinds=ALL_KINDS, goals=("look", "accuracy", "mechanical"), qualities=(0.5,), priorities=("hp", "shop"),
-                     holistic=("mix", "floor_always", "floor_off", "pa12w", "tpu_shop", "scarce", "flat_parallel"),
+    "standard": dict(kinds=ALL_KINDS, goals=("look", "accuracy", "mechanical"), qualities=(0.5,),
+                     holistic=("mix", "floor_always", "floor_off", "pa12w", "tpu", "scarce", "flat_parallel", "group_plane",
+                               "group_levels", "thermal_ends", "jump_limits", "orient_lock", "orient_relax", "orient_norelax"),
                      traps=("centre", "plates"), formats=("step", "stl", "3mf"), orient="normal", budget=15.0),
     "full": dict(kinds=ALL_KINDS, goals=("balanced", "look", "accuracy", "mechanical"), qualities=(0.2, 0.8),
-                 priorities=("hp", "shop"), holistic=None, traps=None, formats=("step", "stl", "3mf"), orient="normal",
-                 budget=40.0),
+                 holistic=None, traps=None, formats=("step", "stl", "3mf"), orient="normal", budget=40.0),
 }
 MIX = [("plate", 4, dict(grouping="grouped")), ("bracket", 2, {}), ("rod_short", 2, dict(grouping="scattered")),
        ("mushroom", 1, {}), ("thinwall_box", 1, {})]
 HOLISTIC = {
     # name: (parts [(kind, qty, extra part rules)], settings, what the job exercises)
-    "mix": (MIX, dict(floor_mode="auto"), "per-part grouping (grouped plates, scattered rods), floor auto, PA12, HP first"),
-    "floor_always": (MIX, dict(floor_mode="always"), "floor rule always on: low build"),
+    "mix": (MIX, dict(floor_mode="auto"), "per-part grouping (grouped plates, scattered rods), floor auto, PA12"),
+    "floor_always": (MIX, dict(floor_mode="always"), "floor rule always on: low build (the settle pass may raise J)"),
     "floor_off": (MIX, dict(floor_mode="off"), "floor rule off: height free, quality first"),
     "pa12w": ([("plate", 2, {}), ("relief_deboss", 2, {}), ("bracket", 1, {}), ("thinwall_box", 1, {})],
               dict(material="PA12W", print_profile="standard"), "PA12W: tiger stripes, no flat down faces (O-TIGER, O-MATSURF)"),
-    "tpu_shop": ([("plate", 2, dict(grouping="grouped")), ("bracket", 2, {}), ("cone", 1, {})],
-                 dict(material="TPU", rule_priority="shop", floor_mode="always"), "TPU gaps >= 6 mm, shop rules first"),
+    "tpu": ([("plate", 2, dict(grouping="grouped")), ("bracket", 2, {}), ("cone", 1, {})],
+            dict(material="TPU", floor_mode="always"), "TPU: the normal gap (no TPU gap in v4), horizontal sections (O-MATSURF, K31)"),
     "scarce": ([("dense_block", 4, dict(grouping="grouped")), ("hollow_box", 3, {}), ("plate", 4, {})],
                dict(box=(240.0, 200.0, 130.0)), "scarce volume: floor rule binding, no droppable part left"),
     "dense_fr": ([("dense_block", 3, {}), ("cone", 2, {}), ("sphere", 2, {})], dict(material="PA12FR", print_profile="fast"),
                  "PA12FR: no centre pull for dense parts (K11), Fast profile limits"),
     "flat_parallel": ([("plate", 6, dict(priority="mechanical"))], {}, "C-PARALLEL: >= 4 flat mechanical parts get the dense gap"),
-    "critical": ([("bracket", 2, dict(critical=True)), ("plate", 2, {}), ("rod_long", 1, {})], dict(rule_priority="shop"),
-                 "critical parts centred and low (U-CRIT), long rod along Y (O-LONGY), shop first"),
+    "critical": ([("bracket", 2, dict(critical=True)), ("plate", 2, {}), ("rod_long", 1, {})], {},
+                 "critical parts centred and low (U-CRIT), long rod along Y (O-LONGY)"),
+    # ---- scenarios of the v4 rules
+    "group_plane": ([("bracket", 6, dict(grouping="grouped")), ("tube", 4, dict(grouping="grouped")), ("sphere", 2, {})],
+                    dict(box=(300.0, 220.0, 220.0)), "U-GROUP: two grouped families side by side, bottoms in one plane "
+                    "(LEVEL_TOL 1 mm), shuffled XY (P-NOARRAY), one orientation up to Z spins"),
+    "group_levels": ([("pins_block", 12, dict(grouping="grouped"))], dict(box=(150.0, 110.0, 80.0)),
+                     "U-GROUP: a family that does not fit one level - a further level only when the base is full, a "
+                     "similar number per level (HP56 p17)"),
+    "thermal_ends": ([("ribbed_panel", 1, {}), ("plate", 3, {}), ("cone", 2, {}), ("sphere", 2, {})],
+                     dict(box=(300.0, 220.0, 220.0)), "P-JUMPS: start and finish small (first / last 3 mm <= 1x the "
+                     "reference area), no peaks, interior jumps; big flat faces"),
+    "jump_limits": ([("plate", 3, {}), ("hollow_box", 2, {}), ("cone", 2, {})],
+                    dict(box=(300.0, 220.0, 220.0), print_profile="fast", jump_1mm=0.30, jump_5mm=0.20, peak_x=1.3),
+                    "P-JUMPS / JUMPS: adjustable packbox defaults reach the engine (Fast: 1 mm limit +0.10)"),
+    "orient_lock": ([("bracket", 2, dict(load_axis=[1.0, 0.0, 0.0])), ("rod_short", 2, {}), ("relief_deboss", 1, {}),
+                     ("cone", 1, {})], dict(box=(300.0, 220.0, 220.0), quality=0.8),
+                    "ORI-lock: quality 0.8, roomy box - every copy in its best orientation (+ Z spins); U-LOAD"),
+    "orient_relax": ([("plate", 9, {})], dict(box=(90.0, 110.0, 87.0), quality=0.8),
+                     "ORI-lock: eight standing plates fill the floor; a ninth fits only lying flat on top - the relaxed "
+                     "search (relax_orientation)"),
+    "orient_norelax": ([("plate", 9, {})], dict(box=(90.0, 110.0, 87.0), quality=0.8, relax_orientation=False),
+                       "ORI-lock: as orient_relax with relax_orientation off - the copies stay locked, the rest unplaced"),
 }
 # optimizer traps: two (or four) parts that fit only in one arrangement; greedy placement with the centre pull of
 # critical / warpage-prone parts takes the middle with the first one. Box: walls 10 / floor 5 / top 10 mm.
@@ -122,8 +147,9 @@ def settings_for(a, prof, **kw):
 
 
 def settings_text(s):
-    return (f"{s.priority_text()} q={s.quality:g} {s.material} {s.print_profile} rules={s.rule_priority} floor={s.floor_mode} "
-            f"grouping={s.grouping} box={'x'.join(f'{x:g}' for x in s.box)} {s.orient_level}")
+    return (f"{s.priority_text()} q={s.quality:g} {s.material} {s.print_profile} floor={s.floor_mode} grouping={s.grouping} "
+            f"relax={'on' if s.relax_orientation else 'off'} jumps={s.jump_1mm:g}/{s.jump_5mm:g}/{s.peak_x:g} "
+            f"box={'x'.join(f'{x:g}' for x in s.box)} {s.orient_level}")
 
 
 def load_part(part, fmt, qty=1, rules=None):
@@ -164,7 +190,7 @@ def run_job(name, templates, settings, outdir, log, write_files=False, kind="sin
               unplaced_parts=", ".join(sorted({t.name for t, _ in unplaced})),
               height_mm=round(float(summ.get("used_height_mm") or 0.0), 1),
               min_gap_mm=round(float(mg), 2) if mg is not None and np.isfinite(mg) else "",
-              # packing density as B-DENSITY, the report and the HP56 / SH targets use it: of the used build height
+              # packing density as B-DENSITY and the report use it (HPSS): of the build volume up to the highest part
               density_pct=round(100 * float((summ.get("density") or {}).get("used") or 0.0), 2),
               box_fill_pct=round(100 * float(summ.get("fill_ratio") or 0.0), 2), J=ob.get("J", ""),
               optimizer=f"{op.get('method', '')} {op.get('evaluations', '')}".strip(), seconds=round(time.time() - t0, 1),
@@ -432,6 +458,19 @@ def load_folders(folders, log):
 
 
 # =========================================================================== report
+def coverage(results, jobs):
+    """{rule id: {isolated: {job}, holistic: {job}}}: the packing jobs in which the audit judged the rule - any row
+    but an INFO 'not applicable' one; isolated = single-part jobs, holistic = every other packing job"""
+    kind = {j["job"]: j["kind"] for j in jobs}
+    out = {}
+    for r in results:
+        if r["job"] not in kind or (r["status"] == "INFO" and r["value"] == "not applicable"):
+            continue
+        g = "isolated" if kind[r["job"]] == "single" else "holistic"
+        out.setdefault(r["rule"], {"isolated": set(), "holistic": set()})[g].add(r["job"])
+    return out
+
+
 def write_report(outdir, results, jobs, meta):
     outdir.mkdir(parents=True, exist_ok=True)
     keys = ["job", "part", "rule", "status", "value", "expected", "note", "source"]
@@ -459,9 +498,11 @@ def write_report(outdir, results, jobs, meta):
     def lvl(k):
         r = RULE_BY_ID.get(k)
         return f"L{r['level']}" if r else ("inv" if k in pa.INVARIANTS else "tb")
+    cov = coverage(results, jobs)
     mrows = "".join(
         f"<tr><td><b>{e(k)}</b></td><td>{lvl(k)}</td><td>{e(title(k))}</td><td class='src'>{e(src(k))}</td>"
-        + "".join(f"<td class='n {s.lower()}'>{cnt[k][s] or ''}</td>" for s in STATUSES) + "</tr>"
+        + "".join(f"<td class='n {s.lower()}'>{cnt[k][s] or ''}</td>" for s in STATUSES)
+        + "".join(f"<td class='n'>{len(cov.get(k, {}).get(g, ())) or ''}</td>" for g in ("isolated", "holistic")) + "</tr>"
         for k in cnt if sum(cnt[k].values()) or k in ALL_IDS)
     issues = sorted((r for r in results if r["status"] in ("FAIL", "ERROR", "WARN", "AMBIG")),
                     key=lambda r: (SEVERITY[r["status"]], r["rule"], r["job"], r["part"]))
@@ -490,7 +531,9 @@ td.pass{{color:var(--pass)}}</style></head><body><main>
 {meta['seconds']:.0f} s · rule book {e(meta['rulebook'])} · engine {e(meta['version'])} · box {e(meta['box'])}</div>
 <div class="tiles">{''.join(f"<div class='tile'><b>{tot[s]}</b><span class='muted'>{s}</span></div>" for s in STATUSES)}</div>
 <h2>Rules and checks (status counts over all jobs)</h2><div class="wrap"><table><tr><th>id</th><th>level</th><th>what is checked</th>
-<th>sources</th>{''.join(f'<th>{s}</th>' for s in STATUSES)}</tr>{mrows}</table></div>
+<th>sources</th>{''.join(f'<th>{s}</th>' for s in STATUSES)}<th>isolated jobs</th><th>holistic jobs</th></tr>{mrows}</table></div>
+<p class="muted">isolated / holistic jobs: the single-part jobs and the many-part jobs (scenarios, traps, robust, random) in which the
+rule was judged (any row but 'not applicable'). Never judged: {e(', '.join(k for k in pa.CHECK_IDS if not any(cov.get(k, {}).values())) or 'none')}.</p>
 <h2>Issues ({len(issues)}, by severity)</h2><div class="wrap"><table><tr><th>status</th><th>rule</th><th>job</th><th>part</th><th>value</th>
 <th>expected</th><th>note / diagnosis</th></tr>{irows}</table></div>
 <h2>Jobs</h2><div class="wrap"><table><tr>{jhead}</tr>{jrows}</table></div>
@@ -502,7 +545,7 @@ describes each id.</p></main></body></html>"""
 
 # =========================================================================== main
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="packbox testbench 3 (rule audit of finished jobs)")
+    ap = argparse.ArgumentParser(description="packbox testbench 4 (rule audit of finished jobs, isolated and holistic)")
     ap.add_argument("folders", nargs="*", help="folders with STEP / STL / 3MF parts (optional parts.csv)")
     ap.add_argument("--profile", choices=list(PROFILES), default="standard")
     ap.add_argument("--jobs", default="parts,issue,region,single,holistic,trap,robust,random",
@@ -540,21 +583,19 @@ def main(argv=None):
     if "region" in kinds:
         results += job_region(out, log)
     if "single" in kinds:
-        n = len(parts) * len(prof["goals"]) * len(prof["qualities"]) * len(prof["priorities"])
+        n = len(parts) * len(prof["goals"]) * len(prof["qualities"])
         log(f"testbench: {n} single-part jobs")
         for i, part in enumerate(parts):
             fmt = prof["formats"][i % len(prof["formats"])]
             for g in prof["goals"]:
                 for q in prof["qualities"]:
-                    for rp in prof["priorities"]:
-                        name = f"single_{part.kind}_{fmt}_{g}_q{int(100 * q)}_{rp}"
-                        try:
-                            ts = load_part(part, fmt)
-                        except Exception as ex:
-                            results.append(row(name, part.name, "LOAD", "ERROR", f"{type(ex).__name__}: {ex}", "loads"))
-                            continue
-                        add(run_job(name, ts, settings_for(a, prof, priority=g, quality=q, rule_priority=rp), out / "jobs",
-                                    log, files, "single"))
+                    name = f"single_{part.kind}_{fmt}_{g}_q{int(100 * q)}"
+                    try:
+                        ts = load_part(part, fmt)
+                    except Exception as ex:
+                        results.append(row(name, part.name, "LOAD", "ERROR", f"{type(ex).__name__}: {ex}", "loads"))
+                        continue
+                    add(run_job(name, ts, settings_for(a, prof, priority=g, quality=q), out / "jobs", log, files, "single"))
     if "holistic" in kinds:
         names = prof["holistic"] or list(HOLISTIC)
         log(f"testbench: {len(names)} holistic jobs")
@@ -603,6 +644,13 @@ def main(argv=None):
                 box=" x ".join(f"{x:g}" for x in a.box), version=getattr(pc, "__version__", "?"), rulebook=pr.RULEBOOK_VERSION,
                 random=a.random, seed=a.seed)
     write_report(out, results, jobs, meta)
+    cov = coverage(results, jobs)
+    never = [k for k in pa.CHECK_IDS if not any(cov.get(k, {}).values())]
+    if jobs:
+        log(f"testbench: {len(pa.CHECK_IDS) - len(never)} of {len(pa.CHECK_IDS)} rule ids judged ("
+            f"{sum(1 for k in pa.CHECK_IDS if cov.get(k, {}).get('isolated'))} isolated, "
+            f"{sum(1 for k in pa.CHECK_IDS if cov.get(k, {}).get('holistic'))} holistic)"
+            + (f"; never judged: {', '.join(never)}" if never else ""))
     tot = {s: sum(1 for r in results if r["status"] == s) for s in STATUSES}
     log(f"testbench: {len(results)} checks " + ", ".join(f"{s} {tot[s]}" for s in STATUSES) + f" -> {out / 'report.html'}"
         f" ({time.time() - t0:.0f} s)")
