@@ -5,21 +5,24 @@ packing must be able to leave local optima).
 netfabb's Monte Carlo packer and the nesting optimisers of Siemens NX search the space of part orders and
 orientations with a fast placement decoder. packbox does the same:
   encoding  a permutation of all copies + one orientation gene per copy (an index into the part's candidates within
-            the quality tolerance; a grouped family shares one gene and its copies use the Z spins of it) + a
-            strategy gene (floor-weight multiplier, corner bias)
+            the quality tolerance; a grouped family shares one gene and its copies use the Z spins of it) + one
+            placement-policy gene per copy (packbox_core.PLACE_POLICIES: centre pull / border band multiplier and an
+            anchor corner, so identical copies are not degenerate) + a strategy gene (floor-weight multiplier, corner bias)
   decoder   the greedy placer packbox_core.Packer.run with forced orientations, on a 2x coarser voxel grid, with the
             voxel check only and expected (not guaranteed) gaps: about one FFT pair per copy. The decoder state after every position is cached, so a
             change at position k re-decodes from k only.
   search    parallel tempering: C chains (C = 'attempts', in up to 'workers' processes) at geometric temperatures,
             Metropolis acceptance on the holistic objective J (packbox_core.objective); moves: swap two copies, move a
-            block of copies earlier or later, change an orientation gene, swap two genes, change the strategy gene;
+            block of copies earlier or later, change an orientation gene, swap two genes, change a placement policy,
+            change the strategy gene (a move that gives the same solution is not decoded);
             the chains exchange temperatures between rounds (replica exchange). Anytime: the best K distinct solutions
             are kept.
   finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the lowest J
             wins, the greedy layout is kept if none is better. Compaction (LNS), the cross-section optimizer and the
             stagger pass follow in packbox_core.pack.
-For a seed and a number of rounds the result is deterministic (also for any number of worker processes); the time
-budget decides how many rounds run.
+For a seed and an evaluation budget (Settings.optimizer_evals) the result is deterministic on any machine, under any
+load and for any number of worker processes. With the time budget (the default) the machine's speed and load decide
+how many rounds run; info['evaluations'] of such a run replays it as an evaluation budget.
 """
 from __future__ import annotations
 
@@ -59,10 +62,12 @@ OBJECTIVE_DOC = [
 # strategy genes: (floor-weight multiplier, corner bias x, corner bias y); 0 = the greedy run's
 STRATEGIES = [(1.0, 0.04, 0.02), (0.4, 0.04, 0.02), (0.7, 0.02, 0.04), (1.5, 0.04, 0.02), (2.5, 0.012, 0.006),
               (1.0, 0.08, 0.01), (1.0, 0.01, 0.08), (0.7, 0.0, 0.0)]
-MOVES = (("swap", 0.30), ("insert", 0.30), ("gene", 0.25), ("geneswap", 0.05), ("strategy", 0.10))
+MOVES = (("swap", 0.26), ("insert", 0.26), ("gene", 0.20), ("geneswap", 0.05), ("policy", 0.15), ("strategy", 0.08))
+NP = len(pc.PLACE_POLICIES)
 BEST_K = 3                          # distinct solutions kept per chain and decoded at full resolution
 MAX_SNAPS = 64                      # prefix states kept per solution (memory bound for long sequences)
 J_SAME = 0.005                      # two decoded layouts whose J differ by less are taken as the same layout
+EVALS_CAP = 5.0                     # evaluation budget (Settings.optimizer_evals): wall-clock safety cap x the time budget
 
 
 class _Every(dict):
@@ -106,16 +111,19 @@ class Problem:
 
 
 class Solution:
-    __slots__ = ("seq", "genes", "strat")
+    __slots__ = ("seq", "genes", "strat", "pol")
 
-    def __init__(self, seq, genes, strat):
+    def __init__(self, seq, genes, strat, pol=None):
         self.seq, self.genes, self.strat = list(seq), list(genes), int(strat)
+        self.pol = list(pol) if pol is not None else [0] * len(self.genes)
 
     def key(self, prob):
-        return (tuple(prob.tmpl[c] for c in self.seq), tuple(self.genes[c] for c in self.seq), self.strat)
+        return (tuple(prob.tmpl[c] for c in self.seq), tuple(self.genes[c] for c in self.seq), self.strat,
+                tuple(self.pol[c] for c in self.seq))
 
     def order(self, prob):
-        return [prob.tmpl[c] for c in self.seq], [self.genes[c] for c in self.seq]
+        """template, orientation gene and placement policy per position"""
+        return [prob.tmpl[c] for c in self.seq], [self.genes[c] for c in self.seq], [self.pol[c] for c in self.seq]
 
 
 class Chain:
@@ -134,14 +142,15 @@ class Chain:
         self.J, self.layout = self._decode(sol, 0, accept=True)
 
     def _decode(self, sol, k, accept=False):
-        order, forced = sol.order(self.prob)
+        order, forced, policy = sol.order(self.prob)
         start = None
         if k > 0 and self.snaps:
-            n = max(n for n in self.snaps if n <= k)
+            # the cache keeps every stride-th position only: a change before the first kept one decodes from scratch
+            n = max((n for n in self.snaps if n <= k), default=0)
             start = self.snaps[n] if n > 0 else None
         snaps = _Every(self.stride)
         placed, unplaced = self.pk.run(self.templates, order, forced=forced, state=start, snapshots=snaps, exact=False,
-                                       strategy=STRATEGIES[sol.strat])
+                                       strategy=STRATEGIES[sol.strat], policy=policy)
         J = objective(placed, unplaced, self.pk.ctx)[0]
         self.evals += 1
         if accept:
@@ -164,24 +173,36 @@ class Chain:
             H = max((float(p.hi[2]) for p in placed), default=0.0)
             n = sum(self.pk.ctx.part(p.template)["count"] for p in placed)
             lay = [(self.templates.index(p.template), p.copy, p.R, p.t) for p in placed]
-            self.best = sorted(self.best + [(J, key, Solution(sol.seq, sol.genes, sol.strat), H, n, lay)], key=lambda b: b[0])[:BEST_K]
+            self.best = sorted(self.best + [(J, key, Solution(sol.seq, sol.genes, sol.strat, sol.pol), H, n, lay)],
+                               key=lambda b: b[0])[:BEST_K]
             self.new_best = True
 
     def propose(self):
-        """a random neighbour of the current solution and the first position it changes"""
+        """a random neighbour of the current solution and the first position it changes; a neighbour that is the same
+        solution (identical copies swapped or moved) is skipped, it would decode to the same layout"""
+        key0 = self.sol.key(self.prob)
+        for _ in range(30):
+            kind, sol, k = self._neighbour()
+            if sol is None:
+                break
+            if sol.key(self.prob) != key0:
+                return kind, sol, k
+        return None, None, None
+
+    def _neighbour(self):
         prob, sol, rng = self.prob, self.sol, self.rng
         L = len(sol.seq)
         names, weights = zip(*MOVES)
         for _ in range(30):
             kind = rng.choices(names, weights)[0]
-            seq, genes, strat = list(sol.seq), list(sol.genes), sol.strat
+            seq, genes, strat, pol = list(sol.seq), list(sol.genes), sol.strat, list(sol.pol)
             if kind == "swap" and L > 1:
                 i, j = sorted(rng.sample(range(L), 2))
                 a, b = seq[i], seq[j]
-                if prob.tmpl[a] == prob.tmpl[b] and genes[a] == genes[b]:
+                if prob.tmpl[a] == prob.tmpl[b] and genes[a] == genes[b] and pol[a] == pol[b]:
                     continue
                 seq[i], seq[j] = b, a
-                return kind, Solution(seq, genes, strat), i
+                return kind, Solution(seq, genes, strat, pol), i
             if kind == "insert" and L > 1:
                 n = rng.choice((1, 1, 2, 3))
                 n = min(n, L - 1)
@@ -190,7 +211,7 @@ class Chain:
                 j = rng.randrange(len(rest) + 1)
                 if j == i:
                     continue
-                return kind, Solution(rest[:j] + block + rest[j:], genes, strat), min(i, j)
+                return kind, Solution(rest[:j] + block + rest[j:], genes, strat, pol), min(i, j)
             if kind == "gene":
                 cs = [c for c in range(L) if len(prob.choices[prob.tmpl[c]]) > 1]
                 if not cs:
@@ -205,7 +226,7 @@ class Chain:
                 for f in fam:
                     genes[f] = g
                 pos = {cc: n for n, cc in enumerate(seq)}
-                return kind, Solution(seq, genes, strat), min(pos[f] for f in fam)
+                return kind, Solution(seq, genes, strat, pol), min(pos[f] for f in fam)
             if kind == "geneswap":
                 pairs = [(a, b) for a in range(L) for b in range(a + 1, L) if prob.tmpl[a] == prob.tmpl[b]
                          and not prob.grouped[prob.tmpl[a]] and genes[a] != genes[b]]
@@ -214,12 +235,17 @@ class Chain:
                 a, b = rng.choice(pairs)
                 genes[a], genes[b] = genes[b], genes[a]
                 pos = {cc: n for n, cc in enumerate(seq)}
-                return kind, Solution(seq, genes, strat), min(pos[a], pos[b])
+                return kind, Solution(seq, genes, strat, pol), min(pos[a], pos[b])
+            if kind == "policy":
+                n = rng.randrange(L)
+                c = seq[n]
+                pol[c] = (pol[c] + rng.randrange(1, NP)) % NP
+                return kind, Solution(seq, genes, strat, pol), n
             if kind == "strategy":
                 s2 = rng.randrange(len(STRATEGIES))
                 if s2 == strat:
                     continue
-                return kind, Solution(seq, genes, s2), 0
+                return kind, Solution(seq, genes, s2, pol), 0
         return None, None, None
 
     def step(self):
@@ -238,7 +264,9 @@ class Chain:
         placed, unplaced = self.layout
         out = dict(J=self.J, T=self.T, evals=self.evals, acc=dict(self.acc),
                    height=max((float(p.hi[2]) for p in placed), default=0.0),
-                   best=[(b[0], b[2].seq, b[2].genes, b[2].strat, b[3], b[4], b[5]) for b in self.best] if self.new_best else None)
+                   placed=sum(self.pk.ctx.part(p.template)["count"] for p in placed),
+                   best=[(b[0], b[2].seq, b[2].genes, b[2].strat, b[3], b[4], b[5], b[2].pol) for b in self.best]
+                   if self.new_best else None)
         self.new_best = False
         return out
 
@@ -246,7 +274,7 @@ class Chain:
 class Host:
     """the chains of one worker process (or of the main process when there are no workers)"""
 
-    def __init__(self, payload, chain_ids):
+    def __init__(self, payload, chain_ids, cancel=None):
         tdata, sdict, ctx, inits, seed = payload["tdata"], payload["settings"], payload["ctx"], payload["inits"], payload["seed"]
         pc.FFT_WORKERS = payload.get("fft_workers", 1)
         self.templates = [pc.template_from_data(d) for d in tdata]
@@ -254,7 +282,7 @@ class Host:
             t.profiles = dict(d.get("profiles") or {})
             t.ext = dict(d.get("ext") or {})
         self.settings = pc.Settings.from_dict(sdict)
-        self.pk = pc.Packer(self.settings, log=None, ctx=ctx)
+        self.pk = pc.Packer(self.settings, log=None, ctx=ctx, cancel=cancel)
         self.pk.approx = payload["pitch"]                   # expected gaps of the exact packer (pc.Packer.dil_of)
         self.prob = Problem(self.templates, ctx)
         self.chains = {c: Chain(c, self.prob, self.pk, self.templates, Solution(*inits[c]), seed) for c in chain_ids}
@@ -312,7 +340,8 @@ def _coarse_payload(pk, templates, ctx, inits, seed, fft_workers):
 
 
 def _initial(prob, templates, settings, order0, placed, seed, C):
-    """start solutions: the greedy run (order, its orientations, strategy 0), the order by size, then shuffles"""
+    """start solutions: the greedy run (order, its orientations, strategy 0, full pull), the order by size, then
+    shuffles with a random strategy and random placement policies"""
     genes = [prob.choices[ti][0] for ti in prob.tmpl]
     for p in placed:
         ti = templates.index(p.template)
@@ -340,14 +369,29 @@ def _initial(prob, templates, settings, order0, placed, seed, C):
                 seq.append(prob.copy_id(ti, count[ti]))
         else:
             seq = list(seq0); rng.shuffle(seq)
-        out.append((seq, list(genes), 0 if k == 1 else rng.randrange(len(STRATEGIES))))
+        if k == 1:
+            out.append((seq, list(genes), 0))
+        else:                                             # half of the copies with a random placement policy
+            out.append((seq, list(genes), rng.randrange(len(STRATEGIES)), [rng.randrange(NP) if rng.random() < 0.5 else 0
+                                                                            for _ in genes]))
     return out
 
 
 def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, progress=None, cancel=None, frames=None,
-             seed=0, max_rounds=None, workers=None):
+             seed=0, max_rounds=None, workers=None, evals=0, t_full=None):
     """Parallel tempering from the greedy layout (placed, unplaced; decoded from order0). Returns (placed, unplaced,
-    info) at full resolution - the greedy layout itself if nothing better was found."""
+    info) at full resolution - the greedy layout itself if nothing better was found.
+    budget   s for the whole stage; the search stops early enough to leave t_full (the expected time of one
+             full-resolution decode, default 0.2 x budget, at most half the budget) for the finish
+    evals    > 0: the search stops after this many decoder evaluations (whole rounds) instead of the time budget, and
+             every best candidate is decoded at full resolution - the result is then the same for a seed on any machine,
+             under any load and for any number of worker processes. The wall clock is only a safety cap (EVALS_CAP x
+             budget); info['stopped_by'] says 'time cap' when it fired. A time-budget run can be replayed with
+             evals = its info['evaluations'] (it runs whole rounds too; a candidate the time budget skipped in the
+             finish is decoded in the replay).
+    info['trace'] holds full-resolution J only (the greedy layout, then every better candidate of the finish): it is
+    the best-so-far J and never rises. info['trace_coarse'] is the best J of the coarse decoder per round, starting with
+    the greedy solution decoded on the coarse grid (another scale: 2x the pitch, expected gaps)."""
     log = log or (lambda *a: None)
     t0 = time.time()
     s = pk.s
@@ -357,9 +401,11 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     C = max(1, int(s.attempts or 1))
     ncpu = os.cpu_count() or 1
     nproc = max(1, min(C, int(workers or s.workers or ncpu), ncpu))
+    evals = max(0, int(evals or 0))
     info = dict(method="parallel tempering", chains=C, processes=nproc, evaluations=0, rounds=0, runtime_s=0.0,
                 J_greedy=round(J_greedy, 3), J_optimizer=round(J_greedy, 3), J_final=round(J_greedy, 3),
-                improved=False, trace=[], moves_accepted={}, budget_s=round(budget, 1))
+                improved=False, trace=[], trace_coarse=[], moves_accepted={}, budget_s=round(budget, 1), seed=int(seed),
+                evaluations_budget=evals or None, stopped_by=None)
     H_g = max((float(p.hi[2]) for p in placed), default=0.0)
     n_g = sum(ctx.part(p.template)["count"] for p in placed)
     info["trace"].append([0.0, round(J_greedy, 3), round(H_g, 1), n_g])
@@ -368,12 +414,69 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     inits = _initial(prob, templates, s, order0, placed, seed, C)
     payload = _coarse_payload(pk, templates, ctx, inits, seed, max(1, ncpu // nproc))
     steps = int(np.clip(round(96 / L), 2, 12))
-    log(f"  optimizer: parallel tempering, {C} chains in {nproc} process{'es' if nproc > 1 else ''}, budget {budget:.0f} s, "
-        f"{steps} moves per chain and round, coarse voxel {2 * pk.pitch:.2f} mm")
+    reserve = float(np.clip(0.2 * budget if t_full is None else t_full, 0.0, 0.5 * budget))
+    t_search = budget - reserve                          # time mode: rounds end by then; the finish gets the rest
+    t_cap = EVALS_CAP * budget                           # evaluation mode: safety cap of the wall clock
+    log(f"  optimizer: parallel tempering, {C} chains in {nproc} process{'es' if nproc > 1 else ''}, "
+        + (f"{evals} evaluations (time cap {t_cap:.0f} s)" if evals else f"budget {budget:.0f} s (search {t_search:.0f} s)")
+        + f", {steps} moves per chain and round, coarse voxel {2 * pk.pitch:.2f} mm, seed {seed}")
     procs, conns, host = [], [], None
     owner = {c: c % nproc for c in range(C)}
-    reports = {}
-    t_search = 0.8 * budget
+    dead = set()                                        # workers that failed: their chains are dropped
+    last = {}                                           # the latest report of every chain
+    best = (float("inf"), None)                          # (J, entry)
+    best_k = []
+    rnd_n = 0
+    key_greedy = Solution(*inits[0]).key(prob)
+
+    def take(reps):
+        nonlocal best
+        for c in sorted(reps):                           # chain order: the same for any number of processes
+            for b in reps[c]["best"] or []:
+                key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3], tuple(b[7][x] for x in b[1]))
+                # distinct: another key with the very same J is almost always the same layout (genes or order
+                # changes that the decoder maps to identical placements) - not worth a full-resolution decode
+                if all(e[1] != key and abs(e[0] - b[0]) > J_SAME for e in best_k):
+                    best_k.append((b[0], key, b))
+            best_k.sort(key=lambda e: e[0])
+            del best_k[BEST_K + 1:]
+        if best_k and best_k[0][0] < best[0] - 1e-9:
+            best = (best_k[0][0], best_k[0][2])
+            return True
+        return False
+
+    def fail(w, why):
+        dead.add(w)
+        n = sum(1 for c in owner if owner[c] == w)
+        log(f"  optimizer: worker {w + 1} failed ({why}) - its {n} chain{'s are' if n != 1 else ' is'} dropped")
+
+    def receive(w, deadline=None):
+        """the next message of worker w; None when it died, reported an error or missed the deadline"""
+        cn = conns[w]
+        while not cn.poll(0.2):
+            if cancel and cancel():
+                raise pc.Cancelled()
+            if not procs[w].is_alive():
+                fail(w, "process died")
+                return None
+            if deadline is not None and time.time() > deadline:
+                fail(w, f"not ready after {deadline - t0:.0f} s")
+                procs[w].terminate()
+                return None
+        try:
+            tag, data = cn.recv()
+        except (EOFError, OSError) as ex:
+            fail(w, type(ex).__name__)
+            return None
+        if tag == "error":
+            fail(w, data.strip().splitlines()[-1] if data.strip() else "error")
+            return None
+        return data
+
+    def gather(reps):
+        for c, r in reps.items():
+            last[c] = r
+        return reps
     try:
         if nproc > 1:
             import multiprocessing as mp
@@ -382,90 +485,89 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 a, b = mctx.Pipe()
                 pr = mctx.Process(target=_worker_main, args=(b, payload, [c for c in range(C) if owner[c] == w]), daemon=True)
                 pr.start(); procs.append(pr); conns.append(a)
-            for w, cn in enumerate(conns):
-                while not cn.poll(0.2):
-                    if cancel and cancel():
-                        raise pc.Cancelled()
-                    if not procs[w].is_alive():
-                        raise RuntimeError("optimizer worker died while starting")
-                tag, data = cn.recv()
-                if tag == "error":
-                    raise RuntimeError(data)
-                reports.update(data)
+            reports = {}
+            for w in range(nproc):                       # start-up: bounded by the search time (cap in evaluation mode)
+                reports.update(receive(w, t0 + (t_cap if evals else t_search)) or {})
         else:
-            host = Host(payload, list(range(C)))
-            reports.update(host.first_report())
+            host = Host(payload, list(range(C)), cancel=cancel)
+            reports = host.first_report()
+        if not reports:
+            raise RuntimeError("no optimizer chain started")
+        gather(reports)
         J0 = min(r["J"] for r in reports.values())
         scale = max(1.0, J0 - OBJ_W["unplaced"] * len(unplaced))
         T_hi = max(0.5, 0.05 * scale); T_lo = T_hi / 50.0
         temps = {c: (T_lo * (T_hi / T_lo) ** (k / (C - 1)) if C > 1 else T_lo) for k, c in enumerate(range(C))}
         rng = random.Random(seed)
-        best = (float("inf"), None)                          # (J, entry)
-        best_k = []
-        acc_tot = {}
-
-        def take(reps):
-            nonlocal best
-            for c, r in reps.items():
-                for b in r["best"] or []:
-                    key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3])
-                    # distinct: another key with the very same J is almost always the same layout (genes or order
-                    # changes that the decoder maps to identical placements) - not worth a full-resolution decode
-                    if all(e[1] != key and abs(e[0] - b[0]) > J_SAME for e in best_k):
-                        best_k.append((b[0], key, b))
-                best_k.sort(key=lambda e: e[0])
-                del best_k[BEST_K + 1:]
-            if best_k and best_k[0][0] < best[0] - 1e-9:
-                best = (best_k[0][0], best_k[0][2])
-                return True
-            return False
+        if 0 in reports:                                 # chain 0 starts from the greedy solution
+            info["trace_coarse"].append([round(time.time() - t0, 2), round(reports[0]["J"], 3), round(reports[0]["height"], 1),
+                                         reports[0]["placed"]])
         take(reports)
-        rnd_n = 0
+        t_round = 0.0
         while True:
             el = time.time() - t0
-            if el > t_search or (max_rounds is not None and rnd_n >= max_rounds):
+            ev = sum(r["evals"] for r in last.values())
+            if max_rounds is not None and rnd_n >= max_rounds:
+                info["stopped_by"] = "rounds"
+                break
+            if evals:
+                if ev >= evals:
+                    info["stopped_by"] = "evaluations"
+                    break
+                if el > t_cap:
+                    info["stopped_by"] = "time cap"
+                    log(f"  optimizer: the time cap ({t_cap:.0f} s) stopped the search after {ev} of {evals} evaluations "
+                        f"- this run is not reproducible")
+                    break
+            elif el + t_round > t_search:                # the next round would end after the search time
+                info["stopped_by"] = "time"
                 break
             if cancel and cancel():
                 raise pc.Cancelled()
+            tr0 = time.time()
             if nproc > 1:
                 for w, cn in enumerate(conns):
-                    cn.send(("run", {c: temps[c] for c in range(C) if owner[c] == w}, steps))
+                    if w not in dead:
+                        try:
+                            cn.send(("run", {c: temps[c] for c in range(C) if owner[c] == w}, steps))
+                        except (BrokenPipeError, OSError) as ex:
+                            fail(w, type(ex).__name__)
                 reports = {}
-                for w, cn in enumerate(conns):
-                    while not cn.poll(0.2):
-                        if cancel and cancel():
-                            raise pc.Cancelled()
-                        if not procs[w].is_alive():
-                            raise RuntimeError("optimizer worker died")
-                    tag, data = cn.recv()
-                    if tag == "error":
-                        raise RuntimeError(data)
-                    reports.update(data)
+                for w in range(nproc):
+                    if w not in dead:
+                        reports.update(receive(w) or {})
+                if not reports:
+                    raise RuntimeError("every optimizer worker failed")
             else:
                 reports = host.run(temps, steps)
+            t_round = time.time() - tr0
+            gather(reports)
             rnd_n += 1
             improved = take(reports)
             # replica exchange: neighbouring temperatures swap their chains with the Metropolis criterion
-            ordr = sorted(range(C), key=lambda c: temps[c])
-            for a in range(rnd_n % 2, C - 1, 2):
+            ordr = sorted(reports, key=lambda c: temps[c])
+            for a in range(rnd_n % 2, len(ordr) - 1, 2):
                 ca, cb = ordr[a], ordr[a + 1]
                 d = (1.0 / temps[ca] - 1.0 / temps[cb]) * (reports[ca]["J"] - reports[cb]["J"])
                 if d >= 0 or rng.random() < math.exp(d):
                     temps[ca], temps[cb] = temps[cb], temps[ca]
-            ev = sum(r["evals"] for r in reports.values())
+            ev = sum(r["evals"] for r in last.values())
             bJ, bE = best
-            info["trace"].append([round(time.time() - t0, 2), round(bJ, 3), round(bE[4], 1), bE[5]])
+            info["trace_coarse"].append([round(time.time() - t0, 2), round(bJ, 3), round(bE[4], 1), bE[5]])
             if improved and frames is not None:
                 frames.layout("optimizing", _pseudo(templates, bE[6]), dict(J=round(bJ, 3), height_mm=round(bE[4], 1), placed=bE[5]))
             if progress:
-                progress(dict(stage="optimizing", index=int(time.time() - t0), total=int(max(1, budget)), part=f"best J {bJ:.1f}",
-                              J=round(bJ, 3), height_mm=round(bE[4], 1), evaluations=ev, round=rnd_n,
+                progress(dict(stage="optimizing", index=ev if evals else int(time.time() - t0),
+                              total=evals if evals else int(max(1, budget)), part=f"best J {bJ:.1f} (coarse)",
+                              J=round(bJ, 3), J_scale="coarse", height_mm=round(bE[4], 1), evaluations=ev, round=rnd_n,
                               elapsed_s=round(time.time() - t0, 1), budget_s=round(budget, 1)))
-        for r in reports.values():
-            for k, v in r["acc"].items():
-                acc_tot[k] = acc_tot.get(k, 0) + v
-        info.update(evaluations=sum(r["evals"] for r in reports.values()), rounds=rnd_n, moves_accepted=acc_tot,
-                    temperatures=[round(temps[c], 3) for c in range(C)])
+        info.update(temperatures=[round(temps[c], 3) for c in range(C)])
+    except pc.Cancelled:
+        raise
+    except Exception as ex:                              # the search stops; the layouts found so far are still decoded
+        info["error"] = f"{type(ex).__name__}: {ex}"
+        info["stopped_by"] = "error"
+        log(f"  optimizer: search stopped by an error ({info['error']}) - finishing with the best layouts found so far")
     finally:
         for cn in conns:
             try:
@@ -476,30 +578,43 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             pr.join(timeout=2.0)
             if pr.is_alive():
                 pr.terminate()
-    # ---- finish: the best solutions at full resolution with the exact gap check
-    cands = [e[2] for e in best_k[:BEST_K]]
-    log(f"  optimizer: {info['evaluations']} evaluations in {rnd_n} rounds, coarse J {info['trace'][1][1] if len(info['trace']) > 1 else J_greedy:.2f}"
-        f" -> {best[0]:.2f}; decoding the best {len(cands)} at full resolution")
+    if dead and evals:
+        log("  optimizer: a worker failed - this run is not reproducible")
+    acc_tot = {}
+    for r in last.values():
+        for k, v in r["acc"].items():
+            acc_tot[k] = acc_tot.get(k, 0) + v
+    info.update(evaluations=sum(r["evals"] for r in last.values()), rounds=rnd_n, moves_accepted=acc_tot)
+    # ---- finish: the best solutions at full resolution with the exact gap check (the greedy solution itself is the
+    # greedy layout: not decoded again)
+    cands = [e[2] for e in best_k[:BEST_K] if e[1] != key_greedy]
+    c0 = info["trace_coarse"][0][1] if info["trace_coarse"] else float("nan")
+    log(f"  optimizer: {info['evaluations']} evaluations in {rnd_n} rounds, coarse J {c0:.2f} -> {best[0]:.2f}; "
+        f"decoding the best {len(cands)} at full resolution")
     out = (J_greedy, placed, unplaced)
+    t_dec = 0.0
     for k, b in enumerate(cands):
-        if k > 0 and time.time() - t0 > budget:
+        if not evals and k > 0 and time.time() - t0 + t_dec > budget:
+            log(f"    candidates {k + 1}-{len(cands)}: skipped (budget)")
             break
         if cancel and cancel():
             raise pc.Cancelled()
-        sol = Solution(b[1], b[2], b[3])
-        order, forced = sol.order(prob)
-        pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat])
+        td = time.time()
+        sol = Solution(b[1], b[2], b[3], b[7])
+        order, forced, policy = sol.order(prob)
+        pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat], policy=policy)
         J = objective(pl, un, ctx)[0]
-        log(f"    candidate {k + 1}: coarse J {b[0]:.2f} -> full resolution J {J:.2f} ({len(pl)} placed, "
-            f"height {max((float(p.hi[2]) for p in pl), default=0.0):.1f} mm)")
+        t_dec = time.time() - td
+        H = max((float(p.hi[2]) for p in pl), default=0.0)
+        log(f"    candidate {k + 1}: coarse J {b[0]:.2f} -> full resolution J {J:.2f} ({len(pl)} placed, height {H:.1f} mm, "
+            f"{t_dec:.1f} s)")
         if J < out[0] - 1e-9:
             out = (J, pl, un)
+            info["trace"].append([round(time.time() - t0, 2), round(J, 3), round(H, 1), sum(ctx.part(p.template)["count"] for p in pl)])
     J_opt, placed, unplaced = out
     info.update(J_optimizer=round(J_opt, 3), improved=J_opt < J_greedy - 1e-9, runtime_s=round(time.time() - t0, 1))
-    info["trace"].append([round(time.time() - t0, 2), round(J_opt, 3),
-                          round(max((float(p.hi[2]) for p in placed), default=0.0), 1),
-                          sum(ctx.part(p.template)["count"] for p in placed)])
-    log(f"  optimizer: J {J_greedy:.2f} (greedy) -> {J_opt:.2f}{'' if info['improved'] else ' (greedy layout kept)'} in {info['runtime_s']} s")
+    log(f"  optimizer: J {J_greedy:.2f} (greedy) -> {J_opt:.2f}{'' if info['improved'] else ' (greedy layout kept)'} in "
+        f"{info['runtime_s']} s (stopped by {info['stopped_by'] or '-'})")
     if frames is not None:
         frames.layout("optimizing", placed, pc.best_info(placed, unplaced, ctx, J_opt), force=True)
     return placed, unplaced, info
