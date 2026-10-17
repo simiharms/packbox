@@ -382,7 +382,8 @@ dialog::backdrop { background: rgba(5,8,12,.55); }
 #pd-gap { width: 110px; }
 #pd-q { width: 120px; margin: 0; }
 .pemph { display: grid; gap: 3px; margin-left: 102px; }
-label.mini { display: grid; grid-template-columns: 150px 1fr 30px; align-items: center; gap: 6px; margin: 0; font-size: 11.5px; }
+label.mini { display: grid; grid-template-columns: 130px 1fr auto; align-items: center; gap: 6px; margin: 0; font-size: 11.5px; }
+label.mini output { white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 82px; text-align: right; }
 label.mini input { margin: 0; }
 .faces-head h4 { margin: 4px 0 0; font-size: 14px; }
 .pickrow select { margin: 0; flex: 1; }
