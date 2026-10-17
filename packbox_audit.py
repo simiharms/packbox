@@ -947,7 +947,7 @@ class _Audit:
                  + ("; concentrated in few cells" if st == "WARN" else ""))
 
     # =========================================================================== fused-area profile (P-JUMPS)
-    def profile(self):
+    def build_profile(self):
         """fused area (mm2) per CS_DZ slice of the whole box, from every placed mesh"""
         nz = int(math.ceil(self.box[2] / CS_DZ))
         sub = int(round(CS_DZ / CS_FINE))
@@ -964,7 +964,7 @@ class _Audit:
         return A.reshape(nz, sub).mean(1)
 
     def jump_metrics(self, A):
-        L1 = 0.5 if self.profile_name() == "fast" else 0.4
+        L1 = 0.5 if self.profile == "fast" else 0.4
         L5 = 0.25
         nzr = np.flatnonzero(A > 1e-6)
         if not len(nzr):
@@ -989,14 +989,11 @@ class _Audit:
         return dict(L1=L1, L5=L5, max1=float(r1.max()) if len(r1) else 0.0, max5=float(r5.max()) if len(r5) else 0.0,
                     viol=viol, gaps=gaps, start=start, end=end, mean=mean, k0=k0, k1=k1, worst=worst)
 
-    def profile_name(self):
-        return self.profile
-
     def c_jumps(self):
         if not self.placed:
             self.na("P-JUMPS", "nothing placed"); self.na("JUMPS", "nothing placed")
             return
-        A = self.profile()
+        A = self.build_profile()
         self._A = A
         m = self.jump_metrics(A)
         if m is None:
