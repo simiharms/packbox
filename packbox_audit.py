@@ -807,13 +807,18 @@ class _Audit:
         m = c.t.mesh; a = m.area_faces[tfi]
         nz = np.abs(m.face_normals[tfi] @ c.R[2])
         vert = float(a[nz < math.sin(math.radians(15))].sum() / a.sum())
-        horiz = float(a[nz > math.cos(math.radians(5))].sum() / a.sum())
-        self.judge("O-THINWALL", c, vert <= 0.25, f"{100 * vert:.0f} % of the thin walls within 15 deg of vertical "
-                   f"({100 * horiz:.0f} % horizontal)", "<= 25 % vertical", ("thinwall",), "K9")
-        if vert <= 0.25 and horiz < 0.75:
-            self.add("O-THINWALL", c.label, "AMBIG", f"{100 * horiz:.0f} % of the thin walls horizontal",
-                     "HP56 p32 inclined > 15 deg / SH 3.3 face-down",
-                     f"K9: inclined walls satisfy HP56, not SH; rule priority '{self.mode}' decides")
+        horiz = float(a[nz >= math.cos(math.radians(5)) - 1e-9].sum() / a.sum())
+        value = f"{100 * vert:.0f} % of the thin walls within 15 deg of vertical, {100 * horiz:.0f} % horizontal"
+        # K9, resolved by the rule priority (packbox_rules: hp_penalty's thinwall term follows the same variant)
+        variants = {"hp": (vert <= 0.25, "<= 25 % within 15 deg of vertical (HP56 p32 / p34, HP first)"),
+                    "shop": (horiz >= 0.75, ">= 75 % horizontal, face-down rather than inclined (SH 3.3 / 10.6, shop first)")}
+        ok, expected = variants[self.mode]
+        self.judge("O-THINWALL", c, ok, value, expected, ("thinwall",),
+                   f"K9; thinwall term {c.terms.get('thinwall', 0.0):.3f}")
+        other = "shop" if self.mode == "hp" else "hp"
+        if variants[other][0] != ok:
+            self.add("O-THINWALL", c.label, "INFO", value, f"{other} variant: {variants[other][1]}",
+                     f"K9 resolved by rule priority '{self.mode}': the {other} variant is {'met' if variants[other][0] else 'not met'}")
 
     def o_ribs(self, c):
         ru = c.info.get("_rib_up")
