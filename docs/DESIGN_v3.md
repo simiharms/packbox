@@ -109,8 +109,12 @@ Summary key `groups`: `[{template, grouping, members, orientation_same, base_mm,
 3. `sc = clip((s - 0.4) / 0.4, 0, 1)` (0 = relaxed, 1 = scarce).
    * `floor_mode = auto`: floor weight = `floor_weight * max(sc, 0.05)`; `always`: full; `off`: 0.
    * Height allowance (used by the cross-section optimizer, the stagger pass and the objective):
-     `allow = 0` if `sc == 1`, else `min(H_usable - H_min, max(10, 0.25 * H_min)) * (1 - sc)`, plus
-     `cs_extra_height` if the user set it.
+     `allow = 0` if `sc == 1` or `floor_mode == always`, else `min(H_usable - H_min, max(10, 0.25 * H_min)) * (1 - sc)`,
+     plus `cs_extra_height` if the user set it.
+   * `floor_mode = always` is floor first whatever the scarcity: J counts the height as scarce, there is no
+     allowance, and a final **settle pass** lowers every part that is not a grouped copy straight down as far as the
+     exact check allows (the objective has no gravity term, so the optimizer may otherwise leave a small part floating
+     where it smooths the fused-area profile). Summary key `settle`: `{moves, lowered_mm}`.
 4. Parts that the rules want low (P-LOW: warpage-prone, critical, accuracy share >= 0.5) keep a gravity term
    independent of `sc`. Everything else only gets a tiny tie-break towards low.
 Summary key `scarcity`: `{s, sc, mode, H_min_mm, H_usable_mm, floor_weight, allowance_mm}`.
@@ -134,8 +138,11 @@ Summary key `objective`: `{J, terms}`.
 netfabb's Monte Carlo packer and NX's nesting optimisers search the space of part orders and orientations with a
 fast placement decoder. Do the same:
 * **Encoding**: a permutation of all copies + one orientation gene per copy (index into that template's allowed
-  orientations, restricted to the quality tolerance; grouped families share one gene) + a strategy gene (floor-weight
-  multiplier, corner bias).
+  orientations, restricted to the quality tolerance; grouped families share one gene) + one **placement-policy gene
+  per copy** (`PLACE_POLICIES`: centre-pull / border-band multiplier 1, 0.4 or 0, or an anchor corner of the free
+  floor; J still charges the full centre and band cost) + a strategy gene (floor-weight multiplier, corner bias).
+  Without the policy gene identical copies were degenerate and the search could not leave a centred first copy
+  (review ENGINE-2: two critical blocks, 1 of 2 placed).
 * **Decoder**: the existing greedy placer (`Packer.run`) with forced orientations, at a coarse pitch (2x) — one FFT
   pair per copy instead of dozens. Cache decoder states by prefix so a move at position k re-decodes only from k.
 * **Search**: parallel tempering — C chains (C = workers, default all cores) at geometric temperatures, Metropolis
@@ -145,14 +152,19 @@ fast placement decoder. Do the same:
 * **Finish**: decode the best K solutions at full resolution (exact gap checks), pick the best J; then large
   neighbourhood search (the existing ruin-and-recreate compactor, judged by J), then the cross-section optimizer,
   then the stagger pass.
-* Budget `optimizer_time` (0 = auto: `clip(greedy_time, 20, 180)` s), cancellable, deterministic per seed.
+* Budget `optimizer_time` (0 = auto: `clip(greedy_time, 20, 180)` s), cancellable. A time budget ends on the wall
+  clock, so it is not reproducible; `optimizer_evals` > 0 stops after that many evaluations (whole rounds) and makes
+  the same seed give the same layout on any machine and load (summary `seed`, `stopped_by`, `evaluations_budget`).
+  `trace` holds full-resolution best J only (monotone); `trace_coarse` the coarse decoder's best J per round.
 * Record `trace = [[t_s, best_J, best_height_mm, placed]]` for the report and the UI.
 Summary key `optimizer`: `{method, chains, evaluations, runtime_s, J_greedy, J_final, trace}`.
 Guarantees unchanged: every final placement passes the exact (FCL) gap and wall check.
 
 ### 3.6 Cross-section optimizer (P-JUMPS) — requirement 7
 Its only objective is the jump cost of 3.4 (+ 0.1 x root-sum-square of the relative jumps as a tie-breaker). No peak
-term, no height term except the limit `H0 + allowance`. Never accept a move that raises the largest violation.
+term, no height term except the limit `H0 + allowance`. Never accept a move that raises the largest violation:
+the guard binds on the interior windows and on the taper windows (build onset / end, which reach into the zero
+padding) separately; padded runs are reported with kind `taper`, `ok` and `max_rel_*_interior` describe the interior.
 Summary key `jumps`: `{limit_1mm, limit_5mm, max_rel_1mm, max_rel_5mm, violations: [{z_mm, kind, value, limit}],
 ok}` (before and after: `cross_section.metrics_before/after` stay as they are).
 
@@ -187,6 +199,10 @@ New flags: `--material`, `--profile`, `--rule-priority hp|shop`, `--floor auto|a
 ## 4. UI (`packbox_app.py`, `web/`)
 
 ### 4.1 Endpoints (existing ones keep working)
+Request rules (review APP-1): the Host must be `127.0.0.1` / `localhost:<port>` (or the `--host` address), else 403;
+POST / DELETE need the header `X-Packbox: 1` or a non-simple Content-Type such as `application/json` (a cross-site
+page cannot send either without a CORS preflight, which is never answered), and an `Origin`, if any, of this server;
+bodies: JSON <= 32 MB, uploads <= 1 GB (`upload_cap` in `/api/config`), else 413; a negative Content-Length 400.
 * `GET /api/config` adds `rulebook` (= `packbox_rules.rulebook_json()`), `settings_groups` (which settings belong to
   which step/block) and `defaults`.
 * `GET /api/part/<uid>/mesh.glb` — the part in its own (imported) coordinates, for the popup, face picking and motion.

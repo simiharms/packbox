@@ -1226,7 +1226,9 @@ class _Audit:
         cs = self.summ.get("cross_section") or {}
         if cs.get("before") and cs.get("after"):
             mb = self.jump_metrics(self._resample(cs["before"], cs.get("dz_mm")))
-            ma = self.jump_metrics(self._resample(cs["after"], cs.get("dz_mm")))
+            # the pass's own result: 'after' also holds the later stagger / settle moves (floor mode 'always' may
+            # raise a jump on purpose - the floor wins there)
+            ma = self.jump_metrics(self._resample(cs.get("after_pass") or cs["after"], cs.get("dz_mm")))
             if mb and ma:
                 up = ma["worst"] > mb["worst"] + 1e-3
                 self.add("JUMPS", "optimizer", "FAIL" if up else "PASS",
@@ -1381,7 +1383,8 @@ class _Audit:
                     bad.append(f"floor weight {sc_rep['floor_weight']} != {exp:.3f} ({fm})")
             if sc is not None and Hmin is not None and sc_rep.get("allowance_mm") is not None:
                 Hm, scf = float(Hmin), float(sc)
-                exp = 0.0 if scf >= 1.0 else min(self.H_usable - Hm, max(10.0, 0.25 * Hm)) * (1 - scf)
+                # floor mode 'always' = floor first whatever the scarcity: no allowance (as J counts it scarce)
+                exp = 0.0 if (scf >= 1.0 or fm == "always") else min(self.H_usable - Hm, max(10.0, 0.25 * Hm)) * (1 - scf)
                 exp += float(s.cs_extra_height or 0.0)
                 if abs(float(sc_rep["allowance_mm"]) - exp) > 0.05 + 0.01 * exp:
                     bad.append(f"allowance {sc_rep['allowance_mm']} != {exp:.2f} mm")

@@ -1321,7 +1321,9 @@ def page_profile(doc, job):
                 row[key] = _f(_d(m, key), 1, unit) if isinstance(m, dict) else "-"
             mrows.append(row)
         moves = cs.get("moves")
-        if isinstance(moves, dict):
+        if cs.get("reverted"):                   # the engine undid the pass: the final layout has none of its moves
+            mrows[-1]["n"] = "reverted (no move kept)"
+        elif isinstance(moves, dict):
             mrows[-1]["n"] = f"{sum(int(_num(v) or 0) for v in moves.values())}: " + ", ".join(f"{k} {v}" for k, v in moves.items())
         table(doc, cols, mrows, size=6.8, pad=1.0)
     if nv or ng:

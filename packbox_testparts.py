@@ -150,7 +150,7 @@ KINDS = {
     "flat_panel":    dict(L=200.0, W=150.0, T=3.0),
     "strip_panel":   dict(L=150.0, W=50.0, T=3.0),       # span 150 mm, face 75 cm2: a flat panel only by its span
     "ribbed_panel":  dict(L=160.0, W=120.0, T=3.0, ribs=4, rib_h=12.0, rib_t=3.0),
-    "rod_short":     dict(D=10.0, L=150.0),
+    "rod_short":     dict(D=8.0, L=150.0),      # clear of the dense limit (dense_wall 10 mm)
     "rod_long":      dict(D=12.0, L=260.0),
     "tube":          dict(D=60.0, d=48.0, H=40.0),
     "bracket":       dict(L=80.0, W=40.0, T=6.0, H=45.0, hole=8.0),

@@ -2088,6 +2088,49 @@ def stagger_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
     return res
 
 
+def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
+    """P-FLOOR with floor mode 'always' (floor first, whatever the scarcity): every part that is not a copy of a
+    grouped family (their base levels belong to the Z-stagger) is lowered straight down as far as the exact check
+    allows, bottom parts first. The objective has no gravity term, so the optimizer may leave a small part floating
+    where it smooths the fused-area profile; with 'always' the floor wins."""
+    log = log or (lambda *a: None)
+    res = dict(moves=0, lowered_mm=0.0)
+    floor = float(pk.lim_lo[2])
+    for p in sorted(placed, key=lambda q: float(q.lo[2])):
+        if cancel and cancel():
+            raise Cancelled()
+        if ctx.part(p.template)["grouped"] or float(p.lo[2]) - floor < 0.5:
+            continue
+        others = [q for q in placed if q is not p]
+
+        def at(dz):
+            off = np.array([0.0, 0.0, dz])
+            return pk.check(p.template, p.R, p.t + off, p.lo + off, p.hi + off, others, p.gap_req), off
+
+        lo_d, hi_d, best = floor - float(p.lo[2]), 0.0, None
+        chk, off = at(lo_d)
+        if chk is not None:
+            best = (lo_d, chk, off)
+        else:                                  # bisection: hi_d is feasible (where it is), lo_d is not
+            while hi_d - lo_d > 0.25:
+                mid = 0.5 * (lo_d + hi_d)
+                chk, off = at(mid)
+                if chk is not None:
+                    hi_d, best = mid, (mid, chk, off)
+                else:
+                    lo_d = mid
+        if best is None or best[0] > -0.5:
+            continue
+        dz, chk, off = best
+        p.t, p.lo, p.hi, p.gap, p.obj = p.t + off, p.lo + off, p.hi + off, chk[0], chk[1]
+        p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(dz / pk.pitch))) if p.abc else p.abc
+        res["moves"] += 1; res["lowered_mm"] = round(res["lowered_mm"] - dz, 1)
+        log(f"    settle: {p.name:28s} {dz:+6.1f} mm -> bottom {p.lo[2]:6.1f} mm")
+        if on_move is not None:
+            on_move(placed)
+    return res
+
+
 def scarcity(work, settings, log=None, cancel=None):
     """P-FLOOR (USER 2026-10-17, DESIGN 3.3): how scarce the build volume is, from a quick compact pre-pack (pitch x2,
     one attempt, floor first always, fast orientation search, voxel check only, no optimizers). Compact: the
@@ -2925,6 +2968,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         top = float(opt.tops.max())
         cs.update(after=[round(float(x) / 100, 3) for x in opt.A[:opt.nz]], metrics_after=cs_metrics(opt.A, top),
                   height_limit_mm=round(opt.Hlim, 2))
+        cs["after_pass"] = cs["after"]       # the pass's own result; 'after' follows the later stagger / settle moves
         mb, ma = cs["metrics_before"], cs["metrics_after"]
         if mb:
             log(f"  cross-section: largest jump {mb['max_jump_cm2']:.1f} -> {ma['max_jump_cm2']:.1f} cm², peak {mb['peak_cm2']:.1f} -> "
@@ -2954,6 +2998,20 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]],
                           metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_stagger=True)
         pk.timing["stagger"] = time.time() - tsg
+    # ---- floor mode 'always': settle every free part onto what is below it
+    settle = None
+    if placed and settings.floor_mode == "always":
+        tst = time.time()
+        on_move = (lambda pl: fr.layout("settle", pl, best_info(pl, unplaced, ctx))) if fr else None
+        settle = settle_pass(pk, placed, ctx, log, cancel, on_move)
+        if settle["moves"]:
+            stages.append(dict(stage="settle", J=round(objective(placed, unplaced, ctx)[0], 3)))
+            log(f"  settle (floor mode always): {settle['moves']} parts lowered by {settle['lowered_mm']:.1f} mm in total")
+            if cs is not None:                 # the final profile includes the settled parts
+                A = build_profile(placed, ctx.nz)
+                cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]],
+                          metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_settle=True)
+        pk.timing["settle"] = time.time() - tst
     J_final, J_terms = objective(placed, unplaced, ctx)
     groups = groups_summary(placed, ctx)
     jumps = jumps_summary(build_profile(placed, ctx.nz), ctx.L1) if placed else None
@@ -3005,7 +3063,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    per_part=[dict(name=t.name, requested=t.qty, placed=sum(1 for p in placed if p.template is t))
                              for t in templates if t.qty > 0],
                    groups=groups, scarcity=scar, objective=dict(J=round(J_final, 3), terms=J_terms, stages=stages),
-                   optimizer=optimizer, jumps=jumps, stagger=stag,
+                   optimizer=optimizer, jumps=jumps, stagger=stag, settle=settle,
                    conflicts_applied=conflicts_applied(placed, settings, advice),
                    templates=[dict(key=t.uid or t.name, name=t.name,
                                    color="#%02x%02x%02x" % tuple(int(round(255 * c)) for c in colors[id(t)]))
