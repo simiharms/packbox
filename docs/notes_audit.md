@@ -7,8 +7,8 @@
     the jump check); issue_map coverage (ISSUE_CASES, ISSUES rows); testbench.py v3; TESTBENCH.md v3; scarcity
     ignores oversize parts; engine profiles resampled by dz_mm; traps run greedy-only (INFO) without the optimizer
   * self-tests (v2.5 engine of this branch, see "Self-test results" below)
-  * in progress: standard-profile holistic + trap jobs on the v2.5 engine (extra coverage of GROUP / FLOOR paths)
-  * next: standard / full profile on the integrated engine (integrator)
+  * done: standard-profile holistic + trap jobs on the v2.5 engine (every check path runs, no ERROR)
+  * next: standard / full profile on the integrated engine (integrator); nothing left open in this workstream
 * run 1 (v3k-audit): packbox_audit.py, packbox_testparts.py written (untested), stopped by the usage limit
 
 ## Findings in files the audit does not own (proposed fixes, not applied)
@@ -65,3 +65,12 @@ is the height of thin regions above the part centre in `hp_penalty`, the facing 
     (plates) - both instances are real traps for greedy + compaction.
   * api: config, upload, part preview, rules, pack, job PASS; mesh.glb, region, frames, geom, export/pdf answer 404
     on the v2 app (INFO); /api/config has no rulebook and the preview no X-Explain yet.
+* `python testbench.py --profile standard --jobs holistic,trap --no-files --box 300 220 220` (170 s, 9 jobs):
+  1325 checks, FAIL 8, ERROR 0, WARN 101, AMBIG 19 - all FAIL are engine findings against the v3 contract:
+  * ORI-optimal h_rod_short (mix, floor_always, floor_off): no O-XSEC in the engine's candidate scoring (DESIGN 2);
+  * INV-gap tpu_shop: TPU gap 5 < 6 mm (DESIGN 3.1);
+  * JUMPS scarce: the cross-section optimizer raised the largest violation 0.446 -> 0.733 (DESIGN 3.6);
+  * INV-gap / C-PARALLEL flat_parallel: 6 mechanical plates 9.95 mm apart, C-PARALLEL asks the dense gap 10 mm
+    (DESIGN 3.1; engine gap requirement 5 mm);
+  * WARN worth a look on the integrated engine: P-ZSTAGGER (no stagger pass in v2.5), GROUP clusters.
+  * ISSUES: 36 placed-part orientations, issue_map consistent with hp_penalty on all.
