@@ -11,7 +11,7 @@ Everything runs locally on this PC; uploaded parts and results live in a tempora
 """
 from __future__ import annotations
 
-import argparse, bisect, dataclasses, errno, importlib, importlib.util, inspect, json, math, mimetypes, re, tempfile, \
+import argparse, base64, bisect, dataclasses, errno, importlib, importlib.util, inspect, json, math, mimetypes, re, tempfile, \
     threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
@@ -60,6 +60,7 @@ class State:
         self.glb: dict[str, bytes] = {}                  # uid -> mesh.glb of the part in its own coordinates
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()             # previews set a part's rules for a moment
+        self.orient_cache: dict[tuple, tuple] = {}       # (uid, orient, settings + rules) -> orientation, penalty, terms
         self.busy = None
         self.load_jobs()
 
@@ -291,6 +292,79 @@ def rule_book_orientation(t, settings):
     return R, pen, terms, pc.explain_terms(terms, prio)
 
 
+def cached_orientation(t, settings, ckey, orient="best"):
+    """rule_book_orientation (orient "best") or the imported orientation with its terms, cached per part, settings and
+    rules: the popup asks for the preview and for the issue map of the same state. Call with t.rules set."""
+    key = (t.uid, orient, ckey)
+    hit = STATE.orient_cache.get(key)
+    if hit is None:
+        if orient == "best":
+            hit = rule_book_orientation(t, settings)
+        else:
+            prio = pc.part_weights(t, settings)
+            pen, terms = pc.hp_penalty(t, np.eye(3), prio, with_xsec=True)
+            hit = (np.eye(3), pen, terms, pc.explain_terms(terms, prio))
+        STATE.orient_cache[key] = hit
+        while len(STATE.orient_cache) > 64:
+            STATE.orient_cache.pop(next(iter(STATE.orient_cache)))
+    return hit
+
+
+# ---------- issue map (packbox_rules.issue_map): a bit per problem and face. The face order is the one of the part's
+# mesh, i.e. of /api/part/<uid>/mesh.glb and /api/job/<id>/geom/<key>.glb; the mask travels as base64 of uint16 (LE).
+FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")   # terms the map colours
+
+
+def mask_b64(mask):
+    return base64.b64encode(np.ascontiguousarray(mask, dtype="<u2").tobytes()).decode("ascii")
+
+
+def part_problems(explain):
+    """problems of the whole part (warpage, long & thin, dense, cross-section jumps, height ...): the explain_terms rows
+    that cost something and have no face in the issue map"""
+    out = []
+    for k, rid, v, w, c in explain:
+        if k in FACE_TERMS or c <= 0.004:
+            continue
+        r = pr.RULE_BY_ID.get(rid, {})
+        out.append(dict(term=k, rule=rid, title=r.get("title", k), what=r.get("rule", ""), value=round(float(v), 3),
+                        weight=round(float(w), 3), contribution=round(float(c), 3)))
+    return out
+
+
+def issue_json(t, R, settings):
+    d = pr.issue_map(t, R, settings)
+    return dict(faces=int(len(d["mask"])), mask=mask_b64(d["mask"]), issues=clean(d["issues"]), precedence=d["precedence"],
+                R=np.round(np.asarray(R, float), 6).tolist())
+
+
+def job_issues(job):
+    """the issue map of every placed part in its build orientation: per template key the distinct orientations
+    (variants: mask, problem shares, part problems), per copy {name, key, v, m}; the cage stays neutral (no variants)"""
+    s = job["settings"]
+    tmpl, copies = {}, []
+    for p in job["placed"]:
+        t = p.template
+        key = t.uid or t.name
+        e = tmpl.setdefault(key, dict(name=t.name, faces=int(len(t.mesh.faces)), variants=[], _idx={}))
+        m = np.eye(4); m[:3, :3] = p.R; m[:3, 3] = p.t
+        v = None
+        if "cage" not in (t.info.get("classes") or []):
+            rk = np.round(np.asarray(p.R, float), 3).tobytes()
+            v = e["_idx"].get(rk)
+            if v is None:
+                prio = pc.part_weights(t, s)
+                pen, terms = pc.hp_penalty(t, p.R, prio, with_xsec=True)
+                d = issue_json(t, p.R, s)
+                d.update(penalty=round(float(pen), 4), part=part_problems(pc.explain_terms(terms, prio)))
+                v = e["_idx"][rk] = len(e["variants"])
+                e["variants"].append(d)
+        copies.append(dict(name=p.name, key=key, v=v, m=_round_m(m)))
+    for e in tmpl.values():
+        e.pop("_idx")
+    return dict(templates=tmpl, placed=copies)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "packbox/3"
 
@@ -384,6 +458,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/part/([\w-]+)/glb$", p)
         if m:
             return self._part_preview(m.group(1), qs)
+        m = re.match(r"^/api/part/([\w-]+)/issues$", p)
+        if m:
+            return self._part_issues(m.group(1), qs)
         if p == "/api/jobs/latest":
             done = [(k, j) for k, j in STATE.jobs.items() if j.get("status") == "done" and j.get("summary")]
             if not done:
@@ -403,6 +480,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/job/([\w-]+)/frames$", p)
         if m:
             return self._frames(m.group(1), qs)
+        m = re.match(r"^/api/job/([\w-]+)/issues$", p)
+        if m:
+            return self._job_issues(m.group(1))
         m = re.match(r"^/api/job/([\w-]+)/geom/([^/]+)\.glb$", p)
         if m:
             job = STATE.jobs.get(m.group(1)); key = unquote(m.group(2))
@@ -433,19 +513,13 @@ class Handler(BaseHTTPRequestHandler):
         t = STATE.parts.get(uid)
         if t is None:
             return self._json({"error": "unknown part"}, 404)
-        sd = json.loads(qs.get("settings", ["{}"])[0] or "{}")
-        if not sd:
-            sd = dict(priority=qs.get("priority", ["balanced"])[0], emphasis={g: float(qs.get(g, [50])[0]) for g in pc.GOALS})
-        sd.setdefault("orient_level", "normal")
-        s = pc.Settings.from_dict(sd)
-        rq = json.loads(qs.get("rules", ["null"])[0] or "null")
-        rules = part_rules(rq) if isinstance(rq, dict) else dict(t.rules, orientation=qs.get("orientation", [t.rules.get("orientation", "auto")])[0])
+        s, rules, ckey = self._preview_args(t, qs)
         with STATE.preview_lock:
             saved = t.rules
             try:
                 t.rules = rules
                 pc.reclassify(t, s)
-                R, pen, terms, explain = rule_book_orientation(t, s)
+                R, pen, terms, explain = cached_orientation(t, s, ckey)
                 regions = pr.face_role_regions(t)
             finally:
                 t.rules = saved
@@ -471,6 +545,53 @@ class Handler(BaseHTTPRequestHandler):
             "X-Extents": json.dumps([round(float(x), 1) for x in mm.extents]),
             "X-Rotation": json.dumps(np.round(R, 6).tolist()), "X-Translation": json.dumps(np.round(shift, 4).tolist()),
             "X-Classes": json.dumps(t.info.get("classes", []))})
+
+    @staticmethod
+    def _preview_args(t, qs):
+        """settings and part rules of a preview query (settings=<json>&rules=<json>; v2: priority, look, accuracy,
+        mechanical, orientation) and their cache key"""
+        sd = json.loads(qs.get("settings", ["{}"])[0] or "{}")
+        if not sd:
+            sd = dict(priority=qs.get("priority", ["balanced"])[0], emphasis={g: float(qs.get(g, [50])[0]) for g in pc.GOALS})
+        sd.setdefault("orient_level", "normal")
+        rq = json.loads(qs.get("rules", ["null"])[0] or "null")
+        rules = part_rules(rq) if isinstance(rq, dict) else dict(t.rules, orientation=qs.get("orientation", [t.rules.get("orientation", "auto")])[0])
+        return pc.Settings.from_dict(sd), rules, json.dumps([sd, rules], sort_keys=True, default=str)
+
+    def _part_issues(self, uid, qs):
+        """GET /api/part/<uid>/issues?orient=best|imported&settings=<json>&rules=<json> -> the issue map of the part in
+        the rule-book orientation or as imported (mask: base64 uint16 per face of mesh.glb, R), its penalty and the
+        problems of the whole part. Same query as the preview: the popup shows the state before Confirm."""
+        t = STATE.parts.get(uid)
+        if t is None:
+            return self._json({"error": "unknown part"}, 404)
+        orient = qs.get("orient", ["best"])[0]
+        if orient not in ("best", "imported"):
+            return self._json({"error": "orient must be best or imported"}, 400)
+        s, rules, ckey = self._preview_args(t, qs)
+        with STATE.preview_lock:
+            saved = t.rules
+            try:
+                t.rules = rules
+                pc.reclassify(t, s)
+                R, pen, terms, explain = cached_orientation(t, s, ckey, orient)
+                d = issue_json(t, R, s)
+            finally:
+                t.rules = saved
+        d.update(orient=orient, penalty=round(float(pen), 4), part=part_problems(explain))
+        return self._json(d)
+
+    def _job_issues(self, job_id):
+        """GET /api/job/<id>/issues -> job_issues of the finished job (computed once, on the first request)"""
+        job = STATE.jobs.get(job_id)
+        if job is None or not job.get("summary"):
+            return self._json({"error": "no result"}, 404)
+        if not job.get("placed"):
+            return self._json({"error": "this result was restored from disk - pack again to see its issue map"}, 410)
+        with job["export_lock"]:
+            if job.get("issues") is None:
+                job["issues"] = json.dumps(clean(job_issues(job)), separators=(",", ":")).encode()
+        return self._send(job["issues"], "application/json")
 
     def _frames(self, job_id, qs):
         """GET /api/job/<id>/frames?since=N -> {frames, next, more, status, supported}; N = the "next" of the last call"""
