@@ -299,7 +299,17 @@ class _Doc:
         self.toc = []                                   # (section, page index)
         self.cont = None
 
-    def page(self, title=None, kicker=None, section=None):
+    def page(self, title=None, kicker=None, section=None, flow=0.0):
+        """a new page with its heading; with flow > 0 the section starts on the current page instead when that page
+        still has flow mm of room (short sections do not leave half-empty pages)"""
+        if flow > 0 and self.pages and self.cur.y + 14.0 + flow <= BOTTOM:
+            p = self.cur
+            p.y += 8.0
+            p.heading(title, kicker)
+            if section:
+                self.toc.append((section, len(self.pages)))
+            self.cont = (title, kicker)
+            return p
         p = _Page(self, title, kicker)
         self.pages.append(p)
         if section:
@@ -1182,7 +1192,7 @@ def page_profile(doc, job):
     xmax = max(10.0, top * 1.04)
     # three panels sharing the height axis: area, change within 1 mm, change over 5 mm
     aw = CW - 22.0
-    ax = p.axes(MX + 12.0, p.y, aw, 62.0)
+    ax = p.axes(MX + 12.0, p.y, aw, 56.0)
     _style_axes(ax)
     if pr.get("before") is not None and len(pr["before"]):
         zb = (np.arange(len(pr["before"])) + 0.5) * dz
@@ -1206,10 +1216,10 @@ def page_profile(doc, job):
             labels.append("limit exceeded")
         ax.legend(handles, labels, loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=3, frameon=False,
                   handlelength=1.6, borderaxespad=0.2, prop=doc.ty.prop(6.4))
-    p.y += 64.0
+    p.y += 58.0
     rel = jm.get("rel") or {}
     for kind, lim, lab in (("1mm", L1, "within 1 mm"), ("5mm", L5, "over 5 mm")):
-        ax2 = p.axes(MX + 12.0, p.y, aw, 27.0)
+        ax2 = p.axes(MX + 12.0, p.y, aw, 24.0)
         _style_axes(ax2)
         zz, rr = rel.get(kind, (np.zeros(0), np.zeros(0)))
         if len(rr):
@@ -1223,7 +1233,7 @@ def page_profile(doc, job):
         ax2.set_ylabel(f"change {lab} [%]", fontsize=6.4, color=MUTED)
         if kind == "1mm":
             ax2.tick_params(labelbottom=False)
-        p.y += 29.0
+        p.y += 26.0
     ax2.set_xlabel("build height [mm]", fontsize=6.8, color=MUTED, labelpad=2)
     p.y += 8.0
     src = "the engine" if jm["source"] == "engine" else "this report (the engine did not report them)"
@@ -1235,16 +1245,32 @@ def page_profile(doc, job):
                 f"on every layer). Violations found by {src}.", size=7.0)
     cs = job.s.get("cross_section") if isinstance(job.s.get("cross_section"), dict) else {}
     mb, ma = cs.get("metrics_before"), cs.get("metrics_after")
+    if isinstance(ma, dict):
+        doc.need(30)
+        doc.cur.h2("Cross-section optimizer", "SH 8.3, HP56 p6" + ("" if cs.get("enabled", True) else "  (off)"))
+        # one row per stage, one column per metric (compact: the violations list below gets the room)
+        metrics = (("max_jump_cm2", "Largest layer jump", "cm²"), ("peak_cm2", "Peak fused area", "cm²"),
+                   ("rss_jumps_cm2", "All jumps (RSS)", "cm²"), ("critical_height_mm", "Critical height", "mm"))
+        cols = [_Col("k", "", 26)] + [_Col(key, lab, 28, "right") for key, lab, _ in metrics] + [_Col("n", "Moves", 40)]
+        mrows = []
+        for lab, m in (("after packing", mb), ("final", ma)):
+            row = dict(k={"text": lab, "weight": doc.ty.semibold})
+            for key, _, unit in metrics:
+                row[key] = _f(_d(m, key), 1, unit) if isinstance(m, dict) else "-"
+            mrows.append(row)
+        moves = cs.get("moves")
+        if isinstance(moves, dict):
+            mrows[-1]["n"] = f"{sum(int(_num(v) or 0) for v in moves.values())}: " + ", ".join(f"{k} {v}" for k, v in moves.items())
+        table(doc, cols, mrows, size=6.8, pad=1.0)
     if nv or ng:
         # four violations per row: height, check, value / limit
         cols = []
         for g in range(4):
             cols += [_Col(f"z{g}", "Height", 12.5, "right", weight=doc.ty.semibold), _Col(f"k{g}", "Check", 16.0),
                      _Col(f"v{g}", "Value / limit", 16.0, "right", color=MUTED)]
-        # as many as fit below the chart (the cross-section table may move on); beyond that the worst ones by
-        # value / limit, listed by height
+        # as many as fit on the page; beyond that the worst ones by value / limit, listed by height
         viol = list(jm["violations"])
-        room = BOTTOM - doc.cur.y - 9.0 - 5.0 - (44.0 if isinstance(ma, dict) else 0.0)
+        room = BOTTOM - doc.cur.y - 9.0 - 5.0
         fit = max(3, int(room // (6.6 * PT * 1.36 + 2.0))) * 4
         if len(viol) > fit:
             sev = lambda v: (_num(v.get("value")) or 0.0) / max(_num(v.get("limit")) or 1.0, 1e-9)
@@ -1270,19 +1296,6 @@ def page_profile(doc, job):
         n_all = len(jm["violations"])
         doc.cur.h2("Violations", f"{n_all} found" + (f", the {len(viol)} largest (value / limit) listed" if len(viol) < n_all else ""))
         table(doc, cols, rows, size=6.6, pad=1.0)
-    if isinstance(ma, dict):
-        doc.need(30)
-        doc.cur.h2("Cross-section optimizer", "SH 8.3, HP56 p6" + ("" if cs.get("enabled", True) else "  (off)"))
-        cols = [_Col("k", "", 60), _Col("b", "after packing", 40, "right"), _Col("a", "final", 40, "right"), _Col("n", "", 38)]
-        mrows = []
-        for key, lab, unit in (("max_jump_cm2", "largest layer-to-layer jump", "cm²"), ("peak_cm2", "peak fused area", "cm²"),
-                               ("rss_jumps_cm2", "all jumps (root-sum-square)", "cm²"), ("critical_height_mm", "critical height", "mm")):
-            mrows.append(dict(k=lab, b=_f(_d(mb, key), 1, unit) if isinstance(mb, dict) else "-", a=_f(ma.get(key), 1, unit)))
-        moves = cs.get("moves")
-        if isinstance(moves, dict):
-            mrows.append(dict(k="moves", b="", a=str(sum(int(_num(v) or 0) for v in moves.values())),
-                              n=", ".join(f"{k} {v}" for k, v in moves.items())))
-        table(doc, cols, mrows)
 
 
 def page_parts(doc, job, terms):
@@ -1599,12 +1612,10 @@ def page_issues(doc, job, issues):
     p.y += 1.5
     for e in shown:
         _issue_block(doc, job, e)
-    doc.need(8)
     if clean:
+        doc.need(8)
         doc.cur.intro(f"No print risks on {_short_list(clean, 12)} (no coloured face, no part-level term of "
                       f"{PART_TERM_MIN:g} or more).", size=7.0, color=INK)
-    elif not shown:
-        doc.cur.intro("No print risks on any part.", size=7.0, color=INK)
 
 
 def _audit_rows(audit, summary, placed, unplaced, templates, settings):
@@ -1625,7 +1636,7 @@ def _audit_rows(audit, summary, placed, unplaced, templates, settings):
 
 
 def page_audit(doc, job, rows, how):
-    p = doc.page("Rule audit", "Rules", section="Rule audit")
+    p = doc.page("Rule audit", "Rules", section="Rule audit", flow=60.0)
     if rows is None:
         p.intro("Every rule of the rule book is checked against the packed build by packbox_audit (statuses PASS, WARN, "
                 "FAIL, AMBIG, INFO, ERROR).", gap=3.5)
@@ -1724,7 +1735,7 @@ def _relevant_conflicts(job):
 
 
 def page_rules(doc, job):
-    p = doc.page("Rule hierarchy and conflicts", "Rules", section="Hierarchy and conflicts")
+    p = doc.page("Rule hierarchy and conflicts", "Rules", section="Hierarchy and conflicts", flow=110.0)
     mode = "shop" if str(job.cfg.get("rule_priority", "hp")).lower() == "shop" else "hp"
     p.intro(f"Rule book {rb.RULEBOOK_VERSION}. When two rules pull a part in different directions the higher level wins; "
             f"within L2 / L3 the part's goal mix weights the terms. Active rule priority: "
@@ -1806,7 +1817,7 @@ def _step_xy(x, y):
 
 
 def page_optimizer(doc, job):
-    p = doc.page("Holistic layout", "Build", section="Holistic layout")
+    p = doc.page("Holistic layout", "Build", section="Holistic layout", flow=90.0)
     p.intro("How the layout was judged and searched: the holistic objective J (DESIGN 3.4, lower is better), the global "
             "optimizer (parallel tempering over part order and orientations, then compaction, the cross-section optimizer "
             "and the Z-stagger pass) and the scarcity of the build volume that scales the floor rule (P-FLOOR, K7).")
