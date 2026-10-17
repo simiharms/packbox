@@ -373,8 +373,57 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         f"{steps} moves per chain and round, coarse voxel {2 * pk.pitch:.2f} mm")
     procs, conns, host = [], [], None
     owner = {c: c % nproc for c in range(C)}
-    reports = {}
+    dead = set()                                        # workers that failed: their chains are dropped
+    last = {}                                           # the latest report of every chain
     t_search = 0.8 * budget
+    best = (float("inf"), None)                          # (J, entry)
+    best_k = []
+    rnd_n = 0
+
+    def take(reps):
+        nonlocal best
+        for c, r in reps.items():
+            for b in r["best"] or []:
+                key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3])
+                # distinct: another key with the very same J is almost always the same layout (genes or order
+                # changes that the decoder maps to identical placements) - not worth a full-resolution decode
+                if all(e[1] != key and abs(e[0] - b[0]) > J_SAME for e in best_k):
+                    best_k.append((b[0], key, b))
+            best_k.sort(key=lambda e: e[0])
+            del best_k[BEST_K + 1:]
+        if best_k and best_k[0][0] < best[0] - 1e-9:
+            best = (best_k[0][0], best_k[0][2])
+            return True
+        return False
+
+    def fail(w, why):
+        dead.add(w)
+        n = sum(1 for c in owner if owner[c] == w)
+        log(f"  optimizer: worker {w + 1} failed ({why}) - its {n} chain{'s are' if n != 1 else ' is'} dropped")
+
+    def receive(w):
+        """the next message of worker w; None when it died or reported an error"""
+        cn = conns[w]
+        while not cn.poll(0.2):
+            if cancel and cancel():
+                raise pc.Cancelled()
+            if not procs[w].is_alive():
+                fail(w, "process died")
+                return None
+        try:
+            tag, data = cn.recv()
+        except (EOFError, OSError) as ex:
+            fail(w, type(ex).__name__)
+            return None
+        if tag == "error":
+            fail(w, data.strip().splitlines()[-1] if data.strip() else "error")
+            return None
+        return data
+
+    def gather(reps):
+        for c, r in reps.items():
+            last[c] = r
+        return reps
     try:
         if nproc > 1:
             import multiprocessing as mp
@@ -383,45 +432,21 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 a, b = mctx.Pipe()
                 pr = mctx.Process(target=_worker_main, args=(b, payload, [c for c in range(C) if owner[c] == w]), daemon=True)
                 pr.start(); procs.append(pr); conns.append(a)
-            for w, cn in enumerate(conns):
-                while not cn.poll(0.2):
-                    if cancel and cancel():
-                        raise pc.Cancelled()
-                    if not procs[w].is_alive():
-                        raise RuntimeError("optimizer worker died while starting")
-                tag, data = cn.recv()
-                if tag == "error":
-                    raise RuntimeError(data)
-                reports.update(data)
+            reports = {}
+            for w in range(nproc):
+                reports.update(receive(w) or {})
         else:
             host = Host(payload, list(range(C)))
-            reports.update(host.first_report())
+            reports = host.first_report()
+        if not reports:
+            raise RuntimeError("no optimizer chain started")
+        gather(reports)
         J0 = min(r["J"] for r in reports.values())
         scale = max(1.0, J0 - OBJ_W["unplaced"] * len(unplaced))
         T_hi = max(0.5, 0.05 * scale); T_lo = T_hi / 50.0
         temps = {c: (T_lo * (T_hi / T_lo) ** (k / (C - 1)) if C > 1 else T_lo) for k, c in enumerate(range(C))}
         rng = random.Random(seed)
-        best = (float("inf"), None)                          # (J, entry)
-        best_k = []
-        acc_tot = {}
-
-        def take(reps):
-            nonlocal best
-            for c, r in reps.items():
-                for b in r["best"] or []:
-                    key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3])
-                    # distinct: another key with the very same J is almost always the same layout (genes or order
-                    # changes that the decoder maps to identical placements) - not worth a full-resolution decode
-                    if all(e[1] != key and abs(e[0] - b[0]) > J_SAME for e in best_k):
-                        best_k.append((b[0], key, b))
-                best_k.sort(key=lambda e: e[0])
-                del best_k[BEST_K + 1:]
-            if best_k and best_k[0][0] < best[0] - 1e-9:
-                best = (best_k[0][0], best_k[0][2])
-                return True
-            return False
         take(reports)
-        rnd_n = 0
         while True:
             el = time.time() - t0
             if el > t_search or (max_rounds is not None and rnd_n >= max_rounds):
@@ -430,30 +455,30 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 raise pc.Cancelled()
             if nproc > 1:
                 for w, cn in enumerate(conns):
-                    cn.send(("run", {c: temps[c] for c in range(C) if owner[c] == w}, steps))
+                    if w not in dead:
+                        try:
+                            cn.send(("run", {c: temps[c] for c in range(C) if owner[c] == w}, steps))
+                        except (BrokenPipeError, OSError) as ex:
+                            fail(w, type(ex).__name__)
                 reports = {}
-                for w, cn in enumerate(conns):
-                    while not cn.poll(0.2):
-                        if cancel and cancel():
-                            raise pc.Cancelled()
-                        if not procs[w].is_alive():
-                            raise RuntimeError("optimizer worker died")
-                    tag, data = cn.recv()
-                    if tag == "error":
-                        raise RuntimeError(data)
-                    reports.update(data)
+                for w in range(nproc):
+                    if w not in dead:
+                        reports.update(receive(w) or {})
+                if not reports:
+                    raise RuntimeError("every optimizer worker failed")
             else:
                 reports = host.run(temps, steps)
+            gather(reports)
             rnd_n += 1
             improved = take(reports)
             # replica exchange: neighbouring temperatures swap their chains with the Metropolis criterion
-            ordr = sorted(range(C), key=lambda c: temps[c])
-            for a in range(rnd_n % 2, C - 1, 2):
+            ordr = sorted(reports, key=lambda c: temps[c])
+            for a in range(rnd_n % 2, len(ordr) - 1, 2):
                 ca, cb = ordr[a], ordr[a + 1]
                 d = (1.0 / temps[ca] - 1.0 / temps[cb]) * (reports[ca]["J"] - reports[cb]["J"])
                 if d >= 0 or rng.random() < math.exp(d):
                     temps[ca], temps[cb] = temps[cb], temps[ca]
-            ev = sum(r["evals"] for r in reports.values())
+            ev = sum(r["evals"] for r in last.values())
             bJ, bE = best
             info["trace"].append([round(time.time() - t0, 2), round(bJ, 3), round(bE[4], 1), bE[5]])
             if improved and frames is not None:
@@ -462,11 +487,12 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 progress(dict(stage="optimizing", index=int(time.time() - t0), total=int(max(1, budget)), part=f"best J {bJ:.1f}",
                               J=round(bJ, 3), height_mm=round(bE[4], 1), evaluations=ev, round=rnd_n,
                               elapsed_s=round(time.time() - t0, 1), budget_s=round(budget, 1)))
-        for r in reports.values():
-            for k, v in r["acc"].items():
-                acc_tot[k] = acc_tot.get(k, 0) + v
-        info.update(evaluations=sum(r["evals"] for r in reports.values()), rounds=rnd_n, moves_accepted=acc_tot,
-                    temperatures=[round(temps[c], 3) for c in range(C)])
+        info.update(temperatures=[round(temps[c], 3) for c in range(C)])
+    except pc.Cancelled:
+        raise
+    except Exception as ex:                              # the search stops; the layouts found so far are still decoded
+        info["error"] = f"{type(ex).__name__}: {ex}"
+        log(f"  optimizer: search stopped by an error ({info['error']}) - finishing with the best layouts found so far")
     finally:
         for cn in conns:
             try:
@@ -477,6 +503,11 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             pr.join(timeout=2.0)
             if pr.is_alive():
                 pr.terminate()
+    acc_tot = {}
+    for r in last.values():
+        for k, v in r["acc"].items():
+            acc_tot[k] = acc_tot.get(k, 0) + v
+    info.update(evaluations=sum(r["evals"] for r in last.values()), rounds=rnd_n, moves_accepted=acc_tot)
     # ---- finish: the best solutions at full resolution with the exact gap check
     cands = [e[2] for e in best_k[:BEST_K]]
     log(f"  optimizer: {info['evaluations']} evaluations in {rnd_n} rounds, coarse J {info['trace'][1][1] if len(info['trace']) > 1 else J_greedy:.2f}"

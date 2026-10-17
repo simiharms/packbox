@@ -2762,11 +2762,25 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     # ---- global optimizer (parallel tempering over order, orientations and strategy)
     opt_res = None
     if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
-        import packbox_optimizer as po
         tg = time.time()
         budget = settings.optimizer_time if settings.optimizer_time > 0 else float(np.clip(t_pack, 20, 180))
-        placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
-                                                progress=progress, cancel=cancel, frames=fr, seed=settings.seed)
+        try:
+            import packbox_optimizer as po
+            placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
+                                                    progress=progress, cancel=cancel, frames=fr, seed=settings.seed)
+        except Cancelled:
+            raise
+        except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
+            import traceback
+            err = f"{type(ex).__name__}: {ex}"
+            log(f"  optimizer failed ({err}) - the greedy layout is kept")
+            for line in traceback.format_exc(limit=-3).rstrip().splitlines():
+                log(f"    {line}")
+            opt_res = dict(method="none", error=err, chains=0, processes=0, evaluations=0, rounds=0,
+                           runtime_s=round(time.time() - tg, 1), J_greedy=round(J_greedy, 3), J_optimizer=round(J_greedy, 3),
+                           J_final=round(J_greedy, 3), improved=False, moves_accepted={}, budget_s=round(budget, 1),
+                           trace=[[0.0, round(J_greedy, 3), round(max((float(p.hi[2]) for p in placed), default=0.0), 1),
+                                   sum(ctx.part(p.template)["count"] for p in placed)]])
         pk.timing["optimizer"] = time.time() - tg
         stages.append(dict(stage="optimizer", J=round(opt_res["J_optimizer"], 3)))
     # ---- large neighbourhood search: ruin & recreate compaction judged by J
