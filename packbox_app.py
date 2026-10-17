@@ -165,6 +165,16 @@ def part_rules(p):
     return r
 
 
+def entry_rules(p):
+    """the rules a part entry of POST /api/pack carries: DESIGN 4.1 {uid, qty, rules} and the flat form of the browser
+    (rule keys next to uid and qty; the nested object wins), or None when the entry carries no rules"""
+    nested = p.get("rules") if isinstance(p.get("rules"), dict) else None
+    flat = {k: p[k] for k in PART_RULE_KEYS if k in p}
+    if nested is None and not flat:
+        return None
+    return part_rules({**flat, **(nested or {})})
+
+
 def clean(o):
     """JSON for the browser: no NaN / Infinity (JSON.parse rejects them)"""
     if isinstance(o, float):
@@ -188,9 +198,9 @@ def glb_bytes(mesh, color=None):
     return trimesh.Scene(m).export(file_type="glb")
 
 
-def job_template(t, p):
+def job_template(t, qty, rules):
     """the job's own copy of an uploaded part: edits of the part while the job runs do not reach the engine"""
-    return dataclasses.replace(t, qty=int(p["qty"]), rules=part_rules(p), info=dict(t.info), pts=None, bvh=None,
+    return dataclasses.replace(t, qty=qty, rules=rules, info=dict(t.info), pts=None, bvh=None,
                                orients=None, penalty=None, kernels={}, profiles={})
 
 
@@ -241,11 +251,15 @@ def run_job(job_id, payload):
         settings = pc.Settings.from_dict(payload.get("settings", {}))
         templates = []
         for p in payload.get("parts", []):
-            t = STATE.parts.get(p.get("uid"))
-            if t is None or int(p.get("qty", 0)) <= 0:
+            t, qty = STATE.parts.get(p.get("uid")), int(p.get("qty", 0))
+            if t is None or qty <= 0:
                 continue
-            t.qty, t.rules = int(p["qty"]), part_rules(p)          # remembered for the next page load
-            templates.append(job_template(t, p))
+            rules = entry_rules(p)
+            with STATE.preview_lock:                                # a preview sets the part's rules for a moment
+                if rules is None:                                   # none in the request: the part's stored rules
+                    rules = dict(t.rules)
+                t.qty, t.rules = qty, rules                         # remembered for the next page load
+            templates.append(job_template(t, qty, rules))
         # palette order = table order, so viewer colours match the table
         templates.sort(key=lambda t: STATE.order.index(t.uid) if t.uid in STATE.order else len(STATE.order))
         if not templates:
@@ -733,8 +747,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._export(m.group(1), m.group(2))
         m = re.match(r"^/api/part/([\w-]+)/rules$", p)
         if m and m.group(1) in STATE.parts:
-            STATE.parts[m.group(1)].rules = part_rules(self._jbody())
-            return self._json(dict(ok=True, rules=STATE.parts[m.group(1)].rules))
+            t, rules = STATE.parts[m.group(1)], part_rules(self._jbody())
+            with STATE.preview_lock:                                # a preview sets the part's rules for a moment
+                t.rules = rules
+            return self._json(dict(ok=True, rules=rules))
         m = re.match(r"^/api/part/([\w-]+)/region$", p)
         if m:
             return self._region(m.group(1))
