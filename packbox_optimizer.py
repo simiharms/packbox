@@ -61,6 +61,7 @@ STRATEGIES = [(1.0, 0.04, 0.02), (0.4, 0.04, 0.02), (0.7, 0.02, 0.04), (1.5, 0.0
 MOVES = (("swap", 0.30), ("insert", 0.30), ("gene", 0.25), ("geneswap", 0.05), ("strategy", 0.10))
 BEST_K = 3                          # distinct solutions kept per chain and decoded at full resolution
 MAX_SNAPS = 64                      # prefix states kept per solution (memory bound for long sequences)
+J_SAME = 0.005                      # two decoded layouts whose J differ by less are taken as the same layout
 
 
 class _Every(dict):
@@ -409,7 +410,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                     key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3])
                     # distinct: another key with the very same J is almost always the same layout (genes or order
                     # changes that the decoder maps to identical placements) - not worth a full-resolution decode
-                    if all(e[1] != key and abs(e[0] - b[0]) > 1e-9 for e in best_k):
+                    if all(e[1] != key and abs(e[0] - b[0]) > J_SAME for e in best_k):
                         best_k.append((b[0], key, b))
                 best_k.sort(key=lambda e: e[0])
                 del best_k[BEST_K + 1:]
