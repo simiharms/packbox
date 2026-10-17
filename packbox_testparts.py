@@ -78,7 +78,7 @@ def _strokes(L, W, stroke, n=6):
 def shape_of(kind, p):
     """cadquery Workplane of a kind with parameters p"""
     cq = _cq()
-    if kind in ("plate", "flat_panel"):
+    if kind in ("plate", "flat_panel", "strip_panel"):
         return _box(p["L"], p["W"], p["T"])
     if kind == "ribbed_panel":
         w = _box(p["L"], p["W"], p["T"])
@@ -148,6 +148,7 @@ def shape_of(kind, p):
 KINDS = {
     "plate":         dict(L=80.0, W=60.0, T=4.0),
     "flat_panel":    dict(L=200.0, W=150.0, T=3.0),
+    "strip_panel":   dict(L=150.0, W=50.0, T=3.0),       # span 150 mm, face 75 cm2: a flat panel only by its span
     "ribbed_panel":  dict(L=160.0, W=120.0, T=3.0, ribs=4, rib_h=12.0, rib_t=3.0),
     "rod_short":     dict(D=10.0, L=150.0),
     "rod_long":      dict(D=12.0, L=260.0),
@@ -165,7 +166,8 @@ KINDS = {
 }
 # the rule each kind exercises first (for the report)
 KIND_RULES = {
-    "plate": "O-WARP, P-LOW", "flat_panel": "O-WARP (K1), C-PARALLEL", "ribbed_panel": "O-RIBS",
+    "plate": "O-WARP, P-LOW", "flat_panel": "O-WARP (K1), C-PARALLEL", "strip_panel": "flat panel by its span (K1)",
+    "ribbed_panel": "O-RIBS",
     "rod_short": "O-LONG (K2, vertical in HP)", "rod_long": "O-LONG, O-LONGY", "tube": "O-HOLES",
     "bracket": "O-HOLES, U-HOLES", "dense_block": "C-DENSEGAP, O-DENSE", "hollow_box": "O-HOLLOW",
     "thinwall_box": "O-THINWALL (K9)", "pins_block": "O-SMALL", "cone": "O-STAIR, O-LAST", "sphere": "control",
@@ -175,6 +177,7 @@ KIND_RULES = {
 SAMPLERS = {
     "plate":         lambda r: dict(L=r.uniform(60, 95), W=r.uniform(50, 58), T=r.uniform(3.0, 4.5)),
     "flat_panel":    lambda r: dict(L=r.uniform(160, 240), W=r.uniform(110, 150), T=r.uniform(2.5, 4.0)),
+    "strip_panel":   lambda r: dict(L=r.uniform(120, 150), W=r.uniform(40, 52), T=r.uniform(2.5, 3.5)),
     "ribbed_panel":  lambda r: dict(L=r.uniform(120, 180), W=r.uniform(100, 130), T=3.0, ribs=r.choice([3, 4, 5]),
                                     rib_h=r.uniform(8, 14), rib_t=3.0),
     "rod_short":     lambda r: dict(D=r.uniform(8, 11), L=r.uniform(120, 180)),
@@ -196,18 +199,19 @@ SAMPLERS = {
 
 
 def _expect(kind, p):
-    """analysis the rule book must find, from the part's own dimensions and the rule-book definitions
-    (UNDEFINED_TERMS): flat & thin = middle / smallest >= 10, thin & long = longest / middle >= 10, flat panel =
-    flat & thin with span >= 100 mm or a planar face >= 80 cm2, dense = >= 10 % of the material deeper than
-    dense_wall / 2 below the surface, thin walls = >= 5 % of the surface on walls thinner than thin_wall_mm."""
+    """analysis the rule book must find, from the part's own dimensions and the definitions the rule book documents
+    (UNDEFINED_TERMS) read against the guides, not from its code: flat & thin = middle / smallest >= 10, thin & long =
+    longest / middle >= 10, flat panel = flat & thin with span >= 100 mm or a planar face >= 80 cm2 - the span is the
+    longest in-plane dimension (SH 5.1.3: span or diameter), dense = >= 10 % of the material deeper than dense_wall / 2
+    below the surface, thin walls = >= 5 % of the surface on walls thinner than thin_wall_mm."""
     e = dict(classes=[], holes=(0, 0), cavities=0, watertight=True, thin_share=(0.0, 0.02))
-    if kind in ("plate", "flat_panel", "relief_emboss", "relief_deboss"):
+    if kind in ("plate", "flat_panel", "strip_panel", "relief_emboss", "relief_deboss"):
         h = p["T"] + (p.get("depth", 0) if kind == "relief_emboss" else 0)
         a, b = sorted((p["L"], p["W"]), reverse=True)
         cls = []
         if a / b < 10 and b / h >= 10:
             cls.append("plate")
-            if b >= 100 or a * b >= 8000:
+            if a >= 100 or a * b >= 8000:                    # span = the longest in-plane dimension
                 cls.append("flat_panel")
         e.update(classes=cls, thin_share=(0.0, 0.045) if kind == "relief_emboss" else (0.0, 0.02))
     elif kind == "ribbed_panel":
@@ -481,7 +485,11 @@ def check_issue_part(tp, fmt, template=None):
 # =========================================================================== verification against the rule book
 # Mismatches found by this module (run 2026-10-17): the expectation stays (it follows the rule book's own
 # definitions); the note names the cause, so the testbench report shows the diagnosis next to the FAIL.
+# (kind, check): why the check fails until the owner of packbox_rules decides (status stays FAIL)
+_SPAN = ("rule book: analyze() takes the middle dimension as the flat-panel span (b >= 100); its documented definition "
+         "(UNDEFINED_TERMS 'span >= 100 mm') and SH 5.1.3 (span or diameter) the longest in-plane extent - owner decision")
 KNOWN_FINDINGS = {
+    ("strip_panel", "classes"): _SPAN, ("relief_emboss", "classes"): _SPAN, ("relief_deboss", "classes"): _SPAN,
 }
 
 
