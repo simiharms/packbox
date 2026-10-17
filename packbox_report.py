@@ -1,0 +1,2011 @@
+"""
+packbox_report - the PDF report of a packed build (docs/DESIGN_v3.md section 5).
+
+    write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> path
+
+A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
+  cover            job, printer / box, material, profile, rule priority, goal mix, key numbers, unplaced parts
+  build views      iso / top / front with the part colours of the app, box and wall clearances
+  fused area       area per height with the SH limits (40 % per 1 mm, 50 % Fast; 25 % per 5 mm), violations marked
+  parts            one block per part: classes, settings, every copy with orientation, Z range, HP penalty and the
+                   largest rule terms (paginated), grouped families
+  rule audit       the given audit rows, else packbox_audit.audit(...) when importable, else a note
+  rules            hierarchy (packbox_rules.LEVELS) and the conflicts that apply, with the active rule priority
+  holistic layout  objective terms, optimizer convergence, scarcity, stage results
+  pre-slice        process advice and the SH 8.1 checklist, auto-filled where packbox knows the answer
+
+Every key the v3 engine adds to the summary is optional: a missing key gives "-" or a note, never an error. The
+report also works for empty jobs, unplaced-only jobs and jobs restored from disk (summary only). A section that
+fails anyway is replaced by a short note on its page (and logged), so the rest of the report is still written.
+
+The build views come from a small z-buffer rasteriser (numpy) instead of mplot3d: correct occlusion between parts,
+outlines and creases like the app's edge mode, and one image per view instead of one vector path per triangle.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+import time
+import warnings
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import matplotlib
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.font_manager import FontProperties, findfont
+from matplotlib.patches import FancyBboxPatch, Rectangle, Polygon
+from matplotlib.textpath import TextToPath
+from scipy.spatial.transform import Rotation as Rot
+
+import packbox_rules as rb
+from packbox_geom import area_profile
+
+log = logging.getLogger("packbox.report")
+
+# =========================================================================== look (tokens of web/style.css)
+INK, MUTED, LINE, GRID, CHIP = "#1d2330", "#6b7280", "#e3e5ea", "#e9ebef", "#eef0f4"
+ACCENT, ACCENT_SOFT, SERIES_BASE = "#0b7bd8", "#e6f2fc", "#7c8594"
+OK, OK_SOFT, WARN, WARN_SOFT = "#15803d", "#e3f6ea", "#b45309", "#fef3e2"
+FAIL, FAIL_SOFT = "#b91c1c", "#fde8e8"              # the app has no "failed" state; the report needs one
+AMBIG, AMBIG_SOFT = "#6d28d9", "#efe9fd"
+FLOOR_RGB = (0.937, 0.945, 0.957)                   # build platform in the views
+STATUS_STYLE = {"PASS": (OK, OK_SOFT), "WARN": (WARN, WARN_SOFT), "FAIL": (FAIL, FAIL_SOFT),
+                "ERROR": ("#7f1d1d", FAIL_SOFT), "AMBIG": (AMBIG, AMBIG_SOFT), "INFO": (MUTED, CHIP)}
+STATUS_RANK = {"ERROR": 5, "FAIL": 4, "WARN": 3, "AMBIG": 2, "PASS": 1, "INFO": 0}
+FONT_FAMILIES = ("Inter", "Segoe UI", "Roboto", "Helvetica Neue", "Helvetica", "Arial", "Liberation Sans", "DejaVu Sans")
+
+# =========================================================================== page geometry (mm, y downwards)
+PAGE_W, PAGE_H = 210.0, 297.0
+MX = 16.0                                           # left / right margin
+CW = PAGE_W - 2 * MX                                # content width
+TOP, BOTTOM = 25.0, 279.0                           # content area
+PT = 25.4 / 72.0                                    # mm per point
+VIEW_DPI = 190                                      # build views (rendered at 2x and averaged down)
+LAYER_MM = 0.08                                     # MJF 5600 layer thickness, for the build-time hint (SH 7)
+
+
+# =========================================================================== small helpers
+def _num(v):
+    """float or None (also for strings like "12.5", inf / nan -> None)"""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _f(v, nd=1, unit="", none="-"):
+    x = _num(v)
+    if x is None:
+        return none
+    s = f"{x:,.{nd}f}".replace(",", " ")
+    return f"{s} {unit}".rstrip() if unit else s
+
+
+def _pct(v, nd=1, none="-"):
+    x = _num(v)
+    return none if x is None else f"{100 * x:.{nd}f} %"
+
+
+def _d(obj, *keys, default=None):
+    """nested dict lookup that never raises"""
+    for k in keys:
+        if isinstance(obj, dict):
+            obj = obj.get(k)
+        elif isinstance(obj, (list, tuple)) and isinstance(k, int) and -len(obj) <= k < len(obj):
+            obj = obj[k]
+        else:
+            return default
+        if obj is None:
+            return default
+    return obj
+
+
+def _rgb(c, fallback=(0.6, 0.62, 0.66)):
+    """'#rrggbb', [r, g, b] (0..1 or 0..255) -> (r, g, b) floats"""
+    try:
+        if isinstance(c, str):
+            s = c.strip().lstrip("#")
+            if len(s) == 3:
+                s = "".join(ch * 2 for ch in s)
+            return tuple(int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+        v = [float(x) for x in list(c)[:3]]
+        if len(v) == 3:
+            return tuple(x / 255.0 for x in v) if max(v) > 1.0 else tuple(v)
+    except (TypeError, ValueError):
+        pass
+    return fallback
+
+
+def _short_list(names, n=6):
+    names = [str(x) for x in names]
+    return ", ".join(names[:n]) + (f" (+{len(names) - n})" if len(names) > n else "")
+
+
+def _vec(v, nd=2):
+    try:
+        return "[" + ", ".join(f"{float(x):.{nd}g}" for x in v) + "]"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+# =========================================================================== typography
+class _Type:
+    """font choice (the app's system-ui stack where available) and text measurement for wrapping"""
+
+    def __init__(self):
+        self.family = "DejaVu Sans"
+        for fam in FONT_FAMILIES:
+            try:
+                findfont(FontProperties(family=fam), fallback_to_default=False)
+                self.family = fam
+                break
+            except Exception:
+                continue
+        path = findfont(FontProperties(family=self.family))
+        self.fonttype = 42 if path.lower().endswith((".ttf", ".ttc")) else 3   # CFF (.otf) fonts embed as Type 3
+        self.semibold = "semibold"
+        try:                                            # families without a semibold face use bold
+            findfont(FontProperties(family=self.family, weight="semibold"), fallback_to_default=False)
+            if findfont(FontProperties(family=self.family, weight="semibold")) == path:
+                self.semibold = "bold"
+        except Exception:
+            self.semibold = "bold"
+        self._tp = TextToPath()
+        self._props = {}
+        self._w = {}
+
+    def prop(self, size, weight="normal"):
+        k = (size, weight)
+        if k not in self._props:
+            self._props[k] = FontProperties(family=self.family, size=size, weight=weight)
+        return self._props[k]
+
+    def width(self, s, size, weight="normal"):
+        """width of a string in mm"""
+        k = (s, size, weight)
+        w = self._w.get(k)
+        if w is None:
+            try:
+                w = self._tp.get_text_width_height_descent(s, self.prop(size, weight), ismath=False)[0] * PT
+            except Exception:
+                w = 0.55 * size * PT * len(s)
+            self._w[k] = w
+        return w
+
+    def wrap(self, text, width, size, weight="normal"):
+        """greedy word wrap to a width in mm; words longer than a line are broken"""
+        out = []
+        sp = self.width(" ", size, weight)
+        for para in str(text).split("\n"):
+            words = para.split(" ")
+            line, lw = "", 0.0
+            for w in words:
+                ww = self.width(w, size, weight)
+                if ww > width:                          # break a long token (file names, ids)
+                    if line:
+                        out.append(line); line, lw = "", 0.0
+                    chunk = ""
+                    for ch in w:
+                        if self.width(chunk + ch, size, weight) > width and chunk:
+                            out.append(chunk); chunk = ""
+                        chunk += ch
+                    line, lw = chunk, self.width(chunk, size, weight)
+                    continue
+                if line and lw + sp + ww > width:
+                    out.append(line); line, lw = w, ww
+                else:
+                    line, lw = (line + " " + w, lw + sp + ww) if line else (w, ww)
+            out.append(line)
+        return out
+
+
+# =========================================================================== pages and flow
+class _Page:
+    def __init__(self, doc, title=None, kicker=None):
+        self.doc, self.ty = doc, doc.ty
+        self.fig = Figure(figsize=(PAGE_W / 25.4, PAGE_H / 25.4))
+        ax = self.ax = self.fig.add_axes([0, 0, 1, 1])
+        ax.set_xlim(0, PAGE_W); ax.set_ylim(PAGE_H, 0); ax.set_axis_off()
+        self.y = TOP
+        if title:
+            self.heading(title, kicker)
+
+    # ---- primitives (mm, y downwards, text on its baseline)
+    def text(self, x, y, s, size=8.0, weight="normal", color=INK, ha="left", va="baseline", **kw):
+        return self.ax.text(x, y, str(s), fontsize=size, fontweight=weight, color=color, ha=ha, va=va,
+                            parse_math=False, fontfamily=self.ty.family, **kw)
+
+    def para(self, x, y, width, s, size=8.0, weight="normal", color=INK, lh=1.38, max_lines=None):
+        """wrapped text from baseline y; returns the y below the last line"""
+        lines = self.ty.wrap(s, width, size, weight)
+        if max_lines and len(lines) > max_lines:
+            lines = lines[:max_lines]
+            lines[-1] = lines[-1].rstrip() + " ..."
+        step = size * PT * lh
+        for i, ln in enumerate(lines):
+            self.text(x, y + i * step, ln, size, weight, color)
+        return y + len(lines) * step
+
+    def rect(self, x, y, w, h, fc="none", ec="none", lw=0.6, r=0.0, z=0):
+        if r > 0:
+            p = FancyBboxPatch((x, y), w, h, boxstyle=f"round,pad=0,rounding_size={r}", fc=fc, ec=ec, lw=lw, zorder=z)
+        else:
+            p = Rectangle((x, y), w, h, fc=fc, ec=ec, lw=lw, zorder=z)
+        self.ax.add_patch(p)
+        return p
+
+    def hline(self, x0, x1, y, color=LINE, lw=0.6):
+        self.ax.plot([x0, x1], [y, y], color=color, lw=lw, solid_capstyle="butt")
+
+    def axes(self, x, y, w, h):
+        """a matplotlib Axes on the rectangle (mm) - for charts and images"""
+        return self.fig.add_axes([x / PAGE_W, 1 - (y + h) / PAGE_H, w / PAGE_W, h / PAGE_H])
+
+    # ---- building blocks
+    def heading(self, title, kicker=None):
+        if kicker:
+            self.text(MX, self.y + 2.0, kicker.upper(), 7.0, self.ty.semibold, ACCENT)
+            self.y += 4.5
+        self.text(MX, self.y + 6.0, title, 17, "bold", INK)
+        self.y += 12.0
+
+    def h2(self, title, note=None):
+        self.y += 2.5
+        self.text(MX, self.y + 3.2, title, 10.5, "bold", INK)
+        if note:
+            self.text(MX + self.ty.width(title, 10.5, "bold") + 3.0, self.y + 3.2, note, 7.2, "normal", MUTED)
+        self.y += 6.5
+
+    def badge(self, x, y, s, status=None, fg=None, bg=None, size=6.4):
+        """status pill with its word (colour is never the only channel); (x, y) = left baseline; returns width"""
+        fg0, bg0 = STATUS_STYLE.get(str(status).upper(), (MUTED, CHIP))
+        fg, bg = fg or fg0, bg or bg0
+        w = self.ty.width(s, size, self.ty.semibold) + 3.2
+        h = size * PT * 1.55
+        self.rect(x, y - h * 0.74, w, h, fc=bg, r=h / 2.2, z=1)
+        self.text(x + 1.6, y, s, size, self.ty.semibold, fg, zorder=2)
+        return w
+
+    def swatch(self, x, y, rgb, s=2.6):
+        self.rect(x, y - s * 0.85, s, s, fc=rgb, ec=(0, 0, 0, 0.18), lw=0.4, r=0.5, z=1)
+
+    def note_box(self, s, status="INFO", size=7.6):
+        fg, bg = STATUS_STYLE.get(status, (MUTED, CHIP))
+        lines = self.ty.wrap(s, CW - 8, size)
+        h = len(lines) * size * PT * 1.38 + 4.6
+        self.rect(MX, self.y, CW, h, fc=bg, r=1.6)
+        self.rect(MX, self.y, 1.1, h, fc=fg)
+        self.para(MX + 4.0, self.y + 2.3 + size * PT, CW - 8, s, size, color=INK)
+        self.y += h + 3.0
+
+
+class _Doc:
+    def __init__(self, job_name, footer_left):
+        self.ty = _Type()
+        self.pages = []
+        self.job_name = job_name
+        self.footer_left = footer_left
+        self.toc = []                                   # (section, page index)
+        self.cont = None
+
+    def page(self, title=None, kicker=None, section=None):
+        p = _Page(self, title, kicker)
+        self.pages.append(p)
+        if section:
+            self.toc.append((section, len(self.pages)))
+        self.cont = (title, kicker)
+        return p
+
+    @property
+    def cur(self):
+        return self.pages[-1]
+
+    def need(self, h):
+        """room for h mm on the current page, else a continuation page; True when a new page was started"""
+        if self.cur.y + h <= BOTTOM:
+            return False
+        title, kicker = self.cont or ("", None)
+        p = _Page(self, (title or "") + " (continued)", kicker)
+        self.pages.append(p)
+        return True
+
+    def finish(self):
+        n = len(self.pages)
+        for i, p in enumerate(self.pages, 1):
+            p.hline(MX, PAGE_W - MX, 15.0, LINE, 0.6)
+            p.text(MX, 12.0, "packbox  ·  build report", 7.0, self.ty.semibold, MUTED)
+            nm = self.job_name if self.ty.width(self.job_name, 7.0) < 110 else self.ty.wrap(self.job_name, 105, 7.0)[0] + " ..."
+            p.text(PAGE_W - MX, 12.0, nm, 7.0, "normal", MUTED, ha="right")
+            p.hline(MX, PAGE_W - MX, 284.5, LINE, 0.6)
+            p.text(MX, 289.0, self.footer_left, 6.6, "normal", MUTED)
+            p.text(PAGE_W - MX, 289.0, f"Page {i} of {n}", 6.6, self.ty.semibold, MUTED, ha="right")
+
+
+# =========================================================================== tables
+class _Col:
+    def __init__(self, key, label, w, align="left", size=None, weight="normal", color=INK):
+        self.key, self.label, self.w, self.align = key, label, w, align
+        self.size, self.weight, self.color = size, weight, color
+
+
+def _cell_parts(v):
+    """cell value -> dict(text, color, weight, status, swatch)"""
+    if isinstance(v, dict):
+        return v
+    return {"text": "" if v is None else str(v)}
+
+
+def table(doc, cols, rows, size=7.0, zebra=False, header=True, pad=1.35):
+    """paginated table on the current page flow. A row is a dict {col key: value or cell dict}; row options:
+    _bg (fill), _span (key whose cell spans to the right end), _rule (separator colour), _top (extra space)."""
+    ty = doc.ty
+    lh = size * PT * 1.36
+
+    def draw_header():
+        p = doc.cur
+        x = MX
+        for c in cols:
+            tx = x + (c.w - 1.0 if c.align == "right" else 1.0)
+            p.text(tx, p.y + 3.0, c.label, size - 0.6, ty.semibold, MUTED, ha="right" if c.align == "right" else "left")
+            x += c.w
+        p.y += 4.6
+        p.hline(MX, MX + sum(c.w for c in cols), p.y, INK, 0.5)
+        p.y += 0.4
+
+    if header:
+        doc.need(4.6 + 2 * lh + 2 * pad)
+        draw_header()
+    for k, row in enumerate(rows):
+        span = row.get("_span")
+        cells = []
+        x = MX
+        for i, c in enumerate(cols):
+            cp = _cell_parts(row.get(c.key))
+            w = c.w
+            if span == c.key:
+                w = sum(cc.w for cc in cols[i:])
+            sz = cp.get("size") or c.size or size
+            wt = cp.get("weight") or c.weight
+            inner = w - 2.0 - (3.6 if cp.get("swatch") is not None else 0.0)
+            if cp.get("status"):
+                inner -= ty.width(cp["status"], size - 0.6, ty.semibold) + 4.6
+            lines = ty.wrap(cp.get("text", ""), max(inner, 4.0), sz, wt) if cp.get("text", "") != "" else []
+            cells.append((c, cp, x, w, lines, sz, wt))
+            x += w
+            if span == c.key:
+                break
+        n = max([len(cl[4]) for cl in cells] + [1])
+        h = n * lh + 2 * pad + row.get("_top", 0.0)
+        if doc.need(h) and header:
+            draw_header()
+        p = doc.cur
+        y0 = p.y + row.get("_top", 0.0)
+        if row.get("_bg") or (zebra and k % 2 == 1):
+            p.rect(MX, y0, sum(c.w for c in cols), h - row.get("_top", 0.0), fc=row.get("_bg") or "#f7f8fa")
+        for c, cp, x, w, lines, sz, wt in cells:
+            tx = x + 1.0
+            base = y0 + pad + sz * PT * 0.98
+            if cp.get("swatch") is not None:
+                p.swatch(tx, base, cp["swatch"])
+                tx += 3.6
+            if cp.get("status"):
+                tx += p.badge(tx, base, cp["status"], cp["status"], size=size - 0.6) + 1.4
+            if "tick" in cp:
+                _tick(p, x + (w - 3.4) / 2, base, cp["tick"])
+            for j, ln in enumerate(lines):
+                if c.align == "right":
+                    p.text(x + w - 1.0, base + j * lh, ln, sz, wt, cp.get("color", c.color), ha="right")
+                else:
+                    p.text(tx, base + j * lh, ln, sz, wt, cp.get("color", c.color))
+        p.y = y0 + h - row.get("_top", 0.0)
+        p.hline(MX, MX + sum(c.w for c in cols), p.y, row.get("_rule", LINE), 0.4)
+
+
+def kv_list(page, x, y, w, items, size=7.8, key_w=34.0):
+    """two-column key / value list; returns the y below it"""
+    lh = size * PT * 1.38
+    for k, v in items:
+        lines = page.ty.wrap(str(v), w - key_w, size)
+        page.text(x, y + size * PT, k, size, "normal", MUTED)
+        for j, ln in enumerate(lines):
+            page.text(x + key_w, y + size * PT + j * lh, ln, size, "normal", INK)
+        y += max(1, len(lines)) * lh + 1.6
+    return y
+
+
+def tile(page, x, y, w, h, label, value, sub=None, status=None, status_text=None):
+    page.rect(x, y, w, h, fc="#f7f8fa", ec=LINE, lw=0.5, r=1.8)
+    page.text(x + 3.0, y + 5.0, label, 6.8, page.ty.semibold, MUTED)
+    vs = 15.0 if page.ty.width(str(value), 15.0, "bold") < w - 6 else 11.5
+    page.text(x + 3.0, y + 13.2, value, vs, "bold", INK)
+    yy = y + 18.4
+    if status_text:
+        page.badge(x + 3.0, yy, status_text, status, size=6.0)
+        yy += 4.0
+    if sub:
+        page.para(x + 3.0, yy, w - 6.0, sub, 6.3, color=MUTED, max_lines=2)
+
+
+def _style_axes(ax, size=6.6):
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color(LINE); ax.spines[s].set_linewidth(0.6)
+    ax.tick_params(colors=MUTED, labelsize=size, length=2.5, width=0.6)
+    ax.grid(True, color=GRID, lw=0.5)
+    ax.set_axisbelow(True)
+    ax.set_facecolor("none")
+
+
+# =========================================================================== the job, normalised
+class _Cfg:
+    """build settings from a Settings object, a dict or summary['settings'] (in that order)"""
+
+    def __init__(self, settings, summary):
+        d = dict(_d(summary, "settings", default={}) or {})
+        if isinstance(settings, dict):
+            d.update(settings)
+            settings = None
+        self.obj, self.d = settings, d
+
+    def get(self, key, default=None):
+        v = getattr(self.obj, key, None) if self.obj is not None else None
+        if v is None:
+            v = self.d.get(key)
+        return default if v is None else v
+
+    def ns(self):
+        """an object for the rule-book functions (they read settings attributes)"""
+        if self.obj is not None:
+            return self.obj
+        return SimpleNamespace(**self.d)
+
+
+class _Job:
+    def __init__(self, summary, placed, unplaced, templates, settings, title, path):
+        self.s = summary if isinstance(summary, dict) else {}
+        self.cfg = _Cfg(settings, self.s)
+        self.sns = self.cfg.ns()
+        self.placed = [p for p in (placed or []) if hasattr(p, "template") and hasattr(p, "R")]
+        tl = [t for t in (templates or []) if hasattr(t, "name")]
+        for p in self.placed:
+            if all(p.template is not t for t in tl):
+                tl.append(p.template)
+        self.templates = tl
+        self.unplaced = []                              # names
+        for u in unplaced or []:
+            if isinstance(u, (tuple, list)) and len(u) == 2 and hasattr(u[0], "name"):
+                self.unplaced.append(f"{u[0].name}_{u[1]}")
+            elif isinstance(u, str):
+                self.unplaced.append(u)
+        if not self.unplaced and not unplaced:
+            self.unplaced = [str(x) for x in (self.s.get("unplaced") or [])]
+        self.unplaced_t = [u for u in (unplaced or []) if isinstance(u, (tuple, list)) and len(u) == 2
+                           and hasattr(u[0], "name")]
+        name = title or self.s.get("name") or self.s.get("title") or self.s.get("job")
+        self.name = str(name) if name else Path(str(path)).stem
+        box = self.cfg.get("box", (380.0, 284.0, 380.0))
+        try:
+            self.box = tuple(float(x) for x in box)[:3]
+            if len(self.box) != 3:
+                raise ValueError
+        except (TypeError, ValueError):
+            self.box = (380.0, 284.0, 380.0)
+        self._colors()
+        self.is_cage = lambda t: str(getattr(t, "source", "")) == "(generated cage)"
+        # counts
+        n_cage = sum(1 for p in self.placed if self.is_cage(p.template))
+        self.n_placed = int(_num(self.s.get("placed")) or (len(self.placed) - n_cage)) if (self.s.get("placed") is not None or self.placed) else 0
+        req = _num(self.s.get("requested"))
+        if req is None:
+            req = sum(int(getattr(t, "qty", 0) or 0) for t in self.templates if not self.is_cage(t)) or (self.n_placed + len(self.unplaced))
+        self.n_req = int(req)
+        hi = [float(p.hi[2]) for p in self.placed if getattr(p, "hi", None) is not None]
+        self.height = _num(self.s.get("used_height_mm"))
+        if self.height is None:
+            self.height = max(hi) if hi else 0.0
+        self.density = _num(_d(self.s, "density", "used"))
+        if self.density is None and self.placed and self.height > 0:
+            vol = sum(abs(float(p.template.mesh.volume)) for p in self.placed)
+            self.density = vol / (self.box[0] * self.box[1] * self.height)
+        self.min_gap = _num(self.s.get("min_gap_mm"))
+        self.J = _num(_d(self.s, "objective", "J"))
+        self.profile = self._profile()
+        self.jumps = self._jumps()
+
+    # ---- colours: the app's colours first (summary['templates'] / summary['colors']), else template_colors
+    def _colors(self):
+        self.color = {}
+        by_name = {}
+        for e in self.s.get("templates") or []:
+            if isinstance(e, dict) and e.get("name") and e.get("color") is not None:
+                by_name[str(e["name"])] = _rgb(e["color"])
+        for k, v in (self.s.get("colors") or {}).items() if isinstance(self.s.get("colors"), dict) else []:
+            by_name.setdefault(str(k), _rgb(v))
+        palette = _palette()
+        for i, t in enumerate(self.templates):
+            self.color[id(t)] = by_name.get(t.name, palette[i % len(palette)])
+        self.color_by_name = dict(by_name)
+        for t in self.templates:
+            self.color_by_name.setdefault(t.name, self.color[id(t)])
+
+    def color_of(self, t):
+        return self.color.get(id(t), (0.6, 0.62, 0.66))
+
+    # ---- fused area per height: the engine's profile, else computed from the placements
+    def _profile(self):
+        cs = self.s.get("cross_section") if isinstance(self.s.get("cross_section"), dict) else {}
+        dz = _num(cs.get("dz_mm")) or 1.0
+        after = cs.get("after") or cs.get("before")
+        if after:
+            A = np.array([_num(x) or 0.0 for x in after], float) * 100.0          # cm² -> mm²
+            before = np.array([_num(x) or 0.0 for x in cs["before"]], float) * 100.0 if cs.get("before") and cs.get("after") else None
+            return dict(dz=dz, A=A, before=before, source="engine")
+        if not self.placed:
+            return None
+        dz, fine = 1.0, 0.25
+        nz = int(math.ceil(self.box[2] / dz))
+        A = np.zeros(nz)
+        cache = {}
+        for p in self.placed:
+            key = (id(p.template), np.round(np.asarray(p.R, float), 4).tobytes())
+            if key not in cache:
+                try:
+                    cache[key] = area_profile(p.template.mesh, np.asarray(p.R, float), fine)
+                except Exception:
+                    cache[key] = np.zeros(0)
+            prof = cache[key]
+            zs = (np.arange(nz) + 0.5) * dz - float(p.lo[2])
+            j = np.floor(zs / fine).astype(int)
+            ok = (j >= 0) & (j < len(prof))
+            A[ok] += prof[j[ok]]
+        return dict(dz=dz, A=A, before=None, source="report")
+
+    def _jumps(self):
+        """SH 5.1.4 / 8.3 jump check of the profile (DESIGN 3.4): rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k),
+        0.25 mean A), limits 40 % per 1 mm (50 % Fast) and 25 % per 5 mm, near-zero gaps > 5 mm between parts. The
+        build's onset and end are not jumps (only windows between the first and the last fused slice count).
+        The engine's own `jumps` entry wins where present; the curves are always computed here for the chart."""
+        fast = str(self.cfg.get("print_profile", "balanced")).lower() == "fast"
+        eng = self.s.get("jumps") if isinstance(self.s.get("jumps"), dict) else None
+        L1 = _num(_d(eng, "limit_1mm")) or (0.5 if fast else 0.4)
+        L5 = _num(_d(eng, "limit_5mm")) or 0.25
+        out = dict(limit_1mm=L1, limit_5mm=L5, source="engine" if eng else "report", rel=None)
+        pr = self.profile
+        viol = []
+        if pr is not None and len(pr["A"]) and pr["A"].max() > 0:
+            A, dz = pr["A"], pr["dz"]
+            nzi = np.flatnonzero(A > 1e-6)
+            a, b = int(nzi[0]), int(nzi[-1])
+            mean = float(A[a:b + 1].mean())
+            rel = {}
+            for k_mm, lim, kind in ((1.0, L1, "1mm"), (5.0, L5, "5mm")):
+                n = max(1, int(round(k_mm / dz)))
+                if b - a < n:
+                    rel[kind] = (np.zeros(0), np.zeros(0))
+                    continue
+                a0, a1 = A[a:b + 1 - n], A[a + n:b + 1]
+                r = np.abs(a1 - a0) / np.maximum(np.maximum(a0, a1), 0.25 * mean)
+                z = (np.arange(a, b + 1 - n) + 0.5) * dz + 0.5 * n * dz       # middle of the window
+                rel[kind] = (z, r)
+                over = r > lim + 1e-9
+                if over.any():                          # one violation per run of exceeding windows (its maximum)
+                    idx = np.flatnonzero(over)
+                    runs = np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1)
+                    for run in runs:
+                        m = run[np.argmax(r[run])]
+                        viol.append(dict(z_mm=round(float(z[m]), 1), kind=kind, value=round(float(r[m]), 3), limit=lim))
+            low = A[a:b + 1] < 0.02 * mean               # near-zero gaps between parts (SH 8.3.2)
+            gaps = []
+            if low.any():
+                idx = np.flatnonzero(low)
+                for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
+                    if len(run) * dz > 5.0:
+                        z0, z1 = (a + run[0]) * dz, (a + run[-1] + 1) * dz
+                        gaps.append((z0, z1))
+                        viol.append(dict(z_mm=round(0.5 * (z0 + z1), 1), kind="gap", value=round(z1 - z0, 1), limit=5.0))
+            out.update(rel=rel, gaps=gaps, mean=mean,
+                       max_rel_1mm=float(rel["1mm"][1].max()) if len(rel["1mm"][1]) else 0.0,
+                       max_rel_5mm=float(rel["5mm"][1].max()) if len(rel["5mm"][1]) else 0.0)
+        if eng:
+            for k in ("max_rel_1mm", "max_rel_5mm"):
+                if _num(eng.get(k)) is not None:
+                    out[k] = _num(eng.get(k))
+            ev = []
+            for v in eng.get("violations") or []:
+                if isinstance(v, dict) and _num(v.get("z_mm")) is not None:
+                    ev.append(dict(z_mm=_num(v.get("z_mm")), kind=str(v.get("kind", "")), value=v.get("value"),
+                                   limit=v.get("limit")))
+            viol = ev
+            out["ok"] = bool(eng.get("ok")) if eng.get("ok") is not None else not ev
+        else:
+            out["ok"] = not viol
+        out["violations"] = sorted(viol, key=lambda v: v["z_mm"])
+        return out
+
+    # ---- build settings that several pages use
+    def gap_required(self):
+        g = _num(self.cfg.get("gap", 5.0)) or 5.0
+        if str(self.cfg.get("material", "PA12")).upper() == "TPU":
+            g = max(g, 6.0)                              # SH 2.2.1, 6.2
+        return g
+
+    def density_target(self):
+        """(lo, hi, source) of K5 for the active rule priority (dense / mechanical jobs: HP56 p15, p19)"""
+        shop = str(self.cfg.get("rule_priority", "hp")).lower() == "shop"
+        used = list({id(p.template): p.template for p in self.placed}.values()) or self.templates
+        dense = any((t.info or {}).get("dense") for t in used)
+        mech = False
+        for t in used:
+            try:
+                mech |= rb.part_shares(t, self.sns)["mechanical"] >= 0.5
+            except Exception:
+                pass
+        if shop:
+            return (0.12, 0.22, "SH 6.1") if (dense or mech) else (0.15, 0.22, "SH 6.1")
+        return (0.08, 0.10, "HP56 p15, p19") if (dense or mech) else (0.08, 0.12, "HP56 p5")
+
+    def printer(self):
+        for name, dims in rb.BOX_PRESETS.items():
+            if np.allclose(dims, self.box, atol=0.5):
+                return re.sub(r"\s*\(.*\)$", "", name)
+        return "custom box"
+
+
+def _palette():
+    try:
+        import packbox_core as pc                       # lazy: packbox_core may import this module
+        return list(pc.PALETTE)
+    except Exception:
+        return [(0.40, 0.45, 0.55), (0.85, 0.85, 0.80), (0.30, 0.55, 0.85), (0.95, 0.60, 0.20), (0.45, 0.70, 0.40),
+                (0.75, 0.35, 0.40), (0.55, 0.40, 0.70), (0.90, 0.80, 0.30), (0.35, 0.70, 0.70), (0.60, 0.50, 0.40)]
+
+
+# =========================================================================== build views (z-buffer rasteriser)
+class _Camera:
+    """orthographic camera; elevation / azimuth in degrees as in mplot3d (azimuth -55: seen from the front right)"""
+
+    def __init__(self, elev, azim):
+        el, az = math.radians(elev), math.radians(azim)
+        self.c = np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])  # to the camera
+        if abs(self.c[2]) > 0.999:
+            self.r, self.u = np.array([1.0, 0, 0]), np.array([0, 1.0, 0])
+        else:
+            d = -self.c
+            r = np.cross(d, [0, 0, 1.0]); self.r = r / np.linalg.norm(r)
+            self.u = np.cross(self.r, d)
+        light = self.c + 0.65 * self.u - 0.45 * self.r      # key light from the upper left of the viewer
+        self.light = light / np.linalg.norm(light)
+
+    def project(self, P):
+        P = np.asarray(P, float)
+        return P @ self.r, P @ self.u, P @ self.c
+
+
+def _box_edges(lo, hi):
+    x0, y0, z0 = lo; x1, y1, z1 = hi
+    c = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    e = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+    return [(np.array(c[a]), np.array(c[b])) for a, b in e]
+
+
+def _bucket(n):
+    return np.where(n <= 2, n, 2 ** np.ceil(np.log2(np.maximum(n, 1))).astype(int))
+
+
+def _rasterize(Tx, Ty, D, gid, W, H, zbuf, gbuf, max_cand=1_500_000):
+    """depth test of triangles (pixel coordinates Tx, Ty (n,3), depth D (n,3), bigger = nearer) into the flat
+    buffers zbuf / gbuf. Pixel (i, j) has its centre at (i + 0.5, j + 0.5)."""
+    def merge(pix, dep, g):
+        dep = dep.astype(np.float32)
+        np.maximum.at(zbuf, pix, dep)
+        win = dep >= zbuf[pix]
+        gbuf[pix[win]] = g[win]
+
+    x0, x1, x2 = Tx[:, 0], Tx[:, 1], Tx[:, 2]
+    y0, y1, y2 = Ty[:, 0], Ty[:, 1], Ty[:, 2]
+    den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    keep = np.abs(den) > 1e-9                           # edge-on triangles are covered by their neighbours
+    i0 = np.ceil(Tx.min(1) - 0.5).astype(np.int64); i1 = np.floor(Tx.max(1) - 0.5).astype(np.int64)
+    j0 = np.ceil(Ty.min(1) - 0.5).astype(np.int64); j1 = np.floor(Ty.max(1) - 0.5).astype(np.int64)
+    tiny = keep & ((i1 < i0) | (j1 < j0))               # covers no pixel centre: its centroid pixel
+    if tiny.any():
+        ci = np.floor(Tx[tiny].mean(1)).astype(np.int64); cj = np.floor(Ty[tiny].mean(1)).astype(np.int64)
+        ok = (ci >= 0) & (ci < W) & (cj >= 0) & (cj < H)
+        merge(cj[ok] * W + ci[ok], D[tiny].mean(1)[ok], gid[tiny][ok])
+    i0 = np.maximum(i0, 0); i1 = np.minimum(i1, W - 1); j0 = np.maximum(j0, 0); j1 = np.minimum(j1, H - 1)
+    bw, bh = i1 - i0 + 1, j1 - j0 + 1
+    big = keep & ~tiny & (bw > 0) & (bh > 0)
+    if not big.any():
+        return
+    BW, BH = _bucket(bw), _bucket(bh)
+    key = BW * 100_003 + BH
+    sel_all = np.flatnonzero(big)
+    for kk in np.unique(key[sel_all]):
+        sel = sel_all[key[sel_all] == kk]
+        bw_, bh_ = int(BW[sel[0]]), int(BH[sel[0]])
+        ox = np.tile(np.arange(bw_), bh_); oy = np.repeat(np.arange(bh_), bw_)
+        step = max(1, max_cand // (bw_ * bh_))
+        for s0 in range(0, len(sel), step):
+            t = sel[s0:s0 + step]
+            px = i0[t][:, None] + ox[None, :]
+            py = j0[t][:, None] + oy[None, :]
+            valid = (px <= i1[t][:, None]) & (py <= j1[t][:, None])
+            fx, fy = px + 0.5, py + 0.5
+            dn = den[t][:, None]
+            l0 = ((y1[t] - y2[t])[:, None] * (fx - x2[t][:, None]) + (x2[t] - x1[t])[:, None] * (fy - y2[t][:, None])) / dn
+            l1 = ((y2[t] - y0[t])[:, None] * (fx - x2[t][:, None]) + (x0[t] - x2[t])[:, None] * (fy - y2[t][:, None])) / dn
+            l2 = 1.0 - l0 - l1
+            ins = valid & (l0 >= -1e-6) & (l1 >= -1e-6) & (l2 >= -1e-6)
+            if not ins.any():
+                continue
+            dep = l0 * D[t, 0][:, None] + l1 * D[t, 1][:, None] + l2 * D[t, 2][:, None]
+            g = np.broadcast_to(gid[t][:, None], ins.shape)
+            merge((py * W + px)[ins], dep[ins], g[ins])
+
+
+def render_view(items, box, cam, px, ss=2, walls=None):
+    """shaded orthographic view of placed parts. items: [(mesh, R, t, rgb)], px: scene mm per output pixel.
+    Returns dict(img (H, W, 3) float, extent (x0, x1, y0, y1) in screen mm, lines [(xs, ys, visible)])."""
+    X, Y, Z = box
+    corners = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], float)
+    sx, sy, _ = cam.project(corners)
+    m = 0.03 * max(np.ptp(sx), np.ptp(sy))
+    xa, xb, ya, yb = sx.min() - m, sx.max() + m, sy.min() - m, sy.max() + m
+    W = max(8, int(math.ceil((xb - xa) / px))); H = max(8, int(math.ceil((yb - ya) / px)))
+    xb, ya = xa + W * px, yb - H * px
+    Ws, Hs, ps = W * ss, H * ss, px / ss
+    zbuf = np.full(Ws * Hs, -np.inf, np.float32)
+    gbuf = np.full(Ws * Hs, -1, np.int64)
+    offs, Rs, tmpl_of, normals, rgbs = [], [], [], {}, []
+    tris, n0 = [], 0
+    for k, (mesh, R, t, rgb) in enumerate(items):
+        R = np.asarray(R, float); t = np.asarray(t, float)
+        V = np.asarray(mesh.vertices, float) @ R.T + t
+        F = np.asarray(mesh.faces)
+        Nw = np.asarray(mesh.face_normals, float) @ R.T
+        sel = np.arange(len(F))
+        try:                                            # closed, consistently wound meshes: no back faces
+            if mesh.is_watertight and mesh.is_winding_consistent and float(mesh.volume) > 0:
+                sel = np.flatnonzero(Nw @ cam.c > -1e-6)
+        except Exception:
+            pass
+        vx, vy, vd = cam.project(V)
+        Tx = ((vx - xa) / ps)[F[sel]]; Ty = ((yb - vy) / ps)[F[sel]]; Dd = vd[F[sel]]
+        offs.append(n0); Rs.append(R); rgbs.append(rgb)
+        key = id(mesh)
+        if key not in normals:
+            normals[key] = np.asarray(mesh.face_normals, np.float32)
+        tmpl_of.append(key)
+        tris.append((Tx, Ty, Dd, n0 + sel))
+        n0 += len(F)
+        if sum(len(x[3]) for x in tris) > 250_000 or k == len(items) - 1:
+            _rasterize(np.vstack([x[0] for x in tris]), np.vstack([x[1] for x in tris]), np.vstack([x[2] for x in tris]),
+                       np.concatenate([x[3] for x in tris]), Ws, Hs, zbuf, gbuf)
+            tris = []
+    img = np.ones((Hs * Ws, 3), np.float32)
+    cid = np.full(Hs * Ws, -1, np.int64)
+    hit = np.flatnonzero(gbuf >= 0)
+    nrm = np.zeros((Hs * Ws, 3), np.float32)
+    if len(hit):
+        offs_a = np.asarray(offs)
+        cp = np.searchsorted(offs_a, gbuf[hit], "right") - 1
+        face = gbuf[hit] - offs_a[cp]
+        cid[hit] = cp
+        order = np.argsort(cp, kind="stable")
+        bounds = np.searchsorted(cp[order], np.arange(len(items) + 1))
+        for k in range(len(items)):
+            idx = order[bounds[k]:bounds[k + 1]]
+            if not len(idx):
+                continue
+            n = normals[tmpl_of[k]][face[idx]] @ Rs[k].T.astype(np.float32)
+            n *= np.where(n @ cam.c.astype(np.float32) < 0, -1.0, 1.0).astype(np.float32)[:, None]   # two-sided
+            nrm[hit[idx]] = n
+            lam = np.clip(n @ cam.light.astype(np.float32), 0, 1)
+            shade = (0.40 + 0.60 * lam)[:, None]
+            img[hit[idx]] = np.clip(np.asarray(rgbs[k], np.float32)[None, :] * shade * 0.94 + 0.06, 0, 1)
+    # the build platform (seen from above)
+    if cam.c[2] > 0.05:
+        jj, ii = np.divmod(np.flatnonzero(cid == -1), Ws)
+        fx = xa + (ii + 0.5) * ps; fy = yb - (jj + 0.5) * ps
+        s = -(fx * cam.r[2] + fy * cam.u[2]) / cam.c[2]
+        wx = fx * cam.r[0] + fy * cam.u[0] + s * cam.c[0]
+        wy = fx * cam.r[1] + fy * cam.u[1] + s * cam.c[1]
+        on = (wx >= 0) & (wx <= X) & (wy >= 0) & (wy <= Y)
+        flat = jj[on] * Ws + ii[on]
+        cid[flat] = -2
+        img[flat] = FLOOR_RGB
+    # outlines (part boundaries, depth steps) and creases, like the app's edge mode
+    cid2, z2, n2 = cid.reshape(Hs, Ws), zbuf.reshape(Hs, Ws), nrm.reshape(Hs, Ws, 3)
+    part = cid2 >= 0
+    outline = np.zeros((Hs, Ws), bool); crease = np.zeros((Hs, Ws), bool)
+    thr = max(2.0, 6 * ps)
+    for a_, b_ in (((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
+                   ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))):
+        ca, cb = cid2[a_], cid2[b_]
+        pa, pb = part[a_], part[b_]
+        diff = (ca != cb) & (pa | pb)
+        same = (ca == cb) & pa
+        with np.errstate(invalid="ignore"):
+            dz = np.abs(z2[a_] - z2[b_])
+        step = same & (dz > thr)
+        edge = diff | step
+        outline[a_] |= edge & pa
+        outline[b_] |= edge & pb
+        dot = (n2[a_] * n2[b_]).sum(-1)
+        crease[a_] |= same & ~step & (dot < 0.77)        # > ~40 deg between neighbouring pixels
+    ink = np.array(_rgb(INK), np.float32)
+    im = img.reshape(Hs, Ws, 3)
+    im[crease] = im[crease] * 0.55 + ink * 0.45
+    im[outline] = im[outline] * 0.22 + ink * 0.78
+    im = im.reshape(H, ss, W, ss, 3).mean(axis=(1, 3))
+    # box (and wall clearance) edges, split into the visible and hidden runs
+    lines = []
+    edges = [(a, b, "box") for a, b in _box_edges((0, 0, 0), (X, Y, Z))]
+    if walls is not None:
+        wxy, wz, wt = walls
+        edges += [(a, b, "wall") for a, b in _box_edges((wxy, wxy, wz), (X - wxy, Y - wxy, Z - wt))]
+    for a, b, kind in edges:
+        P = a[None, :] + np.linspace(0, 1, 160)[:, None] * (b - a)[None, :]
+        ex, ey, ed = cam.project(P)
+        ii = np.clip(((ex - xa) / ps).astype(int), 0, Ws - 1); jj = np.clip(((yb - ey) / ps).astype(int), 0, Hs - 1)
+        zz = z2[jj, ii]; cc = cid2[jj, ii]
+        vis = (cc < 0) | (ed >= zz - 1.0)
+        lines.append((ex, ey, vis, kind))
+    return dict(img=np.clip(im, 0, 1), extent=(xa, xb, ya, yb), lines=lines, px=px)
+
+
+def draw_view(page, x, y, w, h, view, caption=None, used_h=None, box=None, cam=None):
+    """place a rendered view centred in the rectangle (mm) with its box lines; returns the image rect"""
+    xa, xb, ya, yb = view["extent"]
+    sc = min(w / (xb - xa), h / (yb - ya))
+    iw, ih = (xb - xa) * sc, (yb - ya) * sc
+    ix, iy = x + (w - iw) / 2, y + (h - ih) / 2
+    ax = page.axes(ix, iy, iw, ih)
+    ax.imshow(view["img"], extent=(xa, xb, ya, yb), interpolation="none", origin="upper", zorder=0)
+    for ex, ey, vis, kind in view["lines"]:
+        col_v = "#8a93a3" if kind == "box" else "#b9c0cb"
+        lw = 0.7 if kind == "box" else 0.45
+        runs = np.split(np.arange(len(ex)), np.flatnonzero(np.diff(vis.astype(int)) != 0) + 1)
+        for r in runs:
+            if len(r) < 2 and not (len(r) == 1 and r[0] > 0):
+                continue
+            rr = np.r_[max(r[0] - 1, 0), r] if r[0] > 0 else r
+            if vis[r[0]]:
+                ax.plot(ex[rr], ey[rr], color=col_v, lw=lw, solid_capstyle="round", zorder=2,
+                        ls="-" if kind == "box" else (0, (3, 2)))
+            elif kind == "box":
+                ax.plot(ex[rr], ey[rr], color=col_v, lw=0.4, alpha=0.35, zorder=2)
+    if used_h is not None and box is not None and cam is not None and used_h > 0:
+        X = box[0]
+        ex, ey, _ = cam.project(np.array([[0, 0, used_h], [X, 0, used_h]]))
+        ax.plot(ex, ey, color=ACCENT, lw=0.9, zorder=3)
+        ax.text(ex[1] + 0.012 * (xb - xa), ey[1], f"{used_h:.0f} mm", color=ACCENT, fontsize=6.4, va="center",
+                ha="left", fontfamily=page.ty.family, parse_math=False, zorder=3, clip_on=False)
+    ax.set_xlim(xa, xb); ax.set_ylim(ya, yb); ax.set_axis_off()
+    if caption:
+        page.text(x + w / 2, iy + ih + 3.6, caption, 6.8, "normal", MUTED, ha="center")
+    return ix, iy, iw, ih
+
+
+def _views(job):
+    """iso, top and front renderings (cached on the job)"""
+    if getattr(job, "_views_cache", None) is not None:
+        return job._views_cache
+    items = [(p.template.mesh, p.R, p.t, job.color_of(p.template)) for p in job.placed]
+    X, Y, Z = job.box
+    walls = (float(job.cfg.get("wall_xy", 10.0) or 0), float(job.cfg.get("wall_z", 5.0) or 0),
+             float(job.cfg.get("wall_top", job.cfg.get("wall_z", 10.0)) or 0))
+    out = {}
+    specs = {"iso": (_Camera(24, -55), CW, 118.0), "top": (_Camera(90, -90), 86.0, 70.0), "front": (_Camera(0, -90), 86.0, 70.0)}
+    for k, (cam, w_mm, h_mm) in specs.items():
+        corners = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], float)
+        sx, sy, _ = cam.project(corners)
+        px = max(np.ptp(sx) * 1.06 / (w_mm / 25.4 * VIEW_DPI), np.ptp(sy) * 1.06 / (h_mm / 25.4 * VIEW_DPI))
+        t0 = time.time()
+        out[k] = render_view(items, job.box, cam, px, ss=2, walls=walls)
+        out[k]["cam"] = cam
+        out[k]["time"] = time.time() - t0
+    job._views_cache = out
+    return out
+
+
+# =========================================================================== part terms (largest rule terms)
+def _copy_terms(job, budget_s=6.0):
+    """{id(placement): (penalty, [(rule, term, contribution)])}; terms per distinct orientation, the slow O-XSEC
+    term only while the time budget lasts"""
+    out, cache, t0 = {}, {}, time.time()
+    for p in job.placed:
+        t = p.template
+        if job.is_cage(t) or not t.info:
+            continue
+        key = (id(t), np.round(np.asarray(p.R, float), 3).tobytes())
+        if key not in cache:
+            try:
+                prio = rb.part_weights(t, job.sns)
+                tot, terms = rb.hp_penalty(t, np.asarray(p.R, float), prio, with_xsec=time.time() - t0 < budget_s)
+                ex = [(rule, term, c) for term, rule, v, w, c in rb.explain_terms(terms, prio) if c >= 0.01]
+                cache[key] = (tot, ex)
+            except Exception as e:
+                log.debug("terms of %s: %s", t.name, e)
+                cache[key] = (None, [])
+        tot, ex = cache[key]
+        pen = None
+        try:
+            if t.penalty is not None and len(t.penalty) > p.orient_index:
+                pen = float(t.penalty[p.orient_index])
+        except Exception:
+            pen = None
+        out[id(p)] = (pen if pen is not None else tot, ex)
+    return out
+
+
+def _part_settings(job, t):
+    r = getattr(t, "rules", None) or {}
+    out = []
+    try:
+        g = rb.part_grouping(t, job.sns)
+        out.append(f"{g}" + ("" if r.get("grouping") in ("grouped", "scattered") else " (build)"))
+    except Exception:
+        pass
+    mode = r.get("orientation", "auto")
+    if mode and mode != "auto":
+        out.append(f"orientation {mode}")
+    if r.get("critical"):
+        out.append("critical")
+    if r.get("holes_critical"):
+        out.append("holes critical")
+    pr = r.get("priority")
+    if pr and pr != "build":
+        if pr == "custom" and isinstance(r.get("emphasis"), dict):
+            out.append("goal " + "/".join(f"{g[:3]} {float(r['emphasis'].get(g, 0)):.0f}" for g in rb.GOALS))
+        else:
+            out.append(f"goal {rb.PRIORITY_LABELS.get(pr, pr).lower()}")
+    if r.get("quality") not in (None, ""):
+        out.append(f"quality {_f(r.get('quality'), 2)}")
+    if r.get("gap"):
+        out.append(f"gap {_f(r.get('gap'), 1)} mm")
+    faces = [f for f in (r.get("faces") or []) if isinstance(f, dict)]
+    if faces:
+        roles = {}
+        for f in faces:
+            roles[f.get("role", "cosmetic")] = roles.get(f.get("role", "cosmetic"), 0) + 1
+        out.append("faces: " + ", ".join(f"{k.replace('_', ' ')}" + (f" x{v}" if v > 1 else "") for k, v in roles.items()))
+    if r.get("cosmetic"):
+        out.append(f"cosmetic normals x{len(r['cosmetic'])}")
+    if r.get("load_axis"):
+        out.append(f"load axis {_vec(r['load_axis'])}")
+    return out
+
+
+# =========================================================================== pages
+def page_cover(doc, job, views):
+    p = doc.page()
+    p.y = 22.0
+    p.text(MX, p.y + 3.0, "BUILD REPORT", 7.4, doc.ty.semibold, ACCENT)
+    title_lines = doc.ty.wrap(job.name, CW, 24, "bold")[:2]
+    y = p.y + 14.0
+    for ln in title_lines:
+        p.text(MX, y, ln, 24, "bold", INK)
+        y += 9.6
+    X, Y, Z = job.box
+    sub = (f"{datetime.now().strftime('%d %B %Y, %H:%M')}  ·  {job.printer()}  ·  box {X:g} × {Y:g} × {Z:g} mm  ·  "
+           f"{rb.MATERIALS.get(str(job.cfg.get('material', 'PA12')).upper(), job.cfg.get('material', 'PA12'))}")
+    y = p.para(MX, y - 2.0, CW, sub, 8.6, color=MUTED)
+    p.y = y + 3.0
+    # key numbers
+    tw, gapx, th = (CW - 4 * 3.0) / 5, 3.0, 29.0
+    all_in = job.n_req > 0 and job.n_placed >= job.n_req and not job.unplaced
+    lo, hi, src = job.density_target()
+    d = job.density
+    dstat = None if d is None else ("PASS" if lo <= d <= hi else "WARN")
+    gap_req = job.gap_required()
+    gstat = None if job.min_gap is None else ("PASS" if job.min_gap >= gap_req - 0.01 else "FAIL")
+    opt = job.s.get("optimizer") if isinstance(job.s.get("optimizer"), dict) else {}
+    jg = _num(opt.get("J_greedy"))
+    tiles = [
+        ("Parts placed", f"{job.n_placed} / {job.n_req}", None if job.n_req == 0 else ("PASS" if all_in else "FAIL"),
+         None if job.n_req == 0 else ("all placed" if all_in else f"{len(job.unplaced)} not placed"), None),
+        ("Build height", _f(job.height, 1, "mm") if job.placed or job.height else "-", None, None,
+         f"of {Z:g} mm box height"),
+        ("Packing density", _pct(d), dstat, None if d is None else ("in target" if dstat == "PASS" else
+                                                                     ("below target" if d < lo else "above target")),
+         f"target {100 * lo:.0f}-{100 * hi:.0f} % ({src})"),
+        ("Min gap", _f(job.min_gap, 2, "mm"), gstat, None if gstat is None else ("ok" if gstat == "PASS" else "too small"),
+         f"required >= {gap_req:g} mm"),
+        ("Objective J", _f(job.J, 1), None, None, (f"greedy {jg:.1f}" if jg is not None else "lower is better")
+         if job.J is not None else "not reported by the engine"),
+    ]
+    for i, (lab, val, st, stt, sub_) in enumerate(tiles):
+        tile(p, MX + i * (tw + gapx), p.y, tw, th, lab, val, sub_, st, stt)
+    p.y += th + 7.0
+    # setup (left) and the build (right)
+    colw = 84.0
+    ytop = p.y
+    p.text(MX, p.y + 3.2, "Setup", 10.5, "bold")
+    sh = job.s.get("goal_shares") if isinstance(job.s.get("goal_shares"), dict) else None
+    if sh is None:
+        try:
+            sh = rb.goal_shares(job.cfg.get("priority", "balanced"), job.cfg.get("emphasis"))
+        except Exception:
+            sh = None
+    prof = str(job.cfg.get("print_profile", "balanced")).lower()
+    rp = str(job.cfg.get("rule_priority", "hp")).lower()
+    sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else {}
+    wt = job.cfg.get("wall_top", job.cfg.get("wall_z"))
+    items = [
+        ("Printer", job.printer()),
+        ("Material", rb.MATERIALS.get(str(job.cfg.get("material", "PA12")).upper(), str(job.cfg.get("material", "PA12")))),
+        ("Print profile", rb.PRINT_PROFILES.get(prof, prof)),
+        ("Rule priority", "HP guide first (HP56)" if rp != "shop" else "Shop handbook first (SH)"),
+        ("Goal mix", job.s.get("priority_text") or rb.PRIORITY_LABELS.get(job.cfg.get("priority", "balanced"), "-")),
+        ("Quality", _f(job.cfg.get("quality"), 2)),
+        ("Grouping (default)", str(job.cfg.get("grouping", "scattered"))),
+        ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + (f"  (scarcity {_f(sc.get('s'), 2)})" if sc.get("s") is not None else "")),
+        ("Gaps", f"{_f(job.cfg.get('gap'), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
+        ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
+        ("Z-stagger", f"{_f(job.cfg.get('zstagger_mm'), 1)} mm"),
+        ("Run time", _f(job.s.get("runtime_s"), 1, "s")),
+    ]
+    yk = kv_list(p, MX, p.y + 7.0, colw, items, size=7.6, key_w=30.0)
+    if sh:
+        # goal mix as a thin stacked bar (look / accuracy / mechanical), labelled below
+        p.y = yk + 1.0
+        x = MX + 30.0; bw_ = colw - 30.0
+        cols = {"look": "#0b7bd8", "accuracy": "#7c8594", "mechanical": "#c9ced6"}
+        for g in rb.GOALS:
+            w_ = bw_ * float(sh.get(g, 0) or 0)
+            if w_ > 0.2:
+                p.rect(x, p.y, max(w_ - 0.5, 0.1), 2.4, fc=cols[g])
+            x += w_
+        p.text(MX, p.y + 2.2, "Goal shares", 7.6, "normal", MUTED)
+        p.text(MX + 30.0, p.y + 6.2, "  ·  ".join(f"{rb.GOAL_LABELS[g]} {100 * float(sh.get(g, 0) or 0):.0f} %"
+                                                     for g in rb.GOALS), 6.4, "normal", MUTED)
+        yk = p.y + 9.0
+    if views:
+        v = views["iso"]
+        draw_view(p, MX + colw + 6.0, ytop, CW - colw - 6.0, max(yk - ytop, 86.0), v)
+    else:
+        p.rect(MX + colw + 6.0, ytop, CW - colw - 6.0, 86.0, fc="#f7f8fa", r=2)
+        p.text(MX + colw + 6.0 + (CW - colw - 6.0) / 2, ytop + 43.0, "no placed parts to show", 8, "normal", MUTED, ha="center")
+    p.y = max(yk, ytop + 86.0) + 5.0
+    # unplaced parts
+    if job.n_req == 0 and not job.placed:
+        p.note_box("This job has no parts.", "INFO")
+    elif job.unplaced:
+        p.note_box(f"Not placed ({len(job.unplaced)}): {_short_list(job.unplaced, 30)}. The box is too small for them "
+                   f"with the current clearances; split the job or reduce the quantities.", "FAIL")
+    else:
+        p.note_box(f"All {job.n_req} requested parts are placed.", "PASS")
+    return p
+
+
+def page_views(doc, job, views):
+    p = doc.page("Build views", "Build", section="Build views")
+    X, Y, Z = job.box
+    p.para(MX, p.y, CW, f"Orthographic views of the box ({X:g} × {Y:g} × {Z:g} mm) with the part colours of the app. "
+           f"Dashed: the wall, floor and ceiling clearances. Blue in the front view: the build height "
+           f"({_f(job.height, 1)} mm).", 7.6, color=MUTED)
+    p.y += 4.0
+    if not views:
+        p.note_box("There are no placed parts to show." if not job.placed else "The views could not be rendered.", "INFO")
+        return
+    draw_view(p, MX, p.y, CW, 116.0, views["iso"], "isometric (front right)")
+    p.y += 123.0
+    draw_view(p, MX, p.y, 87.0, 72.0, views["top"], "top (X right, Y up)")
+    draw_view(p, MX + CW - 87.0, p.y, 87.0, 72.0, views["front"], "front (X right, Z up)", used_h=job.height, box=job.box,
+              cam=views["front"]["cam"])
+    p.y += 80.0
+    # legend: colour, name, copies
+    counts = {}
+    for q in job.placed:
+        counts[id(q.template)] = counts.get(id(q.template), 0) + 1
+    x, y = MX, p.y + 3.0
+    for t in job.templates:
+        if id(t) not in counts:
+            continue
+        lab = f"{'protection cage' if job.is_cage(t) else t.name}  ×{counts[id(t)]}"
+        w = doc.ty.width(lab, 7.0) + 9.0
+        if x + w > MX + CW:
+            x, y = MX, y + 4.6
+        if y > BOTTOM - 2:
+            break
+        p.swatch(x, y, job.color_of(t))
+        p.text(x + 3.8, y, lab, 7.0, "normal", INK)
+        x += w
+    p.y = y + 4.0
+
+
+def page_profile(doc, job):
+    p = doc.page("Fused area per height", "Build", section="Fused area per height")
+    jm, pr = job.jumps, job.profile
+    L1, L5 = jm["limit_1mm"], jm["limit_5mm"]
+    p.para(MX, p.y, CW, f"The fused area must change gradually (SH 5.1.4, 8.3.2-8.3.4; HP56 p6): at most {100 * L1:.0f} % "
+           f"within 1 mm{' (Fast profile)' if L1 >= 0.5 else ' (50 % with the Fast profile)'}, at most {100 * L5:.0f} % "
+           f"over 5 mm, and no near-zero gaps between parts. Changes are relative to the larger of the two areas (at least "
+           f"a quarter of the mean); the onset and the end of the build do not count.", 7.6, color=MUTED)
+    p.y += 4.5
+    if pr is None or not len(pr["A"]) or pr["A"].max() <= 0:
+        p.note_box("No fused-area profile: the job has no placed parts.", "INFO")
+        return
+    nv = [v for v in jm["violations"] if v["kind"] != "gap"]
+    ng = [v for v in jm["violations"] if v["kind"] == "gap"]
+    tw = (CW - 3 * 3.0) / 4
+    m1, m5 = jm.get("max_rel_1mm"), jm.get("max_rel_5mm")
+    tiles = [("Largest change in 1 mm", _pct(m1, 0), None if m1 is None else ("PASS" if m1 <= L1 + 1e-9 else "FAIL"),
+              f"limit {100 * L1:.0f} %"),
+             ("Largest change over 5 mm", _pct(m5, 0), None if m5 is None else ("PASS" if m5 <= L5 + 1e-9 else "FAIL"),
+              f"limit {100 * L5:.0f} %"),
+             ("Violations", str(len(nv)), "PASS" if not nv else "FAIL", "runs above a limit"),
+             ("Near-zero gaps", str(len(ng)), "PASS" if not ng else "WARN", "> 5 mm below 2 % of the mean")]
+    for i, (lab, val, st, sub) in enumerate(tiles):
+        tile(p, MX + i * (tw + 3.0), p.y, tw, 27.0, lab, val, sub, st, None if st is None else ("ok" if st == "PASS" else "check"))
+    p.y += 32.0
+    A, dz = pr["A"], pr["dz"]
+    z = (np.arange(len(A)) + 0.5) * dz
+    top = max(job.height or 0.0, float(z[np.flatnonzero(A > 0)[-1]]) + dz if (A > 0).any() else 0.0)
+    xmax = max(10.0, top * 1.04)
+    # three panels sharing the height axis: area, change within 1 mm, change over 5 mm
+    ax = p.axes(MX + 12.0, p.y, CW - 14.0, 62.0)
+    _style_axes(ax)
+    if pr.get("before") is not None and len(pr["before"]):
+        zb = (np.arange(len(pr["before"])) + 0.5) * dz
+        ax.plot(zb, pr["before"] / 100.0, color="#aab1bd", lw=1.0, label="after packing")
+    ax.fill_between(z, A / 100.0, color=ACCENT, alpha=0.10, lw=0)
+    ax.plot(z, A / 100.0, color=ACCENT, lw=1.5, label="final" if pr.get("before") is not None else "fused area",
+            solid_joinstyle="round")
+    for z0, z1 in jm.get("gaps", []):
+        ax.axvspan(z0, z1, color=WARN, alpha=0.12, lw=0)
+    for v in nv:
+        k = int(np.clip(round(v["z_mm"] / dz - 0.5), 0, len(A) - 1))
+        ax.plot([v["z_mm"]], [A[k] / 100.0], "o", ms=4.5, color=FAIL, mec="white", mew=1.2, zorder=4)
+    ax.set_xlim(0, xmax); ax.set_ylim(bottom=0)
+    ax.set_ylabel("fused area [cm²]", fontsize=6.8, color=MUTED)
+    ax.tick_params(labelbottom=False)
+    if pr.get("before") is not None or nv:
+        handles, labels = ax.get_legend_handles_labels()
+        if nv:
+            from matplotlib.lines import Line2D
+            handles.append(Line2D([], [], ls="none", marker="o", ms=4.5, color=FAIL, mec="white", mew=1.2))
+            labels.append("limit exceeded")
+        ax.legend(handles, labels, loc="upper right", fontsize=6.4, frameon=False, ncol=3, handlelength=1.6,
+                  prop=doc.ty.prop(6.4))
+    p.y += 64.0
+    rel = jm.get("rel") or {}
+    for kind, lim, lab in (("1mm", L1, "change within 1 mm"), ("5mm", L5, "change over 5 mm")):
+        ax2 = p.axes(MX + 12.0, p.y, CW - 14.0, 27.0)
+        _style_axes(ax2)
+        zz, rr = rel.get(kind, (np.zeros(0), np.zeros(0)))
+        if len(rr):
+            ax2.plot(zz, 100 * rr, color=INK, lw=0.9, solid_joinstyle="round")
+            ax2.fill_between(zz, 100 * lim, 100 * rr, where=rr > lim, color=FAIL, alpha=0.25, lw=0, interpolate=True)
+        ax2.axhline(100 * lim, color=FAIL, lw=0.8)
+        ax2.text(xmax * 0.995, 100 * lim, f"limit {100 * lim:.0f} %", color=FAIL, fontsize=6.0, ha="right", va="bottom",
+                 fontfamily=doc.ty.family, parse_math=False)
+        ymax = max(100 * lim * 1.6, 100 * float(rr.max()) * 1.08 if len(rr) else 0)
+        ax2.set_xlim(0, xmax); ax2.set_ylim(0, min(ymax, 105))
+        ax2.set_ylabel(f"{lab} [%]", fontsize=6.4, color=MUTED)
+        if kind == "1mm":
+            ax2.tick_params(labelbottom=False)
+        p.y += 29.0
+    ax2.set_xlabel("build height [mm]", fontsize=6.8, color=MUTED)
+    p.y += 6.0
+    src = "engine" if jm["source"] == "engine" else "this report (the engine did not report `jumps`)"
+    lay = A / (job.box[0] * job.box[1])
+    if top > 0:
+        mid = (z >= 0.2 * top) & (z <= 0.8 * top)
+        if mid.any():
+            p.para(MX, p.y, CW, f"Layer density in the middle 60 % of the height (K25): {100 * lay[mid].min():.1f}-"
+                   f"{100 * lay[mid].max():.1f} %, mean {100 * lay[mid].mean():.1f} % of the platform area (SH 8.3.2: "
+                   f"15-22 % on every layer).  Violations: {src}.", 7.0, color=MUTED)
+            p.y += 6.0
+    cs = job.s.get("cross_section") if isinstance(job.s.get("cross_section"), dict) else {}
+    mb, ma = cs.get("metrics_before"), cs.get("metrics_after")
+    rows = []
+    if nv or ng:
+        cols = [_Col("z", "Height [mm]", 30, "right"), _Col("kind", "Check", 50), _Col("value", "Value", 40, "right"),
+                _Col("limit", "Limit", 58, "right")]
+        for v in jm["violations"][:40]:
+            if v["kind"] == "gap":
+                rows.append(dict(z=_f(v["z_mm"], 1), kind={"text": "near-zero gap", "status": "WARN"},
+                                 value=_f(v["value"], 1, "mm"), limit="> 5 mm"))
+            else:
+                rows.append(dict(z=_f(v["z_mm"], 1), kind={"text": "within 1 mm" if "1" in v["kind"] and "5" not in v["kind"]
+                                                           else ("over 5 mm" if "5" in v["kind"] else v["kind"]), "status": "FAIL"},
+                                 value=_pct(v["value"], 0) if (_num(v["value"]) or 0) <= 5 else _f(v["value"], 2),
+                                 limit=_pct(v["limit"], 0) if (_num(v["limit"]) or 0) <= 5 else _f(v["limit"], 2)))
+        p.h2("Violations", f"{len(jm['violations'])} found" + (" (first 40)" if len(jm["violations"]) > 40 else ""))
+        table(doc, cols, rows)
+    if isinstance(ma, dict):
+        doc.need(30)
+        doc.cur.h2("Cross-section optimizer", "SH 8.3, HP56 p6" + ("" if cs.get("enabled", True) else "  (off)"))
+        cols = [_Col("k", "", 60), _Col("b", "after packing", 40, "right"), _Col("a", "final", 40, "right"), _Col("n", "", 38)]
+        mrows = []
+        for key, lab, unit in (("max_jump_cm2", "largest layer-to-layer jump", "cm²"), ("peak_cm2", "peak fused area", "cm²"),
+                               ("rss_jumps_cm2", "all jumps (root-sum-square)", "cm²"), ("critical_height_mm", "critical height", "mm")):
+            mrows.append(dict(k=lab, b=_f(_d(mb, key), 1, unit) if isinstance(mb, dict) else "-", a=_f(ma.get(key), 1, unit)))
+        moves = cs.get("moves")
+        if isinstance(moves, dict):
+            mrows.append(dict(k="moves", b="", a=str(sum(int(_num(v) or 0) for v in moves.values())),
+                              n=", ".join(f"{k} {v}" for k, v in moves.items())))
+        table(doc, cols, mrows)
+
+
+def page_parts(doc, job, terms):
+    p = doc.page("Parts", "Parts", section="Parts")
+    p.para(MX, p.y, CW, "One block per part: classes from the rule book, the part's own settings, then every copy with its "
+           "position (centre x, y), Z range, orientation (Euler xyz), HP penalty (the engine's value for the chosen "
+           "orientation) and the largest weighted rule terms.", 7.6, color=MUTED)
+    p.y += 4.0
+    cols = [_Col("part", "Part / copy", 38), _Col("pos", "Position x, y [mm]", 25, "right"),
+            _Col("z", "Z range [mm]", 22, "right"), _Col("ori", "Orientation xyz [°]", 29, "right"),
+            _Col("pen", "HP penalty", 15, "right"), _Col("terms", "Largest terms (rule, weighted)", 49)]
+    by_t = {}
+    for q in job.placed:
+        by_t.setdefault(id(q.template), []).append(q)
+    unpl = {}
+    for t, c in job.unplaced_t:
+        unpl.setdefault(id(t), []).append(c)
+    rows = []
+    ts = list(job.templates)
+    if not ts and job.s.get("per_part"):
+        for d in job.s.get("per_part") or []:
+            rows.append(dict(part={"text": str(d.get("name", "?")), "weight": "bold",
+                                   "swatch": job.color_by_name.get(str(d.get("name")), (0.6, 0.62, 0.66))},
+                             pos={"text": f"placed {d.get('placed', '?')} / {d.get('requested', '?')}  ·  "
+                                          f"(details need the placed parts; restored job)", "color": MUTED},
+                             _span="pos", _bg="#f4f5f8", _top=1.2))
+    for t in ts:
+        cps = sorted(by_t.get(id(t), []), key=lambda q: q.copy)
+        cage = job.is_cage(t)
+        req = int(getattr(t, "qty", 0) or 0)
+        if cage:
+            head = f"generated protection cage for the small parts (B-CAGE)  ·  {_vec(_d(job.s, 'cage', 'size_mm') or [], 4)} mm"
+        else:
+            cls = ", ".join((t.info or {}).get("classes") or []) or "no special class"
+            st = _part_settings(job, t)
+            in_cage = " · in the cage" if (t.info or {}).get("in_cage") else ""
+            head = f"placed {len(cps)} / {req}{in_cage}  ·  {cls}" + (f"  ·  {'; '.join(st)}" if st else "")
+        rows.append(dict(part={"text": t.name if not cage else "protection cage", "weight": "bold", "swatch": job.color_of(t)},
+                         pos={"text": head, "color": INK}, _span="pos", _bg="#f4f5f8", _top=1.2))
+        for q in cps:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                e = Rot.from_matrix(np.asarray(q.R, float)).as_euler("xyz", degrees=True)
+            e = [0.0 if abs(x) < 0.05 else x for x in e]
+            c = 0.5 * (np.asarray(q.lo, float) + np.asarray(q.hi, float))
+            pen, ex = terms.get(id(q), (None, []))
+            rows.append(dict(part={"text": f"#{q.copy}", "color": MUTED}, pos=f"{c[0]:.1f}, {c[1]:.1f}",
+                             z=f"{float(q.lo[2]):.1f} - {float(q.hi[2]):.1f}", ori=f"{e[0]:.1f}, {e[1]:.1f}, {e[2]:.1f}",
+                             pen=_f(pen, 2), terms=", ".join(f"{rule or term} {cv:.2f}" for rule, term, cv in ex[:3]) or
+                             ("-" if not cage else "")))
+        for c in sorted(unpl.get(id(t), [])):
+            rows.append(dict(part={"text": f"#{c}", "color": MUTED}, pos={"text": "not placed", "status": "FAIL"}, _span="pos"))
+    if not rows:
+        p.note_box("No parts in this job.", "INFO")
+    else:
+        table(doc, cols, rows, size=6.8)
+    page_groups(doc, job)
+
+
+def _families(job):
+    """grouped families: the engine's summary['groups'], else measured here from the placements"""
+    g = job.s.get("groups")
+    if isinstance(g, list) and g:
+        return g, "engine"
+    out = []
+    zs = _num(job.cfg.get("zstagger_mm", 5.0)) or 0.0
+    for t in job.templates:
+        cps = [q for q in job.placed if q.template is t]
+        if len(cps) < 2 or job.is_cage(t):
+            continue
+        try:
+            grouping = rb.part_grouping(t, job.sns)
+        except Exception:
+            grouping = "-"
+        same = all(np.allclose(np.asarray(q.R)[2], np.asarray(cps[0].R)[2], atol=1e-3) for q in cps)
+        base = [float(q.lo[2]) for q in cps]
+        dzs = []
+        for i in range(len(cps)):
+            for j in range(i + 1, len(cps)):
+                a, b = cps[i], cps[j]
+                gap = np.maximum(np.maximum(a.lo[:2] - b.hi[:2], b.lo[:2] - a.hi[:2]), 0.0)
+                size = max(float(np.max(a.hi[:2] - a.lo[:2])), 1e-6)
+                if float(np.linalg.norm(gap)) < size:    # XY neighbours (rule book: closer than their own size)
+                    dzs.append(abs(float(a.lo[2]) - float(b.lo[2])))
+        out.append(dict(template=t.name, grouping=grouping, members=len(cps), orientation_same=same,
+                        base_mm=round(min(base), 1), stagger_mm=zs, min_neighbour_dz_mm=round(min(dzs), 1) if dzs else None,
+                        _span=round(max(base) - min(base), 1)))
+    return out, "report"
+
+
+def page_groups(doc, job):
+    fams, src = _families(job)
+    if not fams:
+        return
+    doc.need(40)
+    doc.cur.h2("Families of identical parts", "U-GROUP, P-ZSTAGGER, P-NOARRAY" + ("" if src == "engine" else
+                                                                                  "  ·  measured by the report"))
+    zs = _num(job.cfg.get("zstagger_mm", 5.0)) or 0.0
+    cols = [_Col("t", "Part", 46), _Col("g", "Grouping", 22), _Col("m", "Copies", 14, "right"),
+            _Col("o", "Same orientation", 24), _Col("b", "Base [mm]", 20, "right"),
+            _Col("d", "Min neighbour dZ [mm]", 30, "right"), _Col("s", "Stagger", 22)]
+    rows = []
+    for f in fams:
+        if not isinstance(f, dict):
+            continue
+        dz = _num(f.get("min_neighbour_dz_mm"))
+        need = _num(f.get("stagger_mm")) if _num(f.get("stagger_mm")) is not None else zs
+        if dz is None:
+            st = {"text": "no neighbours", "color": MUTED}
+        elif need and dz >= need - 0.05:
+            st = {"text": "", "status": "PASS"}
+        else:
+            st = {"text": "", "status": "WARN" if str(f.get("grouping")) == "grouped" else "INFO"}
+        osame = f.get("orientation_same")
+        rows.append(dict(t={"text": str(f.get("template", "?")), "swatch": job.color_by_name.get(str(f.get("template")))},
+                         g=str(f.get("grouping", "-")), m=str(f.get("members", "-")) if not isinstance(f.get("members"), list)
+                         else str(len(f["members"])),
+                         o="-" if osame is None else ("yes" if osame else "no"),
+                         b=_f(f.get("base_mm"), 1), d=_f(dz, 1), s=st))
+    table(doc, cols, rows)
+    doc.cur.para(MX, doc.cur.y + 3.0, CW, f"Stagger target {zs:g} mm between XY-neighbouring copies (SH 5.5); the engine "
+                 f"staggers grouped families only, scattered copies are listed for information.", 6.8, color=MUTED)
+    doc.cur.y += 6.0
+
+
+def _audit_rows(audit, summary, placed, unplaced, templates, settings):
+    if audit is not None:
+        return [r for r in audit if isinstance(r, dict)], "given to the report"
+    if not placed and not unplaced:
+        return None, "the audit needs the packed parts (this report was made from a summary only)"
+    try:
+        import packbox_audit
+    except Exception as e:
+        return None, f"packbox_audit is not available ({type(e).__name__}: {e})"
+    try:
+        return [r for r in packbox_audit.audit(summary, placed, unplaced, templates, settings) if isinstance(r, dict)], \
+            "packbox_audit.audit"
+    except Exception as e:
+        log.exception("packbox_audit.audit failed")
+        return None, f"packbox_audit.audit failed: {type(e).__name__}: {e}"
+
+
+def page_audit(doc, job, rows, how):
+    p = doc.page("Rule audit", "Rules", section="Rule audit")
+    if rows is None:
+        p.para(MX, p.y, CW, "Every rule of the rule book is checked against the packed build by packbox_audit "
+               "(statuses PASS, WARN, FAIL, AMBIG, INFO, ERROR).", 7.6, color=MUTED)
+        p.y += 6.0
+        p.note_box(f"The rule audit was not run: {how}.", "INFO")
+        return
+    counts = {}
+    for r in rows:
+        s = str(r.get("status", "INFO")).upper()
+        counts[s] = counts.get(s, 0) + 1
+    p.para(MX, p.y, CW, f"{len(rows)} checks ({how}). One or more rows per rule of the rule book plus build invariants; "
+           f"AMBIG marks a rule whose sources contradict or leave the outcome open.", 7.6, color=MUTED)
+    p.y += 5.0
+    x = MX
+    for s in ("PASS", "WARN", "FAIL", "AMBIG", "ERROR", "INFO"):
+        w = p.badge(x, p.y + 3.0, f"{s}  {counts.get(s, 0)}", s, size=7.4)
+        x += w + 2.5
+    p.y += 8.0
+    # per rule: worst status, counts, sources
+    order = [r["id"] for r in rb.RULES]
+    by = {}
+    for r in rows:
+        by.setdefault(str(r.get("rule", "?")), []).append(r)
+    ids = [i for i in order if i in by] + sorted(i for i in by if i not in order)
+    p.h2("By rule")
+    cols = [_Col("id", "Rule", 25, weight=doc.ty.semibold), _Col("title", "Title", 66), _Col("res", "Result", 19),
+            _Col("n", "Rows", 28), _Col("src", "Sources", 40, color=MUTED)]
+    trs = []
+    for i in ids:
+        rs = by[i]
+        worst = max((str(r.get("status", "INFO")).upper() for r in rs), key=lambda s: STATUS_RANK.get(s, 0))
+        cnt = {}
+        for r in rs:
+            s = str(r.get("status", "INFO")).upper(); cnt[s] = cnt.get(s, 0) + 1
+        rule = rb.RULE_BY_ID.get(i)
+        src = ", ".join(rule["sources"][:3]) if rule else ", ".join(sorted({str(r.get("source")) for r in rs if r.get("source")}))
+        trs.append(dict(id=i, title=rule["title"] if rule else (rs[0].get("note") or "")[:90], res={"text": "", "status": worst},
+                        n=", ".join(f"{v} {k}" for k, v in sorted(cnt.items(), key=lambda kv: -STATUS_RANK.get(kv[0], 0))),
+                        src=src))
+    table(doc, cols, trs, size=6.6)
+    bad = [r for r in rows if str(r.get("status", "")).upper() in ("FAIL", "ERROR", "WARN", "AMBIG")]
+    if bad:
+        bad.sort(key=lambda r: (-STATUS_RANK.get(str(r.get("status", "")).upper(), 0), str(r.get("rule"))))
+        doc.need(30)
+        doc.cur.h2("Findings", f"{len(bad)} rows with FAIL, ERROR, WARN or AMBIG")
+        cols = [_Col("st", "Status", 17), _Col("rule", "Rule", 22, weight=doc.ty.semibold), _Col("part", "Part", 30),
+                _Col("val", "Value", 24), _Col("exp", "Expected", 24), _Col("note", "Note", 61)]
+        frs = []
+        for r in bad:
+            def fv(v):
+                if isinstance(v, float):
+                    return _f(v, 3 if abs(v) < 10 else 1)
+                return "" if v is None else str(v)
+            frs.append(dict(st={"text": "", "status": str(r.get("status")).upper()}, rule=str(r.get("rule", "")),
+                            part=fv(r.get("part")), val=fv(r.get("value")), exp=fv(r.get("expected")),
+                            note=fv(r.get("note")) + (f"  [{r.get('source')}]" if r.get("source") else "")))
+        table(doc, cols, frs, size=6.5)
+
+
+# ---- conflicts that concern a job (when the engine does not report conflicts_applied)
+def _relevant_conflicts(job):
+    used = list({id(q.template): q.template for q in job.placed}.values()) or [t for t in job.templates]
+    used = [t for t in used if not job.is_cage(t)]
+    info = lambda k: [t.name for t in used if (t.info or {}).get(k)]
+    roles = lambda r: [t.name for t in used if any(isinstance(f, dict) and f.get("role") == r
+                                                   for f in ((t.rules or {}).get("faces") or []))]
+    material = str(job.cfg.get("material", "PA12")).upper()
+    shares = {}
+    for t in used:
+        try:
+            shares[t.name] = rb.part_shares(t, job.sns)
+        except Exception:
+            shares[t.name] = {"look": 0, "accuracy": 0, "mechanical": 0}
+    look = [t.name for t in used if shares[t.name]["look"] >= 0.5 or (t.rules or {}).get("faces") or (t.rules or {}).get("cosmetic")]
+    try:
+        grouped = [t.name for t in used if rb.part_grouping(t, job.sns) == "grouped" and int(getattr(t, "qty", 1) or 1) > 1]
+    except Exception:
+        grouped = []
+    thin = [t.name for t in used if ((t.info or {}).get("thin_share") or 0) >= 0.05]
+    centre = [t.name for t in used if (t.rules or {}).get("critical") or (t.info or {}).get("warp_prone")
+              or (t.info or {}).get("dense") or ((t.info or {}).get("thin_share") or 0) >= 0.05]
+    cyl = [t.name for t in used if (t.info or {}).get("cylindrical") or ((t.info or {}).get("holes") or 0) > 0
+           or (t.rules or {}).get("holes_critical")]
+    small_plate = [t.name for t in used if (t.info or {}).get("plate") and not (t.info or {}).get("big")]
+    every = [t.name for t in used]
+    rel = {
+        "K1": info("flat_panel") or info("plate"), "K2": info("long_thin"), "K3": every, "K4": roles("text_embossed"),
+        "K5": every, "K6": grouped, "K7": every, "K8": look, "K9": thin, "K10": info("dense"), "K11": info("dense"),
+        "K12": info("flat_panel"), "K13": every, "K14": every, "K15": every, "K16": centre if len(centre) > 1 else [],
+        "K17": small_plate + [n for n in thin if n not in small_plate], "K18": cyl, "K19": grouped,
+        "K20": [n for n in info("long_thin") if n in cyl or (next((t for t in used if t.name == n), None).rules or {}).get("load_axis")],
+        "K21": every, "K22": roles("groove") if roles("datum") else [],
+        "K23": look if material == "PA12W" else [], "K24": every, "K25": every,
+        "K26": [n for n in info("flat_panel") if n in look], "K27": every, "K28": every,
+        "K29": every if material == "TPU" else [], "K30": info("dense"),
+    }
+    return {k: v for k, v in rel.items() if v}
+
+
+def page_rules(doc, job):
+    p = doc.page("Rule hierarchy and conflicts", "Rules", section="Hierarchy and conflicts")
+    mode = "shop" if str(job.cfg.get("rule_priority", "hp")).lower() == "shop" else "hp"
+    p.para(MX, p.y, CW, f"Rule book {rb.RULEBOOK_VERSION}. When two rules pull a part in different directions the higher "
+           f"level wins; within L2 / L3 the part's goal mix weights the terms. Active rule priority: "
+           f"{'HP guide first (HP56 over the shop handbook on the listed conflicts)' if mode == 'hp' else 'shop handbook first (SH over HP56 on the listed conflicts)'}.",
+           7.6, color=MUTED)
+    p.y += 4.0
+    # hierarchy ladder
+    by_level = {}
+    for r in rb.RULES:
+        by_level.setdefault(int(r["level"]), []).append(r["id"])
+    for lv in sorted(rb.LEVELS):
+        lab = rb.LEVELS[lv]
+        ids = ", ".join(by_level.get(lv, [])) or "-"
+        lines = doc.ty.wrap(ids, CW - 80.0, 6.6)
+        h = max(9.0, 4.0 + len(lines) * 6.6 * PT * 1.36 + 2.5)
+        doc.need(h + 1)
+        p = doc.cur
+        hl = (lv == 2 and mode == "hp") or (lv == 3 and mode == "shop")
+        p.rect(MX, p.y, CW, h, fc=ACCENT_SOFT if hl else "#f7f8fa", r=1.4)
+        p.rect(MX + 2.5, p.y + h / 2 - 2.6, 9.0, 5.2, fc=INK if lv <= 1 else (ACCENT if hl else SERIES_BASE), r=1.0)
+        p.text(MX + 7.0, p.y + h / 2 + 1.0, f"L{lv}", 7.0, "bold", "white", ha="center")
+        p.para(MX + 14.0, p.y + 4.6, 60.0, lab, 7.2, doc.ty.semibold)
+        for j, ln in enumerate(lines):
+            p.text(MX + 77.0, p.y + 4.4 + j * 6.6 * PT * 1.36, ln, 6.6, "normal", MUTED)
+        p.y += h + 1.2
+    p.text(MX + CW, p.y + 2.6, "higher rows win", 6.4, "normal", MUTED, ha="right")
+    p.y += 5.0
+    # conflicts
+    ca = job.s.get("conflicts_applied")
+    rows = []
+    if isinstance(ca, list):
+        src = "conflicts the engine applied to this job"
+        for c in ca:
+            if not isinstance(c, dict) or not c.get("id"):
+                continue
+            k = rb.CONFLICT_BY_ID.get(str(c["id"]))
+            parts = c.get("parts")
+            parts = _short_list(parts, 8) if isinstance(parts, (list, tuple)) else ("" if parts is None else str(parts))
+            cm = str(c.get("mode") or mode)
+            rows.append((str(c["id"]), k, cm, parts))
+        others = []
+    else:
+        src = "conflicts that concern the parts of this job (the engine did not report conflicts_applied)"
+        rel = _relevant_conflicts(job)
+        for k in rb.CONFLICTS:
+            if k["id"] in rel:
+                rows.append((k["id"], k, mode, _short_list(rel[k["id"]], 4) if len(rel[k["id"]]) < len(job.templates) or
+                             len(job.templates) <= 2 else "all parts"))
+        others = [k["id"] for k in rb.CONFLICTS if k["id"] not in rel]
+    doc.need(30)
+    doc.cur.h2("Conflicts", src)
+    cols = [_Col("id", "", 10, weight="bold"), _Col("t", "Conflict", 48), _Col("r", "Resolution", 86), _Col("p", "Parts", 34)]
+    trs = []
+    for cid, k, cm, parts in rows:
+        res = (k or {}).get("resolution", {})
+        txt = res.get(cm) or res.get(mode) or ""
+        other = res.get("shop" if cm == "hp" else "hp")
+        if other and other != txt:
+            txt += f"  (other priority: {other})"
+        trs.append(dict(id=cid, t=(k or {}).get("title", "unknown conflict"), r=txt, p=parts or "-"))
+    if trs:
+        table(doc, cols, trs, size=6.6)
+    else:
+        doc.cur.note_box("No conflict applies to this job.", "INFO")
+    if others:
+        doc.need(10)
+        doc.cur.y += 2.0
+        doc.cur.y = doc.cur.para(MX, doc.cur.y + 3.0, CW, "Not relevant for this job: " + ", ".join(others) + ".", 6.8, color=MUTED)
+
+
+def _step_xy(x, y):
+    """points of a step line (value held until the next sample)"""
+    x = np.asarray(x, float); y = np.asarray(y, float)
+    if len(x) < 2:
+        return x, y
+    xs = np.repeat(x, 2)[1:]; ys = np.repeat(y, 2)[:-1]
+    return xs, ys
+
+
+def page_optimizer(doc, job):
+    p = doc.page("Holistic layout", "Build", section="Holistic layout")
+    p.para(MX, p.y, CW, "How the layout was judged and searched: the holistic objective J (DESIGN 3.4, lower is better), "
+           "the global optimizer (parallel tempering over part order and orientations, then compaction, the cross-section "
+           "optimizer and the Z-stagger pass) and the scarcity of the build volume that scales the floor rule (P-FLOOR, K7).",
+           7.6, color=MUTED)
+    p.y += 4.0
+    obj = job.s.get("objective") if isinstance(job.s.get("objective"), dict) else None
+    opt = job.s.get("optimizer") if isinstance(job.s.get("optimizer"), dict) else None
+    sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else None
+    # ---- objective
+    p.h2("Objective", None if obj else "not reported by the engine")
+    terms = {k: _num(v) for k, v in ((obj or {}).get("terms") or {}).items() if _num(v) is not None} if obj else {}
+    if terms:
+        ks = sorted(terms, key=lambda k: -terms[k])
+        h = 6.0 + 5.2 * len(ks)
+        ax = p.axes(MX + 26.0, p.y, 110.0, h)
+        y = np.arange(len(ks))[::-1]
+        vals = np.array([terms[k] for k in ks])
+        ax.barh(y, vals, height=0.55, color=ACCENT, lw=0)
+        ax.set_yticks(y); ax.set_yticklabels(ks, fontsize=6.8, color=INK, fontfamily=doc.ty.family)
+        for yy, v in zip(y, vals):
+            ax.text(v + vals.max() * 0.015, yy, f"{v:.2f}", va="center", fontsize=6.2, color=MUTED, fontfamily=doc.ty.family)
+        _style_axes(ax); ax.grid(axis="y", visible=False)
+        ax.set_xlim(0, max(vals.max() * 1.15, 1e-6))
+        ax.spines["left"].set_visible(False); ax.tick_params(axis="y", length=0)
+        x0 = MX + 142.0
+        p.text(x0, p.y + 5.0, "J", 7.0, doc.ty.semibold, MUTED)
+        p.text(x0, p.y + 13.0, _f(obj.get("J"), 2), 15, "bold")
+        if opt and _num(opt.get("J_greedy")) is not None:
+            jg, jf = _num(opt.get("J_greedy")), _num(opt.get("J_final")) or _num(obj.get("J"))
+            p.para(x0, p.y + 18.0, 36.0, f"greedy {jg:.2f}" + (f" → final {jf:.2f} ({100 * (jf - jg) / jg:+.0f} %)"
+                                                               if jf is not None and jg else ""), 6.6, color=MUTED)
+        p.y += h + 3.0
+    elif obj and _num(obj.get("J")) is not None:
+        p.text(MX, p.y + 4.0, f"J = {_f(obj.get('J'), 2)}", 9, "bold")
+        p.y += 8.0
+    # ---- optimizer convergence
+    doc.need(60)
+    p = doc.cur
+    p.h2("Optimizer convergence", None if opt else "the global optimizer did not run or was not reported")
+    if opt:
+        info = [("Method", str(opt.get("method", "-"))), ("Chains", str(opt.get("chains", "-"))),
+                ("Evaluations", _f(opt.get("evaluations"), 0)), ("Run time", _f(opt.get("runtime_s"), 1, "s")),
+                ("J greedy / final", f"{_f(opt.get('J_greedy'), 2)} / {_f(opt.get('J_final'), 2)}")]
+        x = MX
+        for k, v in info:
+            p.text(x, p.y + 3.0, k, 6.6, "normal", MUTED)
+            p.text(x, p.y + 7.4, v, 8.2, doc.ty.semibold, INK)
+            x += CW / len(info)
+        p.y += 11.0
+        tr = [r for r in (opt.get("trace") or []) if isinstance(r, (list, tuple)) and len(r) >= 2
+              and _num(r[0]) is not None and _num(r[1]) is not None]
+        if len(tr) >= 1:
+            t_ = np.array([_num(r[0]) for r in tr]); J_ = np.array([_num(r[1]) for r in tr])
+            H_ = np.array([(_num(r[2]) if len(r) > 2 and _num(r[2]) is not None else np.nan) for r in tr])
+            P_ = np.array([(_num(r[3]) if len(r) > 3 and _num(r[3]) is not None else np.nan) for r in tr])
+            panels = [("best J", J_, ACCENT, "{:.1f}"), ("build height [mm]", H_, INK, "{:.0f}")]
+            if np.isfinite(P_).any() and np.nanmax(P_) != np.nanmin(P_):
+                panels.append(("parts placed", P_, INK, "{:.0f}"))
+            pw = (CW - 12.0 - 8.0 * (len(panels) - 1)) / len(panels)
+            for i, (lab, v, col, fmt) in enumerate(panels):
+                ax = p.axes(MX + 10.0 + i * (pw + 8.0), p.y + 2.0, pw, 38.0)
+                _style_axes(ax)
+                ok = np.isfinite(v)
+                if ok.any():
+                    xs, ys = _step_xy(t_[ok], v[ok])
+                    ax.plot(xs, ys, color=col, lw=1.3, solid_joinstyle="round")
+                    ax.plot([t_[ok][-1]], [v[ok][-1]], "o", ms=4, color=col, mec="white", mew=1.0)
+                    ax.annotate(fmt.format(v[ok][-1]), (t_[ok][-1], v[ok][-1]), xytext=(-3, 5), textcoords="offset points",
+                                ha="right", fontsize=6.2, color=INK, fontfamily=doc.ty.family)
+                ax.set_title(lab, fontsize=7.0, color=INK, loc="left", fontfamily=doc.ty.family, pad=3)
+                ax.set_xlabel("time [s]", fontsize=6.4, color=MUTED)
+                ax.margins(x=0.03, y=0.15)
+            p.y += 48.0
+        else:
+            p.para(MX, p.y + 3.0, CW, "No convergence trace was recorded.", 7.4, color=MUTED)
+            p.y += 7.0
+    # ---- scarcity
+    doc.need(40)
+    p = doc.cur
+    p.h2("Scarcity of the build volume", "P-FLOOR, USER 2026-10-17" if sc else "not reported by the engine")
+    if sc:
+        s = _num(sc.get("s"))
+        x0, w = MX + 4.0, 100.0
+        smax = max(1.2, (s or 0) * 1.05)
+        yb = p.y + 5.0
+        for a, b, col, lab in ((0, 0.4, OK_SOFT, "relaxed"), (0.4, 0.8, "#f1f2f5", "transition"), (0.8, smax, WARN_SOFT, "scarce")):
+            p.rect(x0 + w * a / smax, yb, w * (b - a) / smax, 5.0, fc=col)
+            p.text(x0 + w * (a + b) / 2 / smax, yb + 9.0, lab, 6.2, "normal", MUTED, ha="center")
+        for v in (0.0, 0.4, 0.8, 1.0):
+            p.text(x0 + w * v / smax, yb - 1.2, f"{v:g}", 5.8, "normal", MUTED, ha="center")
+        if s is not None:
+            xs = x0 + w * min(s, smax) / smax
+            p.ax.plot([xs, xs], [yb - 0.8, yb + 5.8], color=INK, lw=1.4)
+            p.text(xs, yb + 13.5, f"s = {s:.2f}", 7.0, "bold", INK, ha="center")
+        items = [("s = H_min / H_usable", _f(sc.get("s"), 2)), ("sc (0 relaxed - 1 scarce)", _f(sc.get("sc"), 2)),
+                 ("Floor mode", str(sc.get("mode", job.cfg.get("floor_mode", "auto")))),
+                 ("H_min (compact pre-pack)", _f(sc.get("H_min_mm"), 1, "mm")), ("H_usable", _f(sc.get("H_usable_mm"), 1, "mm")),
+                 ("Floor weight", _f(sc.get("floor_weight"), 2)), ("Height allowance", _f(sc.get("allowance_mm"), 1, "mm"))]
+        yk = kv_list(p, MX + 112.0, p.y, CW - 112.0, items, size=7.0, key_w=38.0)
+        p.y = max(yk, yb + 18.0) + 2.0
+    # ---- stage results
+    comp = job.s.get("compaction") if isinstance(job.s.get("compaction"), dict) else None
+    tm = job.s.get("timing") if isinstance(job.s.get("timing"), dict) else None
+    if comp or tm:
+        doc.need(30)
+        doc.cur.h2("Stages")
+        rows = []
+        if comp:
+            rows.append(dict(k="compaction", v=f"height {_f(comp.get('height_before_mm'), 1)} → {_f(comp.get('height_after_mm'), 1)} mm, "
+                                               f"placed {comp.get('placed_before', '-')} → {comp.get('placed_after', '-')}, "
+                                               f"{_f(comp.get('runtime_s'), 1)} s",
+                             n=", ".join(f"{k} {v}" for k, v in (comp.get("moves") or {}).items()) if isinstance(comp.get("moves"), dict) else ""))
+        if tm:
+            rows.append(dict(k="run time per stage", v=", ".join(f"{k} {v}" + ("" if str(k).endswith("_n") else " s")
+                                                                 for k, v in tm.items()), n=""))
+        table(doc, [_Col("k", "", 34, weight=doc.ty.semibold), _Col("v", "", 92), _Col("n", "", 52, color=MUTED)], rows,
+              header=False, size=6.8)
+
+
+def _checklist(job, terms):
+    """the 18 items of SH 8.1 with packbox's answer: (status, evidence); status PASS / FAIL / WARN, or None = the
+    operator ticks it"""
+    s, cfg = job.s, job.cfg
+    material = str(cfg.get("material", "PA12")).upper()
+    X, Y, Z = job.box
+    out = []
+    # 1 quantities
+    if job.n_req == 0:
+        out.append((None, "no parts in this job"))
+    elif job.unplaced:
+        out.append(("FAIL", f"{job.n_placed} of {job.n_req} placed; not placed: {_short_list(job.unplaced, 5)}"))
+    else:
+        pp = [d for d in (s.get("per_part") or []) if isinstance(d, dict)]
+        detail = ", ".join(f"{d.get('name')} {d.get('placed')}/{d.get('requested')}" for d in pp[:4])
+        out.append(("PASS", f"all {job.n_req} copies placed" + (f" ({detail}{' ...' if len(pp) > 4 else ''})" if detail else "")))
+    # 2 mesh errors
+    open_ = [t.name for t in job.templates if (t.info or {}).get("watertight") is False and not job.is_cage(t)]
+    out.append(("WARN" if open_ else None, f"open meshes: {_short_list(open_, 4)} - repair before slicing" if open_ else
+                "packbox found closed meshes; confirm in the netfabb analysis panel"))
+    # 3 material, 4 print mode
+    out.append((None, f"packed for {rb.MATERIALS.get(material, material)}"))
+    prof = str(cfg.get("print_profile", "balanced")).lower()
+    out.append((None, f"packed for the {rb.PRINT_PROFILES.get(prof, prof)} profile (stair limits {'/'.join(f'{a:g}' for a in rb.stair_limits(material, prof))} deg)"))
+    # 5 inside the build volume, 7 walls / floor / ceiling
+    env = s.get("envelope_mm")
+    lo = hi = None
+    if job.placed:
+        lo = np.min([np.asarray(p.lo, float) for p in job.placed], axis=0)
+        hi = np.max([np.asarray(p.hi, float) for p in job.placed], axis=0)
+    elif isinstance(env, list) and len(env) == 2:
+        try:
+            lo, hi = np.asarray(env[0], float), np.asarray(env[1], float)
+        except (TypeError, ValueError):
+            lo = hi = None
+    if lo is None:
+        out.append((None, "no placed parts"))
+    else:
+        inside = bool(np.all(lo >= -1e-6) and np.all(hi <= np.array(job.box) + 1e-6))
+        out.append(("PASS" if inside else "FAIL", f"envelope {lo[0]:.1f}-{hi[0]:.1f} × {lo[1]:.1f}-{hi[1]:.1f} × "
+                                                  f"{lo[2]:.1f}-{hi[2]:.1f} mm in {X:g} × {Y:g} × {Z:g} mm"))
+    # 6 clearances
+    need = 6.0 if material == "TPU" else 3.0
+    if job.min_gap is None:
+        out.append((None if not job.placed or len(job.placed) < 2 else "WARN", "fewer than two parts" if len(job.placed) < 2 else "min gap not reported"))
+    else:
+        g = job.gap_required()
+        st = "PASS" if job.min_gap >= max(need, g) - 0.01 else ("WARN" if job.min_gap >= need - 0.01 else "FAIL")
+        pair = s.get("closest_pair")
+        out.append((st, f"min gap {job.min_gap:.2f} mm (exact mesh distance; build setting {g:g} mm, SH {need:g} mm)"
+                        + (f" between {pair[0]} and {pair[1]}" if isinstance(pair, (list, tuple)) and len(pair) == 2 else "")))
+    if lo is None:
+        out.append((None, "no placed parts"))
+    else:
+        dw = float(min(lo[0], lo[1], X - hi[0], Y - hi[1])); df = float(lo[2]); dt = float(Z - hi[2])
+        st = "PASS" if dw >= 10 - 0.01 and df >= 5 - 0.01 else "WARN"
+        out.append((st, f"walls {dw:.1f} mm, floor {df:.1f} mm, ceiling {dt:.1f} mm (SH 6.2: 10 / 5 / 10 mm; build "
+                        f"settings {_f(cfg.get('wall_xy'), 0)} / {_f(cfg.get('wall_z'), 0)} / "
+                        f"{_f(cfg.get('wall_top', cfg.get('wall_z')), 0)} mm)"))
+    # 8 density
+    d = job.density
+    lo_t, hi_t, src = job.density_target()
+    if d is None:
+        out.append((None, "density not known"))
+    else:
+        st = "PASS" if lo_t <= d <= hi_t else "WARN"
+        out.append((st, f"{100 * d:.1f} % of the used height; target {100 * lo_t:.0f}-{100 * hi_t:.0f} % ({src}; "
+                        f"SH: >= 12 %, HP56: 8-12 % - conflict K5)"))
+    # 9 orientation: face roles down, load axis in XY, small last area
+    bad_f, bad_l, bad_last, n_f, n_l = [], [], [], 0, 0
+    for p in job.placed:
+        t = p.template
+        r = t.rules or {}
+        if job.is_cage(t) or not t.info:
+            continue
+        try:
+            if r.get("faces") or r.get("cosmetic") or r.get("load_axis"):
+                _, tm = rb.hp_penalty(t, np.asarray(p.R, float), rb.part_weights(t, job.sns))
+            else:
+                tm = None
+        except Exception:
+            tm = None
+        if tm is not None and (r.get("faces") or r.get("cosmetic")):
+            n_f += 1
+            if tm.get("faces", 0) > 0.25:
+                bad_f.append(p.name)
+        if tm is not None and r.get("load_axis"):
+            n_l += 1
+            if tm.get("load", 0) > 0.18:                # more than ~10 deg out of the XY plane
+                bad_l.append(p.name)
+        ex = terms.get(id(p), (None, []))[1]
+        if any(rule == "O-LAST" and c > 0.3 for rule, _, c in ex):
+            bad_last.append(p.name)
+    parts_ = []
+    if n_f:
+        parts_.append(f"face roles on {n_f} copies" + (f", off for {_short_list(bad_f, 3)}" if bad_f else " all down / up as set"))
+    else:
+        parts_.append("no face roles set (cosmetic faces not known to packbox)")
+    if n_l:
+        parts_.append(f"load axis on {n_l} copies" + (f", out of XY for {_short_list(bad_l, 3)}" if bad_l else " in XY"))
+    if bad_last:
+        parts_.append(f"large last area: {_short_list(bad_last, 3)}")
+    out.append(("WARN" if bad_f or bad_l or bad_last else (None if not n_f else "PASS"), "; ".join(parts_)))
+    # 10 large flat cross-sections tilted
+    flat = []
+    for p in job.placed:
+        t = p.template
+        for pl in (t.info or {}).get("_planes") or []:
+            if pl.get("w", 0) >= 0.15:
+                nz = abs(float((np.asarray(p.R, float) @ np.asarray(pl["n"], float))[2]))
+                if nz > math.cos(math.radians(3.0)):
+                    flat.append(p.name); break
+    mode = str(cfg.get("rule_priority", "hp")).lower()
+    if flat:
+        out.append(("WARN" if mode == "shop" else None,
+                    f"{len(flat)} copies with a big face within 3 deg of flat ({_short_list(flat, 3)})"
+                    + ("; HP first (K1): flat is intended for warpage-prone parts" if mode != "shop" else "")))
+    else:
+        out.append(("PASS" if job.placed else None, "no big face lies flat" if job.placed else "no placed parts"))
+    # 11 Z-stagger
+    fams, _ = _families(job)
+    zs = _num(cfg.get("zstagger_mm", 5.0)) or 0.0
+    st_ok, st_bad = [], []
+    for f in fams:
+        dz = _num(f.get("min_neighbour_dz_mm"))
+        if dz is None:
+            continue
+        (st_ok if dz >= min(zs, 5.0) - 0.05 else st_bad).append(f"{f.get('template')} {dz:.1f} mm")
+    if not fams:
+        out.append((None, "no families of identical parts"))
+    elif st_bad:
+        out.append(("WARN", f"neighbours closer than {min(zs, 5.0):g} mm in Z: {_short_list(st_bad, 3)}"))
+    else:
+        out.append(("PASS" if st_ok else None, f"staggered: {_short_list(st_ok, 3)}" if st_ok else "no XY neighbours in the families"))
+    # 12 TPU isolated
+    out.append(("PASS", "one material per job (K29)") if material != "TPU" else ("PASS", "TPU only (K29: not mixed with PA12)"))
+    # 13, 14 environment
+    out.append((None, "PA12: 50-70 % RH (HP56 p4, SH 3.1)"))
+    out.append((None, "20-30 °C, optimal 24-26 °C"))
+    # 15 build time
+    h = job.height or 0.0
+    out.append((None, f"build height {h:.0f} mm ≈ {h / LAYER_MM:.0f} layers of {LAYER_MM:g} mm" if h else "no build height"))
+    # 16 powder and agents
+    vol = _num(s.get("part_volume_cm3"))
+    out.append((None, f"part volume {vol:.0f} cm³; powder bed {X:g} × {Y:g} × {h + 10:.0f} mm" if vol is not None else "-"))
+    # 17 job name
+    out.append((None, f"packbox job: {job.name}"))
+    # 18 layer area graph
+    jm = job.jumps
+    if job.profile is None:
+        out.append((None, "no profile"))
+    else:
+        nv = [v for v in jm["violations"] if v["kind"] != "gap"]; ng = [v for v in jm["violations"] if v["kind"] == "gap"]
+        st = "PASS" if not nv and not ng else ("FAIL" if nv else "WARN")
+        out.append((st, f"largest change {_pct(jm.get('max_rel_1mm'), 0)} in 1 mm (limit {100 * jm['limit_1mm']:.0f} %), "
+                        f"{_pct(jm.get('max_rel_5mm'), 0)} over 5 mm (limit {100 * jm['limit_5mm']:.0f} %), {len(nv)} "
+                        f"violations, {len(ng)} near-zero gaps"))
+    return out
+
+
+SH81 = [
+    "All instances match job ticket quantities",
+    "No mesh errors in the netfabb analysis panel (all red items resolved)",
+    "Correct material profile selected for all parts",
+    "Correct print mode selected",
+    "All parts within the build volume (no out-of-bounds flags)",
+    "All part-to-part clearances >= 3 mm PA 12 / >= 6 mm TPU",
+    "Part-to-wall (>= 10 mm), part-to-floor (>= 5 mm) respected",
+    "Packing density >= 12 % (target 15-22 %)",
+    "Orientation reviewed: cosmetic faces face-down; load axis in XY; last cross-section small",
+    "Large flat cross-sections tilted 3-5° (or 20-45° to taper the top area)",
+    "Z-stagger applied to all identical part families (>= 5 mm offset)",
+    "TPU parts isolated from PA 12 parts with >= 10 mm buffer",
+    "Room humidity logged and confirmed 50-70 % RH (PA 12)",
+    "Room temperature confirmed 20-30 °C (optimal 24-26 °C)",
+    "Estimated build time reviewed and accepted",
+    "Powder and agent cartridge levels sufficient for the estimated consumption",
+    "Job name, batch ID, operator entered correctly",
+    "Layer area graph reviewed: no sharp drops > 40 %, no zero-gaps, smooth profile",
+]
+
+
+def _tick(page, x, y, status):
+    """tick box (y = baseline of the row text): empty for the operator, check / cross / ! filled by packbox"""
+    s = 3.4
+    y0 = y - 2.7
+    if status is None:
+        page.rect(x, y0, s, s, fc="white", ec=INK, lw=0.6, r=0.4)
+        return
+    fg, bg = STATUS_STYLE.get(status, (MUTED, CHIP))
+    page.rect(x, y0, s, s, fc=bg, ec=fg, lw=0.6, r=0.4)
+    if status == "PASS":
+        page.ax.plot([x + 0.7, x + 1.45, x + 2.75], [y0 + 1.8, y0 + 2.6, y0 + 0.8], color=fg, lw=1.0,
+                     solid_capstyle="round", solid_joinstyle="round")
+    elif status in ("FAIL", "ERROR"):
+        page.ax.plot([x + 0.8, x + 2.6], [y0 + 0.8, y0 + 2.6], color=fg, lw=1.0, solid_capstyle="round")
+        page.ax.plot([x + 0.8, x + 2.6], [y0 + 2.6, y0 + 0.8], color=fg, lw=1.0, solid_capstyle="round")
+    else:
+        page.text(x + s / 2, y0 + 2.75, "!", 6.4, "bold", fg, ha="center")
+
+
+def page_checklist(doc, job, terms):
+    p = doc.page("Process advice and pre-slice checklist", "Before printing", section="Advice and pre-slice checklist")
+    adv = job.s.get("advice")
+    if not isinstance(adv, list):
+        try:
+            adv = rb.process_advice(job.templates, job.placed, job.sns, job.density)
+        except Exception:
+            adv = []
+    p.h2("Process advice", "HP56, SH")
+    if not adv:
+        p.para(MX, p.y + 2.0, CW, "No advice (no placed parts).", 7.4, color=MUTED)
+        p.y += 6.0
+    for a in adv:
+        a = str(a)
+        m = re.search(r"\s*\[([^\]]+)\]\s*$", a)
+        src = m.group(1) if m else None
+        body = a[:m.start()] if m else a
+        conflict = body.startswith("CONFLICT")
+        lines = doc.ty.wrap(body + (f"   {src}" if src else ""), CW - 8.0, 7.4)
+        h = len(lines) * 7.4 * PT * 1.36 + 1.8
+        doc.need(h)
+        p = doc.cur
+        p.rect(MX + 0.6, p.y + 1.2, 1.4, 1.4, fc=WARN if conflict else SERIES_BASE, r=0.7)
+        yy = p.y + 7.4 * PT
+        for j, ln in enumerate(lines):
+            if src and j == len(lines) - 1 and ln.endswith(src):
+                head = ln[:-len(src)].rstrip()
+                p.text(MX + 4.0, yy, head, 7.4, "normal", INK)
+                p.text(MX + 4.0 + doc.ty.width(head + "   ", 7.4), yy, src, 6.6, "normal", MUTED)
+            else:
+                p.text(MX + 4.0, yy, ln, 7.4, "normal", INK)
+            yy += 7.4 * PT * 1.36
+        p.y += h
+    doc.need(50)
+    p = doc.cur
+    p.h2("Pre-slice checklist", "SH 8.1  ·  filled in by packbox where it knows the answer; tick the rest")
+    items = _checklist(job, terms)
+    cols = [_Col("n", "#", 7, "right"), _Col("item", "Check item (SH 8.1)", 66), _Col("pb", "packbox", 95),
+            _Col("box", "", 10)]
+    rows = [dict(n=str(i), item=label, pb={"text": ev, "color": INK if st else MUTED}, box={"tick": st})
+            for i, (label, (st, ev)) in enumerate(zip(SH81, items), 1)]
+    table(doc, cols, rows)
+    doc.need(26)
+    p = doc.cur
+    p.y += 6.0
+    for i, lab in enumerate(("Operator", "Date", "Signature")):
+        x = MX + i * (CW / 3)
+        p.hline(x, x + CW / 3 - 8.0, p.y + 10.0, INK, 0.5)
+        p.text(x, p.y + 13.5, lab, 6.8, "normal", MUTED)
+    p.y += 16.0
+
+
+# =========================================================================== entry point
+def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> str:
+    """write the PDF report of a packed build and return its path. summary: the dict of packbox_core.pack (any v3 key
+    optional); placed: [Placement] (may be empty or None for a summary-only report); unplaced: [(Template, copy)] or
+    names; templates: [Template] (the cage is added from the placements); settings: Settings, dict or None (then
+    summary['settings']); audit: rows of packbox_audit.audit, else it is run when importable."""
+    t0 = time.time()
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import packbox_core as pc
+        version = getattr(pc, "__version__", "?")
+    except Exception:
+        version = "?"
+    job = _Job(summary, placed, unplaced, templates, settings, title, path)
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    doc = _Doc(job.name, f"packbox {version}  ·  rule book {rb.RULEBOOK_VERSION}  ·  generated {stamp}")
+    rc = {"font.family": doc.ty.family, "pdf.fonttype": doc.ty.fonttype, "axes.unicode_minus": False,
+          "pdf.compression": 9, "font.size": 7.0, "axes.titlesize": 7.0, "legend.fontsize": 6.4}
+    timing = {}
+    with matplotlib.rc_context(rc):
+        views = None
+        if job.placed:
+            try:
+                tv = time.time()
+                views = _views(job)
+                timing["views"] = time.time() - tv
+            except Exception:
+                log.exception("build views failed")
+                views = None
+        try:
+            terms = _copy_terms(job)
+        except Exception:
+            log.exception("part terms failed")
+            terms = {}
+        rows, how = _audit_rows(audit, summary, placed, unplaced, templates, settings)
+
+        def section(fn, *a, name=""):
+            n0 = len(doc.pages)
+            try:
+                fn(doc, job, *a)
+            except Exception as e:
+                log.exception("report section %s failed", name)
+                if len(doc.pages) == n0:
+                    doc.page(name, "Report")
+                doc.need(20)
+                doc.cur.note_box(f"This section could not be completed: {type(e).__name__}: {e}", "ERROR")
+
+        section(page_cover, views, name="Cover")
+        section(page_views, views, name="Build views")
+        section(page_profile, name="Fused area per height")
+        section(page_parts, terms, name="Parts")
+        section(lambda d, j: page_audit(d, j, rows, how), name="Rule audit")
+        section(page_rules, name="Rule hierarchy and conflicts")
+        section(page_optimizer, name="Holistic layout")
+        section(page_checklist, terms, name="Pre-slice checklist")
+        # contents on the cover
+        cover = doc.pages[0]
+        y = max(cover.y + 4.0, 236.0)
+        if y + 5.0 * len(doc.toc) + 8 < BOTTOM:
+            cover.text(MX, y, "Contents", 8.0, doc.ty.semibold, MUTED)
+            y += 5.2
+            for name, pg in doc.toc:
+                cover.text(MX, y, name, 7.6, "normal", INK)
+                cover.text(MX + 80.0, y, str(pg), 7.6, "normal", MUTED, ha="right")
+                y += 4.4
+        doc.finish()
+        with PdfPages(str(path), metadata={"Title": f"packbox build report - {job.name}", "Author": "packbox",
+                                           "Subject": "HP Multi Jet Fusion build report",
+                                           "Creator": f"packbox {version} (rule book {rb.RULEBOOK_VERSION})"}) as pdf:
+            for p in doc.pages:
+                pdf.savefig(p.fig)
+    timing["total"] = time.time() - t0
+    log.info("report %s: %d pages in %.1f s (views %.1f s)", path, len(doc.pages), timing["total"], timing.get("views", 0.0))
+    write_report_pdf.last_info = dict(pages=len(doc.pages), seconds=round(timing["total"], 2),
+                                      views_seconds=round(timing.get("views", 0.0), 2))
+    return str(path)
