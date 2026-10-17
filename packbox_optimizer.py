@@ -253,7 +253,7 @@ class Host:
             t.ext = dict(d.get("ext") or {})
         self.settings = pc.Settings.from_dict(sdict)
         self.pk = pc.Packer(self.settings, log=None, ctx=ctx)
-        self.pk.approx = True                               # expected gaps on the coarse grid (pc.Packer.dil_of)
+        self.pk.approx = payload["pitch"]                   # expected gaps of the exact packer (pc.Packer.dil_of)
         self.prob = Problem(self.templates, ctx)
         self.chains = {c: Chain(c, self.prob, self.pk, self.templates, Solution(*inits[c]), seed) for c in chain_ids}
 
@@ -306,7 +306,7 @@ def _coarse_payload(pk, templates, ctx, inits, seed, fft_workers):
         d["profiles"] = {k: v for k, v in t.profiles.items()}
         d["ext"] = {k: v for k, v in t.ext.items()}
         tdata.append(d)
-    return dict(tdata=tdata, settings=pc.asdict(sub), ctx=ctx, inits=inits, seed=seed, fft_workers=fft_workers)
+    return dict(tdata=tdata, settings=pc.asdict(sub), ctx=ctx, inits=inits, seed=seed, fft_workers=fft_workers, pitch=pk.pitch)
 
 
 def _initial(prob, templates, settings, order0, placed, seed, C):
@@ -407,7 +407,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             for c, r in reps.items():
                 for b in r["best"] or []:
                     key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3])
-                    if all(e[1] != key for e in best_k):
+                    # distinct: another key with the very same J is almost always the same layout (genes or order
+                    # changes that the decoder maps to identical placements) - not worth a full-resolution decode
+                    if all(e[1] != key and abs(e[0] - b[0]) > 1e-9 for e in best_k):
                         best_k.append((b[0], key, b))
                 best_k.sort(key=lambda e: e[0])
                 del best_k[BEST_K + 1:]
