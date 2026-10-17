@@ -9,6 +9,8 @@ A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
   fused area       area per height with the SH limits (40 % per 1 mm, 50 % Fast; 25 % per 5 mm), violations marked
   parts            one block per part: classes, settings, every copy with orientation, Z range, HP penalty and the
                    largest rule terms (paginated), grouped families
+  print risks      every part type with problems in its build orientation, faces coloured per problem
+                   (packbox_rules.issue_map / ISSUES), area shares and fixes, plus the part-level terms
   rule audit       the given audit rows, else packbox_audit.audit(...) when importable, else a note
   rules            hierarchy (packbox_rules.LEVELS) and the conflicts that apply, with the active rule priority
   holistic layout  objective terms, optimizer convergence, scarcity, stage results
@@ -753,9 +755,9 @@ def _rasterize(Tx, Ty, D, gid, W, H, zbuf, gbuf, max_cand=1_500_000):
             merge((py * W + px)[ins], dep[ins], g[ins])
 
 
-def render_view(items, box, cam, px, ss=2, walls=None):
-    """shaded orthographic view of placed parts. items: [(mesh, R, t, rgb)], px: scene mm per output pixel.
-    Returns dict(img (H, W, 3) float, extent (x0, x1, y0, y1) in screen mm, lines [(xs, ys, visible)])."""
+def render_view(items, box, cam, px, ss=2, walls=None, floor=True):
+    """shaded orthographic view of placed parts. items: [(mesh, R, t, rgb)] with rgb one colour or one per face (n, 3),
+    px: scene mm per output pixel; floor: draw the build platform (views from above). Returns dict(img (H, W, 3) float, extent (x0, x1, y0, y1) in screen mm, lines [(xs, ys, visible)])."""
     X, Y, Z = box
     corners = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], float)
     sx, sy, _ = cam.project(corners)
@@ -812,9 +814,11 @@ def render_view(items, box, cam, px, ss=2, walls=None):
             nrm[hit[idx]] = n
             lam = np.clip(n @ cam.light.astype(np.float32), 0, 1)
             shade = (0.40 + 0.60 * lam)[:, None]
-            img[hit[idx]] = np.clip(np.asarray(rgbs[k], np.float32)[None, :] * shade * 0.94 + 0.06, 0, 1)
+            col = np.asarray(rgbs[k], np.float32)
+            col = col[face[idx]] if col.ndim == 2 else col[None, :]
+            img[hit[idx]] = np.clip(col * shade * 0.94 + 0.06, 0, 1)
     # the build platform (seen from above)
-    if cam.c[2] > 0.05:
+    if floor and cam.c[2] > 0.05:
         jj, ii = np.divmod(np.flatnonzero(cid == -1), Ws)
         fx = xa + (ii + 0.5) * ps; fy = yb - (jj + 0.5) * ps
         s = -(fx * cam.r[2] + fy * cam.u[2]) / cam.c[2]
@@ -1237,8 +1241,17 @@ def page_profile(doc, job):
         for g in range(4):
             cols += [_Col(f"z{g}", "Height", 12.5, "right", weight=doc.ty.semibold), _Col(f"k{g}", "Check", 16.0),
                      _Col(f"v{g}", "Value / limit", 16.0, "right", color=MUTED)]
+        # as many as fit below the chart (the cross-section table may move on); beyond that the worst ones by
+        # value / limit, listed by height
+        viol = list(jm["violations"])
+        room = BOTTOM - doc.cur.y - 9.0 - 5.0 - (44.0 if isinstance(ma, dict) else 0.0)
+        fit = max(3, int(room // (6.6 * PT * 1.36 + 2.0))) * 4
+        if len(viol) > fit:
+            sev = lambda v: (_num(v.get("value")) or 0.0) / max(_num(v.get("limit")) or 1.0, 1e-9)
+            keep = sorted(sorted(range(len(viol)), key=lambda i: -sev(viol[i]))[:fit])
+            viol = [viol[i] for i in keep]
         cells = []
-        for v in jm["violations"][:60]:
+        for v in viol:
             kind = str(v["kind"]).lower()
             if "gap" in kind:
                 cells.append((_f(v["z_mm"], 1), "zero gap", f"{_f(v['value'], 1)} mm"))
@@ -1254,7 +1267,8 @@ def page_profile(doc, job):
                 row.update({f"z{g}": zt, f"k{g}": kt, f"v{g}": vt})
             rows.append(row)
         doc.need(20)
-        doc.cur.h2("Violations", f"{len(jm['violations'])} found" + (" (first 60)" if len(jm["violations"]) > 60 else ""))
+        n_all = len(jm["violations"])
+        doc.cur.h2("Violations", f"{n_all} found" + (f", the {len(viol)} largest (value / limit) listed" if len(viol) < n_all else ""))
         table(doc, cols, rows, size=6.6, pad=1.0)
     if isinstance(ma, dict):
         doc.need(30)
@@ -1397,6 +1411,200 @@ def page_groups(doc, job):
     doc.cur.para(MX, doc.cur.y + 3.0, CW, f"Stagger target {zs:g} mm between XY-neighbouring copies (SH 5.5); the engine "
                  f"staggers grouped families only, scattered copies are listed for information.", 6.8, color=MUTED)
     doc.cur.y += 6.0
+
+
+# =========================================================================== print-risk areas (coloured part views)
+# hp_penalty terms whose problem sits on faces (coloured in the views); the other terms concern the whole part
+FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")
+ISSUE_BASE = (0.80, 0.80, 0.78)                     # neutral faces (packbox_rules.issue_colors default)
+ISSUE_VW, ISSUE_VH = 36.0, 33.0                     # one part view (mm)
+PART_TERM_MIN = 0.1                                 # weighted contribution from which a part-level term is listed
+
+
+def _issue_views(mesh, R, rgb):
+    """the part in orientation R seen from above and from below (bottom faces carry most problems)"""
+    V = np.asarray(mesh.vertices, float) @ np.asarray(R, float).T
+    lo = V.min(0)
+    box = tuple(float(x) for x in np.maximum(V.max(0) - lo, 1e-3))
+    out = {}
+    below = _Camera(-24, -55)
+    light = below.c - 0.35 * below.u - 0.45 * below.r     # lit from below as well: the bottom faces matter here
+    below.light = light / np.linalg.norm(light)
+    for k, cam in (("above", _Camera(24, -55)), ("below", below)):
+        corners = np.array([[x, y, z] for x in (0, box[0]) for y in (0, box[1]) for z in (0, box[2])], float)
+        sx, sy, _ = cam.project(corners)
+        px = max(np.ptp(sx) * 1.06 / (ISSUE_VW / 25.4 * VIEW_DPI), np.ptp(sy) * 1.06 / (ISSUE_VH / 25.4 * VIEW_DPI), 1e-3)
+        v = render_view([(mesh, R, -lo, rgb)], box, cam, px, ss=2, floor=False)
+        v["lines"] = []
+        out[k] = v
+    return out
+
+
+def _part_issues(job, terms, budget_s=25.0):
+    """one entry per placed part type: the face problems of its first copy's orientation (packbox_rules.issue_map),
+    the part-level terms (explain_terms, via _copy_terms) and the two coloured views while the time budget lasts"""
+    t0 = time.time()
+    by_t = {}
+    for q in job.placed:
+        if not job.is_cage(q.template):
+            by_t.setdefault(id(q.template), []).append(q)
+    out = []
+    for t in job.templates:
+        cps = sorted(by_t.get(id(t), []), key=lambda q: q.copy)
+        if not cps or getattr(t, "mesh", None) is None:
+            continue
+        q = cps[0]
+        R = np.asarray(q.R, float)
+        e = dict(t=t, q=q, R=R, copies=len(cps), issues=[], part=[], views=None, note=None,
+                 n_dirs=len({np.round(np.asarray(c.R, float)[2], 2).tobytes() for c in cps}))
+        im = None
+        try:
+            im = rb.issue_map(t, R, job.sns, rb.part_weights(t, job.sns))
+            e["issues"] = sorted((d for d in im["issues"] if d["faces"] > 0), key=lambda d: -d["share"])
+        except Exception as ex:
+            log.exception("issue map of %s failed", t.name)
+            e["note"] = f"The face problems could not be computed: {type(ex).__name__}: {ex}"
+        e["pen"], ex_terms, e["exact"] = terms.get(id(q), (None, [], True))
+        e["part"] = [(rule, term, c) for rule, term, c in ex_terms if term not in FACE_TERMS and c >= PART_TERM_MIN]
+        if im is not None and e["issues"]:
+            if time.time() - t0 < budget_s:
+                try:
+                    e["views"] = _issue_views(t.mesh, R, rb.issue_colors(im["mask"], base=ISSUE_BASE))
+                except Exception as ex:
+                    log.exception("issue view of %s failed", t.name)
+                    e["note"] = f"The view could not be rendered: {type(ex).__name__}: {ex}"
+            else:
+                e["note"] = "View not rendered: the report's time budget for part views ran out."
+        out.append(e)
+    return out
+
+
+def _share(s):
+    s = 100.0 * float(s)
+    return "< 0.1 %" if s < 0.1 else f"{s:.1f} %"
+
+
+def _issue_block(doc, job, e):
+    """one part: name line, the two views on the left, the problems (colour, area share, rule, fix) on the right"""
+    ty = doc.ty
+    lx = MX + 2 * ISSUE_VW + 6.0                       # legend column
+    lw = MX + CW - lx
+    s1, s2 = 7.2, 6.6
+    l1, l2 = s1 * PT * 1.38, s2 * PT * 1.36
+    # measure the legend
+    rows = []
+    for d in e["issues"]:
+        fix = ty.wrap("Fix: " + d.get("fix", ""), lw - 4.0, s2)
+        rows.append(("issue", d, fix))
+    part = []
+    for rule, term, c in e["part"]:
+        title = (rb.RULE_BY_ID.get(rule) or {}).get("title", term)
+        part.append((rule or term, ty.wrap(title, lw - 34.0, s2), c))
+    note = ty.wrap(e["note"], lw, s2) if e["note"] else []
+    h_leg = sum(l1 + len(f) * l2 + 1.4 for _, _, f in rows)
+    if part:
+        h_leg += l1 + 1.0 + sum(max(1, len(w)) * l2 + 0.8 for _, w, _ in part)
+    h_leg += len(note) * l2 + (2.0 if note else 0.0)
+    h_views = ISSUE_VH + 6.0 if e["views"] else 0.0
+    h = 7.5 + max(h_views, h_leg, 8.0) + 3.0
+    doc.need(h)
+    p = doc.cur
+    y0 = p.y
+    # name line
+    t = e["t"]
+    p.swatch(MX, y0 + 4.0, job.color_of(t), 3.0)
+    p.text(MX + 4.6, y0 + 4.0, t.name, 8.6, "bold", INK)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        eu = [0.0 if abs(x) < 0.05 else x for x in Rot.from_matrix(e["R"]).as_euler("xyz", degrees=True)]
+    sub = f"copy #{e['q'].copy} of {e['copies']}  ·  orientation {eu[0]:.0f}, {eu[1]:.0f}, {eu[2]:.0f}°"
+    if e["n_dirs"] > 1:
+        sub += f"  ·  the copies use {e['n_dirs']} Z directions, the first is shown"
+    if e["pen"] is not None:
+        sub += f"  ·  HP penalty {_f(e['pen'], 2)}" + ("" if e.get("exact", True) else "*")
+    p.text(MX + 4.6 + ty.width(t.name, 8.6, "bold") + 3.0, y0 + 4.0, sub, 6.8, "normal", MUTED)
+    y = y0 + 7.5
+    # views
+    if e["views"]:
+        for i, k in enumerate(("above", "below")):
+            x = MX + i * (ISSUE_VW + 2.0)
+            p.rect(x, y, ISSUE_VW, ISSUE_VH, fc="white", ec=LINE, lw=0.5, r=1.4)
+            draw_view(p, x + 1.0, y + 1.0, ISSUE_VW - 2.0, ISSUE_VH - 2.0, e["views"][k])
+            p.text(x + ISSUE_VW / 2, y + ISSUE_VH + 3.4, f"from {k}", 6.6, "normal", MUTED, ha="center")
+    elif not e["issues"]:
+        p.para(MX, y + 4.0, 2 * ISSUE_VW, "no face problems in this orientation", s2, color=MUTED)
+    # legend
+    yy = y + 1.0
+    for _, d, fix in rows:
+        col = d.get("color", "#888888")
+        p.swatch(lx, yy + s1 * PT, _rgb(col), 2.8)
+        p.text(lx + 4.2, yy + s1 * PT, d.get("label", d.get("key", "?")), s1, ty.semibold, INK)
+        p.text(lx + 4.2 + ty.width(d.get("label", ""), s1, ty.semibold) + 2.0, yy + s1 * PT, d.get("rule", ""), s2 - 0.2,
+               "normal", MUTED)
+        p.text(MX + CW, yy + s1 * PT, f"{_share(d['share'])} of the area", s2, ty.semibold, INK, ha="right")
+        yy += l1
+        for ln in fix:
+            p.text(lx + 4.2, yy + s2 * PT * 0.9, ln, s2, "normal", MUTED)
+            yy += l2
+        yy += 1.4
+    if part:
+        yy += 0.6
+        p.text(lx, yy + s2 * PT, "Whole part (no face)", s2, ty.semibold, MUTED)
+        p.text(MX + CW, yy + s2 * PT, "weighted penalty", s2 - 0.4, "normal", MUTED, ha="right")
+        yy += l1 + 0.4
+        for rule, wl, c in part:
+            p.text(lx + 4.2, yy + s2 * PT * 0.9, rule, s2, ty.semibold, INK)
+            for j, ln in enumerate(wl):
+                p.text(lx + 22.0, yy + s2 * PT * 0.9 + j * l2, ln, s2, "normal", INK)
+            p.text(MX + CW, yy + s2 * PT * 0.9, f"{c:.2f}", s2, "normal", INK, ha="right")
+            yy += max(1, len(wl)) * l2 + 0.8
+    if note:
+        yy += 1.0
+        for ln in note:
+            p.text(lx, yy + s2 * PT * 0.9, ln, s2, "normal", WARN)
+            yy += l2
+    p.y = y0 + h
+    p.hline(MX, MX + CW, p.y - 1.5, LINE, 0.4)
+
+
+def page_issues(doc, job, issues):
+    p = doc.page("Print-risk areas", "Parts", section="Print-risk areas")
+    p.intro("Each part type in the build orientation of its first copy, seen from above and from below. Faces are coloured "
+            "by the problem they get when printed this way (packbox_rules.issue_map: the thresholds of the rule-book "
+            "penalty), grey faces are fine; a face with several problems takes the colour that comes first in the key. "
+            "Problems of the whole part (warpage, cross-section changes, height, ...) have no face and are listed with "
+            "their weighted penalty.")
+    # key: every problem the rule book colours, in precedence order
+    x, y = MX, p.y + 2.5
+    for key in rb.ISSUE_PRECEDENCE:
+        d = rb.ISSUES[rb.ISSUE_BIT[key]]
+        w = 4.2 + doc.ty.width(d["label"], 6.8) + 5.0
+        if x + w > MX + CW:
+            x, y = MX, y + 4.2
+        p.swatch(x, y, _rgb(d["color"]), 2.6)
+        p.text(x + 3.6, y, d["label"], 6.8, "normal", INK)
+        x += w
+    w = 4.2 + doc.ty.width("no problem", 6.8) + 5.0
+    if x + w > MX + CW:
+        x, y = MX, y + 4.2
+    p.swatch(x, y, ISSUE_BASE, 2.6)
+    p.text(x + 3.6, y, "no problem", 6.8, "normal", MUTED)
+    p.y = y + 5.0
+    if not issues:
+        p.note_box("No placed parts: the print risks are shown for the parts in their build orientation.", "INFO")
+        return
+    shown = [e for e in issues if e["issues"] or e["part"] or e["note"]]
+    clean = [e["t"].name for e in issues if not (e["issues"] or e["part"] or e["note"])]
+    p.hline(MX, MX + CW, p.y, INK, 0.5)
+    p.y += 1.5
+    for e in shown:
+        _issue_block(doc, job, e)
+    doc.need(8)
+    if clean:
+        doc.cur.intro(f"No print risks on {_short_list(clean, 12)} (no coloured face, no part-level term of "
+                      f"{PART_TERM_MIN:g} or more).", size=7.0, color=INK)
+    elif not shown:
+        doc.cur.intro("No print risks on any part.", size=7.0, color=INK)
 
 
 def _audit_rows(audit, summary, placed, unplaced, templates, settings):
@@ -2021,6 +2229,14 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
         section(page_views, views, name="Build views")
         section(page_profile, name="Fused area per height")
         section(page_parts, terms, name="Parts")
+        try:
+            ti = time.time()
+            issues = _part_issues(job, terms)
+            timing["issues"] = time.time() - ti
+        except Exception:
+            log.exception("print-risk areas failed")
+            issues = []
+        section(page_issues, issues, name="Print-risk areas")
         section(lambda d, j: page_audit(d, j, rows, how), name="Rule audit")
         section(page_rules, name="Rule hierarchy and conflicts")
         section(page_optimizer, name="Holistic layout")
@@ -2033,7 +2249,9 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
             for p in doc.pages:
                 pdf.savefig(p.fig)
     timing["total"] = time.time() - t0
-    log.info("report %s: %d pages in %.1f s (views %.1f s)", path, len(doc.pages), timing["total"], timing.get("views", 0.0))
+    log.info("report %s: %d pages in %.1f s (views %.1f s, part views %.1f s)", path, len(doc.pages), timing["total"],
+             timing.get("views", 0.0), timing.get("issues", 0.0))
     write_report_pdf.last_info = dict(pages=len(doc.pages), seconds=round(timing["total"], 2),
-                                      views_seconds=round(timing.get("views", 0.0), 2))
+                                      views_seconds=round(timing.get("views", 0.0), 2),
+                                      part_views_seconds=round(timing.get("issues", 0.0), 2))
     return str(path)
