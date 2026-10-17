@@ -680,6 +680,12 @@ def objective(placed, unplaced, ctx):
 # =========================================================================== packer
 PLACE_GROUP_W = dict(near=1.5, level=0.15, stagger=0.3, align=0.04, stack=0.1)   # grouped copies while placing
 HOMOG_PLACE_W = 0.1                 # P-HOMOG while placing: crowding of the XY cell
+# placement policies of the decoder, one optimizer gene per copy: (multiplier of the P-CENTER pull and the P-EDGE band,
+# anchor corner of the free floor as (sign x, sign y) or None). A policy only changes where the decoder puts a copy - J
+# always charges the full centre / band cost. Without it identical copies are degenerate: every decode puts the first
+# critical copy in the middle, and a second one that only fits beside a corner copy is never found (DESIGN 3.5).
+PLACE_POLICIES = ((1.0, None), (0.0, None), (0.0, (-1, -1)), (0.0, (1, -1)), (0.0, (-1, 1)), (0.0, (1, 1)), (0.4, None))
+ANCHOR_W = 0.5                      # weight of the distance to the anchor corner (mean of x and y, per the free span)
 
 
 class Packer:
@@ -888,7 +894,7 @@ class Packer:
 
     # ---- main loop
     def run(self, templates, order, seed=0, max_verify=300, topk=12, forced=None, state=None, snapshots=None,
-            exact=True, strategy=None, on_place=None):
+            exact=True, strategy=None, policy=None, on_place=None):
         """Greedy placement of the copies in `order` (template indices), floor first; returns (placed, unplaced).
         The global optimizer uses it as its decoder:
           forced     orientation index per position (an optimizer gene) instead of the search over all candidates;
@@ -897,6 +903,7 @@ class Packer:
           snapshots  dict that receives the PackState after every position (prefix cache)
           exact      False: voxel check only (coarse decoder); every final layout is decoded with the exact check
           strategy   (floor-weight multiplier, corner bias x, corner bias y) instead of the seed's
+          policy     index into PLACE_POLICIES per position (an optimizer gene); None = the full pull, no anchor
           on_place   callback(placement) after each placed copy (live frames)"""
         s, N, q, ctx = self.s, self.N, self.q, self.ctx
         rnd = random.Random(seed)
@@ -944,6 +951,9 @@ class Packer:
             same = [p for p in placed if p.template is t]
             fam = self._family(t, same) if pc_["grouped"] and same else None
             vol_t = pc_["vol"]
+            pm, anc = PLACE_POLICIES[policy[n]] if policy is not None else (1.0, None)
+            if anc is not None:                              # anchor corner of the free floor (voxels)
+                anc = (self.in_lo[0] if anc[0] < 0 else self.in_hi[0], self.in_lo[1] if anc[1] < 0 else self.in_hi[1])
             ok = False
             # orientations as (lower bound of the score, index): the group orientation (with its Z spins) or the
             # forced gene first; the others are a fallback, tried only if none of those fits
@@ -982,15 +992,19 @@ class Packer:
                     sc = sc + W_RAISE * np.maximum(0, feas[:, 2] + K.shape[2] - top_cur) / N[2]
                 if W_CAP:
                     sc = sc + W_CAP * np.maximum(0, feas[:, 2] + K.shape[2] - max(top_cur, H_cap)) / N[2]
+                if anc is not None:                          # placement policy: towards the anchor corner
+                    sc = sc + ANCHOR_W * 0.5 * (np.abs(cx - anc[0]) / span[0] + np.abs(cy - anc[1]) / span[1])
                 if q_t > 0:
                     # P-CENTER: sensitive classes pulled to the centre (critical x3); P-EDGE: border band, every part
-                    pull = ctx.pull(t, i)
+                    # (scaled by the copy's placement policy)
+                    pull = ctx.pull(t, i) * pm
                     if pull:
                         dxy = np.hypot((cx - cen_box[0]) / N[0], (cy - cen_box[1]) / N[1]) / 0.7071
                         sc = sc + q_t * prio["center"] * pull * 0.5 * dxy
-                    dw = np.minimum(np.minimum(feas[:, 0], feas[:, 1]),
-                                    np.minimum(N[0] - feas[:, 0] - K.shape[0], N[1] - feas[:, 1] - K.shape[1])) * self.pitch
-                    sc = sc + q_t * prio["center"] * 0.5 * np.clip((BAND_MM - dw) / band_w, 0, 1)
+                    if pm:
+                        dw = np.minimum(np.minimum(feas[:, 0], feas[:, 1]),
+                                        np.minimum(N[0] - feas[:, 0] - K.shape[0], N[1] - feas[:, 1] - K.shape[1])) * self.pitch
+                        sc = sc + q_t * prio["center"] * pm * 0.5 * np.clip((BAND_MM - dw) / band_w, 0, 1)
                     if pc_["low"]:                           # P-LOW: extra gravity; flat parts in the lowest quarter
                         sc = sc + q_t * prio["low"] * 0.5 * cz / N[2]
                         if pc_["plate"]:

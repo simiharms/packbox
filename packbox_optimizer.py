@@ -5,14 +5,16 @@ packing must be able to leave local optima).
 netfabb's Monte Carlo packer and the nesting optimisers of Siemens NX search the space of part orders and
 orientations with a fast placement decoder. packbox does the same:
   encoding  a permutation of all copies + one orientation gene per copy (an index into the part's candidates within
-            the quality tolerance; a grouped family shares one gene and its copies use the Z spins of it) + a
-            strategy gene (floor-weight multiplier, corner bias)
+            the quality tolerance; a grouped family shares one gene and its copies use the Z spins of it) + one
+            placement-policy gene per copy (packbox_core.PLACE_POLICIES: centre pull / border band multiplier and an
+            anchor corner, so identical copies are not degenerate) + a strategy gene (floor-weight multiplier, corner bias)
   decoder   the greedy placer packbox_core.Packer.run with forced orientations, on a 2x coarser voxel grid, with the
             voxel check only and expected (not guaranteed) gaps: about one FFT pair per copy. The decoder state after every position is cached, so a
             change at position k re-decodes from k only.
   search    parallel tempering: C chains (C = 'attempts', in up to 'workers' processes) at geometric temperatures,
             Metropolis acceptance on the holistic objective J (packbox_core.objective); moves: swap two copies, move a
-            block of copies earlier or later, change an orientation gene, swap two genes, change the strategy gene;
+            block of copies earlier or later, change an orientation gene, swap two genes, change a placement policy,
+            change the strategy gene (a move that gives the same solution is not decoded);
             the chains exchange temperatures between rounds (replica exchange). Anytime: the best K distinct solutions
             are kept.
   finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the lowest J
@@ -59,7 +61,8 @@ OBJECTIVE_DOC = [
 # strategy genes: (floor-weight multiplier, corner bias x, corner bias y); 0 = the greedy run's
 STRATEGIES = [(1.0, 0.04, 0.02), (0.4, 0.04, 0.02), (0.7, 0.02, 0.04), (1.5, 0.04, 0.02), (2.5, 0.012, 0.006),
               (1.0, 0.08, 0.01), (1.0, 0.01, 0.08), (0.7, 0.0, 0.0)]
-MOVES = (("swap", 0.30), ("insert", 0.30), ("gene", 0.25), ("geneswap", 0.05), ("strategy", 0.10))
+MOVES = (("swap", 0.26), ("insert", 0.26), ("gene", 0.20), ("geneswap", 0.05), ("policy", 0.15), ("strategy", 0.08))
+NP = len(pc.PLACE_POLICIES)
 BEST_K = 3                          # distinct solutions kept per chain and decoded at full resolution
 MAX_SNAPS = 64                      # prefix states kept per solution (memory bound for long sequences)
 J_SAME = 0.005                      # two decoded layouts whose J differ by less are taken as the same layout
@@ -106,16 +109,19 @@ class Problem:
 
 
 class Solution:
-    __slots__ = ("seq", "genes", "strat")
+    __slots__ = ("seq", "genes", "strat", "pol")
 
-    def __init__(self, seq, genes, strat):
+    def __init__(self, seq, genes, strat, pol=None):
         self.seq, self.genes, self.strat = list(seq), list(genes), int(strat)
+        self.pol = list(pol) if pol is not None else [0] * len(self.genes)
 
     def key(self, prob):
-        return (tuple(prob.tmpl[c] for c in self.seq), tuple(self.genes[c] for c in self.seq), self.strat)
+        return (tuple(prob.tmpl[c] for c in self.seq), tuple(self.genes[c] for c in self.seq), self.strat,
+                tuple(self.pol[c] for c in self.seq))
 
     def order(self, prob):
-        return [prob.tmpl[c] for c in self.seq], [self.genes[c] for c in self.seq]
+        """template, orientation gene and placement policy per position"""
+        return [prob.tmpl[c] for c in self.seq], [self.genes[c] for c in self.seq], [self.pol[c] for c in self.seq]
 
 
 class Chain:
@@ -134,7 +140,7 @@ class Chain:
         self.J, self.layout = self._decode(sol, 0, accept=True)
 
     def _decode(self, sol, k, accept=False):
-        order, forced = sol.order(self.prob)
+        order, forced, policy = sol.order(self.prob)
         start = None
         if k > 0 and self.snaps:
             # the cache keeps every stride-th position only: a change before the first kept one decodes from scratch
@@ -142,7 +148,7 @@ class Chain:
             start = self.snaps[n] if n > 0 else None
         snaps = _Every(self.stride)
         placed, unplaced = self.pk.run(self.templates, order, forced=forced, state=start, snapshots=snaps, exact=False,
-                                       strategy=STRATEGIES[sol.strat])
+                                       strategy=STRATEGIES[sol.strat], policy=policy)
         J = objective(placed, unplaced, self.pk.ctx)[0]
         self.evals += 1
         if accept:
@@ -165,24 +171,36 @@ class Chain:
             H = max((float(p.hi[2]) for p in placed), default=0.0)
             n = sum(self.pk.ctx.part(p.template)["count"] for p in placed)
             lay = [(self.templates.index(p.template), p.copy, p.R, p.t) for p in placed]
-            self.best = sorted(self.best + [(J, key, Solution(sol.seq, sol.genes, sol.strat), H, n, lay)], key=lambda b: b[0])[:BEST_K]
+            self.best = sorted(self.best + [(J, key, Solution(sol.seq, sol.genes, sol.strat, sol.pol), H, n, lay)],
+                               key=lambda b: b[0])[:BEST_K]
             self.new_best = True
 
     def propose(self):
-        """a random neighbour of the current solution and the first position it changes"""
+        """a random neighbour of the current solution and the first position it changes; a neighbour that is the same
+        solution (identical copies swapped or moved) is skipped, it would decode to the same layout"""
+        key0 = self.sol.key(self.prob)
+        for _ in range(30):
+            kind, sol, k = self._neighbour()
+            if sol is None:
+                break
+            if sol.key(self.prob) != key0:
+                return kind, sol, k
+        return None, None, None
+
+    def _neighbour(self):
         prob, sol, rng = self.prob, self.sol, self.rng
         L = len(sol.seq)
         names, weights = zip(*MOVES)
         for _ in range(30):
             kind = rng.choices(names, weights)[0]
-            seq, genes, strat = list(sol.seq), list(sol.genes), sol.strat
+            seq, genes, strat, pol = list(sol.seq), list(sol.genes), sol.strat, list(sol.pol)
             if kind == "swap" and L > 1:
                 i, j = sorted(rng.sample(range(L), 2))
                 a, b = seq[i], seq[j]
-                if prob.tmpl[a] == prob.tmpl[b] and genes[a] == genes[b]:
+                if prob.tmpl[a] == prob.tmpl[b] and genes[a] == genes[b] and pol[a] == pol[b]:
                     continue
                 seq[i], seq[j] = b, a
-                return kind, Solution(seq, genes, strat), i
+                return kind, Solution(seq, genes, strat, pol), i
             if kind == "insert" and L > 1:
                 n = rng.choice((1, 1, 2, 3))
                 n = min(n, L - 1)
@@ -191,7 +209,7 @@ class Chain:
                 j = rng.randrange(len(rest) + 1)
                 if j == i:
                     continue
-                return kind, Solution(rest[:j] + block + rest[j:], genes, strat), min(i, j)
+                return kind, Solution(rest[:j] + block + rest[j:], genes, strat, pol), min(i, j)
             if kind == "gene":
                 cs = [c for c in range(L) if len(prob.choices[prob.tmpl[c]]) > 1]
                 if not cs:
@@ -206,7 +224,7 @@ class Chain:
                 for f in fam:
                     genes[f] = g
                 pos = {cc: n for n, cc in enumerate(seq)}
-                return kind, Solution(seq, genes, strat), min(pos[f] for f in fam)
+                return kind, Solution(seq, genes, strat, pol), min(pos[f] for f in fam)
             if kind == "geneswap":
                 pairs = [(a, b) for a in range(L) for b in range(a + 1, L) if prob.tmpl[a] == prob.tmpl[b]
                          and not prob.grouped[prob.tmpl[a]] and genes[a] != genes[b]]
@@ -215,12 +233,17 @@ class Chain:
                 a, b = rng.choice(pairs)
                 genes[a], genes[b] = genes[b], genes[a]
                 pos = {cc: n for n, cc in enumerate(seq)}
-                return kind, Solution(seq, genes, strat), min(pos[a], pos[b])
+                return kind, Solution(seq, genes, strat, pol), min(pos[a], pos[b])
+            if kind == "policy":
+                n = rng.randrange(L)
+                c = seq[n]
+                pol[c] = (pol[c] + rng.randrange(1, NP)) % NP
+                return kind, Solution(seq, genes, strat, pol), n
             if kind == "strategy":
                 s2 = rng.randrange(len(STRATEGIES))
                 if s2 == strat:
                     continue
-                return kind, Solution(seq, genes, s2), 0
+                return kind, Solution(seq, genes, s2, pol), 0
         return None, None, None
 
     def step(self):
@@ -239,7 +262,8 @@ class Chain:
         placed, unplaced = self.layout
         out = dict(J=self.J, T=self.T, evals=self.evals, acc=dict(self.acc),
                    height=max((float(p.hi[2]) for p in placed), default=0.0),
-                   best=[(b[0], b[2].seq, b[2].genes, b[2].strat, b[3], b[4], b[5]) for b in self.best] if self.new_best else None)
+                   best=[(b[0], b[2].seq, b[2].genes, b[2].strat, b[3], b[4], b[5], b[2].pol) for b in self.best]
+                   if self.new_best else None)
         self.new_best = False
         return out
 
@@ -313,7 +337,8 @@ def _coarse_payload(pk, templates, ctx, inits, seed, fft_workers):
 
 
 def _initial(prob, templates, settings, order0, placed, seed, C):
-    """start solutions: the greedy run (order, its orientations, strategy 0), the order by size, then shuffles"""
+    """start solutions: the greedy run (order, its orientations, strategy 0, full pull), the order by size, then
+    shuffles with a random strategy and random placement policies"""
     genes = [prob.choices[ti][0] for ti in prob.tmpl]
     for p in placed:
         ti = templates.index(p.template)
@@ -341,7 +366,11 @@ def _initial(prob, templates, settings, order0, placed, seed, C):
                 seq.append(prob.copy_id(ti, count[ti]))
         else:
             seq = list(seq0); rng.shuffle(seq)
-        out.append((seq, list(genes), 0 if k == 1 else rng.randrange(len(STRATEGIES))))
+        if k == 1:
+            out.append((seq, list(genes), 0))
+        else:                                             # half of the copies with a random placement policy
+            out.append((seq, list(genes), rng.randrange(len(STRATEGIES)), [rng.randrange(NP) if rng.random() < 0.5 else 0
+                                                                            for _ in genes]))
     return out
 
 
@@ -384,7 +413,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         nonlocal best
         for c, r in reps.items():
             for b in r["best"] or []:
-                key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3])
+                key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3], tuple(b[7][x] for x in b[1]))
                 # distinct: another key with the very same J is almost always the same layout (genes or order
                 # changes that the decoder maps to identical placements) - not worth a full-resolution decode
                 if all(e[1] != key and abs(e[0] - b[0]) > J_SAME for e in best_k):
@@ -518,9 +547,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             break
         if cancel and cancel():
             raise pc.Cancelled()
-        sol = Solution(b[1], b[2], b[3])
-        order, forced = sol.order(prob)
-        pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat])
+        sol = Solution(b[1], b[2], b[3], b[7])
+        order, forced, policy = sol.order(prob)
+        pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat], policy=policy)
         J = objective(pl, un, ctx)[0]
         log(f"    candidate {k + 1}: coarse J {b[0]:.2f} -> full resolution J {J:.2f} ({len(pl)} placed, "
             f"height {max((float(p.hi[2]) for p in pl), default=0.0):.1f} mm)")
