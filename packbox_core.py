@@ -387,6 +387,12 @@ class JobContext:
         return max(1.0, float(s.box[2]) - s.wall_z - s.wall_top)
 
     @property
+    def H_cap(self):
+        """mm above the floor clearance a relaxed build may use: the compact height + the allowance (DESIGN 3.3:
+        'a bit more height to protect part quality'); above it the height costs as much as in a scarce build"""
+        return self.H_min + self.allowance if self.H_min > 0 else float("inf")
+
+    @property
     def L1(self):
         return 0.5 if self.settings.print_profile == "fast" else 0.4      # SH 8.3.3: 40 % per layer (50 % Fast)
 
@@ -644,7 +650,8 @@ def family_pairs(lo, hi):
 def objective(placed, unplaced, ctx):
     """the holistic objective J of a layout (DESIGN_v3 3.4), lower is better. Returns (J, terms); every term >= 0:
       unplaced  1000 per part that did not fit (a cage counts its contents)
-      height    100 x H / H_usable x (0.2 + 0.8 sc)  - the build height only binds when the volume is scarce
+      height    100 x H / H_usable x (0.2 + 0.8 sc)  - the build height only binds when the volume is scarce -
+                + 100 x 0.8 (1 - sc) x (H - H_cap) / H_usable above the compact height + allowance (DESIGN 3.3)
       quality   sum over parts of quality x orientation penalty
       jumps     20 x jump cost of the fused-area profile (P-JUMPS)
       homog     5 x XY inhomogeneity (P-HOMOG)
@@ -656,7 +663,7 @@ def objective(placed, unplaced, ctx):
     terms["unplaced"] = OBJ_W["unplaced"] * sum(ctx.part(t)["count"] for t, _ in unplaced)
     if placed:
         H = max(float(p.hi[2]) for p in placed) - s.wall_z
-        terms["height"] = OBJ_W["height"] * H / ctx.H_usable * (0.2 + 0.8 * ctx.sc)
+        terms["height"] = OBJ_W["height"] * (H * (0.2 + 0.8 * ctx.sc) + 0.8 * (1 - ctx.sc) * max(0.0, H - ctx.H_cap)) / ctx.H_usable
         terms["quality"] = OBJ_W["quality"] * sum(
             ctx.part(p.template)["q"] * (float(p.template.penalty[p.orient_index]) if p.template.penalty is not None
                                           and p.orient_index < len(p.template.penalty) else 0.0) for p in placed)
@@ -898,6 +905,8 @@ class Packer:
             wmul, wx, wy = strategy
         wx, wy = wx * (1 - q), wy * (1 - q)                       # quality: less corner bias
         W_RAISE = float(ctx.floor_weight) * wmul                 # growing the build costs W x gravity (P-FLOOR)
+        # a relaxed build may grow up to H_cap; above it growing costs the full floor weight, as in a scarce build
+        W_CAP = max(0.0, float(s.floor_weight) * wmul - W_RAISE) if s.floor_mode != "off" else 0.0
         if W_RAISE:                                                # keep parts together: one free floor area, not slivers
             wx, wy = max(wx, 0.012), max(wy, 0.006)
         st = state.copy() if state is not None else self.empty_state()
@@ -913,6 +922,9 @@ class Packer:
         zst = float(s.zstagger_mm)
         band_w = max(BAND_MM - s.wall_xy, 1.0)
         H_ref = wz + ctx.H_min / self.pitch                       # expected build top (voxels): P-LOW lowest quarter
+        H_cap = wz + ctx.H_cap / self.pitch if math.isfinite(ctx.H_cap) else float("inf")
+        if not math.isfinite(H_cap):
+            W_CAP = 0.0
         for n in range(st.n, len(order)):
             if self.cancel():
                 raise Cancelled()
@@ -946,7 +958,8 @@ class Packer:
                     return None
                 seen.add(h)
                 lb = gw * (cen[2] + wx * cen[0] + wy * cen[1]) / N[2] + q_t * float(t.penalty[i])
-                return lb + W_RAISE * max(0, wz + K.shape[2] - top_cur) / N[2]       # lower bound of the raise term
+                lb = lb + W_RAISE * max(0, wz + K.shape[2] - top_cur) / N[2]         # lower bound of the raise term
+                return lb + W_CAP * max(0, wz + K.shape[2] - max(top_cur, H_cap)) / N[2] if W_CAP else lb
             if primary is not None:
                 for i in primary:
                     if i < len(t.orients) and entry(i) is not None:
@@ -965,6 +978,8 @@ class Packer:
                 sc = gw * (cz + wx * cx + wy * cy) / N[2] + q_t * float(t.penalty[i])
                 if W_RAISE:                                  # floor first: do not grow the build while there is room
                     sc = sc + W_RAISE * np.maximum(0, feas[:, 2] + K.shape[2] - top_cur) / N[2]
+                if W_CAP:
+                    sc = sc + W_CAP * np.maximum(0, feas[:, 2] + K.shape[2] - max(top_cur, H_cap)) / N[2]
                 if q_t > 0:
                     # P-CENTER: sensitive classes pulled to the centre (critical x3); P-EDGE: border band, every part
                     pull = ctx.pull(t, i)
@@ -2718,6 +2733,9 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             fr.place("placing", [p], dict(J=None, **live))
     if settings.optimize or len(orders) == 1:
         pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=0.0)
+        if settings.optimize:                                 # the optimizer's budget (auto: about the greedy run)
+            pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=settings.optimizer_time
+                                          if settings.optimizer_time > 0 else float(np.clip(pk.estimate_s, 20, 180)))
         if progress:
             progress(dict(stage="placing", index=0, total=len(orders[0]), done=0, total_all=len(orders[0]),
                           estimate_s=pk.estimate_s, part=""))

@@ -33,9 +33,9 @@ from packbox_core import OBJ_W, GROUP_W, objective
 # the terms of J with the weights in use (docs/gen_weights_page.py shows them on the rule-weights page)
 OBJECTIVE_DOC = [
     ("unplaced", f"{OBJ_W['unplaced']:g} per part", "a part that did not fit (a small-parts cage counts its contents)", "C-BOX"),
-    ("height", f"{OBJ_W['height']:g} x H / H_usable x (0.2 + 0.8 sc)",
-     "build height above the floor clearance; cheap while the volume is free (sc = scarcity of the compact pre-pack)",
-     "P-FLOOR, K7"),
+    ("height", f"{OBJ_W['height']:g} x (H x (0.2 + 0.8 sc) + 0.8 (1 - sc) x max(0, H - H_cap)) / H_usable",
+     "build height above the floor clearance; cheap while the volume is free (sc = scarcity of the compact pre-pack) "
+     "up to H_cap = compact height + height allowance, above it as costly as in a scarce build", "P-FLOOR, K7"),
     ("quality", f"{OBJ_W['quality']:g} x sum of q x penalty",
      "every part's orientation penalty (rule book, incl. face roles and load axis) times its quality", "O-*, U-FACE, U-LOAD, U-HOLES"),
     ("jumps", f"{OBJ_W['jumps']:g}",
