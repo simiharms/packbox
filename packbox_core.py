@@ -7,14 +7,16 @@ All lengths in mm, box coordinates 0..X, 0..Y, 0..Z, Z = build height.
 Pipeline of pack() (docs/DESIGN_v3.md section 3):
   1. analysis and orientation candidates per part (rule book penalties, Monte Carlo refinement)
   2. scarcity: a quick compact pre-pack decides how much the build height matters (P-FLOOR)
-  3. greedy floor-first placement (voxel FFT correlation, exact FCL gap check) -> the greedy layout
+  3. greedy placement (voxel FFT correlation, exact FCL gap check; thermal, grouping and placement rules)
   4. global optimizer (packbox_optimizer): parallel tempering over part order, orientations and strategy
-  5. large neighbourhood search (ruin & recreate compaction), cross-section optimizer
+  5. relaxed searches, only for copies that fit in no orientation the quality filter allows (RELAX_STEPS)
+  6. large neighbourhood search (ruin & recreate compaction), cross-section optimizer
+The learning data (packbox_learn) is written at the end; learned multipliers are used only when activated.
 Every layout is judged by one holistic objective J (objective(), section "holistic objective").
 """
 from __future__ import annotations
 
-__version__ = "3.0"
+__version__ = "4.0"
 
 import heapq, json, math, os, random, tempfile, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
