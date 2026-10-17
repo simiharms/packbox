@@ -290,6 +290,8 @@ def run_job(job_id, payload):
         meta = register_templates(job, tlist)
         job.update(placed=placed, unplaced=unplaced, templates=tlist, settings=settings, out=out, mesh_in_step=mis,
                    export_lock=threading.Lock())
+        # per-copy rows (HP penalty, nearest part, classes: hover tip, dense targets) as in the job's _report.json
+        summary.setdefault("parts", pc.report_rows(placed, unplaced, settings))
         summary["colors"] = {m["name"]: m["color"] for m in meta}      # the colours of the viewer file (write_glb)
         summary.setdefault("templates", meta)
         job["summary"] = json.loads(json.dumps(clean(summary), default=float))
