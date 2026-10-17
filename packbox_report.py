@@ -1311,7 +1311,7 @@ def page_profile(doc, job):
                  transform=ax2.get_yaxis_transform(), clip_on=False, fontfamily=doc.ty.family, parse_math=False)
         ymax = max(100 * lim * 1.6, 100 * float(rr.max()) * 1.08 if len(rr) else 0)
         ax2.set_xlim(0, xmax); ax2.set_ylim(0, min(ymax, 105))
-        ax2.set_ylabel(f"change {lab} [%]", fontsize=6.4, color=MUTED)
+        ax2.set_ylabel(f"{lab.split()[-2]} mm [%]", fontsize=6.4, color=MUTED)    # change within 1 mm / over 5 mm
         if kind == "1mm":
             ax2.tick_params(labelbottom=False)
         p.y += 23.0
@@ -1327,7 +1327,8 @@ def page_profile(doc, job):
     if top > 0 and mid.any():
         p.intro(f"Layer density in the middle 60 % of the height (K25: as even as possible, HP56 Fig 2d; HP gives no "
                 f"band): {100 * lay[mid].min():.1f}-{100 * lay[mid].max():.1f} %, mean {100 * lay[mid].mean():.1f} % of the "
-                f"platform area. Shaded: the first and last {ONSET_MM:g} mm. Violations found by {src}.", size=7.0)
+                f"platform area. Shaded: the first and last {ONSET_MM:g} mm; the lower panels show the relative change "
+                f"within 1 mm and over 5 mm. Violations found by {src}.", size=7.0)
     cs = job.s.get("cross_section") if isinstance(job.s.get("cross_section"), dict) else {}
     mb, ma = cs.get("metrics_before"), cs.get("metrics_after")
     if isinstance(ma, dict):
@@ -1499,8 +1500,13 @@ def page_groups(doc, job):
     fams = [f for f in fams if isinstance(f, dict) and count(f) >= 2]          # families: two copies or more
     if not fams:
         return
-    doc.need(40)
+    doc.need(52)
     doc.cur.h2("Families of identical parts", "U-GROUP, P-NOARRAY" + ("" if src == "engine" else "  ·  measured by the report"))
+    doc.cur.intro("Grouped copies lie side by side with their bottoms in one plane (within 1 mm) and share the orientation "
+                  "up to a rotation about Z; a further level only when the base level is full, with a similar number of "
+                  "copies per level, and no two copies on a common x or y line (aligned: pairs x axes with centres within "
+                  "3 mm; HP56 p17, USER 2026-10-17). Scattered copies fill gaps anywhere and are listed for information.",
+                  size=6.8)
     cols = [_Col("t", "Part", 42), _Col("g", "Grouping", 19), _Col("m", "Copies", 12, "right"),
             _Col("o", "Same orientation", 19), _Col("l", "Base levels [mm]", 36, "right"),
             _Col("n", "Copies per level", 22, "right"), _Col("a", "Aligned", 14, "right"), _Col("s", "", 14)]
@@ -1527,13 +1533,7 @@ def page_groups(doc, job):
                          n=" / ".join(str(x) for x in per[:5]) + (" ..." if len(per) > 5 else "") if per and grouped else "-",
                          a=_f(al, 0) if grouped else "-", s=st))
     table(doc, cols, rows)
-    doc.need(14)
-    doc.cur.y = doc.cur.para(MX, doc.cur.y + 3.0, CW, "Grouped copies lie side by side with their bottoms in one plane "
-                             "(within 1 mm) and share the orientation up to a rotation about Z; a further level only when "
-                             "the base level is full, with a similar number of copies per level, and no two copies on a "
-                             "common x or y line (aligned: pairs x axes with centres within 3 mm; HP56 p17, USER "
-                             "2026-10-17). Scattered copies fill gaps anywhere and are listed for information.", 6.8,
-                             color=MUTED) + 2.0
+    doc.cur.y += 4.0
 
 
 # =========================================================================== print-risk areas (coloured part views)
@@ -2333,11 +2333,11 @@ def page_checklist(doc, job, terms):
     p = doc.cur
     p.h2("Pre-slice checklist", "HP guide (HP56 pages)  ·  filled in by packbox where it knows the answer; tick the rest")
     items = _checklist(job, terms)
-    cols = [_Col("n", "#", 6, "right"), _Col("item", "Check item", 54), _Col("src", "Source", 24, color=MUTED),
-            _Col("pb", "packbox", 84), _Col("box", "", 10)]
+    cols = [_Col("n", "#", 6, "right"), _Col("item", "Check item", 60), _Col("src", "Source", 22, color=MUTED),
+            _Col("pb", "packbox", 80), _Col("box", "", 10)]
     rows = [dict(n=str(i), item=label, src=src, pb={"text": ev, "color": INK if st else MUTED}, box={"tick": st})
             for i, ((label, src), (st, ev)) in enumerate(zip(CHECKLIST, items), 1)]
-    table(doc, cols, rows)
+    table(doc, cols, rows, size=6.6, pad=1.1)
     doc.need(26)
     p = doc.cur
     p.y += 6.0

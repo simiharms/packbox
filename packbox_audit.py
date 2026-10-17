@@ -1309,11 +1309,19 @@ class _Audit:
         z = (np.arange(int(math.ceil(len(A) * dz / CS_DZ))) + 0.5) * CS_DZ
         return np.interp(z, (np.arange(len(A)) + 0.5) * dz, A, left=0.0, right=0.0)
 
-    def jump_limits(self):
-        """the job's P-JUMPS limits (K24, packbox defaults - HP gives no number): jump_1mm (+0.10 in the Fast
-        profile), jump_5mm, peak_x"""
+    def settings_limits(self):
+        """the P-JUMPS limits of the settings (K24, packbox defaults - HP gives no number): jump_1mm (+0.10 in the
+        Fast profile), jump_5mm, peak_x"""
         s = self.s
         return float(s.jump_1mm) + (0.10 if self.profile == "fast" else 0.0), float(s.jump_5mm), float(s.peak_x)
+
+    def jump_limits(self):
+        """the limits P-JUMPS judges with: the summary's (limit_1mm, limit_5mm, limit_peak) when the engine reports
+        them, else the settings'. JUMPS checks the summary's against the settings."""
+        jr = self.summ.get("jumps") if isinstance(self.summ.get("jumps"), dict) else {}
+        own = self.settings_limits()
+        return tuple(float(jr[k]) if isinstance(jr.get(k), (int, float)) else d
+                     for k, d in zip(("limit_1mm", "limit_5mm", "limit_peak"), own))
 
     def area_ref(self):
         """(A_ref in mm2 or None, source): the engine's reference area (the parts' volume over the compact height of
@@ -1384,11 +1392,13 @@ class _Audit:
             return self.add("JUMPS", "-", "INFO", f"audit: max {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm, peak "
                             f"{m['peak']:.2f}", "-", "engine does not report jumps")
         # limits: the settings' (K24 packbox defaults) and the fixed start / finish limit
-        exp = dict(limit_1mm=L1, limit_5mm=L5, limit_peak=PX, limit_onset=ONSET_X, limit_finish=ONSET_X)
-        bad = [f"{k} {jr.get(k)} != {v:g}" for k, v in exp.items() if jr.get(k) is None or abs(float(jr[k]) - v) > 1e-6]
+        s1, s5, sp = self.settings_limits()
+        exp = dict(limit_1mm=s1, limit_5mm=s5, limit_peak=sp, limit_onset=ONSET_X, limit_finish=ONSET_X)
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        bad = [f"{k} {jr.get(k)} != {v:g}" for k, v in exp.items() if not num(jr.get(k)) or abs(float(jr[k]) - v) > 1e-6]
         self.add("JUMPS", "limits", "FAIL" if bad else "PASS", ", ".join(f"{k} {jr.get(k)}" for k in exp),
                  f"settings: jump_1mm {float(self.s.jump_1mm):g}{' + 0.10 (Fast)' if self.profile == 'fast' else ''}, "
-                 f"jump_5mm {L5:g}, peak_x {PX:g}; start / finish {ONSET_X:g}",
+                 f"jump_5mm {s5:g}, peak_x {sp:g}; start / finish {ONSET_X:g}",
                  ("engine report: " + "; ".join(bad)) if bad else "K24 (packbox defaults, adjustable)")
         # the reference area: the same in jumps and scarcity, = requested volume / compact height of the pre-pack
         sc = self.summ.get("scarcity") if isinstance(self.summ.get("scarcity"), dict) else {}
