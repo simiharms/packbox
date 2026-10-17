@@ -72,7 +72,9 @@ check (parts) covers every format.
 * **random** - `--random N` parts of random kinds, sizes, orientations in the file and formats: analysis check plus
   one audited holistic job.
 * **api** - in-process app server on a free port: config, upload, part mesh / preview, region, rules, pack, job,
-  frames, job geometry, PDF export. An endpoint answering 404 / 501 is INFO "not implemented: skipped".
+  frames, job geometry, PDF export. An endpoint answering 404 / 501 (a lost route, or a module the app could not
+  load: the PDF export answers 501 without packbox_report) is a FAIL; `--lenient` makes it INFO "not implemented:
+  skipped" for a partial app. The config check FAILs without the `rulebook` key.
 
 ## Checks
 
@@ -163,7 +165,7 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 | ROBUST | load of each robustness file (templates, watertight); oversize part unplaced | as expected | FAIL wrong result; WARN load refused with a message | PB |
 | LOAD | your folders' files load (watertight) | loads | WARN open mesh; ERROR load failed | PB |
 | CRASH | the packing job | no exception (packing and audit time in the value) | ERROR with the traceback | PB |
-| API | endpoint status and content (glTF magic, JSON keys, job finishes) | 200 and the content | FAIL wrong answer; INFO 404 / 501 skipped | DESIGN 4.1 |
+| API | endpoint status and content (glTF magic, JSON keys, job finishes) | 200 and the content | FAIL wrong answer or 404 / 501 (INFO with --lenient) | DESIGN 4.1 |
 
 ## Files
 

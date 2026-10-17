@@ -17,7 +17,7 @@ Jobs (--jobs, default all but api):
   trap     optimizer traps: instances with a known better layout that greedy placement misses
   robust   open mesh, inverted normals, multi-body, tiny, oversize, inch-scale: load and pack without a crash
   random   --random N parts of random kinds, sizes, orientations and formats: analysis + one holistic job
-  api      the app's endpoints on an in-process server (endpoints answering 404 / 501 are skipped)
+  api      the app's endpoints on an in-process server (404 / 501 = FAIL; INFO and skipped with --lenient)
 
 PARTS_DIR/parts.csv sets quantities and part settings (v2 format, plus grouping):
     file,qty,goal,critical,holes_critical,quality,gap,cosmetic,grouping
@@ -291,8 +291,10 @@ def _free_port():
         return s.getsockname()[1]
 
 
-def api_smoke(out, part_file, log, timeout=240.0):
-    """the app's endpoints on an in-process server; 404 / 501 = not implemented yet: INFO and skipped"""
+def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
+    """the app's endpoints on an in-process server. Every endpoint is part of DESIGN 4.1: 404 / 501 (a lost route, a
+    module the app could not load - the PDF export answers 501 without packbox_report) is a FAIL; lenient=True
+    (--lenient, for a partial app) makes it INFO and skips the endpoint."""
     import packbox_app as app
     rows = []
     work = out / "api_work"
@@ -318,7 +320,9 @@ def api_smoke(out, part_file, log, timeout=240.0):
             rows.append(row("api", label, "API", "ERROR", f"{method} {path}: {type(ex).__name__}: {ex}", expected))
             return None
         if code in (404, 501):
-            rows.append(row("api", label, "API", "INFO", f"{method} {path}: {code}", expected, "not implemented: skipped"))
+            rows.append(row("api", label, "API", "INFO" if lenient else "FAIL", f"{method} {path}: {code}", expected,
+                            "not implemented: skipped (--lenient)" if lenient else
+                            "endpoint missing or its module not loadable (DESIGN 4.1)"))
             return None
         good, note = code == 200, ""
         if good and ok is not None:
@@ -332,8 +336,8 @@ def api_smoke(out, part_file, log, timeout=240.0):
 
     try:
         js = lambda d: json.loads(d.decode())
-        check("config", "GET", "/api/config", ok=lambda d, h: (True, "rulebook " + ("present" if "rulebook" in js(d)
-                                                                               else "missing (DESIGN 4.1)")))
+        check("config", "GET", "/api/config", ok=lambda d, h: ("rulebook" in js(d), "rulebook " + (
+            "present" if "rulebook" in js(d) else "missing (DESIGN 4.1)")))
         up = check("upload", "POST", f"/api/upload?name={Path(part_file).name}", Path(part_file).read_bytes(),
                    ok=lambda d, h: (bool(js(d)) and "uid" in js(d)[0], ""), ctype="application/octet-stream")
         if not up:
@@ -366,7 +370,8 @@ def api_smoke(out, part_file, log, timeout=240.0):
         if tl:
             check("job geometry", "GET", f"/api/job/{jid}/geom/{tl[0].get('key')}.glb", ok=glb)
         else:
-            rows.append(row("api", "job geometry", "API", "INFO", "summary has no templates", "-", "skipped (DESIGN 3.8)"))
+            rows.append(row("api", "job geometry", "API", "INFO" if lenient else "FAIL", "summary has no templates",
+                            "summary templates (DESIGN 3.8)", "job geometry not testable"))
         check("export pdf", "POST", f"/api/job/{jid}/export/pdf",
               ok=lambda d, h: ("url" in js(d), js(d).get("url", "")))
     finally:
@@ -504,6 +509,7 @@ def main(argv=None):
     ap.add_argument("--random", type=int, default=0, help="N random parts (kinds, sizes, orientations, formats)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--api", action="store_true", help="also smoke-test the app endpoints (in-process server)")
+    ap.add_argument("--lenient", action="store_true", help="api: an endpoint answering 404 / 501 is INFO, not FAIL")
     ap.add_argument("--box", nargs=3, type=float, default=(380, 284, 380), help="box of single / holistic jobs (mm)")
     ap.add_argument("--workers", type=int, default=1, help="engine worker processes per job (default 1)")
     ap.add_argument("--no-files", action="store_true", help="no preview images of the jobs")
@@ -588,7 +594,7 @@ def main(argv=None):
     if "api" in kinds:
         try:
             pf = tp.make("plate", out / "api", ("stl",), name="api_plate").files["stl"]
-            results += api_smoke(out, pf, log)
+            results += api_smoke(out, pf, log, lenient=a.lenient)
         except Exception as ex:
             results.append(row("api", "-", "API", "ERROR", f"{type(ex).__name__}: {ex}", "server starts", traceback.format_exc()[-900:]))
     import packbox_rules as pr
