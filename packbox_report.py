@@ -647,8 +647,8 @@ class _Job:
             out.update(rel=rel, gaps=gaps, mean=mean, span=span[:2], ok=not viol,
                        max_rel_1mm=float(rel["1mm"][1].max()) if len(rel["1mm"][1]) else 0.0,
                        max_rel_5mm=float(rel["5mm"][1].max()) if len(rel["5mm"][1]) else 0.0)
-        ev = []
-        for v in (eng or {}).get("violations") or []:
+        ev, ev_in = [], (eng or {}).get("violations")
+        for v in ev_in if isinstance(ev_in, (list, tuple)) else []:
             if isinstance(v, dict) and _num(v.get("z_mm")) is not None:
                 e = dict(z_mm=_num(v.get("z_mm")), kind=str(v.get("kind", "")), value=v.get("value"), limit=v.get("limit"))
                 (out["taper"] if _taper_window(e, span) else ev).append(e)
