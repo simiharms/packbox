@@ -189,7 +189,8 @@ SAMPLERS = {
     "dense_block":   lambda r: dict(A=r.uniform(40, 80), B=r.uniform(40, 70), C=r.uniform(35, 60)),
     "hollow_box":    lambda r: dict(A=r.uniform(50, 80), B=r.uniform(40, 60), C=r.uniform(30, 50), wall=r.uniform(3, 5)),
     "thinwall_box":  lambda r: dict(A=r.uniform(40, 80), B=r.uniform(30, 50), C=r.uniform(20, 40), wall=r.uniform(1.2, 1.6)),
-    "pins_block":    lambda r: dict(A=30.0, B=30.0, C=r.uniform(6, 10), n=3, pin_d=r.uniform(1.2, 1.6), pin_h=8.0),
+    # block below dense_wall by more than the voxel pitch (a 9.9 mm slab already measures dense)
+    "pins_block":    lambda r: dict(A=30.0, B=30.0, C=r.uniform(6, 9), n=3, pin_d=r.uniform(1.2, 1.6), pin_h=8.0),
     "cone":          lambda r: dict(D=r.uniform(50, 90), H=r.uniform(40, 70), skirt=4.0, tip_d=8.0),
     "sphere":        lambda r: dict(D=r.uniform(35, 70)),
     "mushroom":      lambda r: dict(stem_d=12.0, stem_h=r.uniform(20, 40), cap_d1=40.0, cap_d2=r.uniform(60, 80), cap_h=24.0,
