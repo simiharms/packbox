@@ -1,11 +1,11 @@
-# packbox 3.0 — HP MJF 5600 build packer with a rule book
+# packbox 4.0 — HP MJF 5600 build packer with a rule book
 
 You drop STEP, STL or 3MF parts in, tell packbox what each part needs, and press Execute. packbox orients every
-part by a rule book built from the official **HP Jet Fusion 5600 process recommendations** (HP56) and your shop's
-slicing handbook, packs the build with a global optimizer, shows where each part may print badly, and returns:
+part by a rule book built from the official **HP Jet Fusion 5600 process recommendations** (HP56) and other HP and
+HP-partner documents, packs the build with a global optimizer, shows where each part may print badly, and returns:
 
 * a **packed assembly STEP**, a 3MF of the same layout and a GLB for the 3D view,
-* a **PDF report** of the print with every part, the rule audit and the pre-slice checklist,
+* a **PDF report** of the print with every part, the rule audit and an HP-based pre-print checklist,
 * a CSV / JSON report and process advice (print profile, cooling, density).
 
 Two guarantees hold for every output:
@@ -13,41 +13,36 @@ Two guarantees hold for every output:
 * every part lies inside the box, within the wall, floor and ceiling clearances;
 * **no two parts are closer than the required gap** (exact distance check; never below 3 mm).
 
-The rules, their sources with page numbers, the hierarchy and the 30 documented conflicts between the HP guide
-and the handbook are in **[RULES.md](RULES.md)** (generated from the code). The weight of every rule per goal is
-shown on **[docs/rule_weights.html](docs/rule_weights.html)** (open it in a browser). Decisions packbox took for
-you, rendering costs and known limits: **[NOTES.md](NOTES.md)**.
+The rules, their sources with page numbers, the hierarchy and the documented conflicts are in
+**[RULES.md](RULES.md)** (generated from the code). The weight of every rule per goal is shown on
+**[docs/rule_weights.html](docs/rule_weights.html)** (open it in a browser). Decisions packbox took for you, rendering
+costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weights: **[LEARNING.md](LEARNING.md)**.
 
-## New in 3.0
+## New in 4.0
 
-* **Rule book** (`packbox_rules.py`): 41 rules from HP56 and the shop handbook, each with its sources. When rules
-  contradict, a fixed **hierarchy** decides: L0 hard constraints > L1 your part requirements (face roles, load axis,
-  critical holes: weight 3 whatever the goal) > L2 HP guide > L3 shop handbook (wins only with *shop rules first*) >
-  L4 thermal homogeneity and fused-area smoothness > L5 productivity (build height, density).
-* **Floor first only when the volume is scarce.** A quick compact pre-pack measures how full the box is. A few
-  small parts no longer have to sit on the plate; in a full box the floor rule binds. The cross-section pass has a
-  single job, avoiding large jumps of the fused area per layer (shop limits: 40 % per 1 mm, 50 % in Fast, 25 % per
-  5 mm), and may use some extra height while the volume is free.
-* **Global optimizer** against local optima: parallel tempering over the order of the copies, their orientations
-  and their placement policy (inspired by the Monte Carlo packers of netfabb and Siemens NX), then compaction,
-  the cross-section pass and the Z-stagger of grouped copies. One build score J judges every layout. In the
-  testbench trap jobs, where greedy placement fails, it places 2 of 2 instead of 1 of 2 and 12 of 12 instead of 9.
-* **Part popup** after every upload: goal mix, quality, gap, orientation mode, **grouped or scattered per part**,
-  critical, holes critical, load axis and **face roles picked on the part**. A picked face grows over smoothly
-  connected surfaces and stops at sharp edges, so you pick "the cosmetic face", not the whole part.
-* **Print-risk colours** (key **I**): every face that may print badly, one colour per problem — stair-stepping, flat
-  top / first layer, flat overhang, thin vertical wall, fine feature facing up, hole not vertical, required face the
-  wrong way, tiger stripes — with the fix on hover.
-* **Build room:** watch the parts move into place while packing (switchable), then the result with the fused-area
-  chart against the shop limits, density against the targets, the conflicts that were applied, and a replay.
-  Cavities and fine edges are drawn with depth shading (key **A**); section view and X-ray stay.
-* **PDF report** of the build, and a **rule audit with testbench** that checks every rule 1:1 on random STEP / STL /
-  3MF parts, in isolation and in mixed builds ([TESTBENCH.md](TESTBENCH.md)).
-* **Materials and profiles:** PA12, PA12 S, PA12 W, PA12 Glass Beads, PA12 FR and TPU; Balanced, Standard and Fast
-  (stair-stepping limits, capillarity, tiger stripes and porosity follow HP56 per material and profile).
-* The local server refuses requests from other web sites (cross-site requests, DNS rebinding) and oversized uploads.
+* **HP sources only.** The rules come from HP56 and from HP / HP-partner documents (HP tips & tricks hosted by
+  Cimquest, HP's design guide, SmartStream, Forward AM for TPU); the shop handbook is no longer used. Numbers HP
+  does not give (fused-area limits, floor and top clearance) are labelled packbox defaults you can change.
+* **Orientation as shown in Parts.** From quality 0.5 up every copy keeps the rule-book best orientation of the part
+  popup; the packer only turns it about Z. Only copies that fit in no allowed orientation get a relaxed search, and
+  a relaxed orientation costs extra per copy, so only the copies that need it change.
+* **Thermal quality while placing.** The placement avoids peaks of the fused area, a heavy start and jumps between
+  layers, measured against the job's reference area (part volume / compact height); the build score also wants a
+  small finish (HP56 p6, HP tips & tricks). On the example job the largest fused-area peak halves and the first
+  layers carry a quarter of v3's area.
+* **Grouping per part only.** Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a further
+  level only when the plane is full, with a similar number of copies per level; later passes move a level only as a
+  whole. Print-risk colours appear only in the Parts step.
+* **Run time** Normal (up to ~5 min) or Quick.
+* **Learning** (menu ▸ Learning, apart from the packing flow): every job is logged as learning data; you can label
+  orientations and record print results; a trained model adjusts the rule-book weights within 0.5-2x, only when you
+  switch it on.
 
 <details><summary>Earlier versions</summary>
+
+**3.0** — rule book with hierarchy and conflicts, floor first only when the volume is scarce, global optimizer
+(parallel tempering), part popup with face roles, print-risk colours, build room with live motion, PDF report,
+rule audit and testbench.
 
 **2.5** — holes in STL / 3MF parts detected; plates lie flat under Accuracy; faster placement (example job 390 →
 301 s). **2.4** — floor first (builds 8-37 % lower), Monte Carlo orientation refinement and compaction, diagonal
@@ -114,14 +109,15 @@ The interface walks through six steps; the bar at the top shows where you are.
 | step | what you do |
 |---|---|
 | **1 Parts** | Drag STEP / STL / 3MF files onto the window. A multi-solid STEP or a 3MF build is split into its parts. Each part gets a card with thumbnail, quantity, the classes packbox recognised (plate, long & thin, dense, hollow, thin walls, ...) and a summary of its settings. |
-| **2 Part popup** | Opens after every upload (one after the other for several files). The 3D view shows the part as imported and in the orientation the rule book chooses, with the penalty explained term by term and the **print-risk colours** (**I**). Set the goal mix, quality, gap, orientation mode, grouped / scattered, critical, holes critical, the load axis, and pick **face roles** on the part (cosmetic, datum / sealing, embossed or debossed text, O-ring groove). **Confirm** closes the popup; *Defaults for the other N* confirms this part and keeps the defaults for the rest. |
-| **3 Build** | Box preset, material, print profile, distances, the build's goal mix, rule priority (HP first / shop first, with the conflicts this changes), floor mode, quality and grouping default. The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
-| **4 Run** | The advanced settings in one block before execution: orientation search, search mode, optimizer chains and time, compaction, cross-section pass and its extra height, workers, how meshes go into the STEP. The big **Execute** button is at the bottom right. |
+| **2 Part popup** | Opens after every upload (one after the other for several files). The 3D view shows the part as imported and in the orientation the rule book chooses, with the penalty explained term by term and the **print-risk colours** (**I**). Set the goal mix, quality, gap, orientation mode, grouped / scattered, critical, holes critical, the load axis, and pick **face roles** on the part (cosmetic, datum / sealing, embossed or debossed text). The orientation shown
+here is the one the packer uses. **Confirm** closes the popup; *Defaults for the other N* confirms this part and keeps the defaults for the rest. |
+| **3 Build** | Box preset, material, print profile, distances, the build's goal mix, floor mode and quality. Grouping is set per part (popup). The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
+| **4 Run** | The advanced settings in one block before execution: run time (Normal / Quick), relaxed orientation only when a part does not fit, the fused-area limits, orientation search, search mode, optimizer chains and time, compaction, cross-section pass and its extra height, workers, how meshes go into the STEP. The big **Execute** button is at the bottom right. |
 | **5 Build room** | The parts glide to their places while the engine packs (*show part motion* switches it off), with the stage list and the remaining time. |
-| **6 Result** | Build height, parts placed, density against the HP / shop targets, the fused area per mm of height against the shop limits (hover a point to see that section), the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**) and a replay of the packing. |
+| **6 Result** | Build height, parts placed, density against the HP targets, the fused area per mm of height against the limits with peaks, start and finish (hover a point to see that section), grouped families with their levels, relaxed orientations, the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**) and a replay of the packing. |
 
 Viewer keys: **1-4** views, **O** orthographic, **F** fit, **S** section (with caps), **E** edges, **X** X-ray,
-**B** outline, **A** depth shading, **I** print-risk colours; hover shows the part and its HP penalty, double-click
+**B** outline, **A** depth shading, **I** print-risk colours (Parts step only); hover shows the part and its HP penalty, double-click
 focuses a part. Light and dark mode follow the system or the toggle.
 
 **Print-risk colours.** Faces that cost penalty in the shown orientation, one colour per problem; a face with
@@ -147,7 +143,7 @@ python packbox.py --job example_job.json -o out/build --report-pdf out/build.pdf
 ```json
 {
   "box": [380, 284, 380], "gap": 5, "wall_xy": 10, "wall_z": 5, "wall_top": 10,
-  "material": "PA12", "print_profile": "balanced", "rule_priority": "hp", "floor_mode": "auto",
+  "material": "PA12", "print_profile": "balanced", "floor_mode": "auto", "run_time": "normal",
   "quality": 0.6, "priority": "custom", "emphasis": {"look": 70, "accuracy": 30, "mechanical": 0},
   "items": [
     {"file": "parts/lower_leg.step", "qty": 4, "rules": {"grouping": "grouped"}},
@@ -165,14 +161,14 @@ python packbox.py --job example_job.json -o out/build --report-pdf out/build.pdf
 | option | default | meaning |
 |---|---|---|
 | `--box X Y Z` | 380 284 380 | box size in mm; Z is the build height |
-| `--gap` | 5 | minimum distance between parts, mm (at least 3; TPU 6; dense parts `--dense-gap` 10) |
-| `--wall-xy` / `--wall-z` / `--wall-top` | 10 / 5 / 10 | distance to the side walls / floor / maximum height (shop handbook 6.2) |
+| `--gap` | 5 | minimum distance between parts, mm (at least 3; dense parts `--dense-gap` 10) |
+| `--wall-xy` / `--wall-z` / `--wall-top` | 10 / 5 / 10 | distance to the side walls (HP56 p39) / floor / maximum height (packbox defaults) |
 | `--material` / `--profile` | PA12 / balanced | material and print profile: stair-stepping limits, capillarity, porosity and advice |
-| `--rule-priority hp/shop` | hp | which document wins on the listed conflicts |
+| `--run-time normal/quick` | normal | automatic time budgets: up to ~5 min, or v3's shorter ones |
+| `--jump-limits 1MM 5MM PEAK` | 0.40 0.25 1.5 | fused-area limits (packbox defaults; HP gives no number) |
 | `--priority` / `--emphasis L A M` | balanced | goal preset or custom mix of look & feel, accuracy and mechanical |
 | `--quality` | 0.5 | 0 = most parts per build … 1 = best orientation for every part |
-| `--grouping scattered/grouped` | scattered | default for parts without their own grouping |
-| `--zstagger` | 5 | Z offset between neighbouring grouped copies, mm (0 = off) |
+| `--grouping scattered/grouped` | scattered | default for parts without their own grouping (set it per part in the job file or the app) |
 | `--floor auto/always/off` | auto | floor first by scarcity / always / never |
 | `--optimizer on/off`, `--optimizer-time`, `--optimizer-evals`, `--seed` | on, auto, 0, — | global optimizer; with `--optimizer-evals N` the same seed gives the same layout on any machine |
 | `--attempts` | 4 | optimizer chains (with `--optimizer off`: part orders to try) |
@@ -180,14 +176,13 @@ python packbox.py --job example_job.json -o out/build --report-pdf out/build.pdf
 | `--compact on/off`, `--compact-time` | on, auto | compaction (ruin & recreate) |
 | `--orient fast/normal/thorough` | normal | orientations tried per part |
 | `--cage on/off` | on | small parts (< `--cage-volume` cm³) go into a printed cage |
-| `--diag on/off`, `--diag-range MIN MAX` | on, 20 45 | diagonal finish for big flat look & feel faces (shop rule) |
 | `--report-pdf PATH` | — | write the PDF report |
 | `--formats` | step,3mf,png | files to write besides GLB / CSV / JSON |
 
 Part rules in a job file (`items[].rules`): `orientation` (`auto`, `free`, `upright`, `fixed`), `grouping`
 (`grouped`, `scattered`), `critical`, `holes_critical`, `priority` / `emphasis`, `quality`, `gap`, `load_axis`
 (`[x, y, z]` in part coordinates) and `faces` (`[{"role", "point", "normal"}]`; roles `cosmetic`, `datum`,
-`text_embossed`, `text_debossed`, `groove`).
+`text_embossed`, `text_debossed`).
 
 Exit codes: `0` every part fits, `2` some parts did not fit (the console and the report list them), `3` the PDF
 report was requested but could not be written.
@@ -203,7 +198,7 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 | `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, HP penalty, part classes. The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective`, `optimizer`, `groups`, `conflicts_applied` and `templates` |
 | `build_preview.png` | isometric, top and front view, plus the fused-area chart |
 | `build_view.glb` | the layout for the app's 3D viewer |
-| `build.pdf` (`--report-pdf`, or the PDF button in the app) | the print report: cover with the key numbers, build views, fused area per mm of height against the shop limits, parts table, print-risk views per part type, rule audit, hierarchy and the conflicts applied, build score and optimizer convergence, scarcity, process advice and the pre-slice checklist. Example: [docs/sample_report.pdf](docs/sample_report.pdf) |
+| `build.pdf` (`--report-pdf`, or the PDF button in the app) | the print report: cover with the key numbers, build views, fused area per mm of height against the limits, parts table, print-risk views per part type, rule audit, hierarchy and the conflicts applied, build score and optimizer convergence, scarcity, process advice and the HP-based pre-print checklist. Example: [docs/sample_report.pdf](docs/sample_report.pdf) |
 
 **STEP inputs**
 
@@ -228,20 +223,22 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    orientations within a tolerance of the best one; the packer may use any of them.
 3. **Scarcity.** A quick compact pre-pack measures how much of the usable height the parts need. It sets how much
    the floor rule and the build height count (L5 binds only when the box is full) and how much extra height the
-   cross-section and stagger passes may use.
+   cross-section pass may use.
 4. **Greedy placement.** Parts are placed one after the other at the best free position of a voxel search (FFT
    correlation), with the placement rules of each class: sensitive parts towards the centre, away from the border,
-   warpage-prone and accurate parts low, grouped copies together on nearly one level and staggered in Z. Every
-   position is confirmed with an exact distance check (FCL).
+   warpage-prone and accurate parts low, grouped copies side by side on one level, and a thermal term against
+   peaks, a heavy start and jumps of the fused area. Every position is confirmed with an exact distance check (FCL).
 5. **Global optimizer** (`packbox_optimizer.py`). Parallel tempering: several chains change the order of the copies,
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
-   gene, decode each candidate with the greedy placer on a coarse grid, accept by the build score J at their
+   gene (floor weight, corner bias, thermal strength), decode each candidate with the greedy placer on a coarse
+   grid, accept by the build score J at their
    temperature, and exchange states between rounds. The best layouts are decoded again at full resolution with
    the exact check.
 6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J.
-7. **Cross-section pass.** Moves parts to smooth the fused area per layer against the shop limits; it never accepts a
-   move that raises the largest jump, and stays within the current height plus the scarcity allowance.
-8. **Z-stagger** of grouped copies (shop handbook 5.5), and with floor mode *always* a final **settle** pass.
+7. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
+   never accepts a move that raises the largest jump or peak, and stays within the current height plus the
+   scarcity allowance.
+8. With floor mode *always* a final **settle** pass.
 9. **Final check** of every distance and limit, then the outputs and the advice.
 
 **The build score J** (lower is better; one function for every stage):
@@ -251,16 +248,16 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 | unplaced | 1000 per part | a part that did not fit |
 | height | 100 × H / H_usable × (0.2 + 0.8 sc), more above the compact height + allowance | build height; cheap while the volume is free |
 | quality | Σ part quality × orientation penalty | the rule book per part |
-| jumps | 20 | fused-area jumps above the shop limits |
+| jumps | 20 | fused-area jumps, peaks, start and finish against the reference area |
 | homog | 5 | uneven part volume over the floor (Y counts 1.5×) |
-| center / low / group | 2 each | centre pull, low parts, spread and stagger of grouped families |
+| center / low / group | 2 each | centre pull, low parts, grouped families (an extra level costs 500) |
 
 The exact formulas are in `packbox_optimizer.OBJECTIVE_DOC`, shown on `docs/rule_weights.html`.
 
 **Local vs. global optimum.** Packing is NP-hard: no practical program can promise the global optimum, and packbox
 does not claim to. What it does is search much wider than one greedy pass and keep the exact guarantees. The
 testbench contains trap jobs built so that greedy placement fails: two critical blocks that only fit side by side
-(greedy 1 of 2, packbox 3: 2 of 2) and two flat plates that only fit stacked (greedy 9 of 12 parts, packbox 3:
+(greedy 1 of 2, packbox: 2 of 2) and two flat plates that only fit stacked (greedy 9 of 12 parts, packbox:
 12 of 12). Time-budget runs end on the wall clock; `--optimizer-evals` makes a run reproducible.
 
 ### Performance
@@ -284,7 +281,7 @@ measured independently of the engine (gaps with FCL, orientations re-scored, fus
 
 ```
 python testbench.py --profile quick --random 4 --api        # ~2 min: parts, issue map, regions, single and mixed jobs, traps, app
-python testbench.py --profile standard --random 8           # ~1 h: every part class x goal x quality x rule priority
+python testbench.py --profile standard --random 8           # ~1 h: every part class x goal x quality x material
 python packbox_testparts.py -o testparts_out                 # generate the parametric test parts and check the analysis
 ```
 
