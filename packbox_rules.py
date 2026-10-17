@@ -29,7 +29,7 @@ from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation as Rot
 
-from packbox_geom import surface_samples, voxelize_solid
+from packbox_geom import surface_samples, voxelize_solid, area_profile
 
 RULEBOOK_VERSION = "3.0"
 SOURCES = {
@@ -70,6 +70,7 @@ FACE_ROLES = {
     "datum": "Datum / sealing / mating face - face down (SH 5.2.1)",
     "text_embossed": "Raised (embossed) text - face down (HP56 p7 Fig 4; SH 5.4 says up, conflict K4)",
     "text_debossed": "Recessed (debossed) text - face up (HP56 p7 Fig 4, SH 5.4)",
+    "groove": "Face-seal O-ring groove - groove in the XY plane, face up (SH 5.4; conflicts with sealing faces down, K22)",
 }
 GROUPING = {"build": "as build setting", "grouped": "Grouped together", "scattered": "Scattered (fill gaps)"}
 
@@ -147,11 +148,20 @@ RULES = [
               "surface matters).",
          impl="Near-horizontal up-facing planar faces reaching into the top 3 mm of the part, whole face counted.",
          terms=["last"], conflicts=[]),
-    dict(id="O-FIRST", level=3, scope="orientation", title="Start small (shop rule)",
-         sources=["SH 5.2.5 p15", "HP17 flowchart"],
-         rule="The first cross-section of a part should be small.",
-         impl="Near-horizontal down-facing planar faces in the bottom 3 mm. Off when HP rules come first (K3).",
+    dict(id="O-FIRST", level=2, scope="orientation", title="Start small",
+         sources=["HP56 p28-29 Fig 27 (start and finish with small areas: capillarity)", "SH 5.2.5 p15", "HP17 flowchart"],
+         rule="The first cross-section of a part should be small, like the last one.",
+         impl="Near-horizontal down-facing planar faces reaching into the bottom 3 mm of the part.",
          terms=["first"], conflicts=["K3"]),
+    dict(id="O-XSEC", level=3, scope="orientation", title="The part's own cross-section changes gradually",
+         sources=["SH 5.1.4 p12-13 (<= 25 % per 5 mm; > 50 % loss in 1-2 mm; A_thin/A_thick < 0.5)", "SH 8.3.3 (re-orient the "
+                  "responsible part; < 30 % of the previous area: 20-35 % lower strength)", "HP56 p13 (abrupt cross-section "
+                  "changes are warpage-prone)", "SH 8.3.4 (jagged profile: try a 90 deg rotation)"],
+         rule="Orient each part so its own fused area per height changes gradually: no thin/thick ratio below 0.5 between "
+              "neighbouring layers, at most 25 % per 5 mm; otherwise re-orient (or redesign / split).",
+         impl="Profile of the part per 1-2 mm in the candidate orientation (interior only; start and end are O-FIRST / "
+              "O-LAST). Computed for the short list of best candidates (it is the slowest term).",
+         terms=["xsec"], conflicts=["K24"]),
     dict(id="O-BLEED", level=2, scope="orientation", title="No big mass above a narrow base (thermal bleed)",
          sources=["HP56 p26 Fig 23"],
          rule="A large section printed above a narrow base bleeds onto its underside: put the bulk at the bottom.",
@@ -219,9 +229,11 @@ RULES = [
     dict(id="P-CENTER", level=2, scope="placement", title="Centre of the platform for sensitive parts",
          sources=["HP56 p7", "HP56 p9", "HP56 p11", "HP56 p14", "HP56 p17", "HP56 p19", "HP56 p28", "HP56 p34", "SH 3.3", "SH 10.2"],
          rule="Critical, warpage-prone and dense parts and small features as centred as possible; dense parts away from "
-              "walls and corners. (PA12FR: no massive parts in the centre, HP56 p31.)",
-         impl="Centre pull for critical / warpage-prone / dense / thin-walled parts (not dense ones in PA12FR).",
-         terms=["center"], conflicts=["K11"]),
+              "walls and corners; with the 5600 Balanced profile parts that are tall in Z centred (HP56 p14-15). "
+              "(PA12FR: no massive parts in the centre, HP56 p31.)",
+         impl="Centre pull for critical / warpage-prone / dense / thin-walled parts and, in Balanced, parts taller than "
+              "100 mm in Z (not dense ones in PA12FR); homogeneity keeps them from piling up (K16).",
+         terms=["center"], conflicts=["K11", "K16"]),
     dict(id="P-EDGE", level=2, scope="placement", title="Avoid the borders of the bed",
          sources=["HP56 p12 Fig 7", "HP56 p28 Fig 25", "HP56 p39 (10-15 mm, lava)", "HP56 p18 flowchart start"],
          rule="Avoid the borders of the print bed, at least 10-15 mm from the edge.",
@@ -229,7 +241,8 @@ RULES = [
     dict(id="P-LOW", level=2, scope="placement", title="Warpage-prone and accurate parts low",
          sources=["HP56 p11", "HP56 p14", "HP56 p17 (lowest quarter)", "HP56 p18 flowchart (thin & long: bottom of the bucket)"],
          rule="Warpage-prone and Z-critical parts as low as possible (flat plates in the lowest quarter).",
-         impl="Gravity term per part class, independent of the floor-first rule.", terms=["low"], conflicts=["K10"]),
+         impl="Gravity term per part class, independent of the floor-first rule; flat & thin parts aim for the lowest "
+              "quarter of the build.", terms=["low"], conflicts=["K10"]),
     dict(id="P-HOMOG", level=4, scope="build", title="Homogeneous distribution in X, Y and Z",
          sources=["HP56 p5 (more noticeable in Y)", "HP56 p6 Fig 2", "HP56 p9", "SH 10.1 p27"],
          rule="Distribute the parts homogeneously; no dense concentration of large parts in one zone; large "
@@ -282,60 +295,148 @@ RULE_BY_ID = {r["id"]: r for r in RULES}
 
 # =========================================================================== conflicts and their resolution
 CONFLICTS = [
+    # resolution: what packbox does with rule_priority "hp" (default) and "shop". "USER" = the owner's decision.
     dict(id="K1", title="Large thin flat panels: flat or tilted 3-5 deg",
-         hp="HP56 p14: big thin parts flat where warpage is the main concern; p24: a real tilt of 0-1 deg gives clear "
-            "lines; p7/p24: up-facing areas below 20-25 deg show stepping.",
-         shop="SH 5.1.3 / 5.4 / 11: thin flat panels (> 100 mm span, flat face > 80 cm2) tilted 3-5 deg, 'do not lay flat'.",
-         resolution={"hp": "Accuracy / warpage: flat. Look & feel: >= 20 deg (stepping, capillarity).",
-                     "shop": "Flat panels tilted 3-5 deg; look & feel still >= 20 deg."}),
+         hp="HP56 p14: big thin parts flat where warpage is the main concern; p18 flowchart: big thin part horizontal; "
+            "p24: a real tilt of 0-1 deg gives clear lines.",
+         shop="SH 2.1.1 / 5.1.3 / 5.4 / 11: thin flat panels (> 100 mm span, < 3 mm, or a flat face > 80 cm2) tilted "
+              "3-5 deg, 'do not lay flat'.",
+         resolution={"hp": "Accuracy / warpage: flat. Look & feel: >= 20-25 deg (stepping, capillarity).",
+                     "shop": "Flat panels tilted 3-5 deg for accuracy; look & feel still >= 20-25 deg."}),
     dict(id="K2", title="Thin & long parts: vertical or horizontal",
          hp="HP56 p18 flowchart: big part horizontal, small part vertical (sideways); p14: along Y.",
          shop="SH 5.4: long thin rods / bars horizontal, vertical rods whip above 10:1.",
          resolution={"hp": "Longest dimension > big_part_mm (200): horizontal along Y; smaller: vertical.",
                      "shop": "Always horizontal along Y."}),
     dict(id="K3", title="Start small vs. bulk at the bottom",
-         hp="HP56 p26 Fig 23: a big section above a narrow base causes thermal bleed - bulk at the bottom. HP56 has no "
-            "'start small' rule.",
-         shop="SH 5.2.5: start small and finish small (from HP17).",
-         resolution={"hp": "Thermal-bleed term on, start-small term off.", "shop": "Both terms on."}),
+         hp="HP56 p28-29 Fig 27: start and finish with small areas (capillarity); p26 Fig 23: a big section above a "
+            "narrow base causes thermal bleed - bulk at the bottom. HP56 holds both.",
+         shop="SH 5.2.5: start small and finish small; SH 5.1.4: no mushrooming (wide over narrow).",
+         resolution={"hp": "Both terms on (first area and overhang); the goal weights decide for mushroom shapes.",
+                     "shop": "Same."}),
     dict(id="K4", title="Raised (embossed) text: face down or up",
-         hp="HP56 p7-8 Fig 4: embossed text face down, debossed face up.",
-         shop="SH 5.4: engraved face upward for raised and recessed text.",
-         resolution={"hp": "Embossed text faces down.", "shop": "Embossed text faces up."}),
+         hp="HP56 p7-8 Fig 4: embossed text face down, debossed face up. HP56 p11 says the opposite for embossed text "
+            "(probably a typo; p7 and Fig 4 agree with each other).",
+         shop="SH 5.4: engraved face upward for raised and recessed text; SH 5.2.6: vertical walls for lettering.",
+         resolution={"hp": "Embossed text faces down (p7, Fig 4).", "shop": "Embossed text faces up."}),
     dict(id="K5", title="Packing density target",
          hp="HP56 p5: 8-12 %; dense and mechanical jobs 8-10 %; > 20 % strongly discouraged.",
          shop="SH 6.1: 12 % minimum, 15-22 % optimal, > 30 % risky.",
-         resolution={"hp": "Advice against 8-12 %.", "shop": "Advice against 15-22 %."}),
+         resolution={"hp": "Advice against 8-12 % (dense / mechanical 8-10 %).", "shop": "Advice against 15-22 %."}),
     dict(id="K6", title="Identical parts: same level or Z-staggered",
-         hp="HP56 p17: a similar number of parts at each level, shuffled in XY.",
-         shop="SH 5.5: never the same Z range; offset instances 5-10 mm.",
-         resolution={"hp": "USER 2026-10-17 for grouped parts: same neighbourhood, nearly the same level with a "
-                           "zstagger_mm offset between neighbours.",
-                     "shop": "Same as HP first (the user's decision covers both)."}),
+         hp="HP56 p17: a similar number of parts at each level, shuffled in XY; Fig 13: plates side by side at one Z.",
+         shop="SH 5.5: never the same Z range; offset instances 5-10 mm (its own 'good' figure still overlaps).",
+         resolution={"hp": "USER 2026-10-17: grouped parts stay in one neighbourhood on nearly the same level with a "
+                           "zstagger_mm offset between XY neighbours (a partial overlap is accepted).",
+                     "shop": "Same (the owner's decision covers both)."}),
     dict(id="K7", title="Build height first or part quality first",
-         hp="HP56 p15 / p19: short buckets for dense, warpage-prone and mechanical jobs.",
+         hp="HP56 p15 / p19: short buckets for dense, warpage-prone and mechanical jobs; p18: minimise Z dimension.",
          shop="SH 6.3: minimising the total build height always takes priority.",
-         resolution={"hp": "USER 2026-10-17: floor first and height only when the volume is scarce; with free volume "
-                           "the optimizers may use a bit more height for quality.",
-                     "shop": "Same (the user's decision covers both)."}),
+         resolution={"hp": "USER 2026-10-17: the floor rule and build height count only when the volume is scarce; "
+                           "with free volume the optimizers may use a bit more height for quality.",
+                     "shop": "Same."}),
     dict(id="K8", title="Cosmetic faces: face down or steep",
-         hp="HP56 p7: visible part upside down.",
-         shop="SH 5.2.1 / 12: face down (agrees); SH 5.1.2: cosmetic and mating surfaces > 45 deg from horizontal; SH 5.3 "
-              "step 5: 'primary cosmetic face is top-facing' (contradicts SH 5.2.1 and the irradiance table).",
+         hp="HP56 p7: visible part upside down; down-facing faces are smooth when tilted > 10 deg (15 deg) or flat.",
+         shop="SH 5.2.1 / 12: face down (agrees); SH 5.1.2: cosmetic and mating surfaces > 45 deg from horizontal; SH "
+              "5.3 step 5: 'primary cosmetic face is top-facing' (contradicts SH 5.2.1 and its irradiance table).",
          resolution={"hp": "Face down.", "shop": "Face down (SH 5.3 step 5 treated as an error in the handbook)."}),
     dict(id="K9", title="Thin walls: inclined or face-down",
          hp="HP56 p32: inclining more than 15 deg from vertical helps (PA12W); p34: avoid vertical thin walls.",
-         shop="SH 3.3 / 10.6: thin walls face-down rather than at an angle.",
+         shop="SH 3.3 / 10.6: thin walls face-down rather than at an angle (but SH 5.4 tilts thin panels 3-5 deg).",
          resolution={"hp": "Only near-vertical thin walls cost.", "shop": "Thin walls should lie horizontal."}),
     dict(id="K10", title="Dense, sink-prone parts: low or top quarter",
-         hp="HP56 p33: top quarter of the bucket may reduce sinks; p11 / p14: accurate and warpage-prone parts low.",
+         hp="HP56 p33: top quarter of the bucket may reduce sinks; p11 / p14: accurate and warpage-prone parts low; "
+            "p14: warpage overflow at the top over the core with extra white layers; p38: PA12S lava at the top.",
          shop="-",
          resolution={"hp": "No height preference for dense parts unless they are warpage-prone or critical.",
                      "shop": "Same."}),
     dict(id="K11", title="Massive parts in the centre",
-         hp="HP56 p7 / p19: dense parts centred, away from walls; p31 (PA12FR): avoid massive parts in the centre.",
-         shop="-",
+         hp="HP56 p7 / p19 / p28: dense parts centred, away from walls; p31 (PA12FR): avoid massive parts in the centre.",
+         shop="SH 10.2: elephant-skin parts centred.",
          resolution={"hp": "PA12FR: no centre pull for dense parts; other materials: centre.", "shop": "Same."}),
+    dict(id="K12", title="3-5 deg tilt vs. the stair-stepping band",
+         hp="HP56 p7 / p24 / p28: up-facing big flat areas below 20-25 deg and down-facing below 10-15 deg step.",
+         shop="SH 5.1.3 / 10.4: 3-5 deg tilt (5 deg 'as a minimum' against capillarity).",
+         resolution={"hp": "Tilts below the stair limits only where the warpage rule (accuracy) outweighs stepping.",
+                     "shop": "3-5 deg allowed for flat panels; other faces keep the stair limits."}),
+    dict(id="K13", title="Minimum part-to-part gap 5 or 3 mm",
+         hp="HP56 p5: 5 mm minimum.", shop="SH 6.2: 3 mm minimum, 5 mm recommended for PA12, 6 mm TPU.",
+         resolution={"hp": "Default 5 mm; the app never goes below 3 mm.", "shop": "Default 5 mm, 3 mm allowed."}),
+    dict(id="K14", title="Vertical gap between stacked parts",
+         hp="HP56 p5: 5 mm in every direction; p7 / p33: > 10 mm around sink / bubble-prone parts, especially above.",
+         shop="SH 6.2: 3 mm between the top of the lower and the bottom of the upper part.",
+         resolution={"hp": "The gap is the same in every direction (>= gap); dense parts 10 mm.", "shop": "Same."}),
+    dict(id="K15", title="Margin to the walls",
+         hp="HP56 p39: avoid the 10-15 mm edge (PA12S lava); p5 / p7 / p28: empty margin for big and dense parts.",
+         shop="SH 6.2: >= 10 mm from the side walls for every part.",
+         resolution={"hp": "10 mm hard limit for all parts; a soft border band to ~15 mm.", "shop": "Same."}),
+    dict(id="K16", title="Many parts want the centre",
+         hp="HP56 p7 / p11 / p14 / p28 / p34: critical, warpage-prone, dense and small-feature parts centred; p5: "
+            "distribute homogeneously, big parts must not heat small neighbours.",
+         shop="SH 10.1: spread large parts across X, Y and Z; SH 3.3 / 10.2: small features and dense parts centred.",
+         resolution={"hp": "Centre pull by class (critical x3) plus a homogeneity cost: the centre is shared, not packed.",
+                     "shop": "Same."}),
+    dict(id="K17", title="Small thin parts: sideways or not vertical",
+         hp="HP56 p15 / p17 / p18: a small thin part may stand sideways along Y (warpage); p30-34: avoid vertical thin "
+            "walls (porosity, bubbles; PA12W colour).",
+         shop="SH 10.6: thin walls face-down.",
+         resolution={"hp": "Accuracy weights favour flat or sideways; look & feel and PA12W push away from vertical.",
+                     "shop": "Thin walls lie flat."}),
+    dict(id="K18", title="Holes / features in XY vs. tilting",
+         hp="HP56 p11: critical features in XY, pins and holes vertical; p8 / p15 / p28: tilt > 20 deg for look, dense "
+            "parts and abraded tops; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.",
+         shop="SH 5.4: bores, threads, gears vertical; SH 5.2.5: tilt 20-45 deg.",
+         resolution={"hp": "The goal mix decides (accuracy: holes vertical; look: tilt); 'holes critical' x3.",
+                     "shop": "Same."}),
+    dict(id="K19", title="Grouped copies: one orientation or varied Z rotation",
+         hp="HP56 p11: keep orientation constant (repeatability); p9: vary rotations about Z for the printheads; p14: "
+            "long parts along Y.",
+         shop="-",
+         resolution={"hp": "Grouped copies share the orientation up to a rotation about Z; long warpage-prone parts keep "
+                           "Y.", "shop": "Same."}),
+    dict(id="K20", title="Shafts vertical vs. long rods horizontal",
+         hp="HP56 p11: pins and holes vertical; p18: big thin & long parts horizontal.",
+         shop="SH 5.1.1: shaft torque axis vertical; SH 5.4: long rods horizontal above 10:1.",
+         resolution={"hp": "Thin & long (>= 10:1): the long rule decides; a load axis or 'holes critical' set on the "
+                           "part overrides.", "shop": "Same."}),
+    dict(id="K21", title="Flowcharts taken literally skip rules",
+         hp="HP56 Fig 6 / Fig 15: some branches skip the small-feature and dense checks.", shop="-",
+         resolution={"hp": "Rules are additive: every rule applies to every part, weighted by its goal.", "shop": "Same."}),
+    dict(id="K22", title="O-ring groove up vs. sealing faces down",
+         hp="-", shop="SH 5.4: O-ring groove face up; SH 5.2.1: sealing faces face down.",
+         resolution={"hp": "Separate face roles: 'groove' faces up, 'datum' (sealing) faces down.", "shop": "Same."}),
+    dict(id="K23", title="PA12W: cosmetic face down but no faces parallel to the bed",
+         hp="HP56 p7: visible faces down; p29-30 (PA12W): avoid down-facing faces parallel to the bed.", shop="-",
+         resolution={"hp": "PA12W: cosmetic faces down and tilted >= 10-15 deg.", "shop": "Same."}),
+    dict(id="K24", title="Fused-area thresholds",
+         hp="HP56 p6: avoid drastic changes (no number).",
+         shop="SH 5.1.4: 25 % per 5 mm, > 50 % loss in 1-2 mm, A_thin/A_thick < 0.5, TPU 40 % per 5 mm (called "
+              "'stricter' but looser); SH 8.3: > 40 % in one layer / < 1 mm (50 % in Fast mode), ~25 % per layer.",
+         resolution={"hp": "Build: > 40 % within 1 mm (50 % Fast) and > 25 % per 5 mm are violations. Part: thin/thick "
+                           "< 0.5 per layer and > 25 % per 5 mm (TPU too: the stricter value).", "shop": "Same."}),
+    dict(id="K25", title="Per-layer density band vs. tapering ends",
+         hp="HP56 Fig 2d: a flat plateau.", shop="SH 8.3.2: 15-22 % on every layer, but tapering at both ends.",
+         resolution={"hp": "The band is reported for the middle 60 % of the build height only.", "shop": "Same."}),
+    dict(id="K26", title="Thin cosmetic panel: 3-5 deg or 20-30 deg",
+         hp="HP56 p8: cosmetic parts > 20 deg.", shop="SH 5.4: thin panel 3-5 deg; flat cosmetic panel 20-30 deg.",
+         resolution={"hp": "The goal mix decides (look: >= 20 deg).", "shop": "Look: 20-30 deg; accuracy: 3-5 deg."}),
+    dict(id="K27", title="One print mode / cooling / energy per job",
+         hp="HP56 p9 / p15 / p19-20: natural cooling, +50 % for warpage-prone, fast cooling for mechanical; p16 Fast "
+            "for dense PA12; p33 Standard for sinks; energy up for elephant skin, down for bleed / sinks / hot spots.",
+         shop="SH 7 / 10.3: Fast for dense parts, Standard or Quality (not Fast) for thin walls.",
+         resolution={"hp": "CONFLICT advice when the parts of one job need opposite settings; split the job.",
+                     "shop": "Same."}),
+    dict(id="K28", title="Assembly clearance 0.7 or 0.5 mm",
+         hp="HP56 p26 / p45: 0.7 mm.", shop="SH 6.2: 0.5 mm (TPU > 0.8 mm).",
+         resolution={"hp": "Design advice only (packbox does not change part geometry).", "shop": "Same."}),
+    dict(id="K29", title="TPU and PA12 in one build",
+         hp="-", shop="SH 2.2.1: avoid mixing; the mixed-build box on SH p6 is struck out ('not how we operate'); SH "
+                      "6.2 table still lists a 10 mm buffer.",
+         resolution={"hp": "One material per job.", "shop": "Same."}),
+    dict(id="K30", title="Dense gap 10 or 15 mm",
+         hp="HP56 p5 / p27 / flowcharts: > 10 mm; p16: > 10-15 mm; Fig 1 drawn at 15 mm.", shop="SH 10.2: >= 10 mm.",
+         resolution={"hp": "Default 10 mm (setting dense_gap); advice suggests more for many massive parts.",
+                     "shop": "Same."}),
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
@@ -349,6 +450,11 @@ UNDEFINED_TERMS = {
     "small feature / thin wall": "Opposite faces closer than thin_wall_mm (default 2 mm, HP56 p33).",
     "last / first area": "Near-horizontal planar faces reaching into the top / bottom 3 mm of the part.",
     "scarce volume": "Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed).",
+    "tall in Z (Balanced)": "Height in the chosen orientation > 100 mm and larger than its XY size.",
+    "level (similar number of parts per level)": "Bands of the height of the family's parts.",
+    "neighbour (Z-stagger)": "Copies of one family whose XY footprints are closer than their own size.",
+    "not detectable": "Gears, O-ring grooves, snap fits, threads without cylinders, cups and text are not recognised "
+                      "automatically: mark them with face roles, a load axis or 'holes critical'.",
 }
 
 # =========================================================================== goal weights
@@ -360,8 +466,9 @@ TERM_WEIGHTS = {
     #  term        look  acc  mech   rule
     "stair":     (2.0, 0.3, 0.2),   # O-STAIR    HP56 p7, p24
     "top":       (1.2, 0.3, 0.2),   # O-CAPIL    HP56 p28 (accuracy: honeycomb may be angled slightly, p17)
-    "last":      (1.5, 0.4, 0.4),   # O-LAST     HP56 p10 look flowchart; p18 accuracy flowchart (optional branch)
-    "first":     (0.8, 0.4, 0.4),   # O-FIRST    SH 5.2.5 (only with shop rules first, K3)
+    "last":      (1.5, 0.3, 0.4),   # O-LAST     HP56 p10 look flowchart; p18 accuracy flowchart (optional branch)
+    "first":     (0.8, 0.2, 0.3),   # O-FIRST    HP56 p28-29 Fig 27 (capillarity: a look & feel artefact), SH 5.2.5
+    "xsec":      (0.3, 0.8, 1.0),   # O-XSEC     SH 5.1.4 / 8.3.3 (strength at transitions), HP56 p13
     "bleed":     (0.5, 0.6, 0.3),   # O-BLEED    HP56 p26
     "height":    (0.1, 0.6, 0.6),   # O-HEIGHT   HP56 p18 flowchart start, p19
     "warp":      (0.4, 3.0, 0.5),   # O-WARP     HP56 p14 (accuracy chapter)
@@ -383,12 +490,12 @@ TERM_WEIGHTS = {
     "homog":     (0.5, 0.5, 0.5),   # P-HOMOG
     "jobh":      (0.0, 0.3, 1.0),   # short build (HP56 p19); scaled by scarcity in the engine
 }
-TERM_RULE = {"stair": "O-STAIR", "top": "O-CAPIL", "last": "O-LAST", "first": "O-FIRST", "bleed": "O-BLEED",
+TERM_RULE = {"xsec": "O-XSEC", "stair": "O-STAIR", "top": "O-CAPIL", "last": "O-LAST", "first": "O-FIRST", "bleed": "O-BLEED",
              "height": "O-HEIGHT", "warp": "O-WARP", "long": "O-LONG", "longy": "O-LONGY", "cyl": "O-HOLES",
              "smallup": "O-SMALL", "thinwall": "O-THINWALL", "ribs": "O-RIBS", "hollow": "O-HOLLOW", "dense": "O-DENSE",
              "diag": "O-DIAG", "tiger": "O-TIGER", "matsurf": "O-MATSURF", "faces": "U-FACE", "load": "U-LOAD",
              "center": "P-CENTER", "low": "P-LOW", "layer": "P-JUMPS", "homog": "P-HOMOG", "jobh": "P-FLOOR"}
-ORIENT_TERMS = ("stair", "top", "last", "first", "bleed", "height", "warp", "long", "longy", "cyl", "smallup",
+ORIENT_TERMS = ("stair", "top", "last", "first", "xsec", "bleed", "height", "warp", "long", "longy", "cyl", "smallup",
                 "thinwall", "ribs", "hollow", "dense", "diag", "tiger", "matsurf")
 L1_WEIGHT = 3.0               # faces, load axis: explicit requirements, any goal
 HOLES_CRITICAL_X = 3.0        # "holes / threads critical": hole term x3
@@ -452,21 +559,27 @@ def part_weights(t, settings):
     mode = str(_sget(settings, "rule_priority", "hp")).lower()
     mode = "shop" if mode == "shop" else "hp"
     material = str(_sget(settings, "material", "PA12")).upper()
-    if mode == "hp":
-        w["first"] = 0.0                                         # K3: HP56 has no start-small rule
     if not _sget(settings, "diag_finish", True):
         w["diag"] = 0.0
     if material not in ("PA12S", "PA12W"):
         w["tiger"] = 0.0                                         # HP56 p31: tiger stripes only PA12S / PA12W
     if material not in ("PA12W", "PA12FR"):
         w["matsurf"] = 0.0
+    if material == "PA12S":
+        w["top"] *= 0.7                                          # HP56 p28: PA12S less prone to capillarity
     if material == "PA12FR":
-        w["top"] *= 2.0                                          # HP56 p30: PA12FR avoids horizontal top surfaces
+        w["top"] *= 1.4                                          # HP56 p28 (less capillarity) x p30 (no horizontal tops)
+    profile = str(_sget(settings, "print_profile", "balanced")).lower()
+    if profile == "standard":
+        w["smallup"] *= 1.5                                      # HP56 p33: bubbles more likely in Standard mode
+    elif profile == "balanced":
+        w["thinwall"] *= 1.5                                     # HP56 p33: porosity more likely in Balanced mode
     w["_diag"] = (float(_sget(settings, "diag_min", 20.0)), float(_sget(settings, "diag_max", 45.0)))
     w["_stair"] = stair_limits(material, _sget(settings, "print_profile", "balanced"))
     w["_mode"] = mode
     w["_material"] = material
     w["_big_mm"] = float(_sget(settings, "big_part_mm", 200.0))
+    w["_drop1"] = 0.5 if profile == "fast" else 0.4                # SH 8.3.3: 40 % per layer (50 % Fast)
     return w
 
 
@@ -916,6 +1029,16 @@ def candidate_orientations(t, level: str) -> list[np.ndarray]:
         for s in (1, -1):
             base = _align(s * la, [0, 1, 0])
             rs += [Rot.from_euler("y", 45 * k, degrees=True) * base for k in range(8)]
+    # tilts about the part's long axis keep the Z height low and spread the area over many layers (HP56 p8, Fig 5)
+    if info.get("_long_axis") is not None and info.get("_thin_axis") is not None:
+        la, ta = np.array(info["_long_axis"]), np.array(info["_thin_axis"])
+        for s in (1, -1):
+            b0 = _align(s * ta, [0, 0, 1])                       # flat ...
+            lv = b0.apply(la); spin = math.degrees(math.atan2(lv[0], lv[1]))
+            b1 = Rot.from_euler("z", spin, degrees=True) * b0    # ... with the long axis along Y
+            for tilt in (20, 25, 30, 45):
+                for sg in (1, -1):
+                    rs.append(Rot.from_euler("y", sg * tilt, degrees=True) * b1)
     # flat panels: 3-5 deg tilts about X and Y (SH 5.1.3); also small tilts are needed to show the trade-off
     if info.get("plate"):
         ta = np.array(info["_thin_axis"])
@@ -929,7 +1052,7 @@ def candidate_orientations(t, level: str) -> list[np.ndarray]:
     # face roles: region normal down (or up), plus tilts of 15 / 20 deg (down-facing smoothness, HP56 p24)
     for role, f in face_role_regions(t):
         nrm = region_info(mesh, f)["normal"]
-        want = [0, 0, 1] if (role == "text_debossed") else [0, 0, -1]
+        want = [0, 0, 1] if role in ("text_debossed", "groove") else [0, 0, -1]
         for w in (want, [0, 0, -want[2]]):
             base = _align(nrm, w)
             rs += zspin(base, 8, 45)
@@ -994,8 +1117,65 @@ def _tilt_from(axis_z):
     return math.degrees(math.acos(min(1.0, abs(float(axis_z)))))
 
 
-def hp_penalty(t, R: np.ndarray, prio: dict) -> tuple[float, dict]:
-    """orientation penalty of the rule book (0 = ideal) and its terms. prio = part_weights(t, settings)."""
+def xsec_term(t, R, prio=None):
+    """O-XSEC: how abruptly the part's own fused area changes over its height (0 = gradual, 1 = severe). Interior of
+    the part only (its start and end belong to O-FIRST / O-LAST). SH 5.1.4: thin/thick < 0.5 between layers,
+    > 25 % per 5 mm."""
+    m = t.mesh
+    z = m.vertices @ R[2]
+    H = float(z.max() - z.min())
+    step = max(1.0, H / 100.0)
+    try:
+        A = area_profile(m, R, step)
+    except Exception:
+        return 0.0
+    edge = max(1, int(round(2.0 / step)))
+    Ai = A[edge:len(A) - edge]
+    if len(Ai) < 3 or A.mean() <= 0:
+        return 0.0
+    floor = 0.25 * float(A.mean())
+    a0, a1 = Ai[:-1], Ai[1:]
+    big = np.maximum(a0, a1)
+    sel = big >= floor
+    v1 = 0.0
+    if sel.any():
+        ratio = np.minimum(a0, a1)[sel] / big[sel]
+        v1 = float(np.clip((0.5 - ratio) / 0.5, 0, 1).max())
+    k = max(1, int(round(5.0 / step)))
+    v5 = 0.0
+    if len(Ai) > k:
+        b0, b1 = Ai[:-k], Ai[k:]
+        rel = np.abs(b1 - b0) / np.maximum(np.maximum(b0, b1), floor)
+        v = np.sort(np.clip((rel - 0.25) / 0.75, 0, 1))[::-1]
+        v5 = float(v[:3].mean())
+    return 0.6 * v1 + 0.4 * v5
+
+
+def orientation_penalties(t, Rs, prio, k_xsec=24):
+    """penalties of many candidate orientations: every term for all, plus the (slow) cross-section term O-XSEC for
+    the k_xsec best ones; the others get a pessimistic estimate (75th percentile of the computed values), so they
+    can never jump ahead because their xsec was not computed. Returns (totals, terms list)."""
+    res = [hp_penalty(t, R, prio) for R in Rs]
+    tot = np.array([r[0] for r in res], float)
+    terms = [r[1] for r in res]
+    w = float(prio.get("xsec", 0.0))
+    if w <= 0 or not len(Rs):
+        return tot, terms
+    best = np.argsort(tot)[:k_xsec]
+    xs = {}
+    for i in best:
+        xs[int(i)] = xsec_term(t, Rs[i], prio)
+    est = float(np.percentile(list(xs.values()), 75)) if xs else 0.0
+    for i in range(len(Rs)):
+        v = xs.get(i, est)
+        terms[i]["xsec"] = round(v, 3)
+        tot[i] += w * v
+    return tot, terms
+
+
+def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, dict]:
+    """orientation penalty of the rule book (0 = ideal) and its terms. prio = part_weights(t, settings).
+    The cross-section term (O-XSEC) is slow and only added with with_xsec=True (or via orientation_penalties)."""
     m = t.mesh
     info = t.info
     a = m.area_faces
@@ -1034,7 +1214,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict) -> tuple[float, dict]:
         bleed = float(aw[down[o] & (gmin > zmin + band)].sum() / A)   # down-facing overhang above the base (HP56 p26)
     length = max(float(info.get("length") or np.ptp(m.vertices, axis=0).max()), 1e-9)
     height = H / length                                                # own longest dimension: spin-invariant
-    terms = dict(stair=stair, top=top, last=last, first=first, bleed=bleed, height=height, warp=0.0, long=0.0,
+    terms = dict(stair=stair, top=top, last=last, first=first, xsec=0.0, bleed=bleed, height=height, warp=0.0, long=0.0,
                  longy=0.0, cyl=0.0, smallup=0.0, thinwall=0.0, ribs=0.0, hollow=0.0, dense=0.0, diag=0.0, tiger=0.0,
                  matsurf=0.0, faces=0.0, load=0.0)
     # O-DIAG: big planar faces between diag_min and diag_max
@@ -1118,7 +1298,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict) -> tuple[float, dict]:
         pens = []
         for role, f in regs:
             af = a[f]; nzf = nz[f]; angf = ang[f]
-            want_up = role == "text_debossed" or (role == "text_embossed" and mode == "shop")
+            want_up = role in ("text_debossed", "groove") or (role == "text_embossed" and mode == "shop")
             if want_up:
                 wrong = (1.0 - nzf) / 2.0
                 band_ = (nzf > 0) & (angf >= 0.05) & (angf < th_up)
@@ -1131,6 +1311,8 @@ def hp_penalty(t, R: np.ndarray, prio: dict) -> tuple[float, dict]:
     if lax:
         v = np.asarray(lax, float)
         terms["load"] = abs(float((R @ (v / (np.linalg.norm(v) + 1e-12)))[2]))
+    if with_xsec and prio.get("xsec", 0.0) > 0:
+        terms["xsec"] = xsec_term(t, R, prio)
     total = sum(prio.get(k, 0.0) * terms[k] for k in ORIENT_TERMS) + L1_WEIGHT * (terms["faces"] + terms["load"])
     return float(total), {k: round(float(v), 3) for k, v in terms.items()}
 
@@ -1138,9 +1320,9 @@ def hp_penalty(t, R: np.ndarray, prio: dict) -> tuple[float, dict]:
 def best_orientation(t, settings):
     prio = part_weights(t, settings)
     Rs = [R for R in candidate_orientations(t, _sget(settings, "orient_level", "normal")) if allowed_orientation(R, t.rules)] or [np.eye(3)]
-    scores = [hp_penalty(t, R, prio) for R in Rs]
-    i = int(np.argmin([s[0] for s in scores]))
-    return Rs[i], scores[i]
+    tot, terms = orientation_penalties(t, Rs, prio)
+    i = int(np.argmin(tot))
+    return Rs[i], (float(tot[i]), terms[i])
 
 
 def explain_terms(terms, prio):

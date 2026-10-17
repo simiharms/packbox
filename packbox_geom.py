@@ -95,3 +95,51 @@ def voxelize_solid(mesh, pitch):
     K = np.zeros(idx.max(0) + 1, bool)
     K[idx[:, 0], idx[:, 1], idx[:, 2]] = True
     return fill_holes(K), o
+
+
+def area_profile(mesh, R, step=0.25):
+    """Exact cross-sectional area (mm²) of a closed mesh in orientation R at heights (j + 0.5)·step above its
+    lowest point. Each slice segment is oriented by its face normal, so the shoelace sum needs no loop assembly
+    (holes subtract automatically)."""
+    V = mesh.vertices @ R.T
+    V = V - V.min(0)
+    F = mesh.faces
+    nrm = mesh.face_normals @ R.T
+    zf = V[F][:, :, 2]
+    nplanes = max(1, int(math.ceil(V[:, 2].max() / step)))
+    hs = (np.arange(nplanes) + 0.5) * step
+    j0 = np.searchsorted(hs, zf.min(1), "right")
+    j1 = np.searchsorted(hs, zf.max(1), "left")
+    cnt = np.maximum(j1 - j0, 0)
+    A = np.zeros(nplanes)
+    faces = np.nonzero(cnt)[0]
+    if len(faces) == 0:
+        return A
+    # chunks of faces, so that (face, plane) pairs stay below ~400k per step
+    csum = np.cumsum(cnt[faces])
+    bounds = np.searchsorted(csum, np.arange(400_000, csum[-1] + 400_000, 400_000))
+    lo = 0
+    for hi in list(bounds) + [len(faces)]:
+        hi = min(max(hi, lo + 1), len(faces))
+        if hi <= lo:
+            continue
+        fs = faces[lo:hi]; lo = hi
+        c = cnt[fs]
+        fi = np.repeat(fs, c)
+        jj = np.repeat(j0[fs], c) + (np.arange(c.sum()) - np.repeat(np.cumsum(c) - c, c))
+        T = V[F[fi]]                                       # (M,3,3)
+        sd = T[:, :, 2] - hs[jj][:, None]                  # signed height of the 3 vertices above the plane
+        pos = sd > 0
+        npos = pos.sum(1)
+        lone = np.where(npos == 1, np.argmax(pos, 1), np.argmax(~pos, 1))
+        o1, o2 = (lone + 1) % 3, (lone + 2) % 3
+        r = np.arange(len(T))
+        L, P1, P2 = T[r, lone], T[r, o1], T[r, o2]
+        sl, s1, s2 = sd[r, lone], sd[r, o1], sd[r, o2]
+        pa = L + (P1 - L) * (sl / (sl - s1))[:, None]
+        pb = L + (P2 - L) * (sl / (sl - s2))[:, None]
+        n = nrm[fi]
+        dx, dy = pb[:, 0] - pa[:, 0], pb[:, 1] - pa[:, 1]
+        sign = np.sign(dy * n[:, 0] - dx * n[:, 1])        # outward normal must point to the right of the segment
+        A += np.bincount(jj, 0.5 * (pa[:, 0] * pb[:, 1] - pb[:, 0] * pa[:, 1]) * sign, minlength=nplanes)
+    return np.abs(A)
