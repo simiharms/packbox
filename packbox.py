@@ -6,6 +6,7 @@ packbox - command line.  (Browser interface: python packbox_app.py)
     python packbox.py --job job.json -o build
 
 See README.md (usage) and RULES.md (HP Multi Jet Fusion orientation rules used by --quality).
+Exit code: 0 every part fits, 2 some parts did not fit, 3 the PDF report (--report-pdf) was asked for but not written.
 """
 from __future__ import annotations
 import argparse, json, sys, time
@@ -14,17 +15,21 @@ import packbox_core as pc
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Pack STEP/STL/3MF parts into a build box (HP MJF rules).")
+    d = pc.Settings()                                         # the defaults named in the help texts
+    ap = argparse.ArgumentParser(description="Pack STEP/STL/3MF parts into a build box (HP MJF rules).",
+                                 epilog="exit code: 0 every part fits, 2 some parts did not fit, 3 the PDF report "
+                                        "(--report-pdf) was asked for but not written")
     ap.add_argument("inputs", nargs="*", help="files or folders, optional quantity suffix  part.step:4")
     ap.add_argument("--job", help="job file (JSON): any build setting (box, gap, wall_xy, wall_z, wall_top, quality, priority, "
                                   "emphasis, grouping, material, print_profile, rule_priority, floor_mode, ...), items[...] "
                                   "with file, qty, name and the part rules")
     ap.add_argument("--box", nargs=3, type=float, metavar=("X", "Y", "Z"), help="box size in mm (Z = build height)")
-    ap.add_argument("--gap", type=float, help="min distance between parts, mm (default 5)")
+    ap.add_argument("--gap", type=float, help=f"min distance between parts, mm (default {d.gap:g}, at least {pc.GAP_MIN:g})")
     ap.add_argument("--wall", type=float, help="shortcut: same distance to all walls")
-    ap.add_argument("--wall-xy", type=float, help="min distance to the side walls, mm (default 5)")
-    ap.add_argument("--wall-z", type=float, help="min distance to the floor, mm (default 5; v2: also the top if --wall-top is not given)")
-    ap.add_argument("--wall-top", type=float, help="min distance below the maximum build height, mm (default 10, SH 6.2)")
+    ap.add_argument("--wall-xy", type=float, help=f"min distance to the side walls, mm (default {d.wall_xy:g}, SH 6.2)")
+    ap.add_argument("--wall-z", type=float, help=f"min distance to the floor, mm (default {d.wall_z:g}; v2: also the top if "
+                                                 "--wall-top is not given)")
+    ap.add_argument("--wall-top", type=float, help=f"min distance below the maximum build height, mm (default {d.wall_top:g}, SH 6.2)")
     ap.add_argument("--material", choices=sorted(pc.MATERIALS), type=str.upper, help="material (TPU: every gap >= 6 mm; default PA12)")
     ap.add_argument("--profile", choices=sorted(pc.PRINT_PROFILES), type=str.lower,
                     help="print profile: stair-stepping limits and advice (default balanced)")
@@ -45,23 +50,29 @@ def main(argv=None):
     ap.add_argument("--attempts", type=int, help="chains of the global optimizer (with --optimizer off: part orders to try)")
     ap.add_argument("--optimizer", choices=("on", "off"), help="global optimizer: parallel tempering over order and orientations (default on)")
     ap.add_argument("--optimizer-time", type=float, help="time budget of the global optimizer in s (default 0 = automatic)")
+    ap.add_argument("--optimizer-evals", type=int, help="stop the global optimizer after this many evaluations instead of the "
+                                                         "time budget: the same seed gives the same layout on any machine and "
+                                                         "load (default 0 = off; the time budget is then only a safety cap)")
     ap.add_argument("--seed", type=int, help="random seed of the optimizers (default 0)")
     ap.add_argument("--pitch", type=float, help="voxel size in mm (default box/150)")
     ap.add_argument("--search", choices=("fast", "exact"), help="fast: coarse pre-selection of orientations (default); exact: full search")
     ap.add_argument("--workers", type=int, help="parallel processes of the optimizer chains (default: all CPU cores)")
-    ap.add_argument("--dense-wall", type=float, help="mean wall thickness (2V/A) in mm from which a part counts as dense (default 8)")
-    ap.add_argument("--dense-gap", type=float, help="gap for dense parts in mm, 0 = off (default 10)")
+    ap.add_argument("--dense-wall", type=float, help="a part counts as dense when >= 10 %% of its material is inside walls thicker "
+                                                     f"than this, mm (default {d.dense_wall:g})")
+    ap.add_argument("--dense-gap", type=float, help=f"gap for dense parts in mm, 0 = off (default {d.dense_gap:g})")
     ap.add_argument("--cage", choices=("on", "off"), help="collect small parts in a printed cage (default on)")
     ap.add_argument("--cage-volume", type=float, help="parts below this volume in cm3 go into the cage (default 1)")
     ap.add_argument("--cage-bar", type=float, help="cage bar thickness in mm (default 1.5)")
-    ap.add_argument("--cage-gap", type=float, help="gap between parts inside the cage in mm (default 3)")
+    ap.add_argument("--cage-gap", type=float, help=f"gap between parts inside the cage in mm (default {d.cage_gap:g}, at least {pc.GAP_MIN:g})")
     ap.add_argument("--floor", choices=("auto", "always", "off", "on"),
                     help="floor first: auto = only when the build volume is scarce, always (= on), off (default auto)")
     ap.add_argument("--floor-weight", type=float, help="cost of growing the build when the volume is scarce, x gravity (default 6)")
     ap.add_argument("--compact", choices=("on", "off"), help="Monte Carlo compaction after packing (default on)")
     ap.add_argument("--compact-time", type=float, help="time budget of the compaction in s (default automatic)")
-    ap.add_argument("--diag", choices=("on", "off"), help="diagonal finish: big planar faces 30-60 deg to the base plate (look & feel, default on)")
-    ap.add_argument("--diag-range", type=float, nargs=2, metavar=("MIN", "MAX"), help="angle band of the diagonal finish in deg (default 30 60)")
+    ap.add_argument("--diag", choices=("on", "off"), help=f"diagonal finish: big planar faces {d.diag_min:g}-{d.diag_max:g} deg to "
+                                                          "the base plate (look & feel, default on)")
+    ap.add_argument("--diag-range", type=float, nargs=2, metavar=("MIN", "MAX"),
+                    help=f"angle band of the diagonal finish in deg (default {d.diag_min:g} {d.diag_max:g})")
     ap.add_argument("--formats", default="step,3mf,png", help="output files besides GLB/CSV/JSON, e.g. 3mf or step,3mf (default step,3mf,png)")
     ap.add_argument("--step-mode", choices=("solid", "file"), default="solid")
     ap.add_argument("--mesh-in-step", choices=("tessellated", "brep", "none"), default="tessellated")
@@ -84,7 +95,7 @@ def main(argv=None):
                cage_volume=a.cage_volume, cage_bar=a.cage_bar, cage_gap=a.cage_gap,
                floor_weight=a.floor_weight, compact_time=a.compact_time, wall_top=a.wall_top, material=a.material,
                print_profile=a.profile, rule_priority=a.rule_priority, zstagger_mm=a.zstagger, big_part_mm=a.big_part,
-               thin_wall_mm=a.thin_wall, optimizer_time=a.optimizer_time, seed=a.seed,
+               thin_wall_mm=a.thin_wall, optimizer_time=a.optimizer_time, optimizer_evals=a.optimizer_evals, seed=a.seed,
                wall_xy=a.wall_xy if a.wall_xy is not None else a.wall, wall_z=a.wall_z if a.wall_z is not None else a.wall)
     cfg.update({k: v for k, v in cli.items() if v is not None})
     if a.emphasis:
@@ -136,8 +147,8 @@ def main(argv=None):
             if r["placed"] < r["requested"]:
                 print(f"   - {r['name']}: {r['placed']} of {r['requested']}")
     print("packbox: files ->", ", ".join(summary["files"].values()))
-    if a.report_pdf:
-        write_report(a.report_pdf, summary, placed, unplaced, templates, settings)
+    if a.report_pdf and write_report(a.report_pdf, summary, placed, unplaced, templates, settings) is None:
+        return 3                                              # asked for and not written: a script must not assume it exists
     return 0 if not unplaced else 2
 
 

@@ -41,6 +41,7 @@ from packbox_geom import pool2, ball, dilate, fill_holes, surface_points, surfac
 
 HP_RULES = RULES                                                     # v2 name
 TPU_GAP = 6.0                       # mm, every gap in a TPU build (SH 2.2.1, 6.2)
+GAP_MIN = 3.0                       # mm, L0 C-GAP floor of every gap: build, part and cage gaps (K13; SH 6.2)
 FLOOR_MODES = ("auto", "always", "off")
 
 
@@ -70,7 +71,7 @@ class Settings:
     cage_gap: float = 3.0             # mm between the small parts and to the cage bars
     cage_opening: float = 0.0         # mm grid opening, 0 = automatic (smaller than the parts, >= 1.5 mm)
     fine_k: int = 6                   # fast search: orientations evaluated at full resolution per part
-    diag_finish: bool = True          # look & feel: big planar faces 30-60 deg to the base plate
+    diag_finish: bool = True          # look & feel: big planar faces diag_min-diag_max deg to the base plate
     diag_min: float = 20.0            # deg (SH 5.2.5: 20-45 deg; HP56 p8: > 20 deg)
     diag_max: float = 45.0            # deg
     floor_first: bool = True          # v2 switch; False = floor_mode "off"
@@ -86,6 +87,8 @@ class Settings:
     zstagger_mm: float = 5.0          # Z offset between neighbouring grouped identical parts (SH 5.5), 0 = off
     floor_mode: str = "auto"          # auto: floor first only when the volume is scarce (USER) | always | off
     optimizer_time: float = 0.0       # s budget of the global optimizer, 0 = automatic
+    optimizer_evals: int = 0          # > 0: the optimizer stops after this many evaluations instead (same seed = same layout
+                                      # on any machine and load; the time budget is then only a safety cap)
     optimize: bool = True             # global optimizer (packbox_optimizer); off = v2 restarts ('attempts')
     seed: int = 0                     # random seed of the optimizers (same seed and rounds = same layout)
 
@@ -117,7 +120,14 @@ class Settings:
         s.rule_priority = "shop" if str(s.rule_priority).lower() == "shop" else "hp"
         s.zstagger_mm = max(0.0, float(s.zstagger_mm or 0))
         s.optimizer_time = float(s.optimizer_time or 0)
+        s.optimizer_evals = max(0, int(s.optimizer_evals or 0))
         s.optimize, s.seed = bool(s.optimize), int(s.seed or 0)
+        s.clamped = []                                              # L0 C-GAP: no gap below GAP_MIN (pack() logs it)
+        for k in ("gap", "cage_gap"):
+            v = float(getattr(s, k))
+            if v < GAP_MIN:
+                s.clamped.append(f"{k} {v:g} mm -> {GAP_MIN:g} mm")
+                setattr(s, k, GAP_MIN)
         return s
 
     def shares(self):
@@ -747,7 +757,7 @@ class Packer:
 
     # ---- per template
     def part_gap(self, t: Template):
-        g = float(t.rules.get("gap") or self.s.gap)
+        g = max(float(t.rules.get("gap") or self.s.gap), GAP_MIN)   # L0 C-GAP (K13): the floor holds per part too
         if self.s.material == "TPU":
             g = max(g, TPU_GAP)                              # SH 2.2.1, 6.2: TPU at least 6 mm everywhere
         if (t.info.get("dense") or self.parallel(t)) and self.s.dense_gap:
@@ -1671,8 +1681,9 @@ class CrossSectionOptimizer:
                         on_move(self.placed)
             if not improved or time.time() - t0 > budget:
                 break
+        stopped = "time" if time.time() - t0 > budget else ("converged" if not improved else "passes")
         return dict(score_before=round(c0, 4), score_after=round(cur, 4), moves=moves,
-                    runtime_s=round(time.time() - t0, 1), passes=pas + 1)
+                    runtime_s=round(time.time() - t0, 1), passes=pas + 1, stopped_by=stopped)
 
 
 class FloorCompactor:
@@ -2001,9 +2012,11 @@ class FloorCompactor:
                 for j, st in saved.items():          # undo everything of this move
                     q = self.placed[j]
                     self.stamp(q, -1); self._restore(q, st); self.stamp(q, +1)
+        stopped = "converged" if fails >= limit else ("time" if time.time() - t0 >= budget else "nothing to move")
         return dict(enabled=True, height_before_mm=round(H0, 1), height_after_mm=round(self.height(), 1),
                     placed_before=n0, placed_after=len(self.placed), moves=moves, tried=tried,
-                    score_before=round(J0, 2), score_after=round(self.J(), 2), runtime_s=round(time.time() - t0, 1))
+                    score_before=round(J0, 3), score_after=round(self.J(), 3), runtime_s=round(time.time() - t0, 1),
+                    stopped_by=stopped)
 
 
 # =========================================================================== Z-stagger pass, scarcity, job summary helpers
@@ -2747,9 +2760,16 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             while t.name in seen:
                 seen[base] += 1; t.name = f"{base}_{seen[base]}"
         seen.setdefault(t.name, 1)
+    for c in getattr(settings, "clamped", None) or []:
+        log(f"packbox: {c}: no gap below {GAP_MIN:g} mm (C-GAP, SH 6.2)")
+    if float(settings.gap) < GAP_MIN:                       # Settings not made by from_dict
+        log(f"packbox: gap {settings.gap:g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, SH 6.2)")
     for t in templates:
         t.pts = None; t.kernels = {}; t.profiles = {}; t.orients = None; t.ext = {}   # settings may have changed
         reclassify(t, settings)
+        g_req = (t.rules or {}).get("gap")
+        if g_req and float(g_req) < GAP_MIN:
+            log(f"packbox: {t.name}: part gap {float(g_req):g} mm -> {GAP_MIN:g} mm: no gap below {GAP_MIN:g} mm (C-GAP, SH 6.2)")
         log(f"  {t.name:28s} x{t.qty:<3d} {t.info['dims']} mm  classes: {', '.join(t.info['classes']) or '-'}  "
             f"gap {pk.part_gap(t):g} mm  {part_grouping(t, settings)}")
     t0 = time.time()
@@ -2828,7 +2848,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         try:
             import packbox_optimizer as po
             placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
-                                                    progress=progress, cancel=cancel, frames=fr, seed=settings.seed)
+                                                    progress=progress, cancel=cancel, frames=fr, seed=settings.seed,
+                                                    evals=settings.optimizer_evals, t_full=t_pack)
         except Cancelled:
             raise
         except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
@@ -2840,6 +2861,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             opt_res = dict(method="none", error=err, chains=0, processes=0, evaluations=0, rounds=0,
                            runtime_s=round(time.time() - tg, 1), J_greedy=round(J_greedy, 3), J_optimizer=round(J_greedy, 3),
                            J_final=round(J_greedy, 3), improved=False, moves_accepted={}, budget_s=round(budget, 1),
+                           seed=settings.seed, stopped_by="error", trace_coarse=[],
                            trace=[[0.0, round(J_greedy, 3), round(max((float(p.hi[2]) for p in placed), default=0.0), 1),
                                    sum(ctx.part(p.template)["count"] for p in placed)]])
         pk.timing["optimizer"] = time.time() - tg
@@ -2858,7 +2880,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             f"{comp_res['placed_before']} -> {comp_res['placed_after']} placed, J {comp_res['score_before']} -> {comp_res['score_after']}, "
             f"moves {comp_res['moves']} ({comp_res['tried']} tried) in {comp_res['runtime_s']} s")
         pk.timing["compaction"] = time.time() - tcm
-        stages.append(dict(stage="compaction", J=comp_res["score_after"]))
+        stages.append(dict(stage="compaction", J=round(objective(placed, unplaced, ctx)[0], 3)))
     # ---- cross-section optimizer (P-JUMPS): jump cost only, height limit H0 + allowance
     cs = None
     if placed:
