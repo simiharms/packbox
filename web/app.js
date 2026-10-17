@@ -889,7 +889,7 @@ function renderCS(s) {
     + tile(`${Math.round(100 * jc.max5)} %`, `largest change per 5 mm · limit ${Math.round(100 * jc.L5)} %`, jc.max5 > jc.L5 ? 'badt' : 'okt')
     + tile(`${ma ? fmt(ma.peak_cm2, 0) : '–'} cm²`, 'peak fused area')
     + `<div class="vlist">${jc.viol.length ? `<b class="bad">⚠ ${jc.viol.length} violation${jc.viol.length > 1 ? 's' : ''} of the SH limits</b><ul>${jc.viol.slice(0, 6).map((v) => `<li>${esc(violText(v))}</li>`).join('')}${jc.viol.length > 6 ? `<li>… ${jc.viol.length - 6} more</li>` : ''}</ul>`
-      : '<span class="ok">✓ within the SH limits</span>'}${mb ? `<div class="muted small">optimizer: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm² in ${cs.runtime_s ?? '–'} s · height limit ${fmt(cs.height_limit_mm, 0)} mm</div>` : ''}</div>`;
+      : '<span class="ok">✓ within the SH limits</span>'}${jc.taper.length ? `<div class="muted small">start and end of the build against empty powder: not counted (SH 8.3.2)</div>` : ''}${mb ? `<div class="muted small">optimizer: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm² in ${cs.runtime_s ?? '–'} s · height limit ${fmt(cs.height_limit_mm, 0)} mm</div>` : ''}</div>`;
   $('cs-legend').innerHTML = (mb ? '<span><i class="base"></i>after packing</span><span><i class="now"></i>after optimizer</span>' : '<span><i class="now"></i>fused area</span>')
     + '<span><i class="r1"></i>change / 1 mm</span><span><i class="r5"></i>/ 5 mm</span><span><i class="lim"></i>SH limits</span>';
   const rows = [], top = s.used_height_mm, dz = cs.dz_mm, n = cs.after.length;

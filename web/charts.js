@@ -36,8 +36,12 @@ export function jumpCheck(cs, summ) {
   const j = summ.jumps || {};
   const L1 = j.limit_1mm ?? (prof === 'fast' ? 0.5 : 0.4), L5 = j.limit_5mm ?? 0.25;
   const rj = relJumps(cs.after, cs.dz_mm, summ.used_height_mm || cs.after.length * cs.dz_mm);
-  let viol = j.violations;
-  if (!Array.isArray(viol)) {
+  let viol = j.violations, taper = [];
+  if (Array.isArray(viol)) {
+    // the onset / end of the build against empty powder is no violation (SH 8.3.2): kind 'taper' (engine 3.0)
+    taper = viol.filter((v) => v.kind === 'taper');
+    viol = viol.filter((v) => v.kind !== 'taper');
+  } else {
     viol = [];
     const scan = (r, k, L, kind) => {
       let run = null;
@@ -50,8 +54,9 @@ export function jumpCheck(cs, summ) {
     scan(rj.r1, rj.k1, L1, '1mm'); scan(rj.r5, rj.k5, L5, '5mm');
     rj.gaps.forEach(([a, b]) => viol.push({ z_mm: (a + b) / 2, kind: 'gap', value: b - a, limit: 5 }));
   }
-  const max1 = j.max_rel_1mm ?? Math.max(0, ...rj.r1), max5 = j.max_rel_5mm ?? Math.max(0, ...rj.r5);
-  return { L1, L5, rj, viol, max1, max5, ok: j.ok ?? viol.length === 0 };
+  const max1 = j.max_rel_1mm_interior ?? j.max_rel_1mm ?? Math.max(0, ...rj.r1);
+  const max5 = j.max_rel_5mm_interior ?? j.max_rel_5mm ?? Math.max(0, ...rj.r5);
+  return { L1, L5, rj, viol, taper, max1, max5, ok: j.ok ?? viol.length === 0 };
 }
 
 /* fused area per height (vertical like the build) + a strip with the relative change and the SH limits.
@@ -127,7 +132,8 @@ export function fusedAreaChart(host, cs, summ, { onHover, onPin } = {}) {
 
 export function violText(v) {
   if (v.kind === 'gap') return `near-zero gap of ${fmt(v.value, 0)} mm at ${fmt(v.z_mm, 0)} mm (SH 8.3.2)`;
-  const w = v.kind === '5mm' || v.kind === 'rel5' ? 'per 5 mm' : 'within 1 mm';
+  const k = v.window || v.kind;
+  const w = k === '5mm' || k === 'rel5' ? 'per 5 mm' : 'within 1 mm';
   return `${Math.round(100 * v.value)} % ${w} at ${fmt(v.z_mm, 0)} mm (limit ${Math.round(100 * v.limit)} %)`;
 }
 
