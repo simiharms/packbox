@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Writes RULES.md from the rule book (packbox_rules.py), so the documentation always matches the code.
+
+    python docs/gen_rules_md.py            (from the packbox folder)
+"""
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import packbox_rules as pr  # noqa: E402
+
+GOALS = pr.GOALS
+
+
+def table(rows, head):
+    out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    out += ["| " + " | ".join(str(c).replace("|", "/").replace("\n", " ") for c in r) + " |" for r in rows]
+    return "\n".join(out)
+
+
+def main():
+    L = []
+    L.append(f"# Rule book of packbox {pr.RULEBOOK_VERSION}\n")
+    L.append("This file is generated from `packbox_rules.py` by `docs/gen_rules_md.py`; edit the code, not this file.\n")
+    L.append("## Sources\n")
+    L.append(table([(k, v) for k, v in pr.SOURCES.items()], ["key", "document"]))
+    L.append("\nPage numbers are the printed page numbers of each document.\n")
+    L.append("## Hierarchy: which rule wins\n")
+    L.append("When two rules pull a part in different directions, the higher level wins. Inside levels 2 and 3 the "
+             "rules are weighed against each other with the part's goal mix (look & feel / accuracy / mechanical), "
+             "see the weight table.\n")
+    L.append(table([(f"L{k}", v) for k, v in pr.LEVELS.items()], ["level", "meaning"]))
+    L.append("\nThe build setting **rule priority** decides the listed conflicts: `hp` (default) follows the official "
+             "HP guide, `shop` follows the Slicing Handbook. Decisions of the owner (USER) override both.\n")
+    L.append("## Rules\n")
+    for scope, title in (("constraint", "Hard constraints"), ("orientation", "Orientation (per part)"),
+                         ("placement", "Placement (per part)"), ("build", "Build level (holistic)"),
+                         ("process", "Process advice")):
+        rows = [r for r in pr.RULES if r["scope"] == scope]
+        if not rows:
+            continue
+        L.append(f"### {title}\n")
+        for r in rows:
+            L.append(f"**{r['id']} — {r['title']}** (L{r['level']})  ")
+            L.append(f"*Sources:* {'; '.join(r['sources'])}  ")
+            L.append(f"*Rule:* {r['rule']}  ")
+            L.append(f"*packbox:* {r['impl']}" + (f"  \n*Terms:* {', '.join(r['terms'])}" if r["terms"] else "")
+                     + (f"  \n*Conflicts:* {', '.join(r['conflicts'])}" if r["conflicts"] else "") + "\n")
+    L.append("## Weights per goal\n")
+    L.append("Each orientation and placement term costs 0 (ideal) to about 1. A part's weight for a term is the "
+             "share-weighted mix of the three goal columns (Balanced = 1/3 each). Explicit part requirements (face "
+             f"roles, load axis) weigh {pr.L1_WEIGHT:g} whatever the goal; 'holes / threads critical' multiplies the "
+             f"hole term by {pr.HOLES_CRITICAL_X:g}.\n")
+    rows = [(k, pr.TERM_RULE.get(k, ""), *[f"{w:g}" for w in pr.TERM_WEIGHTS[k]]) for k in pr.TERM_WEIGHTS]
+    L.append(table(rows, ["term", "rule", "look & feel", "accuracy", "mechanical"]))
+    L.append("\nMaterial and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x1.4 (HP56 p28, p30); "
+             "Standard profile: small features up x1.5 (bubbles), Balanced: vertical thin walls x1.5 (porosity) "
+             "(HP56 p33). Tiger stripes only for PA12S / PA12W; PA12W bottom faces and PA12FR tops only for those "
+             "materials. Stair-stepping limits: " + ", ".join(
+                 f"{m} {p}: {pr.stair_limits(m, p)[0]:g}/{pr.stair_limits(m, p)[1]:g} deg"
+                 for m, p in (("PA12", "balanced"), ("PA12", "fast"), ("PA12W", "balanced"))) + " (up/down, HP56 p24).\n")
+    L.append("## Conflicts and how they are resolved\n")
+    for c in pr.CONFLICTS:
+        L.append(f"**{c['id']} — {c['title']}**  ")
+        L.append(f"*HP:* {c['hp']}  ")
+        L.append(f"*Shop:* {c['shop']}  ")
+        L.append(f"*HP first:* {c['resolution']['hp']}  ")
+        L.append(f"*Shop first:* {c['resolution']['shop']}\n")
+    L.append("## Terms the guides do not define, and how packbox quantifies them\n")
+    L.append(table([(k, v) for k, v in pr.UNDEFINED_TERMS.items()], ["term", "packbox"]))
+    L.append("")
+    Path(__file__).resolve().parent.parent.joinpath("RULES.md").write_text("\n".join(L) + "\n")
+    print("RULES.md written")
+
+
+if __name__ == "__main__":
+    main()
