@@ -1319,8 +1319,8 @@ def page_parts(doc, job, terms):
         unpl.setdefault(id(t), []).append(c)
     rows, n_inexact = [], 0
     ts = list(job.templates)
-    if not ts and job.s.get("per_part"):
-        for d in job.s.get("per_part") or []:
+    if not ts and isinstance(job.s.get("per_part"), list):
+        for d in (d for d in job.s["per_part"] if isinstance(d, dict)):
             rows.append(dict(part={"text": str(d.get("name", "?")), "weight": "bold",
                                    "swatch": job.color_by_name.get(str(d.get("name")), (0.6, 0.62, 0.66))},
                              pos={"text": f"placed {d.get('placed', '?')} / {d.get('requested', '?')}  ·  "
@@ -1954,7 +1954,7 @@ def _checklist(job, terms):
     elif job.unplaced:
         out.append(("FAIL", f"{job.n_placed} of {job.n_req} placed; not placed: {_short_list(job.unplaced, 5)}"))
     else:
-        pp = [d for d in (s.get("per_part") or []) if isinstance(d, dict)]
+        pp = [d for d in (s.get("per_part") if isinstance(s.get("per_part"), list) else []) if isinstance(d, dict)]
         detail = ", ".join(f"{d.get('name')} {d.get('placed')}/{d.get('requested')}" for d in pp[:4])
         out.append(("PASS", f"all {job.n_req} copies placed" + (f" ({detail}{' ...' if len(pp) > 4 else ''})" if detail else "")))
     # 2 mesh errors
