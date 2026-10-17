@@ -62,7 +62,8 @@ check (parts) covers every format.
   materials (PA12, PA12W, TPU, PA12FR), rule priorities, a scarce box, C-PARALLEL, critical parts.
 * **trap** - optimizer traps (requirement 3): instances where greedy placement with the centre pull of critical parts
   takes the middle with the first part and leaves no room for the rest; a known layout places everything.
-  Skipped with INFO while `packbox_optimizer` is not importable.
+  Skipped with INFO while `packbox_optimizer` is not importable; the job still runs and the INFO row says whether
+  greedy placement misses the layout (with the v2.5 engine it places 1 of 2 and 1 of 4 parts: the traps hold).
 * **robust** - open mesh, inverted normals, two bodies in one STL, two solids in one STEP, a 2 mm cube (cage), a
   500 mm bar (cannot fit), a bracket exported in inches; all that load are packed in one audited job.
 * **random** - `--random N` parts of random kinds, sizes, orientations in the file and formats: analysis check plus
@@ -155,7 +156,7 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 | PARTS | `analyze` of every test part and format: classes, holes, cavities, watertight, thin share | equal / within the expected range | FAIL with the diagnosis | PB, UNDEFINED_TERMS |
 | ISSUE-MAP | `issue_map` of the ISSUE_CASES: expected problems coloured, unexpected ones not; consistency with `hp_penalty` as ISSUES | all | FAIL | PB, packbox_rules.ISSUES |
 | REGION | `seed_face` + `segment_region` from the picked point: area, largest angle to the seed normal, share of the part (fillet box: top + fillet bands to 70 deg; chamfer box and pocket: exactly the planar face; sphere: the 70 deg cap; filleted cylinder: disc + torus band) | area in range, angle <= drift + 1 deg, < 60 % of the part | FAIL | USER req. 4, HP56 p7-8 |
-| TRAP | parts placed and height in the trap job | all placed, every L0 check PASS | FAIL: the optimizer misses the known layout; INFO skipped (no optimizer) | USER req. 3, DESIGN 3.5 |
+| TRAP | parts placed and height in the trap job | all placed, every L0 check PASS | FAIL: the optimizer misses the known layout; INFO skipped (no optimizer, greedy result shown) | USER req. 3, DESIGN 3.5 |
 | ROBUST | load of each robustness file (templates, watertight); oversize part unplaced | as expected | FAIL wrong result; WARN load refused with a message | PB |
 | LOAD | your folders' files load (watertight) | loads | WARN open mesh; ERROR load failed | PB |
 | CRASH | the packing job | no exception (packing and audit time in the value) | ERROR with the traceback | PB |

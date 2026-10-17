@@ -249,10 +249,9 @@ def job_robust(a, prof, out, log):
 
 
 def job_trap(name, a, prof, out, log):
+    """the trap job; without packbox_optimizer the trap is skipped (INFO) and only the greedy result is reported, to
+    show the instance is a trap for this engine"""
     kind, params, qty, rules, box, known = TRAPS[name]
-    if not optimizer_available():
-        return [row(f"trap_{name}", "-", "TRAP", "INFO", "skipped", known,
-                    "packbox_optimizer is not importable yet (DESIGN 3.5): trap not run")], None
     part = tp.make(kind, out / "trap", ("stl",), name=f"trap_{name}", **params)
     ts = load_part(part, "stl", qty, rules)
     s = settings_for(a, prof, box=box, optimizer_time=max(10.0, 2 * float(prof["budget"])))
@@ -260,9 +259,14 @@ def job_trap(name, a, prof, out, log):
     if jr is None:
         return res, None
     ok = jr["placed"] == qty and jr["unplaced"] == 0
+    got = f"{jr['placed']}/{qty} placed, height {jr['height_mm']} mm, optimizer {jr['optimizer'] or '-'}"
+    if not optimizer_available():
+        res.append(row(f"trap_{name}", part.name, "TRAP", "INFO", got, known,
+                       "packbox_optimizer is not importable yet (DESIGN 3.5): trap skipped; "
+                       + ("greedy placement already finds the layout" if ok else "greedy placement misses it: the trap holds")))
+        return res, jr
     l0 = [r for r in res if r["rule"] in ("INV-box", "INV-gap", "C-BOX", "C-GAP") and r["status"] == "FAIL"]
-    res.append(row(f"trap_{name}", part.name, "TRAP", "PASS" if ok and not l0 else "FAIL",
-                   f"{jr['placed']}/{qty} placed, height {jr['height_mm']} mm, optimizer {jr['optimizer'] or '-'}", known,
+    res.append(row(f"trap_{name}", part.name, "TRAP", "PASS" if ok and not l0 else "FAIL", got, known,
                    "" if ok else "the optimizer misses the known better layout (requirement 3)"))
     return res, jr
 
