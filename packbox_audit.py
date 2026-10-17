@@ -787,18 +787,28 @@ class _Audit:
         if not info.get("long_thin"):
             return self.na("O-LONG", "not thin & long", c.label)
         a = _from_vertical(c.R @ np.array(info["_long_axis"]))
-        big = info.get("length", 0) > float(self.s.big_part_mm)
-        horiz = self.mode == "shop" or big
-        ok = a >= 80.0 if horiz else a <= 10.0
-        self.judge("O-LONG", c, ok, f"long axis {a:.0f} deg from vertical, length {info.get('length', 0):.0f} mm",
-                   "horizontal (>= 80 deg)" if horiz else "vertical (<= 10 deg)", ("long",), "K2, K20")
-        if not big:                                               # K2: HP56 vertical, SH horizontal; the priority decides
-            other_ok = a <= 10.0 if self.mode == "shop" else a >= 80.0
-            self.add("O-LONG", c.label, "INFO", f"{'horizontal' if a >= 80 else 'vertical' if a <= 10 else 'inclined'} ({a:.0f} deg)",
-                     f"{'hp' if self.mode == 'shop' else 'shop'} variant: " + ("vertical (HP56 p18)" if self.mode == "shop" else
-                                                                             "horizontal (SH 5.4)"),
-                     f"K2 resolved by rule priority '{self.mode}' for a small thin & long part (<= {float(self.s.big_part_mm):g} mm, "
-                     f"the rule book's size threshold: HP56 defines none); the other variant is {'met' if other_ok else 'not met'}")
+        big_mm = float(c.prio.get("_big_mm", self.s.big_part_mm))
+        big = info.get("length", 0) > big_mm
+        # K2 as the rule book resolves it: the long axis horizontal in both modes (HP56 p14 along Y, p18 'minimize Z',
+        # 'vertical (sideways)' = on its side, p15 / p17; SH 5.4). HP first, a strip (middle >= 1.5 x thin dimension)
+        # stands on its edge when small and lies flat when big; shop first, the other rules decide.
+        d = info.get("dims") or [1.0, 1.0, 1.0]
+        strip = d[1] >= 1.5 * d[2]
+        value = f"long axis {a:.0f} deg from vertical, length {info.get('length', 0):.0f} mm"
+        e = None
+        if strip:
+            e = _from_vertical(c.R @ np.array(info["_thin_axis" if big else "_mid_axis"]))
+            value += f", {'thin' if big else 'middle'} axis {e:.0f} deg from vertical"
+        edge = "flat (thin axis vertical)" if big else "on its edge (middle axis vertical)"
+        ok = a >= 80.0 and (self.mode == "shop" or e is None or e <= 10.0)
+        self.judge("O-LONG", c, ok, value, "long axis horizontal (>= 80 deg)" + (f", the strip {edge}" if strip and
+                                                                               self.mode != "shop" else ""), ("long",), "K2, K20")
+        if strip:                                                 # K2: where HP first and shop first still differ
+            other = "shop" if self.mode == "hp" else "hp"
+            self.add("O-LONG", c.label, "INFO", value, f"{other} variant: " + (f"strip {edge} (HP56 p14-18, size threshold "
+                     f"big_part_mm {big_mm:g} mm: HP56 defines none)" if other == "hp" else "horizontal, edge or flat as the "
+                     "other rules decide (SH 5.4)"), f"K2 resolved by rule priority '{self.mode}'; the {other} variant is "
+                     + ("met" if (a >= 80.0 and (other == "shop" or e <= 10.0)) else "not met"))
         if info.get("cylindrical") and (c.t.rules or {}).get("load_axis") is None:
             self.add("O-LONG", c.label, "INFO", f"long axis {a:.0f} deg from vertical", "-",
                      "K20: shaft-like part - the long rule decides over 'cylinders vertical'")
@@ -846,8 +856,10 @@ class _Audit:
         m = c.t.mesh; a = m.area_faces[tfi]
         nz = np.abs(m.face_normals[tfi] @ c.R[2])
         vert = float(a[nz < math.sin(math.radians(15))].sum() / a.sum())
-        horiz = float(a[nz >= math.cos(math.radians(5)) - 1e-9].sum() / a.sum())
-        value = f"{100 * vert:.0f} % of the thin walls within 15 deg of vertical, {100 * horiz:.0f} % horizontal"
+        # horizontal as the rule book's issue map has it for shop first (packbox_rules.issue_map: thin faces more than
+        # 15 deg from horizontal are coloured); K1's 3-5 deg panel tilt stays horizontal
+        horiz = float(a[nz >= math.cos(math.radians(15)) - 1e-9].sum() / a.sum())
+        value = f"{100 * vert:.0f} % of the thin walls within 15 deg of vertical, {100 * horiz:.0f} % within 15 deg of horizontal"
         # K9, resolved by the rule priority (packbox_rules: hp_penalty's thinwall term follows the same variant)
         variants = {"hp": (vert <= 0.25, "<= 25 % within 15 deg of vertical (HP56 p32 / p34, HP first)"),
                     "shop": (horiz >= 0.75, ">= 75 % horizontal, face-down rather than inclined (SH 3.3 / 10.6, shop first)")}

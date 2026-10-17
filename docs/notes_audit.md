@@ -17,6 +17,10 @@
   * JUMPS: engine interior fields (`*_interior`, `ok_interior`) when reported; older figures include the onset
   * testbench: density_pct = used-height density (+ box_fill_pct); API 404 / 501 FAIL (--lenient skips);
     robust_oversize 700 mm; test parts: flat-panel span = longest in-plane dimension, strip_panel kind
+  * rebased on v3 3ce47a0 (rule book RULES-1..9) and followed it: O-LONG judges K2 as now resolved (long axis
+    horizontal in both modes; HP first a small strip on its edge, a big one flat), O-THINWALL's shop variant counts
+    thin faces within 15 deg of horizontal (as issue_map colours them), test-part rods are dense above dense_wall
+    (RULES-6) with the random rod diameters clear of the threshold; the span reading now agrees (RULES-7)
 
 * run 2 (v3k-audit-cont, 2026-10-17)
   * done: merged v3 (issue_map); packbox_testparts self-test; audit smoke test (fixed a method / attribute clash in
@@ -44,7 +48,6 @@ Open after run 3 (owners: rule book / engine):
 
 | where | finding | proposed fix |
 |---|---|---|
-| packbox_rules.py:844 `analyze` | the flat-panel span is the middle dimension (`b >= 100`); UNDEFINED_TERMS documents 'span >= 100 mm' and SH 5.1.3 speaks of span or diameter: a 150 x 50 x 3 strip (and the 100 x 70 relief plates) are no flat panels, so no K1 tilt. PARTS FAILs (KNOWN_FINDINGS) until decided | `a >= 100.0` (longest in-plane dimension), or document 'span = middle dimension' and revert `_expect` |
 | packbox_core.py:724 `Packer.part_gap` | no lower clamp: a part gap of 1 mm is honoured (INV-gap / C-GAP FAIL now) | `max(g, 3.0)` (K13: the app never goes below 3 mm) |
 | packbox_core.py `orientations` | orientations kept after the fit / quality filters may carry orientation_penalties' estimated O-XSEC (ORI-optimal INFO 'estimated O-XSEC') | rescore O-XSEC exactly for the kept candidates (penalty and terms) |
 | packbox_optimizer.py trace | the trace mixes the exact greedy / final J with the coarse decoder's J, so 'best J' rises (INV-summary optimizer FAIL); DESIGN 3.5: trace = best J | one scale in the trace (exact J, or label the coarse entries) |

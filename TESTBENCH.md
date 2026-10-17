@@ -122,11 +122,11 @@ against), INFO when the weight is lower. Orientation rules are judged once per t
 | O-BLEED | bleed (flat overhang above the base) | <= 5 % | (K3, see O-FIRST) | HP56 p26 |
 | O-HEIGHT | height / length | <= lowest candidate + 0.05 | - | HP56 p18-20, SH 5.3 |
 | O-WARP | tilt of the thin axis of flat & thin parts | flat (<= 3 deg); small parts also sideways along Y; shop first + flat panel: 3-5 deg | K1 (HP flat vs. SH 3-5 deg) for flat panels, K17 (small thin parts with thin walls) | HP56 p11, p14-17, SH 2.1.1, 5.1.3, 5.4, 11 |
-| O-LONG | long axis of thin & long parts | horizontal (>= 80 deg) when big or shop first, else vertical (<= 10 deg) | INFO K2 'resolved by rule priority' for parts <= big_part_mm (other variant met or not); INFO K20 for shafts | HP56 p13, p18, SH 5.4, HP17 |
+| O-LONG | long axis of thin & long parts; for strips (middle >= 1.5 x thin) the middle / thin axis | long axis horizontal (>= 80 deg) in both modes; HP first a strip on its edge when <= big_part_mm, flat when bigger (<= 10 deg) | INFO K2 'resolved by rule priority' for strips (other variant met or not); INFO K20 for shafts | HP56 p13, p18, SH 5.4, HP17 |
 | O-LONGY | share of the long axis along X (every copy) | <= sin 15 deg | - | HP56 p14 |
 | O-HOLES | every cylinder / hole cluster axis | <= 10 deg from vertical | (K18 noted) | HP56 p11, p16, SH 5.2.4, 5.4 |
 | O-SMALL | area-weighted height of thin regions from the part centre | <= 0 (pointing down) | - | HP56 p7, p10-11, p33 |
-| O-THINWALL | thin-wall area within 15 deg of vertical / within 5 deg of horizontal | HP first: <= 25 % vertical; shop first: >= 75 % horizontal (K9 resolution) | INFO K9 when the other variant disagrees | HP56 p32, p34, SH 3.3, 10.6 |
+| O-THINWALL | thin-wall area within 15 deg of vertical / within 15 deg of horizontal (as issue_map colours them) | HP first: <= 25 % vertical; shop first: >= 75 % horizontal (K9 resolution) | INFO K9 when the other variant disagrees | HP56 p32, p34, SH 3.3, 10.6 |
 | O-RIBS | normal of the big flat face of ribbed parts | z >= 0.87 (face up, ribs down) | - | HP56 p14 |
 | O-HOLLOW | horizontal area of parts with an enclosed cavity | <= 5 % | - | HP56 p35-36 |
 | O-DENSE | angle of the closest box axis to vertical | >= 20 deg | - | HP56 p15, SH 10.3 |
