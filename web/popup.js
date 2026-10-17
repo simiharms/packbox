@@ -244,6 +244,7 @@ async function refreshIssues() {
     const [imported, best] = await Promise.all(['imported', 'best'].map((o) => api(`/api/part/${c.part.uid}/issues?orient=${o}&${q}`)));
     if (cur !== c || seq !== c.iseq) return;
     for (const d of [imported, best]) d.maskArr = decodeMask(d.mask);
+    for (const d of Object.values(c.iss || {})) d?.prep?.g.dispose();      // the colour buffers of the old maps
     c.iss = { imported, best };
     if (issuesOn) showTab(c.tab, false, view.content.userData.kind === (c.tab === 'rule' ? 'rule' : 'part'));
   } catch (e) {

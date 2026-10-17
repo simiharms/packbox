@@ -113,6 +113,7 @@ async function showJobIssues() {
       setLabel('<b>Issue map</b> — computing the problems of the placed parts …');
       const data = await api(`/api/job/${id}/issues`);
       for (const t of Object.values(data.templates)) for (const v of t.variants) v.maskArr = decodeMask(v.mask);
+      for (const t of Object.values(jobIss?.data.templates || {})) for (const v of t.variants) v.prep?.g.dispose();
       jobIss = { id, data };
     }
     const { data } = jobIss, keys = Object.keys(data.templates);
@@ -167,6 +168,7 @@ async function showPartIssues(p, keepView) {
     if (currentPreview !== p || colorMode !== 'issues') return;
     d.maskArr = decodeMask(d.mask);
     d.prep = issueGeometry(prep, d.maskArr, legend.hidden);
+    partIss?.prep?.g.dispose();                   // the colour buffer of the previous map
     partIss = d;
     const mesh = view.dress(new THREE.Mesh(), d.prep, neutralColor());
     mesh.quaternion.setFromRotationMatrix(rotation4(d.R));
