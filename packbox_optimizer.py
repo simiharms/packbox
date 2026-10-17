@@ -137,7 +137,8 @@ class Chain:
         order, forced = sol.order(self.prob)
         start = None
         if k > 0 and self.snaps:
-            n = max(n for n in self.snaps if n <= k)
+            # the cache keeps every stride-th position only: a change before the first kept one decodes from scratch
+            n = max((n for n in self.snaps if n <= k), default=0)
             start = self.snaps[n] if n > 0 else None
         snaps = _Every(self.stride)
         placed, unplaced = self.pk.run(self.templates, order, forced=forced, state=start, snapshots=snaps, exact=False,
