@@ -595,7 +595,7 @@ a.lbtn { display: inline-block; text-decoration: none; margin: 4px 8px 0 0; }
 .ltip .k { color: #9aa3b2; }
 @media (max-width: 1100px) {
   .lsides { grid-template-columns: 1fr; } .lview { min-height: 260px; }
-  .lfb { grid-template-columns: 1fr; } .ljobs { border-right: none; padding-right: 0; max-height: 30vh; }
+  .lfb { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } .ljobs { border-right: none; padding-right: 0; max-height: 26vh; }
   .lmcols, .lstats { grid-template-columns: 1fr 1fr; }
   .lcopy { grid-template-columns: minmax(110px, 1fr) 80px auto; } .lcopy .cnote { grid-column: 1 / -1; } .lcopy .csaved { grid-column: 3; }
 }

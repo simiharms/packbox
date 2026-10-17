@@ -2,6 +2,56 @@
 
 ## Progress log (newest first)
 
+* **v4 learning run (v4-learn-ui)** — the owner's "setup for data labelling and machine learning, separate from the
+  packing algorithm, apart in a menu" on top of `packbox_learn` (backend unchanged).
+  * Header: a menu button ☰ at the far right (after the theme toggle) with **Rule book** (the former "Rules" button,
+    same `#rules-btn`) and **Learning**. When learned weights are switched on, the menu button carries a green dot and
+    the Learning entry says "weights vN on". The step flow is unchanged; `#learning` in the URL opens the view.
+  * Learning view (`web/learn.js`, a large dialog like the rule book; Escape closes it), three tabs:
+    * **Label orientations**: the next pair of `next_pairs` - the same part twice, A and B, in two viewers (`Viewer`
+      of `viewer.js`; a drag in one turns the other the same way; Iso / Top / Front / Side / fit for both), each with
+      its rule-book penalty, size in that orientation and the five largest contributions w × term (rule id links to
+      the rule book), a tag when the candidate is one the quality filter rejected. Buttons and keys: A / ← "A is
+      better", B / → "B is better", E "Equal", X "Both bad", S skip (this session), 1–4 views, F fit; optional
+      defect tags (`DEFECTS`) of the worse one and a note. Counter: labels, decisive pairs (A / B and pairs from
+      print feedback) of `MIN_PAIRS`, how many are still needed, a meter. "Label the current parts" logs the parts of
+      step 1 with the build settings of step 2 (`log_parts`, no packing) and shows their pairs first.
+    * **Print feedback**: the logged builds that placed copies, newest first (parts-only records are counted, not
+      listed), with copies checked and rating. A build: header (box, copies, height, density, learned weights
+      version), a top / front layout (one rectangle per copy, hover a row or part to find it, click a rectangle to
+      jump to its row), a 1–5 star rating with `BUILD_DEFECTS` and a note, and per part every copy as in the 3MF /
+      STEP names (`<part>_<copy>`, z range): – / OK / defects (+ `DEFECTS` tags) and a note, "all OK" per part,
+      "Save feedback" posts the changed copies. Saved feedback is shown (✓) and can be changed.
+    * **Model**: tiles (jobs, orientation labels A/B vs equal / both bad, copies with print feedback and the training
+      pairs they give, rated builds), Train (the log lines; "Not enough data yet" below `MIN_PAIRS` / `MIN_BUILDS`),
+      agreement with the labels of the rule book vs the learned model (cross-validated from 30 pairs), the learned
+      multipliers per term as one horizontal bar series on a log axis 0.5×–2× around 1× (dashed bounds, values as
+      text, hover tip), the switch "Use learned weights in packing" (`Store.set_active`; disabled until a model
+      exists), model version / date, the data folder and "Export data (zip)".
+  * Endpoints (`packbox_app.py`, same Host / X-Packbox / Origin / size rules as the rest of the API):
+    `GET /api/learn/status` (Store.stats + decisive / print / other pair counts, rated builds, term lists),
+    `GET /api/learn/next?n=&job=` (pairs with the part's classes, dims and the contributions of both sides),
+    `GET /api/learn/view.glb?job=&part=&i=` (the stored mesh in candidate i, centred on the floor; X-Extents),
+    `GET /api/learn/jobs`, `GET /api/learn/job/<id>` (parts, copies, feedback so far),
+    `GET /api/learn/export.zip`, `POST /api/learn/label {pair, winner, defects, note}`,
+    `POST /api/learn/log-parts {settings, uids?}`, `POST /api/learn/print {job, items: [{part, copy, ok, defects,
+    note}]}`, `POST /api/learn/build {job, rating, defects, note}`, `POST /api/learn/train`,
+    `POST /api/learn/activate {on}` (409 without a model). Notes are cut at 500 characters, unknown tags dropped.
+    Folder: `--learn-dir DIR`, else `packbox_learn.default_dir()` (PACKBOX_LEARN_DIR or ~/.packbox/learning); a
+    packing job of the app gets the same folder (Settings.learn_log stays on by default). `/api/config` has `learn`.
+  * Self-tests: API checks 30/30 (status, log-parts with / without parts, next, view glb incl. 404 / 400, labels
+    incl. bad winner / pair, defect filter, note cap, labelled pairs not offered again, train without data, activate
+    409, jobs, job, print / build incl. bad job / copy, export zip, missing X-Packbox / foreign Host / Origin 403).
+    Playwright 43/43 at 1440x900 (+1024x720), light and dark, no console errors: upload clamp ring STL + F_upper
+    STEP, confirm, menu (Escape, Rule book), Learning empty state, Label the current parts, 3 labels (key A, button
+    B with a defect and a note, key E), skip, views, Train -> "Not enough data", 22 more labels via the API, Train ->
+    model v1 with agreement and chart, switch on / off / on (menu dot), tooltip, export download, one Quick job from
+    the step flow (logged, learned weights v1 used), Print feedback (all OK, one copy with warpage + note, rating 4
+    with thermal lines), layout highlight. Screenshots: docs/ui_learn_1_label.png, ui_learn_2_feedback.png,
+    ui_learn_3_model.png, ui_learn_3b_model_dark.png.
+  * Wishes for packbox_learn (not changed here): `label_build` appends, and `_build_pairs` counts every rating of
+    a job - a re-rated build counts twice (the UI shows and counts the newest only); `Store.stats()` parses every job
+    record to count them; `stats()` could report the training pair counts (the app calls `_pairs_from_labels`).
 * **v4 run (v4-ui)** — the browser app for rule book 4.0 (HP documents and HP partners only) and the owner's v3 feedback.
   * Grouping per part only: the build-level "Identical parts" control and the Z-stagger input are gone. The part popup
     has "scattered" (default, no key in the rules) / "grouped" with the HP56 p17 explanation (copies side by side in
@@ -90,7 +140,8 @@
 | 4 Run | side panel | advanced run settings: run time (Normal / Quick), relax orientation, orientation search, search, attempts, optimizer time, workers, fused-area limits; compaction (+ time), cross-section + extra height, mesh in STEP; big Execute bottom right |
 | 5 Build room | `web/motion.js` | frames polled from `/frames`, parts glide (lerp / slerp), "show part motion" switch, stage list and progress |
 | 6 Result | `web/charts.js` | stats, relaxed-orientation note, density vs the HP56 targets, fused area per height with the jump / peak limits (hover = section), grouped parts, conflicts applied, advice, downloads incl. PDF, motion replay |
-| Rules | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts (HP56 / other HP and partner documents / packbox), catalogue |
+| Rules (menu ☰) | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts (HP56 / other HP and partner documents / packbox), catalogue |
+| Learning (menu ☰) | `web/learn.js` | label orientation pairs (A / B / equal / both bad), print feedback per copy and build, model: train, multipliers, "Use learned weights in packing", export |
 
 Viewer: views 1-4, ortho O, fit F, section S (caps, arrow keys), edges E, X-ray X (edges stay visible), outline B,
 depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only), hover tooltip, double-click focus, dark mode.
