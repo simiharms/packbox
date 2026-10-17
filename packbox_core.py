@@ -26,116 +26,33 @@ from scipy.spatial.transform import Rotation as Rot
 SUPPORTED = {".step", ".stp", ".stl", ".3mf"}
 TESS_TOL = 0.05                     # mm, B-rep -> mesh chordal tolerance (added to every safety check)
 
-BOX_PRESETS = {
-    "HP Jet Fusion 3200/4200/4210/5200 (380 x 284 x 380)": (380.0, 284.0, 380.0),
-    "HP Jet Fusion 5420W (380 x 284 x 380)": (380.0, 284.0, 380.0),
-    "HP Jet Fusion 540/580 (332 x 190 x 248)": (332.0, 190.0, 248.0),
-    "380 x 380 x 284": (380.0, 380.0, 284.0),
-}
+from packbox_rules import (                                          # the rule book (v3)
+    BOX_PRESETS, PRIORITIES, COSMETIC_W, HOLES_CRITICAL_X, GOALS, GOAL_LABELS, EMPHASIS_PRESETS, PRIORITY_LABELS,
+    ORIENT_RULES, RULES, CONFLICTS, TERM_WEIGHTS, MATERIALS, PRINT_PROFILES, goal_shares, mix_weights, part_shares,
+    part_weights, part_quality, part_grouping, analyze, reclassify, candidate_orientations, allowed_orientation,
+    hp_penalty, best_orientation, process_advice, dst_axis_name, rulebook_json, explain_terms, segment_region,
+    seed_face, region_info, face_role_regions)
+from packbox_geom import pool2, ball, dilate, fill_holes, surface_points, surface_samples
 
-# --------------------------------------------------------------------------- HP rule weights (rule -> goal matrix)
-# Each term is a cost of a part orientation (0 = ideal). The guide's flowchart (p5) is "general best practice" for
-# every goal, so every goal keeps a base weight on the flowchart rules; the goal chapters (p6-13) add emphasis.
-#  term    rule                                                                       guide              goals
-#  stair   surfaces 2-20 deg to horizontal (up-facing x1, down-facing x0.3)           p6, p8, p15, p21   look
-#  top     horizontal up-facing area anywhere (capillarity)                           p15, p16, p19      look (accuracy: p12 diagonal vs flat)
-#  last    horizontal up-facing area at the very top (abraded tops, last layer)       p5, p6, p19        all (flowchart), look++
-#  first   horizontal down-facing area at the very bottom - dense parts only         p6                 all (dense branch)
-#  height  part height / largest dimension ("place horizontally")                    p12, p13           accuracy (+ short builds)
-#  plate   extra height cost for plates / honeycombs (warpage)                       p12, p16           accuracy
-#  long    thin & long (>=10:1): vertical if <= 200 mm, horizontal if longer         p5                 all (flowchart)
-#  cyl     cylindrical bodies vertical, holes / small features in the XY plane       p5, p13            all (flowchart), accuracy++
-#  center  away from the borders, critical parts in the centre (placement)           p5, p10, p12, p20  all, accuracy++
-#  layer   no fused-area discontinuities (placement)                                  p10                accuracy
-#  jobh    short build height (placement: stronger gravity)                          p9                 mechanical
-#  diag    big planar faces 30-60 deg to the base plate (diagonal finish)             p12 (capillarity)  look  (shop rule, setting)
-# The guide has NO orientation rule for mechanical properties (p9 is build-level: print mode, fast cooling, low
-# packing density, short build), so the mechanical table is the flowchart base plus a short build.
-PRIORITIES = {
-    "look":       dict(stair=2.0, top=1.2, last=1.5, first=1.0, height=0.1, plate=0.4, long=1.5, cyl=0.4, center=0.3, layer=0.3, jobh=0.0, diag=1.5),
-    "accuracy":   dict(stair=0.3, top=0.3, last=0.6, first=0.6, height=0.6, plate=3.0, long=2.0, cyl=2.0, center=1.0, layer=1.0, jobh=0.0, diag=0.0),
-    "mechanical": dict(stair=0.3, top=0.2, last=0.6, first=0.6, height=0.5, plate=0.5, long=1.5, cyl=0.6, center=0.3, layer=0.3, jobh=1.0, diag=0.0),
-}
-COSMETIC_W = 3.0          # user-marked visible face pointing down (p6, p14): explicit customer wish, goal independent
-HOLES_CRITICAL_X = 3.0    # user flag "holes / threads critical": hole term x3
-GOALS = ("look", "accuracy", "mechanical")
-GOAL_LABELS = {"look": "Look & feel", "accuracy": "Dimensional accuracy", "mechanical": "Mechanical properties"}
-# presets lock the emphasis sliders; "custom" unlocks them (Settings.emphasis)
-EMPHASIS_PRESETS = {
-    "balanced":   dict(look=50, accuracy=50, mechanical=50),
-    "look":       dict(look=100, accuracy=0, mechanical=0),
-    "accuracy":   dict(look=0, accuracy=100, mechanical=0),
-    "mechanical": dict(look=0, accuracy=0, mechanical=100),
-}
-
-
-def goal_shares(priority="balanced", emphasis=None):
-    """normalised share of each goal (sums to 1)"""
-    e = EMPHASIS_PRESETS.get(priority) if priority != "custom" else None
-    e = e or emphasis or EMPHASIS_PRESETS["balanced"]
-    v = {g: max(0.0, float(e.get(g, 0) or 0)) for g in GOALS}
-    tot = sum(v.values())
-    if tot <= 0:
-        v, tot = dict(EMPHASIS_PRESETS["balanced"]), 150.0
-    return {g: v[g] / tot for g in GOALS}
-
-
-def mix_weights(shares):
-    keys = PRIORITIES["look"].keys()
-    return {k: sum(shares[g] * PRIORITIES[g][k] for g in GOALS) for k in keys}
-
-
-PRIORITIES["balanced"] = mix_weights(goal_shares("balanced"))
-PRIORITY_LABELS = {"balanced": "Balanced", "look": "Look & feel", "accuracy": "Dimensional accuracy",
-                   "mechanical": "Mechanical properties", "custom": "Custom mix"}
-HP_RULES = [
-    dict(guide="Avoid the borders of the print bed (flowchart start); critical parts in the centre", page="5, 10, 12, 20",
-         rule="Side-wall distance slider; with quality > 0 a soft cost in the outer border band of the floor; parts marked critical (star) are pulled to the XY centre (3x)."),
-    dict(guide="Stair-stepping on surfaces 0-20 deg to horizontal; upside-down surfaces are smoother", page="6, 8, 15, 21",
-         rule="Penalty on the surface area tilted 2-20 deg (up-facing x1, down-facing x0.3)."),
-    dict(guide="Visible / cosmetic surfaces upside down", page="6, 14",
-         rule="Per part: pick the cosmetic face(s) in the preview; penalty when they do not face down (weight 3, goal independent)."),
-    dict(guide="Last area to be fused big? Rotate > 20 deg - unless that moves XY features and the last-layer surface does not matter (flowchart)", page="5, 6, 19",
-         rule="'last' term: near-horizontal up-facing area in the top 3 mm of the part (fades out at 20 deg). Base weight in every goal, highest for look & feel; hole/feature term competes with it."),
-    dict(guide="Capillarity: minimise the top surface area (diagonal placement)", page="12, 15, 18",
-         rule="'top' term: near-horizontal up-facing area anywhere on the part."),
-    dict(guide="Very dense parts: start and finish with a small area; hollow; >= 10 mm apart (elephant skin)", page="5, 6, 7, 18, 20",
-         rule="Dense = mean wall 2V/A >= 8 mm (setting; the guide gives no number). 'first' term for dense parts; their gap is raised to the dense value (default 10 mm) whenever the switch is on."),
-    dict(guide="Thin & long (>= 10:1): slow cooling, bottom of the bucket, vertical if <= 200 mm, horizontal if longer", page="5, 11",
-         rule="Long-axis term by the 200 mm rule (base weight in every goal); placed first in quality mode so they sit low; slow-cooling advice."),
-    dict(guide="Warpage: place parts horizontally, as low as possible; plates / honeycombs with minimum height, centred, +50 % cooling", page="12, 16",
-         rule="'height' and 'plate' terms (accuracy); gravity keeps parts low; cooling advice. Conflicts with the flowchart's tilt rule for big last areas - see RULES.md."),
-    dict(guide="Small features / holes on the XY plane; cylindrical bodies vertical", page="5, 13",
-         rule="Cylinder and hole axes from STEP faces (normals for meshes); per part 'holes / threads critical' triples the hole term."),
-    dict(guide="Avoid fused-area discontinuities: staircase instead of big areas in the same layer", page="10",
-         rule="Cross-section optimizer (switch) after packing, layer-balance term while packing."),
-    dict(guide="Mechanical: Mechanical print mode, fast cooling, low packing density, short build", page="4, 9, 17",
-         rule="No orientation rule in the guide: mechanical emphasis adds a short-build term (stronger gravity) and drives the process advice."),
-    dict(guide="Diagonal finish (shop rule, extends p12 'place diagonally'): big planar faces 30-60 deg to the base plate", page="12",
-         rule="'diag' term (look & feel, switch 'Diagonal finish'): area-weighted deviation of the big planar faces from the 30-60 deg band; orientation candidates at 30 / 45 / 60 deg."),
-    dict(guide="One print mode / cooling profile per job", page="4, 9, 11",
-         rule="Build-level advice checks all parts' goals: CONFLICT messages for Mechanical vs accurate parts and fast cooling vs warpage-prone parts."),
-]
-
-ORIENT_RULES = {"auto": "Auto (HP rules)", "free": "Free (best fit only)", "upright": "Upright only (spin about Z)",
-                "fixed": "Keep as imported"}
+HP_RULES = RULES                                                     # v2 name
 
 
 @dataclass
 class Settings:
     box: tuple = (380.0, 284.0, 380.0)
     gap: float = 5.0                  # min distance between parts
-    wall_xy: float = 5.0              # min distance to the side walls
-    wall_z: float = 3.0               # min distance to floor and top
+    wall_xy: float = 10.0             # min distance to the side walls (SH 6.2; HP56 p39: 10-15 mm edge)
+    wall_z: float = 5.0               # min distance to the floor (SH 6.2: 5 mm)
+    wall_top: float = 10.0            # min distance below the maximum height (SH 6.2: 10 mm)
     quality: float = 0.5              # 0 = max quantity (pure packing) ... 1 = max quality (HP rules dominate)
     priority: str = "balanced"        # preset: balanced | look | accuracy | mechanical | custom
     emphasis: dict = None             # custom goal emphasis {look, accuracy, mechanical} 0..100 (priority = custom)
-    grouping: str = "mixed"           # mixed (best fit, copies anywhere) | grouped (copies together, same orientation)
+    grouping: str = "scattered"       # build default for parts set to "build": scattered | grouped (per part: rules.grouping)
     orient_level: str = "normal"      # fast | normal | thorough
     attempts: int = 4                 # Monte Carlo restarts (order + strategy), parallel on all cores
     pitch: float | None = None        # voxel size, default box/150
     dense_gap: float = 10.0           # HP: >= 10 mm between dense parts (elephant skin), 0 = off
-    dense_wall: float = 8.0           # mm mean wall (2·V/A) from which a part counts as "very dense" (guide gives no number)
+    dense_wall: float = 10.0          # mm: dense = >= 10 % of the material inside walls thicker than this (HP56 flowcharts: > 10 mm)
     cross_section: bool = True        # HP p10: cross-section optimizer (balance the fused area over the height)
     cs_extra_height: float = 0.0      # mm the optimizer may add to the build height to stagger parts
     cs_time: float = 0.0              # s time budget of the optimizer, 0 = automatic
@@ -147,13 +64,21 @@ class Settings:
     cage_opening: float = 0.0         # mm grid opening, 0 = automatic (smaller than the parts, >= 1.5 mm)
     fine_k: int = 6                   # fast search: orientations evaluated at full resolution per part
     diag_finish: bool = True          # look & feel: big planar faces 30-60 deg to the base plate
-    diag_min: float = 30.0            # deg
-    diag_max: float = 60.0            # deg
+    diag_min: float = 20.0            # deg (SH 5.2.5: 20-45 deg; HP56 p8: > 20 deg)
+    diag_max: float = 45.0            # deg
     floor_first: bool = True          # fill the floor / lower part of the box before the build grows upwards
     floor_weight: float = 6.0         # cost of growing the build (x gravity); higher = flatter builds
     compact: bool = True              # Monte Carlo compaction after packing (lower build, more parts)
     compact_time: float = 0.0         # s, 0 = automatic
     workers: int = 0                  # parallel processes for attempts (0 = automatic)
+    material: str = "PA12"            # PA12 | PA12S | PA12W | PA12GB | PA12FR | TPU
+    print_profile: str = "balanced"   # balanced | standard | fast (stair-stepping limits, advice)
+    rule_priority: str = "hp"         # hp: official HP guide first on conflicts | shop: Slicing Handbook first
+    big_part_mm: float = 200.0        # "big part" (HP56 p18 flowchart does not define it; HP17 used 200 mm)
+    thin_wall_mm: float = 2.0         # thin walls / small features (HP56 p33: ~2 mm or less)
+    zstagger_mm: float = 5.0          # Z offset between neighbouring grouped identical parts (SH 5.5), 0 = off
+    floor_mode: str = "auto"          # auto: floor first only when the volume is scarce (USER) | always | off
+    optimizer_time: float = 0.0       # s budget of the global optimizer, 0 = automatic
 
     @staticmethod
     def from_dict(d):
@@ -167,6 +92,10 @@ class Settings:
         s.quality = float(np.clip(float(s.quality), 0.0, 1.0))
         if s.priority not in EMPHASIS_PRESETS and s.priority != "custom":
             s.priority = "balanced"
+        if s.grouping == "mixed":                                   # v2 name
+            s.grouping = "scattered"
+        if "wall_z" in d and "wall_top" not in d:                   # v2 job files: one value for floor and top
+            s.wall_top = max(float(s.wall_z), 0.0)
         s.cross_section = bool(s.cross_section)
         s.cs_extra_height = max(0.0, float(s.cs_extra_height or 0))
         return s
@@ -182,28 +111,6 @@ class Settings:
             return PRIORITY_LABELS.get(self.priority, self.priority)
         sh = self.shares()
         return "custom " + " / ".join(f"{g} {100 * sh[g]:.0f}%" for g in GOALS)
-
-
-def part_shares(t, settings: Settings):
-    """goal shares of one part: its own preset / custom mix, else the build's"""
-    r = t.rules if t is not None else {}
-    pr = r.get("priority")
-    if pr in EMPHASIS_PRESETS or (pr == "custom" and r.get("emphasis")):
-        return goal_shares(pr, r.get("emphasis"))
-    return settings.shares()
-
-
-def part_weights(t, settings: Settings):
-    w = mix_weights(part_shares(t, settings))
-    if not settings.diag_finish:
-        w["diag"] = 0.0
-    w["_diag"] = (float(settings.diag_min), float(settings.diag_max))
-    return w
-
-
-def part_quality(t, settings: Settings):
-    q = t.rules.get("quality") if t is not None else None
-    return float(np.clip(float(q), 0, 1)) if q is not None and q != "" else float(settings.quality)
 
 
 # =========================================================================== part data
@@ -293,344 +200,6 @@ def load_file(path, qty=1, step_mode="solid", rules=None, name=None) -> list[Tem
     return out
 
 
-# =========================================================================== part analysis (HP classes)
-def _brep_cylinder_axes(shape):
-    """area-weighted axis directions of cylindrical faces (holes weighted x1.5) - exact for STEP input."""
-    try:
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
-        from OCP.GeomAbs import GeomAbs_Cylinder
-        from OCP.GProp import GProp_GProps
-        from OCP.BRepGProp import BRepGProp
-        from OCP.TopAbs import TopAbs_REVERSED
-    except Exception:
-        return []
-    votes = []
-    for f in shape.Faces():
-        ad = BRepAdaptor_Surface(f.wrapped)
-        if ad.GetType() != GeomAbs_Cylinder:
-            continue
-        cyl = ad.Cylinder()
-        d = cyl.Axis().Direction(); ax = np.array([d.X(), d.Y(), d.Z()])
-        p = GProp_GProps(); BRepGProp.SurfaceProperties_s(f.wrapped, p); a = p.Mass()
-        # concave (hole): the face normal points towards the axis. The natural normal of a direct cylindrical
-        # surface points outwards, so a hole is a REVERSED face on a direct cylinder (or forward on an indirect one)
-        try:
-            reversed_ = f.wrapped.Orientation() == TopAbs_REVERSED
-            hole = reversed_ == bool(cyl.Direct())
-        except Exception:
-            hole = False
-        votes.append((ax, a * (1.5 if hole else 1.0), bool(hole), cyl.Radius()))
-    # cluster parallel axes
-    clusters = []
-    for ax, w, hole, r in votes:
-        for c in clusters:
-            if abs(c["ax"] @ ax) > 0.985:
-                c["w"] += w; c["holes"] += int(hole); break
-        else:
-            clusters.append(dict(ax=ax, w=w, holes=int(hole)))
-    return clusters
-
-
-def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0):
-    """Cylindrical patches of a tessellated mesh (holes and bosses), clustered by axis like _brep_cylinder_axes.
-    Adjacent facets of a tessellated cylinder meet at a small angle along edges parallel to its axis, so the
-    adjacency edges are grouped by direction and each connected face patch is tested: normals perpendicular to the
-    axis and spread around it (>= min_cover deg, so fillets do not count). A circle fit through the facet centres
-    along their normals tells a hole (normals point to the axis) from a boss. Holes weigh x1.5 as for STEP input."""
-    try:
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import connected_components
-        ang = np.degrees(mesh.face_adjacency_angles)
-        sel = (ang > 0.02) & (ang <= max_step)          # fine tessellations step < 0.5 deg; planes are ~0
-    except Exception:
-        return _mesh_cylinder_body(mesh)
-    if sel.sum() < 4:
-        return _mesh_cylinder_body(mesh)
-    fa = mesh.face_adjacency[sel]
-    ev = mesh.vertices[mesh.face_adjacency_edges[sel]]
-    d = ev[:, 1] - ev[:, 0]
-    d /= np.linalg.norm(d, axis=1, keepdims=True) + 1e-12
-    d *= np.where(d[np.arange(len(d)), np.argmax(np.abs(d), 1)] < 0, -1.0, 1.0)[:, None]   # sign-normalised
-    n, a, C = mesh.face_normals, mesh.area_faces, mesh.triangles_center
-    adj = mesh.face_adjacency
-    flat_all = adj[ang <= 0.02]
-    votes, free = [], np.ones(len(d), bool)
-    for _ in range(12):                                   # axis directions, most frequent first
-        if free.sum() < 4:
-            break
-        q = np.round(d[free] * 20).astype(int)
-        _, inv, cnt = np.unique(q, axis=0, return_inverse=True, return_counts=True)
-        inv = inv.ravel()
-        seed = d[free][np.argmax(inv == np.argmax(cnt))]
-        mem = free & (np.abs(d @ seed) > 0.985)
-        if mem.sum() < 4:
-            free[np.flatnonzero(free)[inv == np.argmax(cnt)]] = False
-            continue
-        free &= ~mem
-        ax = d[mem].mean(0); ax /= np.linalg.norm(ax)
-        inset = np.zeros(len(n), bool); inset[fa[mem].ravel()] = True
-        flat = flat_all[inset[flat_all[:, 0]] & inset[flat_all[:, 1]]]     # coplanar halves of one facet strip
-        e = np.vstack([fa[mem], flat])
-        _, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(n), len(n))), directed=False)
-        faces = np.flatnonzero(inset)
-        u1 = np.cross(ax, [1.0, 0, 0] if abs(ax[0]) < 0.9 else [0, 1.0, 0]); u1 /= np.linalg.norm(u1)
-        u2 = np.cross(ax, u1)
-        for c in np.unique(lab[faces]):
-            f = faces[lab[faces] == c]
-            if len(f) < 4 or np.median(np.abs(n[f] @ ax)) > 0.12:
-                continue
-            m = np.stack([n[f] @ u1, n[f] @ u2], 1)
-            m /= np.linalg.norm(m, axis=1, keepdims=True) + 1e-12
-            th = np.sort(np.degrees(np.arctan2(m[:, 1], m[:, 0])))
-            if 360.0 - np.max(np.diff(np.r_[th, th[0] + 360.0])) < min_cover:
-                continue
-            A = np.zeros((2 * len(f), 3)); A[0::2, 0] = 1; A[1::2, 1] = 1; A[0::2, 2] = m[:, 0]; A[1::2, 2] = m[:, 1]
-            s_r = np.linalg.lstsq(A, np.stack([C[f] @ u1, C[f] @ u2], 1).ravel(), rcond=None)[0][2]
-            hole = bool(s_r < 0)                          # centre = point - |r| * normal: normals point to the axis
-            # a strip of a sphere / torus is locally a cylinder too, but short and its surface continues smoothly
-            # past both ends; a real cylinder ends at sharp edges or is at least half a radius long
-            inp = np.zeros(len(n), bool); inp[f] = True
-            bnd = inp[adj[:, 0]] != inp[adj[:, 1]]
-            smooth = float((ang[bnd] < 20.0).mean()) if bnd.any() else 1.0
-            length = float(np.ptp(mesh.vertices[mesh.faces[f]].reshape(-1, 3) @ ax))
-            if smooth > 0.5 and length < 0.5 * abs(s_r):
-                continue
-            votes.append((ax, float(a[f].sum()) * (1.5 if hole else 1.0), hole))
-    if not votes:
-        return _mesh_cylinder_body(mesh)
-    clusters = []
-    for ax, w, hole in votes:
-        for c in clusters:
-            if abs(c["ax"] @ ax) > 0.985:
-                c["w"] += w; c["holes"] += int(hole); break
-        else:
-            clusters.append(dict(ax=ax, w=w, holes=int(hole)))
-    return clusters
-
-
-def _mesh_cylinder_body(mesh):
-    """fallback for coarse meshes: cylinder-like if face normals are (almost) all perpendicular to one axis and
-    spread around it."""
-    n, a = mesh.face_normals, mesh.area_faces
-    C = (n * a[:, None]).T @ n / a.sum()
-    w, v = np.linalg.eigh(C)                      # ascending
-    axis = v[:, 0]
-    lateral = a[np.abs(n @ axis) < 0.26].sum() / a.sum()
-    if w[0] < 0.2 and w[1] / max(w[2], 1e-9) > 0.55 and lateral > 0.55:
-        return [dict(ax=axis, w=lateral * a.sum(), holes=0)]
-    return []
-
-
-def analyze(t: Template):
-    m = t.mesh
-    obb = m.bounding_box_oriented
-    ext = np.array(obb.primitive.extents)
-    order = np.argsort(ext)[::-1]
-    a, b, c = ext[order]
-    axes = np.array(obb.primitive.transform)[:3, :3]      # columns = box axes
-    long_axis = axes[:, order[0]]
-    thin_axis = axes[:, order[2]]
-    area = float(m.area)
-    vol = None
-    if t.shape is not None:
-        try:
-            vol = abs(float(t.shape.Volume()))
-        except Exception:
-            vol = None
-    if vol is None and m.is_watertight:
-        vol = abs(float(m.volume))
-    t_eff = 2 * vol / area if vol and area > 0 else None          # ~ wall thickness for thin-walled parts
-    long_thin = a / max(b, 1e-6) >= 10.0
-    plate = (not long_thin) and c / max(b, 1e-6) <= 0.15
-    dense = t_eff is not None and t_eff >= Settings.dense_wall      # default; pack() applies the job's value
-    cyl = _brep_cylinder_axes(t.shape) if t.shape is not None else _mesh_cylinder_axes(m)
-    tot = sum(x["w"] for x in cyl) or 1.0
-    cyl_frac = sum(x["w"] for x in cyl) / (area * 1.5) if cyl else 0.0
-    t.info = dict(
-        dims=[round(float(x), 1) for x in sorted(ext, reverse=True)], length=float(a),
-        volume_cm3=round(vol / 1000, 2) if vol else None, area_cm2=round(area / 100, 1),
-        wall_mm=round(t_eff, 1) if t_eff else None, triangles=int(len(m.faces)), brep=t.shape is not None,
-        long_thin=bool(long_thin), plate=bool(plate), dense=bool(dense), cylindrical=bool(cyl and cyl_frac > 0.25),
-        holes=int(sum(x.get("holes", 0) for x in cyl)),
-        _long_axis=long_axis.tolist(), _thin_axis=thin_axis.tolist(),
-        _cyl=[dict(ax=x["ax"].tolist(), w=float(x["w"] / tot), holes=int(x.get("holes", 0))) for x in cyl],
-        _cyl_frac=float(min(cyl_frac, 1.0)),
-    )
-    # big planar faces (facets >= 3 % of the surface) for the diagonal-finish term
-    planes = []
-    try:
-        fa, fn = np.asarray(m.facets_area, float), np.asarray(m.facets_normal, float)
-        for k in np.argsort(-fa)[:12]:
-            if fa[k] >= 0.03 * area:
-                planes.append(dict(n=fn[k].tolist(), w=float(fa[k] / area)))
-    except Exception:
-        pass
-    t.info["_planes"] = planes
-    cls = [k for k in ("long_thin", "plate", "cylindrical", "dense") if t.info[k]]
-    t.info["classes"] = cls
-    return t.info
-
-
-# =========================================================================== orientations + HP penalty
-def candidate_orientations(t: Template, level: str) -> list[np.ndarray]:
-    mesh = t.mesh
-    cube = list(Rot.create_group("O"))
-    rs = list(cube)
-    if level in ("normal", "thorough"):
-        rs += [Rot.from_euler("z", 45, degrees=True) * g for g in cube]
-        try:
-            _, vecs = np.linalg.eigh(mesh.moment_inertia)
-            Rp = vecs.T.copy()
-            if np.linalg.det(Rp) < 0:
-                Rp[2] *= -1
-            rs += [g * Rot.from_matrix(Rp) for g in cube]
-        except Exception:
-            pass
-        try:
-            facets = sorted(zip(mesh.facets_area, mesh.facets_normal), key=lambda x: -x[0])[:3]
-            for _, nrm in facets:
-                base, _ = Rot.align_vectors([[0, 0, -1]], [nrm])
-                for k in range(8):
-                    rs.append(Rot.from_euler("z", 45 * k, degrees=True) * base)
-                for tilt in (30, 45, 60):                 # HP: tilt > 20 deg (last/first area); diagonal finish 30-60
-                    for k in range(4):
-                        rs.append(Rot.from_euler("z", 90 * k, degrees=True) * Rot.from_euler("x", tilt, degrees=True) * base)
-        except Exception:
-            pass
-        for ax in ([1, 1, 1], [1, 1, -1], [1, -1, 1], [-1, 1, 1]):
-            a = np.array(ax, float) / math.sqrt(3)
-            for sgn in (1, -1):
-                base, _ = Rot.align_vectors([[0, 0, sgn]], [a])
-                rs += [Rot.from_euler("z", 30 * k, degrees=True) * base for k in range(12 if level == "thorough" else 4)]
-    # rule-driven candidates: long axis vertical / horizontal, cylinder axes vertical, plates flat
-    info = t.info or {}
-    targets = []
-    if info.get("_long_axis") is not None:
-        la = np.array(info["_long_axis"])
-        targets += [(la, [0, 0, 1]), (la, [1, 0, 0]), (la, [0, 1, 0]), (la, [1, 1, 0])]
-    if info.get("_thin_axis") is not None:
-        targets.append((np.array(info["_thin_axis"]), [0, 0, 1]))
-    for c in info.get("_cyl", [])[:3]:
-        targets.append((np.array(c["ax"]), [0, 0, 1]))
-    for src, dst in targets:
-        dst = np.array(dst, float) / np.linalg.norm(dst)
-        for s in (1, -1):
-            base, _ = Rot.align_vectors([dst], [s * src])
-            rs += [Rot.from_euler(dst_axis_name(dst), 45 * k, degrees=True) * base for k in range(8)]
-    if level == "thorough":
-        rs += list(Rot.random(48, random_state=1))
-    mats = []                                    # drop duplicates (first one kept), one array compare per candidate
-    keep = np.zeros((len(rs), 3, 3))
-    for r in rs:
-        M = r.as_matrix()
-        if not mats or not (np.abs(keep[:len(mats)] - M).max(axis=(1, 2)) < 1e-3).any():
-            keep[len(mats)] = M; mats.append(M)
-    return mats
-
-
-def dst_axis_name(d):
-    i = int(np.argmax(np.abs(d)))
-    return "xyz"[i] if np.abs(d).max() > 0.99 else "z"
-
-
-def allowed_orientation(R: np.ndarray, rules: dict) -> bool:
-    mode = rules.get("orientation", rules.get("orientations", "auto"))
-    if mode == "fixed":
-        return np.allclose(R, np.eye(3), atol=1e-6)
-    if mode in ("upright", "z-spin"):
-        return abs(R[2, 2] - 1.0) < 1e-6
-    return True
-
-
-def _planar_groups(t: Template):
-    """faces grouped by planar facet (single faces are their own group), sorted for np.*.reduceat"""
-    if t.planar_groups is None:
-        nf = len(t.mesh.faces)
-        grp = np.arange(nf)
-        try:
-            for k, f in enumerate(t.mesh.facets):
-                grp[f] = nf + k
-        except Exception:
-            pass
-        _, grp = np.unique(grp, return_inverse=True)
-        order = np.argsort(grp, kind="stable")
-        starts = np.flatnonzero(np.r_[True, np.diff(grp[order]) != 0])
-        t.planar_groups = (order, starts, grp.ravel())
-    return t.planar_groups
-
-
-def hp_penalty(t: Template, R: np.ndarray, prio: dict) -> tuple[float, dict]:
-    """orientation penalty from the HP guide (0 = ideal). Returns total and the individual terms."""
-    m = t.mesh
-    a = m.area_faces
-    A = a.sum()
-    nz = m.face_normals @ R[2]                                        # only heights matter: the z row of R
-    ang = np.degrees(np.arccos(np.clip(np.abs(nz), 0, 1)))          # surface angle to the XY plane
-    up, down = nz > 0, nz < 0
-    stair = (a[(ang > 2) & (ang < 20) & up].sum() + 0.3 * a[(ang > 2) & (ang < 20) & down].sum()) / A
-    # near-horizontal faces count as "flat" with a weight that fades out at 20 deg (no loophole at 2 deg)
-    wflat = np.clip((20.0 - ang) / 18.0, 0.0, 1.0)
-    top = (a * wflat)[up].sum() / A                                    # capillarity: up-facing area anywhere
-    z = m.vertices @ R[2]
-    zmin, zmax = z.min(), z.max()
-    band = min(3.0, 0.25 * max(zmax - zmin, 1e-6))                     # "the last / first area": top / bottom 3 mm
-    # a planar face counts completely once any point of it is in the band. Counting triangle centres let a tilt of
-    # ~1 deg (no stair-stepping cost below 2 deg) push half of a flat top out of the band (a plate under Accuracy
-    # stood 1 deg tilted instead of flat, R08); its weight fades with the real angle instead (wflat, 2-20 deg)
-    order, starts, grp = _planar_groups(t)
-    o = order[wflat[order] > 0]                   # faces of one planar group share their normal: all or none
-    last = first = 0.0
-    if len(o):
-        g = grp[o]
-        st = np.flatnonzero(np.r_[True, g[1:] != g[:-1]])
-        zf = z[m.faces[o]]
-        gmax = np.repeat(np.maximum.reduceat(zf.max(1), st), np.diff(np.r_[st, len(o)]))
-        gmin = np.repeat(np.minimum.reduceat(zf.min(1), st), np.diff(np.r_[st, len(o)]))
-        aw = a[o] * wflat[o]
-        last = aw[up[o] & (gmax >= zmax - band)].sum() / A
-        first = aw[down[o] & (gmin <= zmin + band)].sum() / A
-    info = t.info
-    # relative to the part's own longest dimension (OBB), so a spin about Z never changes the penalty
-    height = (zmax - zmin) / max(float(info.get("length") or np.ptp(m.vertices, axis=0).max()), 1e-9)
-    terms = dict(stair=stair, top=top, last=last, first=first if info.get("dense") else 0.0, height=height,
-                 plate=0.0, long=0.0, cyl=0.0, diag=0.0, cosmetic=0.0)
-    pl = info.get("_planes") or []
-    if pl:                                        # diagonal finish: big planar faces between diag_min and diag_max
-        lo_, hi_ = prio.get("_diag", (30.0, 60.0))
-        Pn = np.array([q["n"] for q in pl]) @ R.T
-        pw = np.array([q["w"] for q in pl])
-        pa = np.degrees(np.arccos(np.clip(np.abs(Pn[:, 2]), 0, 1)))
-        dev = np.clip(np.maximum(lo_ - pa, pa - hi_) / 30.0, 0.0, 1.0)
-        terms["diag"] = float((pw * dev).sum() / pw.sum())
-    if info.get("plate"):
-        terms["plate"] = height
-    if info.get("long_thin"):
-        c = abs((R @ np.array(info["_long_axis"]))[2])
-        terms["long"] = (1 - c) if info["length"] <= 200 else c
-    if info.get("_cyl"):
-        # cylindrical body: weighted by its share of the surface
-        terms["cyl"] = info["_cyl_frac"] * sum(c["w"] * (1 - abs((R @ np.array(c["ax"]))[2])) for c in info["_cyl"])
-        # holes = typical accuracy features -> axis vertical (round in XY), counted by number not area (p13)
-        nh = sum(c["holes"] for c in info["_cyl"])
-        if nh:
-            hx = HOLES_CRITICAL_X if t.rules.get("holes_critical") else 1.0
-            terms["cyl"] += hx * sum(c["holes"] / nh * np.degrees(np.arccos(min(1.0, abs((R @ np.array(c["ax"]))[2])))) / 90.0
-                                     for c in info["_cyl"])
-    cos = t.rules.get("cosmetic") or []
-    if cos:                                       # visible faces: upside down is smoothest (p6, p14, p21)
-        terms["cosmetic"] = float(np.mean([(1.0 + (R @ (np.array(n, float) / np.linalg.norm(n)))[2]) / 2.0 for n in cos]))
-    total = sum(prio[k] * v for k, v in terms.items() if k in prio) + COSMETIC_W * terms["cosmetic"]
-    return float(total), {k: round(float(v), 3) for k, v in terms.items()}
-
-
-def best_orientation(t: Template, settings: Settings):
-    prio = part_weights(t, settings)
-    Rs = [R for R in candidate_orientations(t, settings.orient_level) if allowed_orientation(R, t.rules)] or [np.eye(3)]
-    scores = [hp_penalty(t, R, prio) for R in Rs]
-    i = int(np.argmin([s[0] for s in scores]))
-    return Rs[i], scores[i]
-
-
 # =========================================================================== geometry helpers
 FFT_WORKERS = os.cpu_count() or 1        # threads per FFT (set per process when attempts run in parallel)
 
@@ -641,48 +210,6 @@ def _rfftn(a, s):
 
 def _irfftn(a, s):
     return scipy.fft.irfftn(a, s, workers=FFT_WORKERS)
-
-
-def pool2(A):
-    """2x2x2 max-pool (conservative: a coarse cell is occupied if any fine voxel is)"""
-    A = np.asarray(A, bool)
-    A = np.pad(A, [(0, n % 2) for n in A.shape])
-    n = A.shape
-    return A.reshape(n[0] // 2, 2, n[1] // 2, 2, n[2] // 2, 2).any(axis=(1, 3, 5))
-
-
-def ball(r):
-    g = np.mgrid[-r:r + 1, -r:r + 1, -r:r + 1]
-    return (g ** 2).sum(0) <= r * r + 0.5
-
-
-def dilate(K, r):
-    """K padded by r and dilated by ball(r). Identical to binary_dilation(pad(K, r), ball(r)); the distance
-    transform is used for larger radii, where it is many times faster (r = 8: ~18x)."""
-    P = np.pad(K, r)
-    if r <= 3:
-        return binary_dilation(P, ball(r))
-    return distance_transform_edt(~P) ** 2 <= r * r + 0.5
-
-
-def fill_holes(K):
-    """binary_fill_holes (6-connected background) via one labelling pass, ~3-4x faster"""
-    lab, _ = label(np.pad(~K, 1, constant_values=True))
-    return (lab != lab[0, 0, 0])[1:-1, 1:-1, 1:-1]
-
-
-def surface_points(V, F, h):
-    """points on every triangle on a barycentric grid with spacing <= h (replaces subdivide_to_size + face
-    centres: same coverage, ~5-10x faster, no vertex merging)"""
-    T = V[F]
-    e = np.linalg.norm(T[:, [1, 2, 0]] - T, axis=2).max(1)
-    k = np.maximum(1, np.ceil(e / h)).astype(int)
-    out = []
-    for kk in np.unique(k):
-        i, j = np.nonzero(np.add.outer(np.arange(kk + 1), np.arange(kk + 1)) <= kk)
-        W = np.stack([1 - (i + j) / kk, i / kk, j / kk], 1)
-        out.append(np.einsum("wk,nkd->nwd", W, T[k == kk]).reshape(-1, 3))
-    return np.vstack(out)
 
 
 class FreeSpace:
@@ -2021,54 +1548,6 @@ def expand_cage(placed, comp, cage_t, sub):
     return out
 
 
-# =========================================================================== process advice (HP guide)
-def process_advice(templates, placed, settings: Settings):
-    """Build-level advice. Print mode and cooling are ONE setting per job, so the goals of all parts interact here
-    (dependencies from the guide: Mechanical mode vs accuracy p4; fast cooling vs warpage p9/p11; Fast mode vs
-    elongation p4/p18)."""
-    adv = []
-    used = list({id(p.template): p.template for p in placed}.values())
-    if not used:
-        return adv
-    sh = {t.name: part_shares(t, settings) for t in used}
-    acc = [t.name for t in used if sh[t.name]["accuracy"] >= 0.5 or t.rules.get("critical") or t.rules.get("holes_critical")]
-    mech = [t.name for t in used if sh[t.name]["mechanical"] >= 0.5]
-    look = [t.name for t in used if sh[t.name]["look"] >= 0.5 or t.rules.get("cosmetic")]
-    warp = [t.name for t in used if t.info.get("long_thin") or t.info.get("plate")]
-    dense = [t.name for t in used if t.info.get("dense")]
-    short = lambda L: ", ".join(L[:4]) + (f" (+{len(L) - 4})" if len(L) > 4 else "")
-    # print mode
-    if mech and acc:
-        adv.append(f"CONFLICT print mode: Mechanical mode (for {short(mech)}) runs a higher build temperature and is not "
-                   f"recommended for accurate parts ({short(acc)}). Use Balanced, or split into two jobs. [p4]")
-    elif mech:
-        adv.append("Print mode: Mechanical (best elongation at break; not for very accurate parts). [p4, p17]")
-    elif dense and not acc:
-        adv.append("Print mode: Balanced; Fast mode helps against top-surface sinks on the dense parts but lowers elongation. [p4, p7, p18]")
-    else:
-        adv.append("Print mode: Balanced - the recommended compromise between look & feel, accuracy and mechanical properties. [p4]")
-    # cooling
-    if mech and warp:
-        adv.append(f"CONFLICT cooling: fast cooling improves elongation ({short(mech)}) but increases warpage of thin & long "
-                   f"/ flat parts ({short(warp)}). Prefer slow cooling or separate jobs. [p9, p11, p16]")
-    elif warp:
-        adv.append(f"Cooling: slow cooling, up to +50 % (natural cooling + extra time) for warpage-prone parts ({short(warp)}). [p5, p11, p16]")
-    elif mech:
-        adv.append("Cooling: fast cooling (elongation and impact). [p9, p17]")
-    if mech:
-        adv.append("Mechanical parts: keep the job short and the packing density low (Quantity ⟷ Quality slider towards quality). [p9]")
-    if dense:
-        adv.append(f"Dense parts ({short(dense)}): ≥{settings.dense_gap:g} mm apart; consider hollowing or lattices, "
-                   f"tilting against sinks. [p5, p7, p18, p20]" if settings.dense_gap else
-                   f"Dense parts ({short(dense)}): the 10 mm rule is OFF - switch it on if elephant skin appears. [p7, p20]")
-    if look:
-        adv.append(f"Look & feel ({short(look)}): visible surfaces face down; no surfaces 0–20° to horizontal; small last area. [p6, p8, p21]")
-    if settings.priority == "custom":
-        adv.append(f"Goal mix of the build: {settings.priority_text()[7:]}.")
-    adv.append("Keep the printer calibrated and the lamp / camera glasses clean - essential against warpage and elephant skin. [p2, p12, p20]")
-    return adv
-
-
 # =========================================================================== output
 PALETTE = [(0.40, 0.45, 0.55), (0.85, 0.85, 0.80), (0.30, 0.55, 0.85), (0.95, 0.60, 0.20), (0.45, 0.70, 0.40),
            (0.75, 0.35, 0.40), (0.55, 0.40, 0.70), (0.90, 0.80, 0.30), (0.35, 0.70, 0.70), (0.60, 0.50, 0.40)]
@@ -2406,9 +1885,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         seen.setdefault(t.name, 1)
     for t in templates:
         t.pts = None; t.kernels = {}; t.profiles = {}         # settings may have changed
-        w = t.info.get("wall_mm")
-        t.info["dense"] = bool(w is not None and w >= settings.dense_wall)
-        t.info["classes"] = [k for k in ("long_thin", "plate", "cylindrical", "dense") if t.info.get(k)]
+        reclassify(t, settings)
         log(f"  {t.name:28s} x{t.qty:<3d} {t.info['dims']} mm  classes: {', '.join(t.info['classes']) or '-'}  "
             f"gap {pk.part_gap(t):g} mm")
     t0 = time.time()
