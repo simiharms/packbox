@@ -651,7 +651,8 @@ def objective(placed, unplaced, ctx):
     """the holistic objective J of a layout (DESIGN_v3 3.4), lower is better. Returns (J, terms); every term >= 0:
       unplaced  1000 per part that did not fit (a cage counts its contents)
       height    100 x H / H_usable x (0.2 + 0.8 sc)  - the build height only binds when the volume is scarce -
-                + 100 x 0.8 (1 - sc) x (H - H_cap) / H_usable above the compact height + allowance (DESIGN 3.3)
+                + 100 x 0.8 (1 - sc) x (H - H_cap) / H_usable above the compact height + allowance (DESIGN 3.3);
+                sc = 1 with floor_mode "always"
       quality   sum over parts of quality x orientation penalty
       jumps     20 x jump cost of the fused-area profile (P-JUMPS)
       homog     5 x XY inhomogeneity (P-HOMOG)
@@ -663,7 +664,8 @@ def objective(placed, unplaced, ctx):
     terms["unplaced"] = OBJ_W["unplaced"] * sum(ctx.part(t)["count"] for t, _ in unplaced)
     if placed:
         H = max(float(p.hi[2]) for p in placed) - s.wall_z
-        terms["height"] = OBJ_W["height"] * (H * (0.2 + 0.8 * ctx.sc) + 0.8 * (1 - ctx.sc) * max(0.0, H - ctx.H_cap)) / ctx.H_usable
+        sc = 1.0 if s.floor_mode == "always" else ctx.sc         # floor first always: the height counts as scarce
+        terms["height"] = OBJ_W["height"] * (H * (0.2 + 0.8 * sc) + 0.8 * (1 - sc) * max(0.0, H - ctx.H_cap)) / ctx.H_usable
         terms["quality"] = OBJ_W["quality"] * sum(
             ctx.part(p.template)["q"] * (float(p.template.penalty[p.orient_index]) if p.template.penalty is not None
                                           and p.orient_index < len(p.template.penalty) else 0.0) for p in placed)
