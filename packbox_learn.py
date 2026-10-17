@@ -103,6 +103,10 @@ class Store:
         self._p("jobs", rec["id"] + ".json").write_text(json.dumps(rec, separators=(",", ":"), default=float))
         return rec["id"]
 
+    def n_jobs(self):
+        d = self._p("jobs")
+        return sum(1 for _ in d.glob("*.json")) if d.exists() else 0
+
     def jobs(self):
         out = []
         for f in sorted(self._p("jobs").glob("*.json")) if self._p("jobs").exists() else []:
@@ -170,7 +174,10 @@ class Store:
         for r in lab:
             kinds[r.get("kind", "?")] = kinds.get(r.get("kind", "?"), 0) + 1
         m = self.model()
-        return dict(dir=str(self.root), jobs=len(self.jobs()), labels=kinds, model=m and dict(
+        rows = _pairs_from_labels(self)
+        return dict(dir=str(self.root), jobs=self.n_jobs(), labels=kinds,
+                    pairs_decisive=sum(1 for r in rows if r[2] == "pair"), pairs_print=sum(1 for r in rows if r[2] == "print"),
+                    pairs_train=len(rows), rated_builds=len(_newest_ratings(self)), model=m and dict(
             version=m.get("version"), time=m.get("time"), orient=m.get("orient"), build=m.get("build"),
             metrics=m.get("metrics")), active=self.active(), min_pairs=MIN_PAIRS, min_builds=MIN_BUILDS,
             defects=list(DEFECTS), build_defects=list(BUILD_DEFECTS), bounds=list(BOUNDS))
@@ -369,10 +376,18 @@ def _pairs_from_labels(store):
     return rows
 
 
+def _newest_ratings(store):
+    """job -> its newest build label (a build rated again counts once, with the newest rating)"""
+    out = {}
+    for r in store.labels("build"):
+        out[r["job"]] = r
+    return out
+
+
 def _build_pairs(store):
     rated = []
-    for r in store.labels("build"):
-        rec = store.job(r["job"])
+    for jid, r in _newest_ratings(store).items():
+        rec = store.job(jid)
         if rec:
             rated.append((r["rating"], rec["build"].get("terms") or {}))
     rows = []
