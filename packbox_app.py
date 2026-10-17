@@ -32,6 +32,7 @@ mimetypes.add_type("model/gltf-binary", ".glb")
 FRAMES = "frames" in inspect.signature(pc.pack).parameters
 FRAME_PAGE = 200                 # frames per response of /frames
 FRAME_LAYOUT_CAP = 600           # stored "layout" frames per job; older ones are thinned out (replay keeps the shape)
+LOG_KEEP = 400                   # log lines kept per job; older ones are dropped (job["log0"] counts them)
 # requests from other web sites (DESIGN 4.1): a POST / DELETE carries this header (web/util.js api(), the uploader) or
 # a JSON / binary Content-Type; a cross-site page can send neither without a CORS preflight, which is never answered
 CLIENT_HEADER = "X-Packbox"
@@ -106,7 +107,7 @@ def hex_color(c):
 
 
 def new_job(**kw):
-    job = dict(status="running", log=[], cancel=False, t0=time.time(), frames=[], fseq=0, n_layout=0,
+    job = dict(status="running", log=[], log0=0, cancel=False, t0=time.time(), frames=[], fseq=0, n_layout=0,
                flock=threading.Lock(), tmap={}, tmeta=[], geom={}, name="build")
     job.update(kw)
     return job
@@ -268,8 +269,11 @@ def run_job(job_id, payload):
         out = STATE.work / "jobs" / job_id / job["name"]
 
         def log(msg):
-            job["log"].append(msg)
-            del job["log"][:-400]
+            with job["flock"]:
+                job["log"].append(msg)
+                if len(job["log"]) > LOG_KEEP:
+                    job["log0"] += len(job["log"]) - LOG_KEEP
+                    del job["log"][:-LOG_KEEP]
 
         def progress(d):
             job["progress"] = d
@@ -563,9 +567,14 @@ class Handler(BaseHTTPRequestHandler):
             job = STATE.jobs.get(m.group(1))
             if job is None:
                 return self._json({"error": "unknown job"}, 404)
-            since = int(qs.get("since", ["0"])[0])
+            since = int(qs.get("since", ["0"])[0])                 # log lines are numbered from the job's start
+            with job["flock"]:
+                log0, lines = job["log0"], job["log"][max(0, since - job["log0"]):]
+                log_len = log0 + len(job["log"])
+            if since < log0:
+                lines.insert(0, f"... ({log0 - since} earlier log lines dropped)")
             return self._json(dict(id=m.group(1), status=job["status"], progress=job.get("progress"), t_start=job["t0"],
-                                   log=job["log"][since:], log_len=len(job["log"]), summary=job.get("summary"),
+                                   log=lines, log_len=log_len, summary=job.get("summary"),
                                    error=job.get("error"), elapsed=round(time.time() - job["t0"], 1), name=job["name"],
                                    templates=job["tmeta"], frames=job["fseq"], frames_supported=FRAMES))
         m = re.match(r"^/api/job/([\w-]+)/frames$", p)
