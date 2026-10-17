@@ -116,7 +116,7 @@ def main(argv=None):
     if "box" not in cfg:
         sys.exit("error: give the box size with --box X Y Z (or in the job file)")
     settings = pc.Settings.from_dict(cfg)
-    log = (lambda *x, **k: None) if a.quiet else print
+    log = (lambda m: print(m) if m.startswith("packbox") else None) if a.quiet else print
     print("packbox: loading parts")
     templates = []
     for p, q, rules, nm in items:
@@ -124,8 +124,7 @@ def main(argv=None):
             templates += pc.load_file(p, q, a.step_mode, rules, nm)
     if not templates:
         sys.exit("error: no input parts")
-    summary, placed, unplaced = pc.pack(templates, settings, a.out, a.mesh_in_step, not a.no_preview, log=print if not a.quiet else
-                                        (lambda m: print(m) if m.startswith("packbox") else None),
+    summary, placed, unplaced = pc.pack(templates, settings, a.out, a.mesh_in_step, not a.no_preview, log=log,
                                         formats=tuple(f.strip().lower() for f in a.formats.split(",") if f.strip()))
     print("packbox: process advice (HP guide):")
     for line in summary["advice"]:

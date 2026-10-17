@@ -2726,11 +2726,11 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     # ---- greedy placement (one run), or the v2 restarts when the optimizer is off
     t_run = time.time()
     orders = make_orders(work, settings, 1 if settings.optimize else settings.attempts)
-    on_place, live = None, dict(placed=0, height_mm=0.0)
-    if fr:
-        def on_place(p):                                      # J is only known for whole layouts
-            live.update(placed=live["placed"] + 1, height_mm=round(max(live["height_mm"], float(p.hi[2])), 1))
-            fr.place("placing", [p], dict(J=None, **live))
+    live = dict(placed=0, height_mm=0.0)
+
+    def on_place(p):                                          # live frames; J is only known for whole layouts
+        live.update(placed=live["placed"] + 1, height_mm=round(max(live["height_mm"], float(p.hi[2])), 1))
+        fr.place("placing", [p], dict(J=None, **live))
     if settings.optimize or len(orders) == 1:
         pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=0.0)
         if settings.optimize:                                 # the optimizer's budget (auto: about the greedy run)
@@ -2740,7 +2740,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             progress(dict(stage="placing", index=0, total=len(orders[0]), done=0, total_all=len(orders[0]),
                           estimate_s=pk.estimate_s, part=""))
         pk.total_all = len(orders[0])
-        results = [pk.run(work, orders[0], seed=0, on_place=on_place)]
+        results = [pk.run(work, orders[0], seed=0, on_place=on_place if fr else None)]
     else:
         results = run_attempts(pk, work, settings, orders, log, progress, cancel)
     pk.timing["placement_wall"] = time.time() - t_run
