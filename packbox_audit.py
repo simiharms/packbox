@@ -33,6 +33,7 @@ from packbox_geom import area_profile, surface_points, fill_holes
 
 STATUSES = ("FAIL", "ERROR", "WARN", "AMBIG", "PASS", "INFO")
 TOL = 1e-3                       # mm, geometric tolerance of the box and gap checks
+GAP_FLOOR, TPU_GAP = 3.0, 6.0    # mm, K13: never below 3 mm between parts, whatever the gap settings; TPU >= 6 mm
 CAGE_SOURCE = "(generated cage)"
 CS_DZ, CS_FINE = 1.0, 0.25       # mm, build profile resolution (DESIGN 3.4) and the per-part sampling below it
 SPIN_DEG = (37.0, 113.0)         # INV-spin test rotations about Z
@@ -313,24 +314,30 @@ class _Audit:
     def parallel(self, t):
         return bool(t.info.get("plate")) and int(getattr(t, "qty", 1)) >= 4 and pr.part_shares(t, self.s)["mechanical"] >= 0.5
 
+    def base_gap(self, t):
+        """C-GAP requirement of a part outside the cage: its own gap or the build gap, never below the K13 floor
+        (a part or build gap setting below 3 mm does not lower it); TPU >= 6 mm (SH 2.2.1, 6.2)"""
+        g = max(float((t.rules or {}).get("gap") or self.s.gap), GAP_FLOOR)
+        return max(g, TPU_GAP) if self.material == "TPU" else g
+
     def req_gap(self, k):
         t, s = self.placed[k].template, self.s
         if self.in_cage[k] or self.is_cage[k]:
             g = float(s.cage_gap)
+            if self.material == "TPU":
+                g = max(g, TPU_GAP)
         else:
-            g = float(t.rules.get("gap") or s.gap)
+            g = self.base_gap(t)
             if s.dense_gap and (t.info.get("dense") or self.parallel(t)):
                 g = max(g, float(s.dense_gap))
-        if self.material == "TPU":
-            g = max(g, 6.0)                                       # SH 2.2.1, 6.2: every gap >= 6 mm
         return g
 
     def pair_need(self, i, j):
         inside = (self.in_cage[i] or self.is_cage[i]) and (self.in_cage[j] or self.is_cage[j])
         if inside:                                                # cage contents among themselves and to the bars
             return max(float(self.s.cage_gap), 6.0 if self.material == "TPU" else 0.0)
-        return max(self.req_gap(i) if not self.in_cage[i] else float(self.s.gap),
-                   self.req_gap(j) if not self.in_cage[j] else float(self.s.gap))
+        out = max(float(self.s.gap), GAP_FLOOR)                  # cage contents to the parts outside: the build gap
+        return max(self.req_gap(i) if not self.in_cage[i] else out, self.req_gap(j) if not self.in_cage[j] else out)
 
     # =========================================================================== L0: count, box, gaps
     def c_count(self):
@@ -408,7 +415,7 @@ class _Audit:
         near = np.full(n, np.inf)
         worst, viol, inside, unsure = np.inf, [], [], []
         objs = [self.obj(k) for k in range(n)]
-        base_worst = np.inf
+        base_worst, base_viol = np.inf, []
         for i in range(n):
             for j in range(i + 1, n):
                 need = self.pair_need(i, j)
@@ -423,9 +430,10 @@ class _Audit:
                 near[i] = min(near[i], d); near[j] = min(near[j], d)
                 worst = min(worst, d - need)
                 if not ((self.in_cage[i] or self.is_cage[i]) and (self.in_cage[j] or self.is_cage[j])):
-                    base_need = max(float(P[i].template.rules.get("gap") or s.gap), float(P[j].template.rules.get("gap") or s.gap),
-                                    6.0 if self.material == "TPU" else 0.0)
+                    base_need = max(self.base_gap(P[i].template), self.base_gap(P[j].template))
                     base_worst = min(base_worst, d - base_need)
+                    if d < base_need - TOL:
+                        base_viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{base_need:g}")
                 if d < need - TOL:
                     viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{need:g}")
         self.add("INV-gap", "-", "FAIL" if viol else "PASS", f"min margin {_f(worst)} mm over {n * (n - 1) // 2} pairs",
@@ -439,12 +447,22 @@ class _Audit:
                and float(P[k].gap_req) < self.req_gap(k) - 1e-9]
         if low:
             self.add("INV-gap", "-", "FAIL", f"{len(low)} parts with a smaller engine gap requirement", "engine gap_req >= rule gap",
-                     "engine bookkeeping / DESIGN 3.1: " + ", ".join(low[:6]))
-        gmin = float(s.gap)
-        st = "FAIL" if base_worst < -TOL or gmin < 3.0 - 1e-9 else ("WARN" if gmin < 5.0 - 1e-9 else "PASS")
-        self.add("C-GAP", "-", st, f"min pair distance margin {_f(base_worst)} mm; build gap {gmin:g} mm"
-                 + (", TPU >= 6 mm" if self.material == "TPU" else ""), ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)",
-                 "K13, K14" + ("; gap below HP56's 5 mm, allowed by the settings (SH 6.2 allows 3 mm)" if st == "WARN" else ""))
+                     "engine bookkeeping / DESIGN 3.1 (K13 floor 3 mm, TPU 6 mm, dense gap): " + ", ".join(low[:6]))
+        # settings: the build gap and every part's own gap (a per-part gap below 3 mm breaks K13 as the build gap does)
+        own = {t.name: float(t.rules["gap"]) for t in self.templates if (t.rules or {}).get("gap")}
+        gmin = min([float(s.gap)] + list(own.values()))
+        small = [f"{n} {g:g}" for n, g in own.items() if g < 5.0 - 1e-9]
+        st = "FAIL" if base_worst < -TOL or gmin < GAP_FLOOR - 1e-9 else ("WARN" if gmin < 5.0 - 1e-9 else "PASS")
+        note = "K13, K14"
+        if base_viol:
+            note += "; closer than the pair's requirement (never < 3 mm): " + ", ".join(base_viol[:6])
+        if gmin < GAP_FLOOR - 1e-9:
+            note += "; a gap setting below the 3 mm floor (K13)"
+        elif st == "WARN":
+            note += "; gap below HP56's 5 mm, allowed by the settings (SH 6.2 allows 3 mm)"
+        self.add("C-GAP", "-", st, f"min pair distance margin {_f(base_worst)} mm; build gap {float(s.gap):g} mm"
+                 + (f", part gaps {', '.join(small[:4])} mm" if small else "") + (", TPU >= 6 mm" if self.material == "TPU" else ""),
+                 ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)", note)
         dense = [k for k in self.parts if P[k].template.info.get("dense") and not self.in_cage[k]]
         if not dense:
             self.na("C-DENSEGAP", "no dense part in this job")
