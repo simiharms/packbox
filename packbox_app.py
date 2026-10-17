@@ -362,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(f)
             return self._json({"error": "forbidden"}, 403)
         if p == "/api/config":
-            return self._json(dict(app="packbox", version=VERSION, busy=bool(STATE.busy), presets=pc.BOX_PRESETS,
+            return self._json(dict(app="packbox", version=VERSION, busy=bool(STATE.busy), job=STATE.busy, presets=pc.BOX_PRESETS,
                                    priorities=pc.PRIORITY_LABELS, orient_rules=pc.ORIENT_RULES, rules=pc.HP_RULES,
                                    goals=pc.GOAL_LABELS, emphasis_presets=pc.EMPHASIS_PRESETS,
                                    defaults=dataclasses.asdict(pc.Settings()), work=str(STATE.work),
