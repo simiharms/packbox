@@ -5,9 +5,10 @@
 * **continuation run (v3k-ui-cont)** — merged v3 (issue map in the rule book).
   * done: issue map endpoints and views (part popup, main view "Issues" mode, legend, hover); popup queue count
     updates while uploads arrive; PDF button says "not available" without a failing request when packbox_report is
-    missing; `orienting` stage shown as "Placing"; legend placement; self-tests below (API smoke 36/36 with the v3k
-    engine + report branches, Playwright flows at 1280x800 / 1920x1080, light / dark, no console errors);
-    screenshots docs/ui_*.png.
+    missing; `orienting` stage shown as "Placing"; legend placement and fold button, whole-part problems grouped per
+    problem in the job legend; self-tests below (API smoke all passed with the v3k engine + report branches,
+    Playwright flows at 1280x800 / 1440x900 / 1920x1080, light / dark, no console errors); screenshots
+    docs/ui_*.png (ui_1..9 = step flow, ui_issues_* = issue map).
   * next (if there is time): see "Open points".
 * **earlier runs (v3k-ui)**: endpoints 4.1 (config rulebook / settings_groups / defaults, part mesh.glb, preview glb
   with settings + X-Explain, region, frames, job geom glb, PDF export with 501 fallback); vendored three r160 GTAO
@@ -55,9 +56,11 @@ depth shading A (GTAO, drawn once the camera rests), Issues I, hover tooltip, do
 * API smoke (`/api/config`, upload STEP + STL, mesh.glb, preview glb with settings + X-Explain, v2 query, regions:
   flat face, clamp ring top with fillets, crease 60, the bracket hole (seeded from the issue map's hole faces), bad
   request, rules, preview with face role, pack, job polling + frames, geom glb per template, exports png / 3mf / step
-  / pdf, jobs/latest, job issues (mask length = geom faces), part issues best / imported for 4 parts): 36/36 with
-  the engine of v3k-engine-cont and the report of v3k-report-cont (frames=True, pdf=True); without them (this
-  branch's v2.5 engine) frames are empty and the PDF answers 501 as specified.
+  / pdf, jobs/latest, job issues (mask length = geom faces), part issues best / imported for 4 parts): 35/35 with a
+  job and 24/24 for the part endpoints incl. the bracket-hole region (added after the job run), with the engine of
+  v3k-engine-cont and the report of v3k-report-cont copied next to this branch's app (frames=True, pdf=True: 14-21
+  frames per small job, PDF 8.8 s). With this branch's own v2.5 engine frames are empty and the PDF answers 501 as
+  specified; the UI flow passes there too.
 * Playwright (chromium, swiftshader): upload -> popup -> pick a face -> issue view -> rule-book view -> confirm ->
   second popup -> build -> rules view -> run -> execute -> build room (live frames) -> result -> chart hover section ->
   X-ray -> PDF -> replay; issue map: popup imported / rule-book / hover / toggle / isolate / live (holes critical),

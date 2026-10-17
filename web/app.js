@@ -129,7 +129,9 @@ async function showJobIssues() {
       group.add(mesh);
     }
     stopReplay(); motion.detach(); loadedResult = null;
+    const fresh = !['result', 'issues'].includes(view.content.userData.kind);   // same layout as the result: keep the camera
     view.setContent(group, 'issues');
+    if (fresh) requestAnimationFrame(() => view.setView(['top', 'front', 'side'].includes(view.curView) ? view.curView : 'iso'));
     legend.render(jobShares(data), jobProblems(data), { title: 'Printing issues', sub: `${data.placed.length} part${data.placed.length === 1 ? '' : 's'} in the build orientation`, place: placeLegend });
     setLabel('<b>Issue map</b> — areas that may print badly, one colour per problem · grey: no problem · hover a face for details');
     $('density-label').classList.add('hidden');
@@ -148,15 +150,20 @@ function jobShares(data) {
   return Object.fromEntries(Object.entries(acc).map(([k, v]) => [k, tot ? v / tot : 0]));
 }
 
-/* problems of whole parts: per part the largest contribution of each term over its orientations */
+/* problems of whole parts, one row per problem: its largest contribution and the parts that have it */
 function jobProblems(data) {
-  const out = [];
+  const rows = new Map();
   for (const [key, t] of Object.entries(data.templates)) {
-    const n = data.placed.filter((c) => c.key === key).length, top = new Map();
-    for (const v of t.variants) for (const p of v.part) if (!top.has(p.term) || top.get(p.term).contribution < p.contribution) top.set(p.term, p);
-    for (const p of top.values()) out.push({ ...p, who: `${t.name}${n > 1 ? ` ×${n}` : ''}` });
+    const n = data.placed.filter((c) => c.key === key).length, who = `${t.name}${n > 1 ? ` ×${n}` : ''}`;
+    for (const v of t.variants) {
+      for (const p of v.part) {
+        const r = rows.get(p.term) || rows.set(p.term, { ...p, names: new Set() }).get(p.term);
+        r.contribution = Math.max(r.contribution, p.contribution); r.names.add(who);
+      }
+    }
   }
-  return out.sort((a, b) => b.contribution - a.contribution).slice(0, 12);
+  return [...rows.values()].sort((a, b) => b.contribution - a.contribution)
+    .map((r) => ({ ...r, who: [...r.names].join(', '), what: `${r.what}\nparts: ${[...r.names].join(', ')}` }));
 }
 
 /* parts step: the selected part in its rule-book orientation, centred in the box */

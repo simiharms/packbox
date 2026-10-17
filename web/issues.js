@@ -92,11 +92,13 @@ export class IssueLegend {
     const pp = part.length ? `<div class="ipart"><div class="ih">Whole part</div>${part.map((p) => `<div class="iprow" title="${esc(p.what || '')}">
         <div>${esc(p.title)}</div><div class="ipm"><span class="ir">${esc(p.rule || p.term)}</span><span class="muted">${esc(p.who || '')}</span>
         <span class="is" title="contribution to the penalty">${fmt(p.contribution, 2)}</span></div></div>`).join('')}</div>` : '';
-    this.host.innerHTML = `<div class="ih"><b>${esc(opt.title || 'Printing issues')}</b>${opt.sub ? ` <span class="muted">${esc(opt.sub)}</span>` : ''}</div>
+    this.host.innerHTML = `<div class="ih"><button class="ifold icon" title="fold / unfold the legend" aria-label="fold the legend">▾</button>
+      <b>${esc(opt.title || 'Printing issues')}</b>${opt.sub ? ` <span class="muted">${esc(opt.sub)}</span>` : ''}</div><div class="ibody">
       ${present.map(row).join('') || '<p class="muted small">no face-level problem in this orientation</p>'}
       <div class="irow neutral"><i class="isw" style="background:${neutralColor()}"></i><span class="il">no problem</span></div>
       ${absent.length ? `<details class="iabsent"><summary>${absent.length} other checks: none</summary>${absent.map(row).join('')}</details>` : ''}
-      ${pp}<div class="ihint muted">click: show / hide · double-click: only this one · hover a face for details</div>`;
+      ${pp}<div class="ihint muted">click: show / hide · double-click: only this one · hover a face for details</div></div>`;
+    this.host.querySelector('.ifold').onclick = () => this.host.classList.toggle('folded');
     this.host.querySelectorAll('.irow[data-k]').forEach((b) => {
       b.onclick = () => this.toggle(b.dataset.k);
       b.ondblclick = (e) => { e.preventDefault(); this.isolate(b.dataset.k); };
