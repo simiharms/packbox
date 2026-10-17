@@ -1,15 +1,20 @@
 """
-packbox_core - packing engine with HP Multi Jet Fusion orientation rules.
+packbox_core - packing engine with the HP Multi Jet Fusion rule book (packbox_rules).
 
 Used by the command line (packbox.py) and the browser interface (packbox_app.py).
 All lengths in mm, box coordinates 0..X, 0..Y, 0..Z, Z = build height.
 
-Rules are derived from "HP Multi Jet Fusion printing tips and tricks" (3D Customer Assurance, Aug 2017);
-see RULES.md for the mapping guide -> code.
+Pipeline of pack() (docs/DESIGN_v3.md section 3):
+  1. analysis and orientation candidates per part (rule book penalties, Monte Carlo refinement)
+  2. scarcity: a quick compact pre-pack decides how much the build height matters (P-FLOOR)
+  3. greedy floor-first placement (voxel FFT correlation, exact FCL gap check) -> the greedy layout
+  4. global optimizer (packbox_optimizer): parallel tempering over part order, orientations and strategy
+  5. large neighbourhood search (ruin & recreate compaction), cross-section optimizer, Z-stagger pass
+Every layout is judged by one holistic objective J (objective(), section "holistic objective").
 """
 from __future__ import annotations
 
-__version__ = "2.5"
+__version__ = "3.0"
 
 import heapq, json, math, os, random, tempfile, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
@@ -28,13 +33,15 @@ TESS_TOL = 0.05                     # mm, B-rep -> mesh chordal tolerance (added
 
 from packbox_rules import (                                          # the rule book (v3)
     BOX_PRESETS, PRIORITIES, COSMETIC_W, HOLES_CRITICAL_X, GOALS, GOAL_LABELS, EMPHASIS_PRESETS, PRIORITY_LABELS,
-    ORIENT_RULES, RULES, CONFLICTS, TERM_WEIGHTS, MATERIALS, PRINT_PROFILES, goal_shares, mix_weights, part_shares,
-    part_weights, part_quality, part_grouping, analyze, reclassify, candidate_orientations, allowed_orientation,
-    hp_penalty, best_orientation, process_advice, dst_axis_name, rulebook_json, explain_terms, segment_region,
-    seed_face, region_info, face_role_regions)
+    ORIENT_RULES, RULES, CONFLICTS, CONFLICT_BY_ID, TERM_WEIGHTS, TERM_RULE, MATERIALS, PRINT_PROFILES, GROUPING,
+    goal_shares, mix_weights, part_shares, part_weights, part_quality, part_grouping, analyze, reclassify,
+    candidate_orientations, allowed_orientation, orientation_penalties, hp_penalty, best_orientation, process_advice,
+    dst_axis_name, rulebook_json, explain_terms, segment_region, seed_face, region_info, face_role_regions)
 from packbox_geom import pool2, ball, dilate, fill_holes, surface_points, surface_samples, area_profile
 
 HP_RULES = RULES                                                     # v2 name
+TPU_GAP = 6.0                       # mm, every gap in a TPU build (SH 2.2.1, 6.2)
+FLOOR_MODES = ("auto", "always", "off")
 
 
 @dataclass
@@ -49,7 +56,7 @@ class Settings:
     emphasis: dict = None             # custom goal emphasis {look, accuracy, mechanical} 0..100 (priority = custom)
     grouping: str = "scattered"       # build default for parts set to "build": scattered | grouped (per part: rules.grouping)
     orient_level: str = "normal"      # fast | normal | thorough
-    attempts: int = 4                 # Monte Carlo restarts (order + strategy), parallel on all cores
+    attempts: int = 4                 # chains of the global optimizer (v2: Monte Carlo restarts), parallel on all cores
     pitch: float | None = None        # voxel size, default box/150
     dense_gap: float = 10.0           # HP: >= 10 mm between dense parts (elephant skin), 0 = off
     dense_wall: float = 10.0          # mm: dense = >= 10 % of the material inside walls thicker than this (HP56 flowcharts: > 10 mm)
@@ -66,8 +73,8 @@ class Settings:
     diag_finish: bool = True          # look & feel: big planar faces 30-60 deg to the base plate
     diag_min: float = 20.0            # deg (SH 5.2.5: 20-45 deg; HP56 p8: > 20 deg)
     diag_max: float = 45.0            # deg
-    floor_first: bool = True          # fill the floor / lower part of the box before the build grows upwards
-    floor_weight: float = 6.0         # cost of growing the build (x gravity); higher = flatter builds
+    floor_first: bool = True          # v2 switch; False = floor_mode "off"
+    floor_weight: float = 6.0         # cost of growing the build (x gravity) when the volume is scarce; higher = flatter
     compact: bool = True              # Monte Carlo compaction after packing (lower build, more parts)
     compact_time: float = 0.0         # s, 0 = automatic
     workers: int = 0                  # parallel processes for attempts (0 = automatic)
@@ -79,6 +86,8 @@ class Settings:
     zstagger_mm: float = 5.0          # Z offset between neighbouring grouped identical parts (SH 5.5), 0 = off
     floor_mode: str = "auto"          # auto: floor first only when the volume is scarce (USER) | always | off
     optimizer_time: float = 0.0       # s budget of the global optimizer, 0 = automatic
+    optimize: bool = True             # global optimizer (packbox_optimizer); off = v2 restarts ('attempts')
+    seed: int = 0                     # random seed of the optimizers (same seed and rounds = same layout)
 
     @staticmethod
     def from_dict(d):
@@ -98,6 +107,17 @@ class Settings:
             s.wall_top = max(float(s.wall_z), 0.0)
         s.cross_section = bool(s.cross_section)
         s.cs_extra_height = max(0.0, float(s.cs_extra_height or 0))
+        fm = str(s.floor_mode).lower()
+        fm = {"on": "always", "true": "always", "false": "off", "none": "off"}.get(fm, fm)
+        if d.get("floor_first") is False and "floor_mode" not in d:  # v2 job files: floor first switched off
+            fm = "off"
+        s.floor_mode = fm if fm in FLOOR_MODES else "auto"
+        s.material = str(s.material).upper() if str(s.material).upper() in MATERIALS else "PA12"
+        s.print_profile = str(s.print_profile).lower() if str(s.print_profile).lower() in PRINT_PROFILES else "balanced"
+        s.rule_priority = "shop" if str(s.rule_priority).lower() == "shop" else "hp"
+        s.zstagger_mm = max(0.0, float(s.zstagger_mm or 0))
+        s.optimizer_time = float(s.optimizer_time or 0)
+        s.optimize, s.seed = bool(s.optimize), int(s.seed or 0)
         return s
 
     def shares(self):
@@ -133,6 +153,11 @@ class Template:
     solid_for_step: object = None
     uid: str = ""
     planar_groups: tuple = None       # (order, starts, group of each face): planar facets, for the last / first area
+    terms: list = None                # penalty terms per orientation (explain_terms, report)
+    n_free: int = 0                   # orients[:n_free] are the candidates; the rest are Z spins for grouped families
+    spins: dict = None                # orientation index -> indices of its Z spins (grouped families, K19)
+    spin_base: dict = None            # orientation index -> the candidate it is a spin of
+    ext: dict = field(default_factory=dict)          # orientation index -> (min, max) of the rotated vertices
 
 
 @dataclass
@@ -153,6 +178,37 @@ class Placement:
     @property
     def name(self):
         return f"{self.template.name}_{self.copy}"
+
+
+@dataclass
+class PackState:
+    """state of the greedy placer after the first n positions of an order (prefix cache of the optimizer's decoder)"""
+    n: int
+    occ: np.ndarray                   # placed parts dilated by their gap + walls (bool)
+    raw: np.ndarray                   # placed parts (bool)
+    layer: np.ndarray                 # fused voxels per layer
+    cells: np.ndarray                 # part volume per XY cell (P-HOMOG crowding)
+    placed: list
+    unplaced: list
+    copies: dict
+    top_cur: int
+    top_occ: int
+
+    def copy(self):
+        return PackState(self.n, self.occ.copy(), self.raw.copy(), self.layer.copy(), self.cells.copy(), list(self.placed),
+                         list(self.unplaced), dict(self.copies), self.top_cur, self.top_occ)
+
+
+def clone_template(t, share=True):
+    """a copy of a template with its own pitch-dependent caches (samples, kernels). share=True keeps the orientation
+    list, penalties and pitch-independent caches (profiles, extents) of t; False starts from scratch."""
+    c = Template(t.name, t.source, t.mesh, t.shape, t.qty, t.rules, t.info, uid=t.uid)
+    c.planar_groups = t.planar_groups
+    if share:
+        c.orients, c.penalty, c.terms, c.n_free, c.spins, c.spin_base = (t.orients, t.penalty, t.terms, t.n_free,
+                                                                         t.spins, t.spin_base)
+        c.profiles, c.ext, c.bvh = t.profiles, t.ext, t.bvh
+    return c
 
 
 # =========================================================================== loading
@@ -290,77 +346,501 @@ class Cancelled(Exception):
     pass
 
 
+# =========================================================================== job context and holistic objective
+CAGE_SRC = "(generated cage)"
+CS_DZ = 1.0          # mm, resolution of the build profile (≈ 12 MJF layers)
+CS_FINE = 0.25       # mm, resolution of the per-part profile
+BAND_MM = 15.0       # P-EDGE: soft border band of the bed (K15: 10 mm hard limit, band to ~15 mm)
+TALL_MM = 100.0      # P-CENTER: "tall in Z" in the Balanced profile (HP56 p14-15)
+ALIGN_MM = 3.0       # P-NOARRAY: centres of grouped copies closer than this in x or y are "aligned" (HP56 p17)
+HOMOG_GRID = (4, 3)  # P-HOMOG: XY cells of the usable floor (X x Y)
+HOMOG_Y = 1.5        # P-HOMOG: variation along Y counts 1.5x (HP56 p5: more noticeable in Y)
+LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted mean height, 0..1)
+# weights of the terms of J (DESIGN_v3 3.4). packbox_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
+OBJ_W = dict(unplaced=1000.0, height=100.0, quality=1.0, jumps=20.0, homog=5.0, center=2.0, low=2.0, group=2.0)
+GROUP_W = dict(spread=1.0, level=0.5, stagger=1.0, align=0.25, stack=0.5, orient=3.0)   # inside the 'group' term
+
+
+@dataclass
+class JobContext:
+    """What every stage of a job needs besides the settings: scarcity (P-FLOOR, DESIGN 3.3) and the rule classes of
+    each part (cached by template name). Plain data, so it can be sent to the optimizer's worker processes."""
+    settings: Settings
+    sc: float = 1.0                   # scarcity: 0 = relaxed ... 1 = scarce
+    s: float = 1.0                    # H_min / H_usable (1 if the pre-pack left parts out)
+    H_min: float = 0.0                # mm above the floor clearance needed by a compact pre-pack
+    pre_unplaced: int = 0
+    floor_weight: float = 6.0         # effective weight of growing the build (floor_mode x scarcity)
+    allowance: float = 0.0            # mm the cross-section optimizer and the stagger pass may add to the height
+    classes: dict = field(default_factory=dict)
+
+    @staticmethod
+    def default(settings):
+        """no pre-pack (cage, v2 callers): treat the volume as scarce, i.e. pack compactly"""
+        s = settings
+        fw = 0.0 if s.floor_mode == "off" else float(s.floor_weight)
+        return JobContext(s, floor_weight=fw, allowance=float(s.cs_extra_height or 0))
+
+    @property
+    def H_usable(self):
+        s = self.settings
+        return max(1.0, float(s.box[2]) - s.wall_z - s.wall_top)
+
+    @property
+    def H_cap(self):
+        """mm above the floor clearance a relaxed build may use: the compact height + the allowance (DESIGN 3.3:
+        'a bit more height to protect part quality'); above it the height costs as much as in a scarce build"""
+        return self.H_min + self.allowance if self.H_min > 0 else float("inf")
+
+    @property
+    def L1(self):
+        return 0.5 if self.settings.print_profile == "fast" else 0.4      # SH 8.3.3: 40 % per layer (50 % Fast)
+
+    @property
+    def nz(self):
+        return int(math.ceil(float(self.settings.box[2]) / CS_DZ))
+
+    def gravity(self, t):
+        """weight of 'low' in the placement score: P-LOW parts keep it, the others only when the volume is scarce"""
+        return 1.0 if self.part(t)["low"] else max(self.sc, 0.05)
+
+    def part(self, t):
+        c = self.classes.get(t.name)
+        if c is None:
+            s, info = self.settings, t.info or {}
+            sh = part_shares(t, s)
+            crit = bool((t.rules or {}).get("critical"))
+            dense = bool(info.get("dense")) and s.material != "PA12FR"                     # K11
+            pull = 3.0 if crit else (1.0 if (info.get("warp_prone") or dense or info.get("thin_share", 0) >= 0.05) else 0.0)
+            if info.get("volume_cm3"):
+                vol = 1000.0 * float(info["volume_cm3"])
+            else:
+                vol = float(t.mesh.convex_hull.volume) if len(t.mesh.faces) else 1.0
+            c = dict(q=part_quality(t, s), prio={k: float(v) for k, v in part_weights(t, s).items() if not k.startswith("_")},
+                     low=bool(info.get("warp_prone") or crit or sh["accuracy"] >= 0.5),       # P-LOW
+                     plate=bool(info.get("plate")), pull=pull, crit=crit, vol=max(vol, 1e-6),
+                     grouped=part_grouping(t, s) == "grouped" and t.source != CAGE_SRC,
+                     long_warp=bool(info.get("long_thin") or (info.get("plate") and info.get("big"))),
+                     count=int(info.get("cage_contents") or 1))
+            self.classes[t.name] = c
+        return c
+
+    def pull(self, t, i):
+        """P-CENTER multiplier of orientation i: the part's class, or tall in Z in the Balanced profile"""
+        c = self.part(t)["pull"]
+        if c < 1.0 and self.settings.print_profile == "balanced" and t.orients is not None:
+            lo, hi = orient_ext(t, i)
+            ext = hi - lo
+            if ext[2] > TALL_MM and ext[2] > max(ext[0], ext[1]):
+                c = 1.0
+        return c
+
+
+def orient_ext(t, i):
+    """(min, max) of the part's vertices in orientation i (relative to the rotation, before translation)"""
+    e = t.ext.get(i)
+    if e is None:
+        hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
+        V = np.asarray(hv, float) @ t.orients[i].T
+        e = t.ext[i] = (V.min(0), V.max(0))
+    return e
+
+
+def orient_profile(t, i):
+    """fused-area profile (mm² per CS_FINE from the part's bottom) of orientation i. It only depends on the z row
+    of the rotation, so Z spins share one profile."""
+    p = t.profiles.get(i)
+    if p is None:
+        key = ("z",) + tuple(np.round(t.orients[i][2], 4).tolist())
+        p = t.profiles.get(key)
+        if p is None:
+            p = t.profiles[key] = area_profile(t.mesh, t.orients[i], CS_FINE)
+        t.profiles[i] = p
+    return p
+
+
+def profile_at(prof, zb, nz):
+    """part profile (CS_FINE steps from its bottom) sampled on the build grid (CS_DZ slices), part bottom at zb"""
+    zs = (np.arange(nz) + 0.5) * CS_DZ - zb
+    j = np.floor(zs / CS_FINE).astype(int)
+    ok = (j >= 0) & (j < len(prof))
+    out = np.zeros(nz)
+    out[ok] = prof[j[ok]]
+    return out
+
+
+def build_profile(placed, nz):
+    """fused area of the build per CS_DZ slice (mm²)"""
+    A = np.zeros(nz)
+    for p in placed:
+        A += profile_at(orient_profile(p.template, p.orient_index), float(p.lo[2]), nz)
+    return A
+
+
+def jump_terms(A, L1=0.40):
+    """P-JUMPS (SH 5.1.4, 8.3.3, 8.3.4): relative change of the fused area within 1 mm and within 5 mm,
+        rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k), 0.25 * mean(A)),
+    and near-zero gaps between parts (more than 5 mm below 2 % of the mean area). The area is zero below and above
+    the build, so the profile has to taper at both ends (SH 8.3.2).
+    cost = sum(max(0, rel1 - L1)^2) + sum(max(0, rel5 - 0.25)^2) + number of gaps; worst = largest violation;
+    rss = root-sum-square of rel1 (tie-breaker of the cross-section optimizer)."""
+    A = np.asarray(A, float)
+    nzs = np.flatnonzero(A > 1e-6)
+    if not len(nzs):
+        return dict(cost=0.0, rss=0.0, worst=0.0, max1=0.0, max5=0.0, r1=np.zeros(0), r5=np.zeros(0), gaps=[], z0=0, L1=L1)
+    z0, z1 = int(nzs[0]), int(nzs[-1]) + 1
+    a = A[z0:z1]
+    m = float(a.mean())
+
+    def rel(k):
+        p = np.r_[np.zeros(k), a, np.zeros(k)]
+        x0, x1 = p[:-k], p[k:]
+        return np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), 0.25 * m)
+    r1, r5 = rel(1), rel(5)
+    v1, v5 = np.maximum(r1 - L1, 0.0), np.maximum(r5 - 0.25, 0.0)
+    low = np.r_[False, a < 0.02 * m, False]
+    d = np.diff(low.astype(int))
+    starts, ends = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
+    gaps = [(z0 + int(s0), int(e0 - s0)) for s0, e0 in zip(starts, ends) if (e0 - s0) * CS_DZ > 5.0]
+    return dict(cost=float((v1 * v1).sum() + (v5 * v5).sum() + len(gaps)), rss=float(np.sqrt((r1 * r1).sum())),
+                worst=float(max(v1.max(), v5.max())), max1=float(r1.max()), max5=float(r5.max()), r1=r1, r5=r5,
+                gaps=gaps, z0=z0, L1=L1)
+
+
+def jumps_summary(A, L1):
+    """summary key 'jumps': the SH limits and every run of layers that breaks them"""
+    jt = jump_terms(A, L1)
+    viol = []
+    for kind, r, k, lim in (("1mm", jt["r1"], 1, L1), ("5mm", jt["r5"], 5, 0.25)):
+        bad = np.r_[False, r > lim + 1e-9, False]
+        d = np.diff(bad.astype(int))
+        for s0, e0 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+            j = s0 + int(np.argmax(r[s0:e0]))
+            z = (jt["z0"] + j - k / 2.0) * CS_DZ                  # centre of the worst window of the run
+            viol.append(dict(z_mm=round(max(0.0, z), 1), kind=kind, value=round(float(r[j]), 3), limit=lim,
+                             length_mm=round((e0 - s0) * CS_DZ, 1)))
+    for z, n in jt["gaps"]:
+        viol.append(dict(z_mm=round(z * CS_DZ, 1), kind="gap", value=round(n * CS_DZ, 1), limit=5.0, length_mm=round(n * CS_DZ, 1)))
+    viol.sort(key=lambda v: v["z_mm"])
+    return dict(limit_1mm=L1, limit_5mm=0.25, max_rel_1mm=round(jt["max1"], 3), max_rel_5mm=round(jt["max5"], 3),
+                cost=round(jt["cost"], 4), violations=viol, ok=not viol)
+
+
+def _colmap(p, vol):
+    """(volume per XY column, column centres x, column centres y) of a placed part, from its voxel kernel; a part
+    without a kernel spreads its volume evenly over its bounding box"""
+    t = p.template
+    c = t.kernels.get(("col", p.orient_index))
+    if c is None:
+        xs = np.linspace(p.lo[0], p.hi[0], 5)[1:-1]; ys = np.linspace(p.lo[1], p.hi[1], 5)[1:-1]
+        return np.full((3, 3), vol / 9.0), xs, ys
+    W, o, pitch = c
+    return W * vol, o[0] + p.t[0] + (np.arange(W.shape[0]) + 0.5) * pitch, o[1] + p.t[1] + (np.arange(W.shape[1]) + 0.5) * pitch
+
+
+def xy_inhomogeneity(placed, ctx):
+    """P-HOMOG (HP56 p5, p6): coefficient of variation of the part volume over a 4 x 3 grid of the usable floor;
+    the variation along Y is weighted 1.5"""
+    s = ctx.settings
+    nx, ny = HOMOG_GRID
+    w = s.wall_xy
+    cw, ch = (float(s.box[0]) - 2 * w) / nx, (float(s.box[1]) - 2 * w) / ny
+    V = np.zeros((nx, ny))
+    for p in placed:
+        W, xs, ys = _colmap(p, ctx.part(p.template)["vol"])
+        ix = np.clip(((xs - w) // cw).astype(int), 0, nx - 1)
+        iy = np.clip(((ys - w) // ch).astype(int), 0, ny - 1)
+        rows = np.zeros((nx, W.shape[1]))
+        np.add.at(rows, ix, W)
+        for j in range(ny):
+            V[:, j] += rows[:, iy == j].sum(1)
+    m = float(V.mean())
+    if m <= 0:
+        return 0.0
+    mx, my = V.mean(1), V.mean(0)
+    res = V - mx[:, None] - my[None, :] + m
+    return float(math.sqrt((mx.std() / m) ** 2 + (HOMOG_Y * my.std() / m) ** 2 + (res.std() / m) ** 2))
+
+
+def placement_terms(placed, ctx):
+    """(center, low) of J: P-CENTER centre pull of the sensitive classes, P-EDGE border band for every part, P-LOW
+    heights (flat & thin parts: lowest quarter of the build), and a tiny tie-break towards low for everything"""
+    s = ctx.settings
+    box = np.asarray(s.box, float)
+    Hu = ctx.H_usable
+    H = max(1.0, max(float(p.hi[2]) for p in placed) - s.wall_z)
+    half = np.maximum((box[:2] - 2 * s.wall_xy) / 2.0, 1.0)
+    center = low = 0.0
+    zv = vv = 0.0
+    for p in placed:
+        c = ctx.part(p.template)
+        mid = (p.lo + p.hi) / 2.0
+        dxy = math.hypot((mid[0] - box[0] / 2) / half[0], (mid[1] - box[1] / 2) / half[1]) / math.sqrt(2.0)
+        dw = min(p.lo[0], p.lo[1], box[0] - p.hi[0], box[1] - p.hi[1])
+        band = float(np.clip((BAND_MM - dw) / max(BAND_MM - s.wall_xy, 1.0), 0.0, 1.0))
+        center += c["q"] * c["prio"]["center"] * (ctx.pull(p.template, p.orient_index) * dxy + 0.5 * band)
+        zc = (mid[2] - s.wall_z) / Hu
+        if c["low"]:
+            low += c["q"] * c["prio"]["low"] * zc
+            if c["plate"]:                                       # HP56 p17: flat parts in the lowest quarter
+                low += c["q"] * c["prio"]["low"] * 2.0 * max(0.0, p.hi[2] - s.wall_z - 0.25 * H) / Hu
+        zv += c["vol"] * zc; vv += c["vol"]
+    low += LOW_TIE * zv / max(vv, 1e-9)
+    return center, low
+
+
+def group_terms(placed, ctx):
+    """'group' of J for every grouped family (U-GROUP, P-ZSTAGGER, P-NOARRAY): spread around the family centre,
+    distance from the family's base level beyond zstagger_mm, Z-stagger violations between XY neighbours, aligned
+    centres, stacked copies without XY offset, copies not sharing the orientation up to a Z rotation.
+    Returns (cost, {template: detail})."""
+    s = ctx.settings
+    zst = float(s.zstagger_mm)
+    fams = {}
+    for p in placed:
+        if ctx.part(p.template)["grouped"]:
+            fams.setdefault(p.template.name, []).append(p)
+    total, out = 0.0, {}
+    for name, ps in fams.items():
+        if len(ps) < 2:
+            continue
+        lo = np.array([p.lo for p in ps]); hi = np.array([p.hi for p in ps])
+        mid = (lo + hi) / 2.0
+        fp = hi[:, :2] - lo[:, :2]
+        n = len(ps)
+        r = float(np.linalg.norm(mid[:, :2] - mid[:, :2].mean(0), axis=1).mean())
+        r0 = 0.5 * math.sqrt(n * float((fp[:, 0] * fp[:, 1]).mean()))
+        spread = max(0.0, r / max(r0, 1.0) - 1.0)
+        zb = lo[:, 2]
+        base = float(np.median(zb))
+        level = float(np.clip((np.abs(zb - base) - zst) / max(zst, 1.0), 0.0, 3.0).sum())
+        gxy, dz, neigh = family_pairs(lo, hi)
+        iu = np.triu_indices(n, 1)
+        stag = float(np.clip(1.0 - dz[iu] / zst, 0.0, 1.0)[neigh[iu]].sum()) if zst > 0 else 0.0
+        dm = np.abs(mid[:, None, :2] - mid[None, :, :2])
+        align = float((dm[iu][:, 0] < ALIGN_MM).sum() + (dm[iu][:, 1] < ALIGN_MM).sum())
+        zdis = (lo[:, None, 2] >= hi[None, :, 2] - 1e-6) | (lo[None, :, 2] >= hi[:, None, 2] - 1e-6)
+        off = np.linalg.norm(mid[:, None, :2] - mid[None, :, :2], axis=2)
+        st_off = max(5.0, 0.1 * float(fp.min()))
+        stack = float((np.clip(1.0 - off / st_off, 0.0, 1.0) * ((gxy < 0) & zdis))[iu].sum())
+        z0 = ps[0].R[2]
+        ori = sum(1 for p in ps[1:] if np.abs(p.R[2] - z0).max() > 1e-3)
+        cost = (GROUP_W["spread"] * spread + GROUP_W["level"] * level + GROUP_W["stagger"] * stag
+                + GROUP_W["align"] * align + GROUP_W["stack"] * stack + GROUP_W["orient"] * ori)
+        total += cost
+        md = dz[iu][neigh[iu]]
+        out[name] = dict(members=n, orientation_same=ori == 0, base_mm=round(base, 1),
+                         min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
+                         stagger_violations=round(stag, 2), aligned=int(align), spread=round(spread, 3), cost=round(cost, 3))
+    return total, out
+
+
+def family_pairs(lo, hi):
+    """pairwise XY gap of the bounding boxes (< 0: footprints overlap), |bottom difference| and the neighbour matrix
+    (UNDEFINED_TERMS 'neighbour': footprints closer than their own size)"""
+    gx = np.maximum(lo[None, :, 0] - hi[:, None, 0], lo[:, None, 0] - hi[None, :, 0])
+    gy = np.maximum(lo[None, :, 1] - hi[:, None, 1], lo[:, None, 1] - hi[None, :, 1])
+    gxy = np.maximum(gx, gy)
+    size = np.min(hi[:, :2] - lo[:, :2], axis=1)
+    neigh = gxy < np.minimum(size[:, None], size[None, :])
+    np.fill_diagonal(neigh, False)
+    return gxy, np.abs(lo[:, None, 2] - lo[None, :, 2]), neigh
+
+
+def objective(placed, unplaced, ctx):
+    """the holistic objective J of a layout (DESIGN_v3 3.4), lower is better. Returns (J, terms); every term >= 0:
+      unplaced  1000 per part that did not fit (a cage counts its contents)
+      height    100 x H / H_usable x (0.2 + 0.8 sc)  - the build height only binds when the volume is scarce -
+                + 100 x 0.8 (1 - sc) x (H - H_cap) / H_usable above the compact height + allowance (DESIGN 3.3);
+                sc = 1 with floor_mode "always"
+      quality   sum over parts of quality x orientation penalty
+      jumps     20 x jump cost of the fused-area profile (P-JUMPS)
+      homog     5 x XY inhomogeneity (P-HOMOG)
+      center    2 x centre pull and border band (P-CENTER, P-EDGE)
+      low       2 x heights of the P-LOW parts (+ tie-break)
+      group     2 x grouped families (U-GROUP, P-ZSTAGGER, P-NOARRAY)"""
+    s = ctx.settings
+    terms = dict.fromkeys(OBJ_W, 0.0)
+    terms["unplaced"] = OBJ_W["unplaced"] * sum(ctx.part(t)["count"] for t, _ in unplaced)
+    if placed:
+        H = max(float(p.hi[2]) for p in placed) - s.wall_z
+        sc = 1.0 if s.floor_mode == "always" else ctx.sc         # floor first always: the height counts as scarce
+        terms["height"] = OBJ_W["height"] * (H * (0.2 + 0.8 * sc) + 0.8 * (1 - sc) * max(0.0, H - ctx.H_cap)) / ctx.H_usable
+        terms["quality"] = OBJ_W["quality"] * sum(
+            ctx.part(p.template)["q"] * (float(p.template.penalty[p.orient_index]) if p.template.penalty is not None
+                                          and p.orient_index < len(p.template.penalty) else 0.0) for p in placed)
+        terms["jumps"] = OBJ_W["jumps"] * jump_terms(build_profile(placed, ctx.nz), ctx.L1)["cost"]
+        terms["homog"] = OBJ_W["homog"] * xy_inhomogeneity(placed, ctx)
+        c, lw = placement_terms(placed, ctx)
+        terms["center"], terms["low"] = OBJ_W["center"] * c, OBJ_W["low"] * lw
+        terms["group"] = OBJ_W["group"] * group_terms(placed, ctx)[0]
+    return float(sum(terms.values())), {k: round(float(v), 4) for k, v in terms.items()}
+
+
 # =========================================================================== packer
+PLACE_GROUP_W = dict(near=1.5, level=0.15, stagger=0.3, align=0.04, stack=0.1)   # grouped copies while placing
+HOMOG_PLACE_W = 0.1                 # P-HOMOG while placing: crowding of the XY cell
+
+
 class Packer:
-    def __init__(self, settings: Settings, log=print, progress=None, cancel=None):
+    def __init__(self, settings: Settings, log=print, progress=None, cancel=None, ctx=None):
         s = self.s = settings
         self.box = np.array(s.box, float)
         self.pitch = float(s.pitch) if s.pitch else float(np.clip(self.box.max() / 150.0, 0.5, 5.0))
         self.N = np.floor(self.box / self.pitch).astype(int)
-        w = np.array([math.ceil(s.wall_xy / self.pitch)] * 2 + [math.ceil(s.wall_z / self.pitch)])
-        self.in_lo, self.in_hi = w, self.N - w                     # free interior [in_lo, in_hi) inside the walls
+        wxy = math.ceil(s.wall_xy / self.pitch)
+        self.w_lo = np.array([wxy, wxy, math.ceil(s.wall_z / self.pitch)])          # floor clearance
+        self.w_hi = np.array([wxy, wxy, math.ceil(s.wall_top / self.pitch)])        # ceiling clearance
+        self.in_lo, self.in_hi = self.w_lo, self.N - self.w_hi                       # free interior [in_lo, in_hi)
+        self.lim_lo = np.array([s.wall_xy, s.wall_xy, s.wall_z]) + TESS_TOL          # exact limits of the mesh
+        self.lim_hi = self.box - np.array([s.wall_xy, s.wall_xy, s.wall_top]) - TESS_TOL
+        self.ctx = ctx or JobContext.default(s)
         self.log = log or (lambda *a, **k: None)
         self.progress = progress or (lambda d: None)
         self.cancel = cancel or (lambda: False)
         self.q = float(s.quality)
         self.timing = {}
         self.done_offset, self.total_all, self.estimate_s = 0, 0, None
+        self.approx = 0.0                 # decoder grids (optimizer, scarcity pre-pack): pitch of the packer they imitate
+
+    def walls(self, arr, v=True):
+        """mark the clearances to the side walls, the floor and the ceiling in a grid"""
+        a, c, d = int(self.w_lo[0]), int(self.w_lo[2]), int(self.w_hi[2])
+        if a:
+            arr[:a] = arr[-a:] = v; arr[:, :a] = arr[:, -a:] = v
+        if c:
+            arr[:, :, :c] = v
+        if d:
+            arr[:, :, arr.shape[2] - d:] = v
+        return arr
+
+    def empty_state(self):
+        occ = self.walls(np.zeros(self.N, bool))                  # walls only in the gap-checked grid
+        return PackState(0, occ, np.zeros(self.N, bool), np.zeros(self.N[2], np.float32), np.zeros(HOMOG_GRID),
+                         [], [], {}, 0, 0)
 
     # ---- per template
     def part_gap(self, t: Template):
         g = float(t.rules.get("gap") or self.s.gap)
-        if t.info.get("dense") and self.s.dense_gap:
-            g = max(g, float(self.s.dense_gap))              # HP p7, p20: massive parts >= 10 mm apart
+        if self.s.material == "TPU":
+            g = max(g, TPU_GAP)                              # SH 2.2.1, 6.2: TPU at least 6 mm everywhere
+        if (t.info.get("dense") or self.parallel(t)) and self.s.dense_gap:
+            g = max(g, float(self.s.dense_gap))              # HP56 p5, p7, p15: massive parts >= 10 mm apart
         return g
 
+    def parallel(self, t: Template):
+        """C-PARALLEL (HP56 p19): many identical flat parts with parallel main faces are treated as dense"""
+        return bool(t.info.get("plate")) and t.qty >= 4 and part_shares(t, self.s)["mechanical"] >= 0.5
+
     def dil_of(self, gap):
+        """voxels of dilation for a gap: conservative, the exact check confirms it. A decoder grid (approx = pitch of
+        the exact packer it stands for) keeps the same expected distance as that packer, (r + 1) x pitch for two voxel
+        sets r empty voxels apart - with its own conservative radius a 2x coarser grid fills a scarce box much worse
+        than the exact packer, with r = 0 much better, and either way ranks layouts wrongly"""
+        if self.approx:
+            pf = float(self.approx)
+            rf = math.ceil((gap + 0.75 * pf) / pf)
+            return max(0, int(round((rf + 1) * pf / self.pitch - 1.0)))
         return int(math.ceil((gap + 0.75 * self.pitch) / self.pitch))
 
     def prepare(self, t: Template):
-        if t.pts is not None:
-            if t.bvh is None:                                      # prepared in another process (attempt worker)
-                t.bvh = make_bvh(t.mesh)
-            return
-        pts = surface_points(np.asarray(t.mesh.vertices, float), np.asarray(t.mesh.faces), self.pitch / 3)
-        q = np.round(pts / (self.pitch / 6)).astype(np.int64)        # dedupe finer than the voxel (fewer missed slivers)
-        q -= q.min(0)
-        key = (q[:, 0] * (q[:, 1].max() + 1) + q[:, 1]) * (q[:, 2].max() + 1) + q[:, 2]   # 1-D key: much faster unique
-        _, keep = np.unique(key, return_index=True)
-        t.pts = pts[keep]
-        t.bvh = make_bvh(t.mesh)
-        mode = t.rules.get("orientation", "auto")
-        Rs = [R for R in candidate_orientations(t, self.s.orient_level) if allowed_orientation(R, t.rules)] or [np.eye(3)]
-        prio = part_weights(t, self.s)
-        pen = np.array([hp_penalty(t, R, prio)[0] for R in Rs]) if mode == "auto" else np.zeros(len(Rs))
-        if mode == "auto":
-            Rs, pen = self._refine_orientations(t, Rs, pen, prio)
-        # orientations that cannot fit the empty box (inside the wall clearances) are useless
+        """surface samples at this pitch, FCL model and orientation candidates of a template (each only once)"""
+        if t.pts is None:
+            pts = surface_points(np.asarray(t.mesh.vertices, float), np.asarray(t.mesh.faces), self.pitch / 3)
+            q = np.round(pts / (self.pitch / 6)).astype(np.int64)        # dedupe finer than the voxel (fewer missed slivers)
+            q -= q.min(0)
+            key = (q[:, 0] * (q[:, 1].max() + 1) + q[:, 1]) * (q[:, 2].max() + 1) + q[:, 2]   # 1-D key: much faster unique
+            _, keep = np.unique(key, return_index=True)
+            t.pts = pts[keep]
+        if t.bvh is None:
+            t.bvh = make_bvh(t.mesh)
+        if t.orients is None:
+            self.orientations(t)
+
+    def orientations(self, t: Template):
+        """candidate orientations and their rule-book penalties (orientation_penalties: the slow cross-section term
+        for the best 24 only), Monte Carlo refinement, box fit, quality filter and the Z spins of grouped families"""
         s = self.s
-        inner = np.array([s.box[0] - 2 * s.wall_xy, s.box[1] - 2 * s.wall_xy, s.box[2] - 2 * s.wall_z]) + 1e-3
-        hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
-        fits = np.array([np.all(np.ptp(hv @ R.T, axis=0) <= inner) for R in Rs])
+        mode = t.rules.get("orientation", "auto")
+        Rs = [R for R in candidate_orientations(t, s.orient_level) if allowed_orientation(R, t.rules)] or [np.eye(3)]
+        prio = part_weights(t, s)
+        if mode == "auto":
+            pen, terms = orientation_penalties(t, Rs, prio)
+            Rs, pen, terms = self._refine_orientations(t, Rs, pen, terms, prio)
+        else:
+            pen, terms = np.zeros(len(Rs)), [None] * len(Rs)
+        # orientations that cannot fit the empty box (inside the wall clearances) are useless
+        fits = np.array([self._fits(t, R) for R in Rs])
         if fits.any() and not fits.all():
             if mode == "auto" and pen[~fits].min() < pen[fits].min() - 1e-9:
                 self.log(f"packbox:   {t.name}: HP-best orientation does not fit the box - using the best one that fits")
-            Rs = [R for R, f in zip(Rs, fits) if f]; pen = pen[fits]
+            keep_i = np.flatnonzero(fits)
+            Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
         # quality filter: the higher the quality, the closer to the HP-best (fitting) orientation a candidate must be
         if mode == "auto" and len(Rs) > 1:
-            delta = 3.0 * (1 - part_quality(t, self.s)) ** 2 + 0.08
+            delta = 3.0 * (1 - part_quality(t, s)) ** 2 + 0.08
             keep_i = [i for i in range(len(Rs)) if pen[i] <= pen.min() + delta]
-            Rs = [Rs[i] for i in keep_i]; pen = pen[keep_i]
-        t.orients, t.penalty = Rs, pen
+            Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
+        t.orients, t.penalty, t.terms, t.n_free = list(Rs), np.asarray(pen, float), list(terms), len(Rs)
+        t.spins, t.spin_base, t.ext, t.profiles = {}, {}, {}, {}
+        if part_grouping(t, s) == "grouped" and t.source != CAGE_SRC:
+            self._add_spins(t, prio, mode)
 
-    def _refine_orientations(self, t, Rs, pen, prio):
-        """Monte Carlo refinement of the orientation (step 1 of floor-first packing): random rotations around the
-        best candidates with a shrinking step; a better orientation is added as a new candidate. Deterministic per
-        part name, so parallel attempts see identical candidate lists."""
+    def _fits(self, t, R):
+        s = self.s
+        inner = np.array([s.box[0] - 2 * s.wall_xy, s.box[1] - 2 * s.wall_xy, s.box[2] - s.wall_z - s.wall_top]) + 1e-3
+        hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
+        return bool(np.all(np.ptp(hv @ R.T, axis=0) <= inner))
+
+    def _add_spins(self, t, prio, mode):
+        """Grouped copies share one orientation up to a rotation about Z (K19: HP56 p11 repeatability, p9 varied Z
+        rotation for the printheads). Long warpage-prone parts keep the direction of their long axis (HP56 p14): half
+        turns only. Spins that are not candidates yet are appended after orients[:n_free]; O-XSEC only depends on the
+        z row of the rotation, so a spin's penalty is its fast penalty plus the candidate's cross-section term."""
+        long_warp = bool(t.info.get("long_thin") or (t.info.get("plate") and t.info.get("big")))
+        angles = (180,) if long_warp else (90, 180, 270)
+        for i in range(t.n_free):
+            out = [i]
+            for a in angles:
+                Rz = Rot.from_euler("z", a, degrees=True).as_matrix() @ t.orients[i]
+                d = np.abs(np.asarray(t.orients) - Rz).max(axis=(1, 2))
+                j = int(np.argmin(d))
+                if d[j] < 1e-3:
+                    if j not in out:
+                        out.append(j)
+                    continue
+                if not allowed_orientation(Rz, t.rules) or not self._fits(t, Rz):
+                    continue
+                if mode == "auto":
+                    p, tm = hp_penalty(t, Rz, prio)
+                    xs = float((t.terms[i] or {}).get("xsec", 0.0))
+                    p, tm = p + float(prio.get("xsec", 0.0)) * xs, dict(tm, xsec=xs)
+                else:
+                    p, tm = 0.0, None
+                t.orients.append(Rz); t.penalty = np.r_[t.penalty, p]; t.terms.append(tm)
+                out.append(len(t.orients) - 1)
+            t.spins[i] = out
+            for j in out:
+                t.spin_base.setdefault(j, i)
+
+    def family_set(self, t, i):
+        """the orientations a grouped copy may use when its family orientation is i (i and its Z spins)"""
+        if not t.spins:
+            return [i]
+        return t.spins.get(t.spin_base.get(i, i), [i])
+
+    def _refine_orientations(self, t, Rs, pen, terms, prio):
+        """Monte Carlo refinement of the orientation: random rotations around the best candidates with a shrinking
+        step, scored with the fast penalty (no O-XSEC); a better orientation is re-scored with the cross-section term
+        and added as a new candidate. Deterministic per part name, so parallel processes see identical lists."""
         n_it = dict(fast=0, normal=24, thorough=48).get(self.s.orient_level, 24)
         if n_it == 0 or len(Rs) == 0:
-            return Rs, pen
+            return Rs, pen, terms
         rng = np.random.default_rng(zlib.crc32(t.name.encode()))
-        Rs, pen, new = list(Rs), np.asarray(pen, float), []
+        Rs, pen, terms, new = list(Rs), np.asarray(pen, float), list(terms), []
         for k in np.argsort(pen)[:4]:
-            Rb, pb, step = Rs[k], float(pen[k]), 20.0
+            Rb, step = Rs[k], 20.0
+            pb = p0 = hp_penalty(t, Rb, prio)[0]
             for _ in range(n_it):
                 ax = rng.normal(size=3); ax /= np.linalg.norm(ax) + 1e-12
                 Rc = Rot.from_rotvec(ax * math.radians(step * rng.uniform(0.3, 1.0))).as_matrix() @ Rb
@@ -369,11 +849,13 @@ class Packer:
                     Rb, pb = Rc, pc
                 else:
                     step = max(3.0, step * 0.92)
-            if pb < pen[k] - 0.01 and not any(np.abs(Rb - X).max() < 1e-3 for X, _ in new):
-                new.append((Rb, pb))
+            if pb < p0 - 1e-6:
+                tot, tm = hp_penalty(t, Rb, prio, with_xsec=True)
+                if tot < pen[k] - 0.01 and not any(np.abs(Rb - X).max() < 1e-3 for X, _, _ in new):
+                    new.append((Rb, tot, tm))
         if new:
-            Rs += [X for X, _ in new]; pen = np.r_[pen, [v for _, v in new]]
-        return Rs, pen
+            Rs += [X for X, _, _ in new]; pen = np.r_[pen, [v for _, v, _ in new]]; terms += [tm for _, _, tm in new]
+        return Rs, pen, terms
 
     def kernel(self, t: Template, i: int):
         if i not in t.kernels:
@@ -386,6 +868,8 @@ class Packer:
             K = fill_holes(K)
             prof = K.sum(axis=(0, 1)).astype(np.float32)          # cross-section per layer (voxels)
             t.kernels[i] = (K, o, np.argwhere(K).mean(0), hash((K.shape, np.packbits(K).tobytes())), prof)
+            W = K.sum(axis=2).astype(np.float32)                   # XY columns (P-HOMOG of the objective)
+            t.kernels[("col", i)] = (W / max(float(W.sum()), 1.0), o[:2].copy(), self.pitch)
         return t.kernels[i]
 
     def dilated(self, t: Template, i: int, r: int):
@@ -395,36 +879,58 @@ class Packer:
             t.kernels[key] = dilate(self.kernel(t, i)[0], r)
         return t.kernels[key]
 
+    def _family(self, t, same):
+        """what the placement score needs about the copies of a grouped family that are already placed"""
+        lo = np.array([p.lo for p in same]); hi = np.array([p.hi for p in same])
+        mid = (lo + hi) / 2.0
+        size = np.min(hi[:, :2] - lo[:, :2], axis=1)
+        return dict(c=mid.mean(0)[:2] / self.pitch, base=float(np.median(lo[:, 2])), lo=lo, hi=hi, mid=mid, size=size)
+
     # ---- main loop
-    def run(self, templates, order, seed=0, max_verify=300, topk=12):
-        s, N, q = self.s, self.N, self.q
+    def run(self, templates, order, seed=0, max_verify=300, topk=12, forced=None, state=None, snapshots=None,
+            exact=True, strategy=None, on_place=None):
+        """Greedy placement of the copies in `order` (template indices), floor first; returns (placed, unplaced).
+        The global optimizer uses it as its decoder:
+          forced     orientation index per position (an optimizer gene) instead of the search over all candidates;
+                     a grouped copy tries the Z spins of its family orientation; the others are only a fallback
+          state      PackState to resume from (the first state.n positions are taken from it)
+          snapshots  dict that receives the PackState after every position (prefix cache)
+          exact      False: voxel check only (coarse decoder); every final layout is decoded with the exact check
+          strategy   (floor-weight multiplier, corner bias x, corner bias y) instead of the seed's
+          on_place   callback(placement) after each placed copy (live frames)"""
+        s, N, q, ctx = self.s, self.N, self.q, self.ctx
         rnd = random.Random(seed)
-        wx, wy = (0.04, 0.02) if seed == 0 else (rnd.uniform(0, 0.08), rnd.uniform(0, 0.08))
+        if strategy is None:
+            wx, wy = (0.04, 0.02) if seed == 0 else (rnd.uniform(0, 0.08), rnd.uniform(0, 0.08))
+            wmul = rnd.choice([0.4, 0.7, 1.0, 1.5]) if seed >= 2 and ctx.floor_weight else 1.0
+        else:
+            wmul, wx, wy = strategy
         wx, wy = wx * (1 - q), wy * (1 - q)                       # quality: less corner bias
-        if s.floor_first:                                          # keep parts together: one free floor area, not slivers
+        W_RAISE = float(ctx.floor_weight) * wmul                 # growing the build costs W x gravity (P-FLOOR)
+        # a relaxed build may grow up to H_cap; above it growing costs the full floor weight, as in a scarce build
+        W_CAP = max(0.0, float(s.floor_weight) * wmul - W_RAISE) if s.floor_mode != "off" else 0.0
+        if W_RAISE:                                                # keep parts together: one free floor area, not slivers
             wx, wy = max(wx, 0.012), max(wy, 0.006)
-        occ = np.zeros(N, np.float32)                              # placed parts dilated by their own gap
-        raw = np.zeros(N, np.float32)                              # placed parts, not dilated
-        wxy = int(math.ceil(s.wall_xy / self.pitch)); wz = int(math.ceil(s.wall_z / self.pitch))
-        if wxy:                                                    # walls only in the gap-checked grid
-            occ[:wxy] = occ[-wxy:] = 1; occ[:, :wxy] = occ[:, -wxy:] = 1
-        if wz:
-            occ[:, :, :wz] = 1; occ[:, :, -wz:] = 1
-        lim_lo = np.array([s.wall_xy, s.wall_xy, s.wall_z]) + TESS_TOL
-        lim_hi = self.box - np.array([s.wall_xy, s.wall_xy, s.wall_z]) - TESS_TOL
-        layer = np.zeros(N[2], np.float32)                         # build cross-section profile
+        st = state.copy() if state is not None else self.empty_state()
+        occ, raw, layer, cells = st.occ, st.raw, st.layer, st.cells
+        placed, unplaced, copies = st.placed, st.unplaced, st.copies
+        top_cur, top_occ = st.top_cur, st.top_occ                 # build top / top of the dilated occupancy (voxels)
+        lim_lo, lim_hi = self.lim_lo, self.lim_hi
         base_gap = min(self.part_gap(t) for t in templates)
-        placed, unplaced, copies = [], [], {}
         t0 = time.time()
         cen_box = (N - 1) / 2.0
-        top_cur = 0                                                # current build top (voxels)
-        top_occ = 0                                                # top of the dilated occupancy (voxels)
-        W_RAISE = float(s.floor_weight) if s.floor_first else 0.0  # growing the build costs W x gravity
-        if seed >= 2 and W_RAISE:                                  # Monte Carlo attempts also vary the strategy
-            W_RAISE *= rnd.choice([0.4, 0.7, 1.0, 1.5])
-        for n, ti in enumerate(order):
+        wz = int(self.w_lo[2])
+        span = np.maximum(self.in_hi - self.in_lo, 1)
+        zst = float(s.zstagger_mm)
+        band_w = max(BAND_MM - s.wall_xy, 1.0)
+        H_ref = wz + ctx.H_min / self.pitch                       # expected build top (voxels): P-LOW lowest quarter
+        H_cap = wz + ctx.H_cap / self.pitch if math.isfinite(ctx.H_cap) else float("inf")
+        if not math.isfinite(H_cap):
+            W_CAP = 0.0
+        for n in range(st.n, len(order)):
             if self.cancel():
                 raise Cancelled()
+            ti = order[n]
             t = templates[ti]
             copies[ti] = copies.get(ti, 0) + 1
             self.progress(dict(stage="placing", index=n, total=len(order), part=f"{t.name}_{copies[ti]}",
@@ -432,55 +938,84 @@ class Packer:
             self.prepare(t)
             g_t = self.part_gap(t)
             r_t = self.dil_of(g_t)
-            prio = part_weights(t, s)
-            q_t = part_quality(t, s)
-            gw = 1.0 + q * prio.get("jobh", 0.0)                  # HP p9: short builds (mechanical)
+            pc_ = ctx.part(t)
+            prio, q_t = pc_["prio"], pc_["q"]
+            gw = (1.0 + q * prio.get("jobh", 0.0) * ctx.sc) * ctx.gravity(t)    # HP56 p19: short builds (scaled by scarcity)
             same = [p for p in placed if p.template is t]
-            crit = 3.0 if t.rules.get("critical") else 1.0
+            fam = self._family(t, same) if pc_["grouped"] and same else None
+            vol_t = pc_["vol"]
             ok = False
+            # orientations as (lower bound of the score, index): the group orientation (with its Z spins) or the
+            # forced gene first; the others are a fallback, tried only if none of those fits
+            primary = None
+            if pc_["grouped"] and same:
+                primary = self.family_set(t, same[0].orient_index)
+            elif forced is not None:
+                primary = self.family_set(t, forced[n]) if pc_["grouped"] else [forced[n]]
             seen, todo = set(), []
-            for i in range(len(t.orients)):
+
+            def entry(i):
                 K, o, cen, h, prof = self.kernel(t, i)
-                if h in seen or np.any(np.array(K.shape) > N - 2 * np.array([wxy, wxy, wz])):
-                    continue
+                if h in seen or np.any(np.array(K.shape) > self.in_hi - self.in_lo):
+                    return None
                 seen.add(h)
                 lb = gw * (cen[2] + wx * cen[0] + wy * cen[1]) / N[2] + q_t * float(t.penalty[i])
-                lb += W_RAISE * max(0, wz + K.shape[2] - top_cur) / N[2]       # lower bound of the raise term
-                todo.append((lb, i))
-            todo.sort()
+                lb = lb + W_RAISE * max(0, wz + K.shape[2] - top_cur) / N[2]         # lower bound of the raise term
+                return lb + W_CAP * max(0, wz + K.shape[2] - max(top_cur, H_cap)) / N[2] if W_CAP else lb
+            if primary is not None:
+                for i in primary:
+                    if i < len(t.orients) and entry(i) is not None:
+                        todo.append((-1.0, i))
+                cand = [i for i in range(t.n_free) if i not in primary]
+                if forced is not None:                       # decoder: only the best few as a fallback
+                    cand = sorted(cand, key=lambda i: float(t.penalty[i]))[:max(6, s.fine_k)]
+                rest = sorted((lb, i) for i in cand for lb in [entry(i)] if lb is not None)
+                todo += [(float("inf"), i) for _, i in rest]
+            else:
+                todo = sorted((lb, i) for i in range(t.n_free) for lb in [entry(i)] if lb is not None)
 
             def score(feas, i, cen, prof):
+                K = self.kernel(t, i)[0]
                 cx, cy, cz = (feas[:, 0] + cen[0]), (feas[:, 1] + cen[1]), (feas[:, 2] + cen[2])
                 sc = gw * (cz + wx * cx + wy * cy) / N[2] + q_t * float(t.penalty[i])
                 if W_RAISE:                                  # floor first: do not grow the build while there is room
-                    sc = sc + W_RAISE * np.maximum(0, feas[:, 2] + self.kernel(t, i)[0].shape[2] - top_cur) / N[2]
-                if q > 0:                                    # HP: away from the borders / critical parts in the centre
-                    dxy = np.hypot((cx - cen_box[0]) / N[0], (cy - cen_box[1]) / N[1]) / 0.7071
-                    if crit > 1:                             # critical: pulled to the centre (p10, p12)
-                        sc = sc + q * prio["center"] * crit * 0.5 * dxy
-                    else:                                    # others: only the border band costs (flowchart: avoid
-                        sc = sc + q * prio["center"] * 0.5 * np.clip((dxy - 0.55) / 0.45, 0, 1)   # the borders)
-                if q > 0 and s.cross_section and layer.any():   # HP p10: big cross-sections not in crowded layers
-                    corr = np.correlate(np.pad(layer, (0, len(prof))), prof, mode="valid")[:N[2]]
-                    norm = float(prof.sum()) * float(layer.max()) + 1e-9
-                    sc = sc + q * prio["layer"] * 0.3 * corr[np.clip(feas[:, 2], 0, len(corr) - 1)] / norm
-                if s.grouping == "grouped" and same:          # copies close together, same orientation
-                    gc = np.mean([(p.lo + p.hi) / 2 for p in same], axis=0) / self.pitch
-                    dd = np.sqrt((cx - gc[0]) ** 2 + (cy - gc[1]) ** 2 + (cz - gc[2]) ** 2) / np.linalg.norm(N)
-                    sc = sc + 1.5 * dd + (0.0 if i == same[0].orient_index else 0.15)
+                    sc = sc + W_RAISE * np.maximum(0, feas[:, 2] + K.shape[2] - top_cur) / N[2]
+                if W_CAP:
+                    sc = sc + W_CAP * np.maximum(0, feas[:, 2] + K.shape[2] - max(top_cur, H_cap)) / N[2]
+                if q_t > 0:
+                    # P-CENTER: sensitive classes pulled to the centre (critical x3); P-EDGE: border band, every part
+                    pull = ctx.pull(t, i)
+                    if pull:
+                        dxy = np.hypot((cx - cen_box[0]) / N[0], (cy - cen_box[1]) / N[1]) / 0.7071
+                        sc = sc + q_t * prio["center"] * pull * 0.5 * dxy
+                    dw = np.minimum(np.minimum(feas[:, 0], feas[:, 1]),
+                                    np.minimum(N[0] - feas[:, 0] - K.shape[0], N[1] - feas[:, 1] - K.shape[1])) * self.pitch
+                    sc = sc + q_t * prio["center"] * 0.5 * np.clip((BAND_MM - dw) / band_w, 0, 1)
+                    if pc_["low"]:                           # P-LOW: extra gravity; flat parts in the lowest quarter
+                        sc = sc + q_t * prio["low"] * 0.5 * cz / N[2]
+                        if pc_["plate"]:
+                            ref = max(H_ref, top_cur)
+                            sc = sc + q_t * prio["low"] * np.maximum(0, feas[:, 2] + K.shape[2] - wz - 0.25 * (ref - wz)) / N[2]
+                    if cells.any():                          # P-HOMOG: do not crowd one zone of the floor
+                        ix = np.clip(((cx - self.in_lo[0]) * HOMOG_GRID[0] / span[0]).astype(int), 0, HOMOG_GRID[0] - 1)
+                        iy = np.clip(((cy - self.in_lo[1]) * HOMOG_GRID[1] / span[1]).astype(int), 0, HOMOG_GRID[1] - 1)
+                        sc = sc + q_t * prio["homog"] * HOMOG_PLACE_W * np.minimum(cells[ix, iy] / (cells.mean() + 1e-9), 3.0)
+                    if s.cross_section and layer.any():      # P-JUMPS: big cross-sections not in crowded layers
+                        corr = np.correlate(np.pad(layer, (0, len(prof))), prof, mode="valid")[:N[2]]
+                        norm = float(prof.sum()) * float(layer.max()) + 1e-9
+                        sc = sc + q_t * prio["layer"] * 0.3 * corr[np.clip(feas[:, 2], 0, len(corr) - 1)] / norm
+                if fam is not None:                          # grouped family: neighbourhood, level, stagger, no array
+                    sc = sc + self._group_score(t, i, fam, feas, cx, cy, zst)
                 return sc
 
-            if s.search == "fast" and len(todo) > max(1, s.fine_k) and placed:
+            if s.search == "fast" and primary is None and len(todo) > max(1, s.fine_k) and placed:
                 todo = self._coarse_rank(t, todo, occ, score, max(1, s.fine_k), top_occ)
-            if s.grouping == "grouped" and same:
-                # grouped copies keep the orientation of the first copy; others only if it does not fit anymore
-                oi0 = same[0].orient_index
-                first = [(-1.0, i) for _, i in todo if i == oi0] or ([(-1.0, oi0)] if oi0 < len(t.orients) else [])
-                todo = first + [(float("inf"), i) for _, i in todo if i != oi0]
+            space = None
             if todo:
                 big_gap = g_t > base_gap + 1e-9 and placed          # this part needs a larger gap than its neighbours
+                n_above = 2 + (int(math.ceil(zst / self.pitch)) if fam is not None else 0)
                 space = FreeSpace(occ, self.in_lo, self.in_hi, np.max([self.kernel(t, i)[0].shape for _, i in todo], axis=0),
-                                  raw if big_gap else None, r_t, timing=self.timing,
+                                  raw if big_gap else None, r_t, n_above=n_above, timing=self.timing,
                                   zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)))
             heap, verified = [], 0
             for oi in range(len(todo) + 1):
@@ -490,7 +1025,7 @@ class Packer:
                 while heap and heap[0][0] <= lb_next and verified < max_verify:
                     sc_, i, abc = heapq.heappop(heap); verified += 1
                     tv = time.time()
-                    res = self._try(t, i, abc, placed, lim_lo, lim_hi, g_t)
+                    res = self._try(t, i, abc, placed, lim_lo, lim_hi, g_t, exact)
                     self.timing["verify"] = self.timing.get("verify", 0.0) + time.time() - tv
                     if res is None:
                         continue
@@ -499,7 +1034,11 @@ class Packer:
                     self._stamp(raw, K, np.array(abc))
                     prof = self.kernel(t, i)[4]
                     layer[abc[2]:abc[2] + len(prof)] += prof[:max(0, min(len(prof), N[2] - abc[2]))]
-                    if s.grouping == "grouped" and same and i != same[0].orient_index:
+                    cen = self.kernel(t, i)[2]
+                    ix = int(np.clip((abc[0] + cen[0] - self.in_lo[0]) * HOMOG_GRID[0] / span[0], 0, HOMOG_GRID[0] - 1))
+                    iy = int(np.clip((abc[1] + cen[1] - self.in_lo[1]) * HOMOG_GRID[1] / span[1], 0, HOMOG_GRID[1] - 1))
+                    cells[ix, iy] += vol_t
+                    if pc_["grouped"] and same and i not in primary:
                         self.log(f"    {t.name}_{copies[ti]}: no room in the group orientation - placed in another orientation")
                     pl = Placement(t, copies[ti], R, tr, d, obj, i, vlo, vhi, g_t, tuple(int(x) for x in abc), r_t)
                     placed.append(pl); ok = True
@@ -507,12 +1046,14 @@ class Packer:
                     top_occ = max(top_occ, int(abc[2]) + K.shape[2] + r_t)
                     self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {pl.name:28s} gap {min(d, 9999):6.1f} mm"
                              f"  top {vhi[2]:6.1f}  HP penalty {t.penalty[i]:.2f}  ({oi}/{len(todo)} orientations)")
+                    if on_place is not None:
+                        on_place(pl)
                     break
                 if ok or oi == len(todo) or verified >= max_verify:
                     break
                 _, i = todo[oi]
                 K, o, cen, h, prof = self.kernel(t, i)
-                feas = space.positions(K, self.dilated(t, i, r_t) if big_gap else None)
+                feas = space.positions(K, self.dilated(t, i, r_t) if space.Fraw is not None else None)
                 if len(feas) == 0:
                     continue
                 sc = score(feas, i, cen, prof)
@@ -522,7 +1063,36 @@ class Packer:
             if not ok:
                 unplaced.append((t, copies[ti]))
                 self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {t.name}_{copies[ti]:<3d} DOES NOT FIT")
+            if snapshots is not None:
+                snapshots[n + 1] = PackState(n + 1, occ.copy(), raw.copy(), layer.copy(), cells.copy(), list(placed),
+                                             list(unplaced), dict(copies), top_cur, top_occ)
         return placed, unplaced
+
+    def _group_score(self, t, i, fam, feas, cx, cy, zst):
+        """placement cost of a grouped copy (U-GROUP, P-ZSTAGGER, P-NOARRAY): attraction to the family centre, base
+        level within +-zstagger_mm, Z-stagger against XY neighbours, no common x / y lines, stacked copies offset"""
+        W, p = PLACE_GROUP_W, self.pitch
+        elo, ehi = orient_ext(t, i)
+        K, o = self.kernel(t, i)[:2]
+        lo = feas * p + (elo - o)                                  # mm, bounding box of the candidate
+        size = ehi - elo
+        hi = lo + size
+        mx, my = (lo[:, 0] + hi[:, 0]) / 2, (lo[:, 1] + hi[:, 1]) / 2
+        sc = W["near"] * np.hypot(cx - fam["c"][0], cy - fam["c"][1]) / float(np.hypot(self.N[0], self.N[1]))
+        zb = lo[:, 2]
+        sc = sc + W["level"] * np.clip((np.abs(zb - fam["base"]) - zst) / max(zst, 1.0), 0, 3)
+        own = min(size[0], size[1])
+        st_off = max(5.0, 0.1 * min(own, float(fam["size"].min())))
+        for j in range(len(fam["lo"])):
+            ljo, ljh, mj = fam["lo"][j], fam["hi"][j], fam["mid"][j]
+            g = np.maximum(np.maximum(ljo[0] - hi[:, 0], lo[:, 0] - ljh[0]), np.maximum(ljo[1] - hi[:, 1], lo[:, 1] - ljh[1]))
+            if zst > 0:
+                neigh = g < min(own, float(fam["size"][j]))
+                sc = sc + W["stagger"] * neigh * np.clip(1.0 - np.abs(zb - ljo[2]) / zst, 0, 1)
+            sc = sc + W["align"] * ((np.abs(mx - mj[0]) < ALIGN_MM).astype(float) + (np.abs(my - mj[1]) < ALIGN_MM))
+            stacked = (g < 0) & ((zb >= ljh[2] - 1e-6) | (hi[:, 2] <= ljo[2] + 1e-6))
+            sc = sc + W["stack"] * stacked * np.clip(1.0 - np.hypot(mx - mj[0], my - mj[1]) / st_off, 0, 1)
+        return sc
 
     def _coarse_rank(self, t, todo, occ, score, k_fine, top_occ=None):
         """Fast search: correlate every orientation on a 2x coarser grid (8x fewer voxels, conservative),
@@ -572,16 +1142,29 @@ class Packer:
         sl = tuple(slice(lo[j], hi[j]) for j in range(3))
         arr[sl] = np.maximum(arr[sl], K[ks])
 
-    def _try(self, t, i, abc, placed, lim_lo, lim_hi, g_t):
+    def _try(self, t, i, abc, placed, lim_lo, lim_hi, g_t, exact=True):
+        """placement of orientation i at voxel position abc: (R, t, nearest distance, FCL object, lo, hi, kernel), or
+        None if it breaks a limit or a gap. exact=False (coarse decoder): limits only, the voxels did the rest."""
         K, o, cen, _h, _p = self.kernel(t, i)
         R = t.orients[i]
+        elo, ehi = orient_ext(t, i)
         tr = np.array(abc) * self.pitch - o
-        V = t.mesh.vertices @ R.T + tr
-        tr = tr + np.maximum(lim_lo - V.min(0), 0) - np.maximum(V.max(0) - lim_hi, 0)
-        V = t.mesh.vertices @ R.T + tr
-        vlo, vhi = V.min(0), V.max(0)
+        tr = tr + np.maximum(lim_lo - (elo + tr), 0) - np.maximum((ehi + tr) - lim_hi, 0)
+        vlo, vhi = elo + tr, ehi + tr
         if np.any(vlo < lim_lo - 1e-9) or np.any(vhi > lim_hi + 1e-9):
             return None
+        if not exact:
+            return R, tr, float("inf"), None, vlo, vhi, K
+        res = self.check(t, R, tr, vlo, vhi, placed, g_t)
+        if res is None:
+            return None
+        d, obj = res
+        return R, tr, d, obj, vlo, vhi, K
+
+    def check(self, t, R, tr, vlo, vhi, placed, g_t):
+        """exact gap check of a pose against placed parts (FCL): (nearest distance, FCL object) or None"""
+        if t.bvh is None:
+            t.bvh = make_bvh(t.mesh)
         obj = fcl.CollisionObject(t.bvh, fcl.Transform(R, tr))
         d = float("inf")
         for p in placed:
@@ -593,7 +1176,7 @@ class Packer:
             d = min(d, dd)
             if dd < need:
                 return None
-        return R, tr, d, obj, vlo, vhi, K
+        return d, obj
 
 
 _COUNTER = None
@@ -610,14 +1193,27 @@ def _count(_d):
             _COUNTER.value += 1
 
 
+def template_data(t, pts=True):
+    """what a worker process needs of a prepared template (no CAD shape, no FCL model)"""
+    return dict(name=t.name, source=t.source, mesh=t.mesh, qty=t.qty, rules=t.rules, info=t.info, uid=t.uid,
+                pts=t.pts if pts else None, orients=t.orients, penalty=t.penalty, terms=t.terms, n_free=t.n_free,
+                spins=t.spins, spin_base=t.spin_base)
+
+
+def template_from_data(d):
+    t = Template(name=d["name"], source=d["source"], mesh=d["mesh"], qty=d["qty"], rules=d["rules"], info=d["info"],
+                 pts=d["pts"], orients=d["orients"], penalty=d["penalty"], uid=d.get("uid", ""))
+    t.terms, t.n_free, t.spins, t.spin_base = d.get("terms"), d.get("n_free") or len(d["orients"]), d.get("spins"), d.get("spin_base")
+    return t
+
+
 def _attempt_worker(args):
     """one packing attempt in a separate process (templates without CAD / FCL objects)"""
     global FFT_WORKERS
-    tdata, sdict, order, seed, fftw = args
+    tdata, sdict, ctx, order, seed, fftw = args
     FFT_WORKERS = fftw
-    ts = [Template(name=d["name"], source=d["source"], mesh=d["mesh"], qty=d["qty"], rules=d["rules"], info=d["info"],
-                   pts=d["pts"], orients=d["orients"], penalty=d["penalty"]) for d in tdata]
-    pk = Packer(Settings.from_dict(sdict), log=None, progress=_count)
+    ts = [template_from_data(d) for d in tdata]
+    pk = Packer(Settings.from_dict(sdict), log=None, progress=_count, ctx=ctx)
     placed, unplaced = pk.run(ts, order, seed)
     idx = {id(t): k for k, t in enumerate(ts)}
     return ([(idx[id(p.template)], p.copy, p.R, p.t, p.orient_index, p.abc, p.r, p.gap, p.gap_req) for p in placed],
@@ -630,13 +1226,14 @@ def _rebuild(pk, templates, res):
     for k, c, R, tr, oi, abc, r, gap, greq in pl_data:
         t = templates[k]
         pk.prepare(t)
+        pk.kernel(t, oi)                                   # the objective reads the kernel's XY columns
         V = t.mesh.vertices @ R.T + tr
         obj = fcl.CollisionObject(t.bvh, fcl.Transform(R, tr))
         placed.append(Placement(t, c, R, tr, gap, obj, oi, V.min(0), V.max(0), greq, abc, r))
     return placed, [(templates[k], c) for k, c in un_data]
 
 
-def estimate_time(pk, templates, settings, orders, nproc):
+def estimate_time(pk, templates, settings, orders, nproc, optimizer_s=0.0):
     """rough a-priori run time: one timed FFT pair on this box x expected orientations per part"""
     try:
         shp = [scipy.fft.next_fast_len(int(n + 40), real=True) for n in pk.N]
@@ -653,7 +1250,7 @@ def estimate_time(pk, templates, settings, orders, nproc):
     place = parts * per_part / max(1, min(nproc, len(orders)))
     prep = 1.5 * len(templates)
     cs = float(np.clip(0.5 * place, 15, 120)) if settings.cross_section else 0.0
-    return round(place + prep + cs + 3, 1)
+    return round(place + prep + cs + optimizer_s + 3, 1)
 
 
 def run_attempts(pk, templates, settings, orders, log, progress, cancel):
@@ -677,8 +1274,7 @@ def run_attempts(pk, templates, settings, orders, log, progress, cancel):
     fftw = max(1, ncpu // nproc)
     for t in templates:                     # surface samples, orientations and HP penalties once, not once per process
         pk.prepare(t)
-    tdata = [dict(name=t.name, source=t.source, mesh=t.mesh, qty=t.qty, rules=t.rules, info=t.info,
-                  pts=t.pts, orients=t.orients, penalty=t.penalty) for t in templates]
+    tdata = [template_data(t) for t in templates]
     sdict = asdict(settings)
     log(f"  {len(orders)} attempts in {nproc} parallel processes ({fftw} FFT thread{'s' if fftw > 1 else ''} each)")
     results = [None] * len(orders)
@@ -686,7 +1282,7 @@ def run_attempts(pk, templates, settings, orders, log, progress, cancel):
     counter = ctx.Value("i", 0)
     ex = cf.ProcessPoolExecutor(max_workers=nproc, mp_context=ctx, initializer=_init_worker, initargs=(counter,))
     try:
-        futs = {ex.submit(_attempt_worker, (tdata, sdict, o, a, fftw)): a for a, o in enumerate(orders)}
+        futs = {ex.submit(_attempt_worker, (tdata, sdict, pk.ctx, o, a, fftw)): a for a, o in enumerate(orders)}
         pending, done_n = set(futs), 0
         while pending:
             done, pending = cf.wait(pending, timeout=0.5, return_when=cf.FIRST_COMPLETED)
@@ -722,13 +1318,13 @@ def make_orders(templates, settings: Settings, attempts):
     base = sorted(range(len(templates)), key=lambda i: (-lt[i], -vol[i]))
     orders = [expand(base), expand(sorted(range(len(templates)), key=lambda i: (-lt[i], -ext[i])))]
     rnd = random.Random(0)
+    grouped = [part_grouping(t, settings) == "grouped" for t in templates]
     while len(orders) < attempts:
-        o = expand(range(len(templates)))
-        if settings.grouping == "grouped":
-            idx = list(range(len(templates))); rnd.shuffle(idx); o = expand(idx)
-        else:
-            rnd.shuffle(o)
-        orders.append(o)
+        idx = list(range(len(templates))); rnd.shuffle(idx)
+        # a grouped family stays one block (its copies one after the other), scattered copies are shuffled singly
+        blocks = [[i] * templates[i].qty if grouped[i] else [i] for i in idx for _ in range(1 if grouped[i] else templates[i].qty)]
+        rnd.shuffle(blocks)
+        orders.append([i for b in blocks for i in b])
     return orders[:max(1, attempts)]
 
 
@@ -759,25 +1355,10 @@ def final_check(placed, near_mm=25.0):
 
 
 # =========================================================================== cross-section (fused area per layer)
-CS_DZ = 1.0          # mm, resolution of the build profile (≈ 12 MJF layers)
-CS_FINE = 0.25       # mm, resolution of the per-part profile
-
-
-
-
-def profile_at(prof, zb, nz):
-    """part profile (CS_FINE steps from its bottom) sampled on the build grid (CS_DZ slices), part bottom at zb"""
-    zs = (np.arange(nz) + 0.5) * CS_DZ - zb
-    j = np.floor(zs / CS_FINE).astype(int)
-    ok = (j >= 0) & (j < len(prof))
-    out = np.zeros(nz)
-    out[ok] = prof[j[ok]]
-    return out
-
-
 def cs_cost(A, ref, top=None, H0=None):
-    """0 = ideal. In units of the build's mean fused area `ref`: largest layer-to-layer jump (HP's 'critical
-    layer', p10) + 0.5 × root-sum-square of all jumps + 0.5 × peak fused area, plus a small cost for extra height."""
+    """v2 profile score, kept for the reported metrics: in units of the build's mean fused area `ref`: largest
+    layer-to-layer jump (HP's 'critical layer') + 0.5 × root-sum-square of all jumps + 0.5 × peak fused area, plus a
+    small cost for extra height. The optimizer itself uses jump_terms (P-JUMPS)."""
     d = np.diff(np.r_[0.0, A, 0.0])
     ad = np.abs(d)
     c = (ad.max() + 0.5 * np.sqrt((d * d).sum()) + 0.5 * A.max()) / (ref + 1e-9)
@@ -787,7 +1368,7 @@ def cs_cost(A, ref, top=None, H0=None):
 
 
 def cs_peaks(A):
-    """(largest layer-to-layer jump, peak fused area) - the two numbers the optimizer may never make worse"""
+    """(largest layer-to-layer jump, peak fused area)"""
     return float(np.abs(np.diff(np.r_[0.0, A, 0.0])).max()), float(A.max())
 
 
@@ -804,48 +1385,44 @@ def cs_metrics(A, top):
 
 
 class CrossSectionOptimizer:
-    """Local search after packing (HP p10, 'staircase'): moves single parts so that the build's fused-area profile
-    has smaller layer-to-layer jumps and peaks.
+    """P-JUMPS (requirement 7): local search after packing whose only objective is the jump cost of the build's
+    fused-area profile (jump_terms: SH 5.1.4, 8.3.3, 8.3.4) plus 0.1 x the root-sum-square of the relative 1 mm jumps
+    as a tie-breaker. No peak and no height term: the height is only a limit, H0 + the scarcity allowance.
       * vertical shift: same XY and orientation, any free height
       * relocate: anywhere in the box, current orientation or an equally good one (not for grouped/critical parts)
-    A move is kept only if it lowers cs_cost, passes the exact mesh-distance check, keeps the build height
-    (plus the allowed extra) and does not worsen the part's HP orientation penalty."""
+    A move is kept only if it lowers the cost, does not raise the largest violation, passes the exact mesh-distance
+    check, stays below the height limit and does not worsen the part's HP orientation penalty. Warpage-prone parts
+    never move up (HP56 p11, p14)."""
 
-    def __init__(self, pk, templates, placed, log=None, progress=None, cancel=None):
+    def __init__(self, pk, templates, placed, log=None, progress=None, cancel=None, ctx=None):
         self.pk, self.s, self.placed = pk, pk.s, placed
+        self.ctx = ctx or pk.ctx
         self.log = log or (lambda *a: None)
         self.progress = progress or (lambda d: None)
         self.cancel = cancel or (lambda: False)
         s, N = self.s, pk.N
         self.N = N
         self.H0 = max(float(p.hi[2]) for p in placed)
-        self.Hlim = min(pk.box[2] - s.wall_z - TESS_TOL, self.H0 + s.cs_extra_height)
+        self.Hlim = min(float(pk.lim_hi[2]), self.H0 + float(self.ctx.allowance))
         self.nz = int(math.ceil(pk.box[2] / CS_DZ))
         self.n_use = int(math.ceil(self.Hlim / CS_DZ))
-        self.lim_lo = np.array([s.wall_xy, s.wall_xy, s.wall_z]) + TESS_TOL
-        self.lim_hi = pk.box - np.array([s.wall_xy, s.wall_xy, s.wall_z]) - TESS_TOL
+        self.L1 = self.ctx.L1
+        self.lim_lo = pk.lim_lo.copy()
+        self.lim_hi = pk.lim_hi.copy()
         self.lim_hi[2] = min(self.lim_hi[2], self.Hlim)
         self.vext = {}
         self.C = np.array([self.contrib(p, float(p.lo[2])) for p in placed])
         self.A = self.C.sum(0)
-        self.ref = float(self.A[:max(1, int(math.ceil(self.H0 / CS_DZ)))].mean()) + 1e-9   # fixed scale for the cost
         self.tops = np.array([float(p.hi[2]) for p in placed])
         # occupancy as counts so single parts can be removed again (walls = large constant)
-        self.occ = np.zeros(N, np.int16)
+        self.occ = pk.walls(np.zeros(N, np.int16), 1000)
         self.raw = np.zeros(N, np.int16)
-        wxy = int(math.ceil(s.wall_xy / pk.pitch)); wz = int(math.ceil(s.wall_z / pk.pitch))
-        if wxy:
-            self.occ[:wxy] = self.occ[-wxy:] = 1000; self.occ[:, :wxy] = self.occ[:, -wxy:] = 1000
-        if wz:
-            self.occ[:, :, :wz] = 1000; self.occ[:, :, -wz:] = 1000
         for p in placed:
             self.stamp(p, +1)
 
     # ---- helpers
     def prof(self, t, i):
-        if i not in t.profiles:
-            t.profiles[i] = area_profile(t.mesh, t.orients[i])
-        return t.profiles[i]
+        return orient_profile(t, i)
 
     def contrib(self, p, zb, i=None):
         return profile_at(self.prof(p.template, p.orient_index if i is None else i), zb, self.nz)
@@ -855,8 +1432,8 @@ class CrossSectionOptimizer:
         key = (id(t), i)
         if key not in self.vext:
             K, o, *_ = self.pk.kernel(t, i)
-            V = t.mesh.vertices @ t.orients[i].T
-            self.vext[key] = (float(V[:, 2].min() - o[2]), float(V[:, 2].max() - o[2]))
+            elo, ehi = orient_ext(t, i)
+            self.vext[key] = (float(elo[2] - o[2]), float(ehi[2] - o[2]))
         return self.vext[key]
 
     def kd(self, t, i, r):
@@ -876,8 +1453,10 @@ class CrossSectionOptimizer:
         self._add(self.raw, K, np.array(p.abc), v)
         self._add(self.occ, self.kd(t, i, p.r), np.array(p.abc) - p.r, v)
 
-    def cost(self, A, top):
-        return cs_cost(A, self.ref, top, self.H0)
+    def cost(self, A):
+        """(jump cost + 0.1 x rss of the relative 1 mm jumps, largest violation)"""
+        jt = jump_terms(A, self.L1)
+        return jt["cost"] + 0.1 * jt["rss"], jt["worst"]
 
     def _slab(self, arr, x0, y0, sx, sy, zpad):
         """arr[x0:x0+sx, y0:y0+sy, :] > 0 as float, zero outside the grid, padded by zpad in z"""
@@ -894,12 +1473,11 @@ class CrossSectionOptimizer:
 
     # ---- moves (part k is removed from the grids by the caller)
     def _evaluate(self, k, cands):
-        """cands: list of (i, abc). Returns [(cost, i, abc)] sorted, only moves that do not worsen the largest
-        jump or the peak (so the reported numbers can only improve)."""
+        """cands: list of (i, abc). Returns [(cost, i, abc)] sorted, only moves that do not raise the largest
+        violation of the jump limits (so the reported numbers can only improve)."""
         p = self.placed[k]
         A_wo = self.A - self.C[k]
-        top_wo = np.max(np.delete(self.tops, k)) if len(self.tops) > 1 else 0.0
-        j0, pk0 = cs_peaks(self.A)
+        w0 = self.cost(self.A)[1]
         out, memo = [], {}
         low = p.template.info.get("long_thin") or p.template.info.get("plate")
         z_now = float(p.lo[2])
@@ -907,16 +1485,15 @@ class CrossSectionOptimizer:
             zmin, zmax = self.ext(p.template, i)
             zb = abc[2] * self.pk.pitch + zmin
             zb = max(zb, self.lim_lo[2])
-            if low and zb > z_now + 1e-6:              # HP p5, p12: thin & long / flat parts stay low (warpage)
+            if low and zb > z_now + 1e-6:              # HP56 p11, p14: thin & long / flat parts stay low (warpage)
                 continue
             top = zb + (zmax - zmin)
             if top > self.lim_hi[2] + 1e-6:
                 continue
             key = (i, round(zb / (CS_DZ / 4)))
             if key not in memo:
-                An = A_wo + profile_at(self.prof(p.template, i), zb, self.nz)
-                j, pk = cs_peaks(An)
-                memo[key] = self.cost(An, max(top_wo, top)) if (j <= j0 * (1 + 1e-6) + 1e-6 and pk <= pk0 * (1 + 1e-6) + 1e-6) else None
+                c, w = self.cost(A_wo + profile_at(self.prof(p.template, i), zb, self.nz))
+                memo[key] = c if w <= w0 + 1e-9 else None
             if memo[key] is not None:
                 out.append((memo[key], i, abc))
         out.sort(key=lambda x: x[0])
@@ -959,9 +1536,9 @@ class CrossSectionOptimizer:
     def relocate(self, k, cur):
         p = self.placed[k]; t = p.template
         pen0 = float(t.penalty[p.orient_index])
-        N = self.N
-        wall = np.array(self.N) - np.array([2, 2, 2])
-        idx = [p.orient_index] + [i for i in np.argsort(t.penalty) if i != p.orient_index and t.penalty[i] <= pen0 + 0.02]
+        wall = self.pk.in_hi - self.pk.in_lo
+        free = [i for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]) if i != p.orient_index and t.penalty[i] <= pen0 + 0.02]
+        idx = [p.orient_index] + free
         seen, ois = set(), []
         for i in idx:
             K, o, cen, h, prof = self.pk.kernel(t, int(i))
@@ -996,12 +1573,11 @@ class CrossSectionOptimizer:
         return self._commit(k, self._evaluate(k, cands), cur)
 
     # ---- main loop
-    def run(self, budget):
+    def run(self, budget, on_move=None):
         t0 = time.time()
         n = len(self.placed)
-        c0 = cur = self.cost(self.A, float(self.tops.max()))
+        c0 = cur = self.cost(self.A)[0]
         moves = dict(vertical=0, relocate=0)
-        grouped = self.s.grouping == "grouped"
         for pas in range(8):
             improved = False
             # parts whose cross-sections sit in the worst layers first
@@ -1022,14 +1598,16 @@ class CrossSectionOptimizer:
                 self.stamp(p, -1)
                 ok = self.vertical(k, cur)
                 kind = "vertical"
-                if not ok and not grouped and not p.template.rules.get("critical"):
+                if not ok and not self.ctx.part(p.template)["grouped"] and not p.template.rules.get("critical"):
                     ok = self.relocate(k, cur); kind = "relocate"
                 self.stamp(p, +1)
                 if ok:
-                    new = self.cost(self.A, float(self.tops.max()))
+                    new = self.cost(self.A)[0]
                     moves[kind] += 1; improved = True
-                    self.log(f"    cross-section: {p.name:28s} {kind:8s} -> bottom {p.lo[2]:6.1f} mm   score {cur:.3f} -> {new:.3f}")
+                    self.log(f"    cross-section: {p.name:28s} {kind:8s} -> bottom {p.lo[2]:6.1f} mm   jump cost {cur:.3f} -> {new:.3f}")
                     cur = new
+                    if on_move is not None:
+                        on_move(self.placed)
             if not improved or time.time() - t0 > budget:
                 break
         return dict(score_before=round(c0, 4), score_after=round(cur, 4), moves=moves,
@@ -1037,9 +1615,8 @@ class CrossSectionOptimizer:
 
 
 class FloorCompactor:
-    """Monte Carlo compaction after the greedy packing (floor first; netfabb-style random improvement).
-
-    Objective J = 1000 * unplaced parts + build height + 0.35 * volume-weighted mean part height (mm).
+    """Large neighbourhood search after the global optimizer (netfabb-style ruin & recreate), judged by the holistic
+    objective J (objective()).
     Moves, each kept only if J goes down and the exact gap / wall check passes:
       * drop:  a part at the top of the build is re-placed as low as possible (its orientation or an equally
                good one within +0.05 HP penalty)
@@ -1048,27 +1625,23 @@ class FloorCompactor:
       * ruin & recreate: the top parts and some random neighbours are taken out and put back one by one in a
                random order, floor first (any orientation the quality slider allows)
       * refill: parts that did not fit are tried again after every gain
-    Grouped and cage parts keep their orientation, critical parts are not moved, thin & long parts and plates
-    never move up (HP p5, p12)."""
-    LAMBDA = 0.35
+    Grouped families keep their orientation up to a Z spin, cage parts keep theirs, critical parts are not moved,
+    thin & long parts and plates never move up (HP56 p11, p14)."""
 
-    def __init__(self, pk, templates, placed, unplaced, log=None, progress=None, cancel=None, seed=0):
+    def __init__(self, pk, templates, placed, unplaced, log=None, progress=None, cancel=None, seed=0, ctx=None,
+                 on_move=None):
         self.pk, self.s, self.N = pk, pk.s, pk.N
+        self.ctx = ctx or pk.ctx
         self.placed, self.unplaced = list(placed), list(unplaced)
         self.log = log or (lambda *a: None)
         self.progress = progress or (lambda d: None)
         self.cancel = cancel or (lambda: False)
+        self.on_move = on_move
         self.rng = random.Random(seed)
         s, N = self.s, self.N
-        self.lim_lo = np.array([s.wall_xy, s.wall_xy, s.wall_z]) + TESS_TOL
-        self.lim_hi = pk.box - np.array([s.wall_xy, s.wall_xy, s.wall_z]) - TESS_TOL
-        self.occ = np.zeros(N, np.int16)
+        self.lim_lo, self.lim_hi = pk.lim_lo, pk.lim_hi
+        self.occ = pk.walls(np.zeros(N, np.int16), 1000)
         self.raw = np.zeros(N, np.int16)
-        wxy = int(math.ceil(s.wall_xy / pk.pitch)); wz = int(math.ceil(s.wall_z / pk.pitch))
-        if wxy:
-            self.occ[:wxy] = self.occ[-wxy:] = 1000; self.occ[:, :wxy] = self.occ[:, -wxy:] = 1000
-        if wz:
-            self.occ[:, :, :wz] = 1000; self.occ[:, :, -wz:] = 1000
         for p in self.placed:
             self.stamp(p, +1)
         self.vol = {}
@@ -1097,23 +1670,20 @@ class FloorCompactor:
         return self.vol[id(t)]
 
     def J(self):
-        if not self.placed:
-            return 1000.0 * len(self.unplaced)
-        H = max(float(p.hi[2]) for p in self.placed)
-        w = np.array([self._v(p.template) for p in self.placed])
-        zc = np.array([(p.lo[2] + p.hi[2]) / 2 for p in self.placed])
-        return 1000.0 * len(self.unplaced) + H + self.LAMBDA * float((w * zc).sum() / w.sum())
+        return objective(self.placed, self.unplaced, self.ctx)[0]
 
     def height(self):
         return max((float(p.hi[2]) for p in self.placed), default=0.0)
 
     # ---- search
     def _orients(self, t, i0, free=True):
-        if not free or self.s.grouping == "grouped" or t.rules.get("orientation") == "fixed" or t.source == "(generated cage)":
+        if self.ctx.part(t)["grouped"]:
+            return self.pk.family_set(t, i0) if free else [i0]
+        if not free or t.rules.get("orientation") == "fixed" or t.source == CAGE_SRC:
             return [i0]
         pen0 = float(t.penalty[i0])
         out, seen = [i0], {self.pk.kernel(t, i0)[3]}
-        for i in np.argsort(t.penalty):
+        for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]):
             i = int(i)
             if i == i0 or t.penalty[i] > pen0 + 0.05:
                 continue
@@ -1126,8 +1696,7 @@ class FloorCompactor:
         return out
 
     def _feasible(self, t, ois, r):
-        N = self.N
-        wall = np.array(N) - 2
+        wall = self.pk.in_hi - self.pk.in_lo
         ois = [i for i in ois if not np.any(np.array(self.pk.kernel(t, i)[0].shape) > wall)]
         if not ois:
             return []
@@ -1163,7 +1732,7 @@ class FloorCompactor:
         return None
 
     def _group_term(self, t, k):
-        if self.s.grouping != "grouped":
+        if not self.ctx.part(t)["grouped"]:
             return None
         mates = [q for j, q in enumerate(self.placed) if q.template is t and j != k]
         if not mates:
@@ -1220,25 +1789,27 @@ class FloorCompactor:
 
     def _score_insert(self, t, H):
         q_t, Nz = part_quality(t, self.s), self.N[2]
-        W = float(self.s.floor_weight) if self.s.floor_first else 0.0
+        W = float(self.ctx.floor_weight)
+        grav = self.ctx.gravity(t)
         same = [q for q in self.placed if q.template is t]
         g = (np.mean([(q.lo + q.hi) / 2 for q in same], axis=0) / self.pk.pitch
-             if self.s.grouping == "grouped" and same else None)
+             if self.ctx.part(t)["grouped"] and same else None)
 
         def f(t_, i, feas, K):
             cen = self.pk.kernel(t_, i)[2]
             top = feas[:, 2] + K.shape[2]
-            sc = (feas[:, 2] + cen[2]) / Nz + W * np.maximum(0, top - H) / Nz + q_t * float(t_.penalty[i])
+            sc = grav * (feas[:, 2] + cen[2]) / Nz + W * np.maximum(0, top - H) / Nz + q_t * float(t_.penalty[i])
             if g is not None:
                 sc = sc + 1.5 * np.linalg.norm(feas + cen - g, axis=1) / np.linalg.norm(self.N)
             return sc
         return f
 
     def _insert_orients(self, t, p=None):
-        if p is not None and (self.s.grouping == "grouped" or t.rules.get("orientation") == "fixed"
-                              or t.source == "(generated cage)"):
+        if p is not None and self.ctx.part(t)["grouped"]:
+            return self.pk.family_set(t, p.orient_index)
+        if p is not None and (t.rules.get("orientation") == "fixed" or t.source == CAGE_SRC):
             return [p.orient_index]
-        ois = [int(i) for i in np.argsort(t.penalty)][:max(1, self.s.fine_k)]
+        ois = [int(i) for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)])][:max(1, self.s.fine_k)]
         if p is not None and p.orient_index not in ois:
             ois = [p.orient_index] + ois[:-1]
         return ois
@@ -1283,8 +1854,9 @@ class FloorCompactor:
             g = self.pk.part_gap(t); r = self.pk.dil_of(g)
             ois = self._insert_orients(t)
             same = [q for q in self.placed if q.template is t]
-            if self.s.grouping == "grouped" and same:
-                ois = [same[0].orient_index] + [i for i in ois if i != same[0].orient_index]
+            if self.ctx.part(t)["grouped"] and same:
+                fam = self.pk.family_set(t, same[0].orient_index)
+                ois = fam + [i for i in ois if i not in fam]
             res = self._place(t, ois, r, g, self.placed, self._score_insert(t, self.height() / self.pk.pitch))
             if res is None:
                 continue
@@ -1329,6 +1901,8 @@ class FloorCompactor:
                              f"   build height {H:.1f} -> {self.height():.1f} mm")
                     if self.unplaced:
                         moves["refill"] += self.refill()
+                    if self.on_move is not None:
+                        self.on_move(self.placed)
                 else:
                     fails += 1
                     for j, st in saved.items():
@@ -1359,6 +1933,8 @@ class FloorCompactor:
                          f"   build height {H:.1f} -> {self.height():.1f} mm")
                 if self.unplaced:
                     moves["refill"] += self.refill()
+                if self.on_move is not None:
+                    self.on_move(self.placed)
             else:
                 fails += 1
                 for j, st in saved.items():          # undo everything of this move
@@ -1367,6 +1943,258 @@ class FloorCompactor:
         return dict(enabled=True, height_before_mm=round(H0, 1), height_after_mm=round(self.height(), 1),
                     placed_before=n0, placed_after=len(self.placed), moves=moves, tried=tried,
                     score_before=round(J0, 2), score_after=round(self.J(), 2), runtime_s=round(time.time() - t0, 1))
+
+
+# =========================================================================== Z-stagger pass, scarcity, job summary helpers
+def stagger_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
+    """P-ZSTAGGER (SH 5.5) final pass: XY-neighbouring copies of a grouped family whose bottoms are closer than
+    zstagger_mm are pulled apart vertically - the upper copy is lifted by the missing distance, else the lower one is
+    lowered, else lifted above the other - where the exact check passes and the build stays below H0 + the height
+    allowance (DESIGN 3.3). A move must reduce the family's stagger violations."""
+    s = ctx.settings
+    zst = float(s.zstagger_mm)
+    log = log or (lambda *a: None)
+    res = dict(moves=0, violations_before=0.0, violations_after=0.0, limit_mm=None, skipped=0)
+    fams = {}
+    for k, p in enumerate(placed):
+        if ctx.part(p.template)["grouped"]:
+            fams.setdefault(p.template.name, []).append(k)
+    fams = {n: ks for n, ks in fams.items() if len(ks) > 1}
+    if zst <= 0 or not fams:
+        return res
+    H0 = max(float(p.hi[2]) for p in placed)
+    limit = min(float(pk.lim_hi[2]), H0 + float(ctx.allowance))
+    res["limit_mm"] = round(limit, 1)
+
+    def viol(ks, moved=None, dz=0.0):
+        lo = np.array([placed[k].lo for k in ks]); hi = np.array([placed[k].hi for k in ks])
+        if moved is not None:
+            j = ks.index(moved); lo[j, 2] += dz; hi[j, 2] += dz
+        gxy, d, neigh = family_pairs(lo, hi)
+        iu = np.triu_indices(len(ks), 1)
+        v = np.clip(1.0 - d[iu] / zst, 0.0, 1.0) * neigh[iu]
+        pairs = [(ks[a], ks[b]) for a, b, x in zip(iu[0], iu[1], v) if x > 1e-6]
+        return float(v.sum()), pairs
+
+    res["violations_before"] = round(sum(viol(ks)[0] for ks in fams.values()), 3)
+    for name, ks in fams.items():
+        skip = set()
+        for _ in range(4 * len(ks)):
+            if cancel and cancel():
+                raise Cancelled()
+            cur, pairs = viol(ks)
+            pairs = [pr for pr in pairs if pr not in skip]
+            if not pairs:
+                break
+            a, b = pairs[0]
+            up, dn = (placed[a], placed[b]) if placed[a].lo[2] >= placed[b].lo[2] else (placed[b], placed[a])
+            gap = float(up.lo[2] - dn.lo[2])
+            done = False
+            for p, d in ((up, zst - gap), (dn, -(zst - gap)), (dn, zst + gap)):
+                if p.lo[2] + d < pk.lim_lo[2] - 1e-9 or p.hi[2] + d > limit + 1e-9:
+                    continue
+                k = placed.index(p)
+                if viol(ks, k, d)[0] >= cur - 1e-6:
+                    continue
+                tr = p.t + np.array([0.0, 0.0, d])
+                lo, hi = p.lo + np.array([0.0, 0.0, d]), p.hi + np.array([0.0, 0.0, d])
+                chk = pk.check(p.template, p.R, tr, lo, hi, [q for q in placed if q is not p], p.gap_req)
+                if chk is None:
+                    continue
+                p.t, p.lo, p.hi, p.gap, p.obj = tr, lo, hi, chk[0], chk[1]
+                p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(d / pk.pitch))) if p.abc else p.abc
+                res["moves"] += 1; done = True
+                log(f"    stagger: {p.name:28s} {d:+5.1f} mm -> bottom {p.lo[2]:6.1f} mm")
+                if on_move is not None:
+                    on_move(placed)
+                break
+            if not done:
+                skip.add((a, b)); res["skipped"] += 1
+    res["violations_after"] = round(sum(viol(ks)[0] for ks in fams.values()), 3)
+    return res
+
+
+def scarcity(work, settings, log=None, cancel=None):
+    """P-FLOOR (USER 2026-10-17, DESIGN 3.3): how scarce the build volume is, from a quick compact pre-pack (pitch x2,
+    one attempt, floor first always, fast orientation search, voxel check only, no optimizers).
+      s = H_min / H_usable (1 if a part did not fit), sc = clip((s - 0.4) / 0.4, 0, 1)
+      floor weight: auto = floor_weight x max(sc, 0.05), always = floor_weight, off = 0
+      height allowance = min(H_usable - H_min, max(10, 0.25 H_min)) x (1 - sc) (0 when scarce) + cs_extra_height
+    Returns (JobContext, summary dict)."""
+    t0 = time.time()
+    s = settings
+    pk0 = Packer(s, log=None)
+    sub = Settings.from_dict(dict(asdict(s), pitch=2.0 * pk0.pitch, attempts=1, floor_mode="always", orient_level="fast",
+                                  compact=False, cross_section=False, optimize=False))
+    clones = [clone_template(t, share=False) for t in work]
+    pk = Packer(sub, log=None, cancel=cancel)
+    pk.approx = pk0.pitch
+    placed, unplaced = pk.run(clones, make_orders(clones, sub, 1)[0], exact=False)
+    Hu = max(1.0, float(s.box[2]) - s.wall_z - s.wall_top)
+    H_min = max((float(p.hi[2]) for p in placed), default=s.wall_z) - s.wall_z
+    ratio = 1.0 if unplaced else H_min / Hu
+    sc = float(np.clip((ratio - 0.4) / 0.4, 0.0, 1.0))
+    fw = {"auto": float(s.floor_weight) * max(sc, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
+    allow = 0.0 if sc >= 1.0 else max(0.0, min(Hu - H_min, max(10.0, 0.25 * H_min)) * (1.0 - sc))
+    allow += float(s.cs_extra_height or 0)
+    ctx = JobContext(s, sc=sc, s=ratio, H_min=H_min, pre_unplaced=len(unplaced), floor_weight=fw, allowance=allow)
+    info = dict(s=round(ratio, 3), sc=round(sc, 3), mode=s.floor_mode, H_min_mm=round(H_min, 1), H_usable_mm=round(Hu, 1),
+                floor_weight=round(fw, 3), allowance_mm=round(allow, 1), pre_unplaced=len(unplaced),
+                runtime_s=round(time.time() - t0, 1))
+    if log:
+        log(f"  scarcity: a compact pre-pack needs {H_min:.0f} of {Hu:.0f} mm{f', {len(unplaced)} parts left out' if unplaced else ''}"
+            f" (s = {ratio:.2f}) -> sc = {sc:.2f} ({'scarce' if sc >= 0.999 else 'relaxed' if sc <= 0.001 else 'partly scarce'}), "
+            f"floor weight {fw:.2f}, height allowance {allow:.0f} mm  [{info['runtime_s']} s]")
+    return ctx, info
+
+
+def groups_summary(placed, ctx):
+    """summary key 'groups': one row per part with placed copies (grouping, orientation, base level, Z-stagger)"""
+    zst = float(ctx.settings.zstagger_mm)
+    fams = {}
+    for p in placed:
+        if p.template.source != CAGE_SRC and not p.template.info.get("in_cage"):
+            fams.setdefault(p.template.name, []).append(p)
+    gt = group_terms(placed, ctx)[1]
+    rows = []
+    for name, ps in fams.items():
+        lo = np.array([p.lo for p in ps]); hi = np.array([p.hi for p in ps])
+        gxy, dz, neigh = family_pairs(lo, hi)
+        iu = np.triu_indices(len(ps), 1)
+        md = dz[iu][neigh[iu]]
+        z0 = ps[0].R[2]
+        spins = sorted({int(round(math.degrees(math.atan2(*(p.R @ np.linalg.inv(ps[0].R))[[1, 0], 0])))) % 360 for p in ps})
+        row = dict(template=name, grouping="grouped" if ctx.part(ps[0].template)["grouped"] else "scattered", members=len(ps),
+                   orientation_same=all(np.abs(p.R[2] - z0).max() <= 1e-3 for p in ps), base_mm=round(float(np.median(lo[:, 2])), 1),
+                   stagger_mm=zst, min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
+                   neighbour_pairs=int(len(md)), z_spins_deg=spins)
+        if name in gt:
+            row.update(stagger_violations=gt[name]["stagger_violations"], aligned=gt[name]["aligned"], spread=gt[name]["spread"])
+        rows.append(row)
+    return rows
+
+
+def conflicts_applied(placed, settings, advice=()):
+    """summary key 'conflicts_applied': the conflicts of the rule book (packbox_rules.CONFLICTS) that affected this
+    job, with the resolution of the active rule priority and the parts concerned ([] = the whole job)"""
+    mode = settings.rule_priority
+    used = []
+    for p in placed:
+        if p.template.source != CAGE_SRC and p.template not in used:
+            used.append(p.template)
+    roles = lambda t: {r.get("role") for r in (t.rules or {}).get("faces") or []} | ({"cosmetic"} if (t.rules or {}).get("cosmetic") else set())
+    names = lambda f: [t.name for t in used if f(t)]
+    I = lambda t: t.info or {}
+
+    def chosen_terms(t):
+        out = []
+        for p in placed:
+            if p.template is t and t.terms and p.orient_index < len(t.terms) and t.terms[p.orient_index]:
+                out.append(t.terms[p.orient_index])
+        return out
+    grouped = [t.name for t in used if part_grouping(t, settings) == "grouped" and sum(p.template is t for p in placed) > 1]
+    stacked = set()
+    for i, a in enumerate(placed):
+        for b in placed[i + 1:]:
+            if (min(a.hi[0], b.hi[0]) > max(a.lo[0], b.lo[0]) and min(a.hi[1], b.hi[1]) > max(a.lo[1], b.lo[1])
+                    and (a.lo[2] >= b.hi[2] or b.lo[2] >= a.hi[2])):
+                stacked |= {a.template.name, b.template.name}
+    ctx = JobContext.default(settings)
+    trig = dict(
+        K1=names(lambda t: I(t).get("plate")),
+        K2=names(lambda t: I(t).get("long_thin")),
+        K3=names(lambda t: any(x.get("first", 0) > 0 and x.get("bleed", 0) > 0 for x in chosen_terms(t))),
+        K4=names(lambda t: "text_embossed" in roles(t)),
+        K5=[], K7=[], K15=[], K24=[],
+        K6=grouped if settings.zstagger_mm > 0 else None,
+        K8=names(lambda t: "cosmetic" in roles(t)),
+        K9=names(lambda t: I(t).get("thin_share", 0) >= 0.05),
+        K10=names(lambda t: I(t).get("dense")),
+        K11=names(lambda t: I(t).get("dense")),
+        K12=names(lambda t: I(t).get("flat_panel")),
+        K13=names(lambda t: float((t.rules or {}).get("gap") or settings.gap) < 5.0),
+        K14=sorted(stacked),
+        K16=names(lambda t: ctx.part(t)["pull"] > 0) if len(names(lambda t: ctx.part(t)["pull"] > 0)) > 1 else None,
+        K17=names(lambda t: I(t).get("plate") and not I(t).get("big")),
+        K18=names(lambda t: bool(I(t).get("_cyl"))),
+        K19=grouped,
+        K20=names(lambda t: I(t).get("long_thin") and (I(t).get("_cyl") or (t.rules or {}).get("holes_critical")
+                                                        or (t.rules or {}).get("load_axis"))),
+        K22=names(lambda t: {"groove", "datum"} <= roles(t)),
+        K23=names(lambda t: "cosmetic" in roles(t)) if settings.material == "PA12W" else None,
+        K26=names(lambda t: I(t).get("plate") and part_shares(t, settings)["look"] > 0),
+        K27=[] if any("CONFLICT" in a for a in advice) else None,
+        K29=[] if settings.material == "TPU" else None,
+        K30=names(lambda t: I(t).get("dense")),
+    )
+    out = []
+    for c in CONFLICTS:
+        parts = trig.get(c["id"])
+        if parts is None or (parts == [] and c["id"] not in ("K5", "K7", "K15", "K24", "K27", "K29")):
+            continue
+        out.append(dict(id=c["id"], title=c["title"], mode=mode, resolution=c["resolution"].get(mode, ""), parts=parts))
+    return out
+
+
+class FrameEmitter:
+    """Live part motion for the UI (DESIGN 3.8). Calls frames(dict) from the main process only:
+    {seq, t, stage, kind, items, best}, items = [{name, key, m}] with m the 4x4 transform (row-major, 16 floats).
+    'layout' frames are rate-limited to ~4 per second; the newest one that was held back is sent by flush()."""
+
+    def __init__(self, fn, log=None, rate=4.0):
+        self.fn, self.log = fn, log or (lambda *a: None)
+        self.seq, self.t0, self.dt, self.last, self.pending = 0, time.time(), 1.0 / rate, -1e9, None
+        self.cage = None                                   # (composite, cage template, sub-placements)
+
+    def items(self, placed):
+        out = []
+        for p in placed:
+            T = _T(p)
+            if self.cage is not None and p.template is self.cage[0]:
+                comp, cage_t, sub = self.cage
+                out.append(dict(name=f"{cage_t.name}_1", key=cage_t.uid or cage_t.name, m=T.ravel().tolist()))
+                out += [dict(name=q.name, key=q.template.uid or q.template.name, m=(T @ _T(q)).ravel().tolist()) for q in sub]
+            else:
+                out.append(dict(name=p.name, key=p.template.uid or p.template.name, m=T.ravel().tolist()))
+        return out
+
+    def _send(self, stage, kind, items, best):
+        if self.fn is None:
+            return
+        self.seq += 1
+        try:
+            self.fn(dict(seq=self.seq, t=round(time.time() - self.t0, 3), stage=stage, kind=kind, items=items, best=best))
+        except Exception as ex:                            # the UI must never break a job
+            self.log(f"  (live frames off: {type(ex).__name__}: {ex})")
+            self.fn = None
+
+    def place(self, stage, placements, best=None):
+        self._send(stage, "place", self.items(placements), best)
+
+    def remove(self, stage, placements, best=None):
+        self._send(stage, "remove", self.items(placements), best)
+
+    def layout(self, stage, placed, best=None, force=False):
+        now = time.time()
+        if not force and now - self.last < self.dt:
+            self.pending = (stage, self.items(placed), best)
+            return
+        self.pending, self.last = None, now
+        self._send(stage, "layout", self.items(placed), best)
+
+    def flush(self):
+        if self.pending is not None:
+            stage, items, best = self.pending
+            self.pending, self.last = None, time.time()
+            self._send(stage, "layout", items, best)
+
+
+def best_info(placed, unplaced, ctx, J=None):
+    """the 'best' entry of a frame: {J, height_mm, placed}"""
+    if J is None:
+        J = objective(placed, unplaced, ctx)[0]
+    return dict(J=round(float(J), 3), height_mm=round(max((float(p.hi[2]) for p in placed), default=0.0), 1),
+                placed=sum(ctx.part(p.template)["count"] for p in placed))
 
 
 # =========================================================================== small-parts cage
@@ -1432,7 +2260,7 @@ def build_cage(small, settings, log=print):
     """Pack the small parts tightly, build a cage around them. Returns (composite template, cage template,
     sub-placements) or None."""
     s = settings
-    gap = float(s.cage_gap)
+    gap = max(float(s.cage_gap), TPU_GAP) if s.material == "TPU" else float(s.cage_gap)
     exts = [np.sort(t.mesh.extents) for t in small]
     mid = min(e[1] for e in exts)                        # 2nd-smallest size of the smallest part
     opening = float(s.cage_opening) if s.cage_opening else float(np.clip(mid / 1.5, 1.5, 6.0))
@@ -1446,7 +2274,7 @@ def build_cage(small, settings, log=print):
                                       pitch=float(np.clip(L / 70.0, 0.4, 2.0))))
         pk = Packer(sub, log=None)
         for t in small:
-            t.pts = None; t.kernels = {}; t.profiles = {}
+            t.pts = None; t.kernels = {}; t.profiles = {}; t.orients = None
         placed, unplaced = pk.run(small, make_orders(small, sub, 1)[0])
         if not unplaced:
             break
@@ -1464,10 +2292,11 @@ def build_cage(small, settings, log=print):
         p.t = p.t + shift; p.lo = p.lo + shift; p.hi = p.hi + shift
         p.gap_req = gap
     comp_mesh = trimesh.util.concatenate([cm] + [p.template.mesh.copy().apply_transform(_T(p)) for p in placed])
-    cage_t = Template(name="small_parts_cage", source="(generated cage)", mesh=cm, qty=1, rules=dict(orientation="fixed"))
+    cage_t = Template(name="small_parts_cage", source=CAGE_SRC, mesh=cm, qty=1, rules=dict(orientation="fixed"),
+                      uid="small_parts_cage")
     analyze(cage_t); cage_t.info["classes"] = ["cage"]
-    comp = Template(name="small_parts_cage", source="(generated cage)", mesh=comp_mesh, qty=1,
-                    rules=dict(orientation="upright"))
+    comp = Template(name="small_parts_cage", source=CAGE_SRC, mesh=comp_mesh, qty=1, rules=dict(orientation="upright"),
+                    uid="small_parts_cage_block")
     analyze(comp); comp.info.update(classes=["cage"], dense=False, plate=False, long_thin=False, _cyl=[], holes=0)
     comp.info["cage_contents"] = sum(t.qty for t in small)
     log(f"packbox:   small parts cage: {len(placed)} parts < {s.cage_volume:g} cm³ in a "
@@ -1483,7 +2312,7 @@ def expand_cage(placed, comp, cage_t, sub):
         if p.template is not comp:
             out.append(p); continue
         Tm = _T(p)
-        cage_t.orients, cage_t.penalty = [np.eye(3)], np.zeros(1)
+        cage_t.orients, cage_t.penalty, cage_t.terms, cage_t.n_free = [np.eye(3)], np.zeros(1), [None], 1
         cage_t.bvh = make_bvh(cage_t.mesh)
         R, t = Tm[:3, :3], Tm[:3, 3]
         V = cage_t.mesh.vertices @ R.T + t
@@ -1665,7 +2494,16 @@ def write_step(placed, templates, path, mesh_in_step="tessellated", log=print):
     return str(path)
 
 
-def report_rows(placed, unplaced):
+def _top_terms(t, i, n=3, settings=None):
+    """the n largest weighted penalty terms of orientation i: 'term (rule id) contribution; ...'"""
+    tm = t.terms[i] if t.terms and i < len(t.terms) else None
+    if not tm:
+        return ""
+    ex = [e for e in explain_terms(tm, part_weights(t, settings)) if e[4] > 0.005][:n]
+    return "; ".join(f"{k} ({rid}) {c:.2f}" for k, rid, v, w, c in ex)
+
+
+def report_rows(placed, unplaced, settings=None):
     rows = []
     for p in placed:
         with warnings.catch_warnings():
@@ -1677,6 +2515,7 @@ def report_rows(placed, unplaced):
                          tx=round(p.t[0], 3), ty=round(p.t[1], 3), tz=round(p.t[2], 3),
                          gap_required_mm=p.gap_req, nearest_part_mm=round(min(p.gap, 1e6), 2),
                          hp_penalty=round(float(t.penalty[p.orient_index]), 3) if t.penalty is not None and len(t.penalty) > p.orient_index else 0.0,
+                         hp_terms=_top_terms(t, p.orient_index, settings=settings),
                          classes=" ".join(t.info.get("classes", [])),
                          in_cage=t.info.get("in_cage", ""),
                          part_settings=json.dumps({k: v for k, v in t.rules.items() if k not in ("orientation",) and v}) or "",
@@ -1695,7 +2534,7 @@ def write_outputs(placed, unplaced, templates, settings: Settings, out, summary,
     tw = {}
     if placed:
         t0 = time.time(); files["glb"] = write_glb(placed, templates, out.parent / (out.stem + "_view.glb")); tw["glb"] = time.time() - t0
-    rows = report_rows(placed, unplaced)
+    rows = report_rows(placed, unplaced, settings)
     import csv
     csvp = out.parent / (out.stem + "_report.csv")
     keys = []
@@ -1821,13 +2660,23 @@ def _profile_panel(ax, cs, Z):
 
 
 # =========================================================================== one-call API
+def _states(placed):
+    return [(p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap) for p in placed]
+
+
+def _restore_states(placed, states):
+    for p, st in zip(placed, states):
+        p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap = st
+
+
 def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
-         formats=("step", "3mf", "png")):
+         formats=("step", "3mf", "png"), frames=None):
     pk = Packer(settings, log, progress, cancel)
     n_req = sum(t.qty for t in templates)
-    log(f"packbox: box {tuple(settings.box)} mm, gap {settings.gap} mm, walls {settings.wall_xy}/{settings.wall_z} mm, "
-        f"{n_req} parts, quality {settings.quality:.2f} ({settings.priority_text()}), {settings.grouping}, voxel {pk.pitch:.2f} mm, "
-        f"cross-section optimizer {'on' if settings.cross_section else 'off'}")
+    log(f"packbox: box {tuple(settings.box)} mm, gap {settings.gap} mm, walls {settings.wall_xy}/{settings.wall_z}/"
+        f"{settings.wall_top} mm (side/floor/ceiling), {n_req} parts, quality {settings.quality:.2f} ({settings.priority_text()}), "
+        f"{settings.material} {settings.print_profile}, rules {settings.rule_priority} first, grouping {settings.grouping}, "
+        f"floor {settings.floor_mode}, voxel {pk.pitch:.2f} mm, cross-section optimizer {'on' if settings.cross_section else 'off'}")
     seen = {}
     for t in templates:                                       # unique names (STEP assembly, reports)
         base = t.name
@@ -1838,11 +2687,12 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 seen[base] += 1; t.name = f"{base}_{seen[base]}"
         seen.setdefault(t.name, 1)
     for t in templates:
-        t.pts = None; t.kernels = {}; t.profiles = {}         # settings may have changed
+        t.pts = None; t.kernels = {}; t.profiles = {}; t.orients = None; t.ext = {}   # settings may have changed
         reclassify(t, settings)
         log(f"  {t.name:28s} x{t.qty:<3d} {t.info['dims']} mm  classes: {', '.join(t.info['classes']) or '-'}  "
-            f"gap {pk.part_gap(t):g} mm")
+            f"gap {pk.part_gap(t):g} mm  {part_grouping(t, settings)}")
     t0 = time.time()
+    fr = FrameEmitter(frames, log) if frames else None
     # ---- small parts into a printed cage (they must not get lost in the powder)
     work, cage = list(templates), None
     if settings.cage_small:
@@ -1856,44 +2706,106 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             pk.timing["cage"] = time.time() - tc
             if cage:
                 work = [t for t in templates if t not in small] + [cage[0]]
-    best = None
+                if fr:
+                    fr.cage = cage
+    # ---- orientation candidates of every part (once; shared with every later stage and process)
+    to = time.time()
+    for k, t in enumerate(work):
+        if cancel and cancel():
+            raise Cancelled()
+        if progress:
+            progress(dict(stage="orienting", index=k, total=len(work), part=t.name))
+        pk.prepare(t)
+    pk.timing["orientations"] = time.time() - to
+    # ---- scarcity (P-FLOOR): how much the build height matters for this job
+    if progress:
+        progress(dict(stage="scarcity", index=0, total=1, part="compact pre-pack"))
+    ts = time.time()
+    ctx, scar = scarcity(work, settings, log, cancel)
+    pk.ctx = ctx
+    pk.timing["scarcity"] = time.time() - ts
+    stages = []
+    # ---- greedy placement (one run), or the v2 restarts when the optimizer is off
     t_run = time.time()
-    results = run_attempts(pk, work, settings, make_orders(work, settings, settings.attempts), log, progress, cancel)
+    orders = make_orders(work, settings, 1 if settings.optimize else settings.attempts)
+    live = dict(placed=0, height_mm=0.0)
+
+    def on_place(p):                                          # live frames; J is only known for whole layouts
+        live.update(placed=live["placed"] + 1, height_mm=round(max(live["height_mm"], float(p.hi[2])), 1))
+        fr.place("placing", [p], dict(J=None, **live))
+    if settings.optimize or len(orders) == 1:
+        pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=0.0)
+        if settings.optimize:                                 # the optimizer's budget (auto: about the greedy run)
+            pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=settings.optimizer_time
+                                          if settings.optimizer_time > 0 else float(np.clip(pk.estimate_s, 20, 180)))
+        if progress:
+            progress(dict(stage="placing", index=0, total=len(orders[0]), done=0, total_all=len(orders[0]),
+                          estimate_s=pk.estimate_s, part=""))
+        pk.total_all = len(orders[0])
+        results = [pk.run(work, orders[0], seed=0, on_place=on_place if fr else None)]
+    else:
+        results = run_attempts(pk, work, settings, orders, log, progress, cancel)
     pk.timing["placement_wall"] = time.time() - t_run
+    best = None
     for a, (placed, unplaced) in enumerate(results):
+        J, _ = objective(placed, unplaced, ctx)
         top = max((float(p.hi[2]) for p in placed), default=0.0)
         pen = float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else 0.0
-        key = (len(placed), -(top / settings.box[2]) - settings.quality * pen)
-        log(f"  attempt {a+1}: {len(placed)}/{n_req} placed, used height {top:.1f} mm, mean HP penalty {pen:.2f}")
-        if best is None or key > best[0]:
-            best = (key, placed, unplaced)
-    _, placed, unplaced = best
-    t_pack = time.time() - t0
-    # ---- Monte Carlo compaction: lower build, room for the parts that did not fit
+        log(f"  attempt {a+1}: {len(placed)}/{len(orders[a])} placed, used height {top:.1f} mm, mean HP penalty {pen:.2f}, J {J:.2f}")
+        if best is None or J < best[0]:
+            best = (J, placed, unplaced, a)
+    J_greedy, placed, unplaced, _ = best
+    stages.append(dict(stage="greedy", J=round(J_greedy, 3)))
+    t_pack = time.time() - t_run
+    if fr:
+        fr.layout("placing", placed, best_info(placed, unplaced, ctx, J_greedy), force=True)
+    # ---- global optimizer (parallel tempering over order, orientations and strategy)
+    opt_res = None
+    if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
+        import packbox_optimizer as po
+        tg = time.time()
+        budget = settings.optimizer_time if settings.optimizer_time > 0 else float(np.clip(t_pack, 20, 180))
+        placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
+                                                progress=progress, cancel=cancel, frames=fr, seed=settings.seed)
+        pk.timing["optimizer"] = time.time() - tg
+        stages.append(dict(stage="optimizer", J=round(opt_res["J_optimizer"], 3)))
+    # ---- large neighbourhood search: ruin & recreate compaction judged by J
     comp_res = None
     if settings.compact and placed and (len(placed) > 1 or unplaced):
         tcm = time.time()
         budget = settings.compact_time if settings.compact_time and settings.compact_time > 0 else float(np.clip(0.3 * t_pack, 10, 60))
-        log(f"  compaction (Monte Carlo, budget {budget:.0f} s) ...")
-        fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel)
+        log(f"  compaction (large neighbourhood search, budget {budget:.0f} s) ...")
+        on_move = (lambda pl: fr.layout("compaction", pl, best_info(pl, fc.unplaced, ctx))) if fr else None
+        fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel, seed=settings.seed, ctx=ctx, on_move=on_move)
         comp_res = fc.run(budget)
         placed, unplaced = fc.placed, fc.unplaced
         log(f"  compaction: build height {comp_res['height_before_mm']:.1f} -> {comp_res['height_after_mm']:.1f} mm, "
-            f"{comp_res['placed_before']} -> {comp_res['placed_after']} placed, moves {comp_res['moves']} "
-            f"({comp_res['tried']} tried) in {comp_res['runtime_s']} s")
+            f"{comp_res['placed_before']} -> {comp_res['placed_after']} placed, J {comp_res['score_before']} -> {comp_res['score_after']}, "
+            f"moves {comp_res['moves']} ({comp_res['tried']} tried) in {comp_res['runtime_s']} s")
         pk.timing["compaction"] = time.time() - tcm
-    # ---- cross-section (HP p10)
+        stages.append(dict(stage="compaction", J=comp_res["score_after"]))
+    # ---- cross-section optimizer (P-JUMPS): jump cost only, height limit H0 + allowance
     cs = None
     if placed:
-        opt = CrossSectionOptimizer(pk, work, placed, log, progress, cancel)
+        J_before = objective(placed, unplaced, ctx)[0]
+        saved = _states(placed)
+        opt = CrossSectionOptimizer(pk, work, placed, log, progress, cancel, ctx=ctx)
         A0, top0 = opt.A.copy(), float(opt.tops.max())
         cs = dict(enabled=bool(settings.cross_section), dz_mm=CS_DZ, before=None, metrics_before=None)
         t_cs = time.time()
         if settings.cross_section:
             budget = settings.cs_time if settings.cs_time and settings.cs_time > 0 else float(np.clip(0.5 * t_pack, 15, 120))
             log(f"  cross-section optimizer (budget {budget:.0f} s, height limit {opt.Hlim:.1f} mm) ...")
-            res = opt.run(budget)
+            on_move = (lambda pl: fr.layout("cross-section", pl, best_info(pl, unplaced, ctx))) if fr else None
+            res = opt.run(budget, on_move=on_move)
             cs.update(res, before=[round(float(x) / 100, 3) for x in A0[:opt.nz]], metrics_before=cs_metrics(A0, top0))
+            J_after = objective(placed, unplaced, ctx)[0]
+            if J_after > J_before + 1e-6:                     # jumps better but the whole layout worse: keep the old one
+                _restore_states(placed, saved)
+                opt.A, opt.tops = A0, np.array([float(p.hi[2]) for p in placed])
+                cs.update(reverted=True, score_after=res["score_before"])
+                log(f"  cross-section: J {J_before:.2f} -> {J_after:.2f} would rise - moves undone")
+            stages.append(dict(stage="cross-section", J=round(min(J_before, J_after), 3)))
         pk.timing["cross_section"] = time.time() - t_cs
         top = float(opt.tops.max())
         cs.update(after=[round(float(x) / 100, 3) for x in opt.A[:opt.nz]], metrics_after=cs_metrics(opt.A, top),
@@ -1902,10 +2814,36 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         if mb:
             log(f"  cross-section: largest jump {mb['max_jump_cm2']:.1f} -> {ma['max_jump_cm2']:.1f} cm², peak {mb['peak_cm2']:.1f} -> "
                 f"{ma['peak_cm2']:.1f} cm², all jumps {mb['rss_jumps_cm2']:.0f} -> {ma['rss_jumps_cm2']:.0f} cm², "
-                f"{sum(cs['moves'].values())} moves in {cs['runtime_s']} s")
+                f"jump cost {cs['score_before']} -> {cs['score_after']}, {sum(cs['moves'].values())} moves in {cs['runtime_s']} s")
         else:
             log(f"  cross-section: largest jump {ma['max_jump_cm2']:.1f} cm² at {ma['critical_height_mm']:.0f} mm, "
                 f"peak {ma['peak_cm2']:.1f} cm² (optimizer off)")
+    # ---- Z-stagger pass (P-ZSTAGGER) of grouped families
+    stag = None
+    if placed:
+        tsg = time.time()
+        J_before = objective(placed, unplaced, ctx)[0]
+        saved = _states(placed)
+        on_move = (lambda pl: fr.layout("stagger", pl, best_info(pl, unplaced, ctx))) if fr else None
+        stag = stagger_pass(pk, placed, ctx, log, cancel, on_move)
+        if stag["moves"]:
+            J_after = objective(placed, unplaced, ctx)[0]
+            if J_after > J_before + 1e-6:
+                _restore_states(placed, saved)
+                stag.update(reverted=True, violations_after=stag["violations_before"])
+                log(f"  stagger: J {J_before:.2f} -> {J_after:.2f} would rise - moves undone")
+            stages.append(dict(stage="stagger", J=round(min(J_before, J_after), 3)))
+            log(f"  stagger: {stag['moves']} moves, violations {stag['violations_before']} -> {stag['violations_after']}")
+        pk.timing["stagger"] = time.time() - tsg
+    J_final, J_terms = objective(placed, unplaced, ctx)
+    groups = groups_summary(placed, ctx)
+    jumps = jumps_summary(build_profile(placed, ctx.nz), ctx.L1) if placed else None
+    if opt_res is not None:
+        opt_res["J_final"] = round(J_final, 3)
+    optimizer = opt_res or dict(method="restarts" if not settings.optimize else "none", chains=len(orders),
+                                evaluations=len(results), runtime_s=0.0, J_greedy=round(J_greedy, 3), J_final=round(J_final, 3),
+                                trace=[[round(t_pack, 2), round(J_greedy, 3), round(max((float(p.hi[2]) for p in placed), default=0.0), 1),
+                                        len(placed)]])
     out_templates = list(templates)
     if cage:
         comp, cage_t, sub = cage
@@ -1920,7 +2858,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     dmin, pair, lo, hi = final_check(placed)
     pk.timing["final_check"] = time.time() - t_fc
     vol = sum(abs(p.template.mesh.volume) for p in placed)
-    is_cage = lambda p: p.template.source == "(generated cage)"
+    is_cage = lambda p: p.template.source == CAGE_SRC
     used_h = float(hi[2]) if placed else 0.0
     bx, by, bz = settings.box
     density = dict(used=vol / (bx * by * used_h) if used_h > 0 else 0.0, box=vol / (bx * by * bz))
@@ -1930,6 +2868,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         tot = A.sum() + 1e-9
         thirds = [float(A[(zz >= k * bz / 3) & (zz < (k + 1) * bz / 3)].sum()) for k in range(3)]
         density.update(thirds_share=[x / tot for x in thirds], thirds_density=[x / (bx * by * bz / 3) for x in thirds])
+    colors = template_colors(out_templates)
+    advice = process_advice(templates, placed, settings, density.get("used"))
     summary = dict(settings=asdict(settings), requested=n_req, placed=sum(1 for p in placed if not is_cage(p)),
                    cage=(dict(parts=sum(1 for p in placed if p.template.info.get("in_cage")),
                               size_mm=[round(float(x), 1) for x in cage[1].mesh.extents])
@@ -1941,19 +2881,29 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
                    compaction=comp_res,
                    mean_hp_penalty=float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else None,
-                   advice=process_advice(templates, placed, settings), runtime_s=round(time.time() - t0, 1),
+                   advice=advice, runtime_s=round(time.time() - t0, 1),
                    priority_text=settings.priority_text(), goal_shares=settings.shares(), cross_section=cs,
                    per_part=[dict(name=t.name, requested=t.qty, placed=sum(1 for p in placed if p.template is t))
-                             for t in templates if t.qty > 0])
+                             for t in templates if t.qty > 0],
+                   groups=groups, scarcity=scar, objective=dict(J=round(J_final, 3), terms=J_terms, stages=stages),
+                   optimizer=optimizer, jumps=jumps, stagger=stag,
+                   conflicts_applied=conflicts_applied(placed, settings, advice),
+                   templates=[dict(key=t.uid or t.name, name=t.name,
+                                   color="#%02x%02x%02x" % tuple(int(round(255 * c)) for c in colors[id(t)]))
+                              for t in out_templates])
     if summary["min_gap_mm"] is None:
         summary["min_gap_mm"] = float("inf")
     log(f"packbox: {summary['placed']}/{n_req} placed | min gap {summary['min_gap_mm']:.2f} mm | used height "
         f"{summary['used_height_mm']:.0f} mm | packing density {100*density['used']:.1f} % of the used height "
         f"({100*summary['fill_ratio']:.1f} % of the box)"
-        + (f" | lower third holds {100*density['thirds_share'][0]:.0f} % of the part volume" if density.get("thirds_share") else ""))
+        + (f" | lower third holds {100*density['thirds_share'][0]:.0f} % of the part volume" if density.get("thirds_share") else "")
+        + f" | J {J_greedy:.1f} (greedy) -> {J_final:.1f}")
     if unplaced:
         log("packbox: NOT placed: " + ", ".join(summary["unplaced"]))
         log("packbox: fitted per part: " + ", ".join(f"{d['name']} {d['placed']}/{d['requested']}" for d in summary["per_part"]))
+    if fr:
+        fr.flush()
+        fr.layout("final", placed, dict(J=round(J_final, 3), height_mm=round(used_h, 1), placed=summary["placed"]), force=True)
     t_out = time.time()
     files = write_outputs(placed, unplaced, out_templates, settings, out, summary, mesh_in_step, preview, log, formats)
     summary["files"] = files
