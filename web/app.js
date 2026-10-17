@@ -5,6 +5,7 @@ import { fusedAreaChart, densityGauge, sparkline, barRows, violText } from './ch
 import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued } from './popup.js';
 import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
 import { initRules, openRules } from './rulesview.js';
+import { initLearn, openLearn } from './learn.js';
 import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord } from './util.js';
 
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
@@ -377,7 +378,30 @@ function drawBox() {
   view.drawBox(boxDims(), { xy: +$('wxy').value, floor: +$('wz').value, top: +$('wtop').value });
   $('section').max = boxDims()[2];
 }
-$('rules-btn').onclick = () => openRules();
+
+/* ------------------------------------------------------------------ menu (☰): the views apart from the step flow -
+   the rule book and the Learning view (labels, print feedback, learned weights; web/learn.js) */
+function menuOpen(on) {
+  $('menu').classList.toggle('hidden', !on);
+  $('menu-btn').setAttribute('aria-expanded', String(on));
+  if (on) $('menu').querySelector('button:not(.hidden)')?.focus();
+}
+$('menu-btn').onclick = (e) => { e.stopPropagation(); menuOpen($('menu').classList.contains('hidden')); };
+document.addEventListener('click', (e) => { if (!e.target.closest('.menu-wrap')) menuOpen(false); });
+$('menu').addEventListener('keydown', (e) => {
+  const items = [...$('menu').querySelectorAll('button:not(.hidden)')], i = items.indexOf(document.activeElement);
+  if (e.key === 'Escape') { e.stopPropagation(); menuOpen(false); $('menu-btn').focus(); }
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus(); }
+});
+$('rules-btn').onclick = () => { menuOpen(false); openRules(); };
+$('learn-btn').onclick = () => { menuOpen(false); openLearn(); };
+/* learned weights in use: the menu says so (the packer uses them only when switched on in Learning > Model) */
+function learnBadge(s) {
+  const on = !!(s?.active && s.model);
+  $('learn-badge').textContent = on ? `weights v${s.model.version} on` : '';
+  $('menu-btn').classList.toggle('dot', on);
+  $('menu-btn').title = `menu: rule book, learning${on ? ' (learned weights in use)' : ''}`;
+}
 
 function renderJobSummary() {
   const s = gatherSettings(), used = parts.filter((p) => !p.loading && p.qty > 0);
@@ -957,11 +981,15 @@ async function init() {
   initRules(rb, { shares: () => goalShares($('priority').value, emphasis(), CFG.emphasis_presets) });
   initIssues(rb);
   initPopup(CFG, { buildSettings: gatherSettings, badges, roleLabel: (k) => ROLE_LABEL[k] || k, openRules });
+  if (CFG.learn === false) $('learn-btn').classList.add('hidden');
+  else initLearn(CFG, { buildSettings: gatherSettings, partsCount: () => parts.filter((p) => !p.loading).length,
+    classLabel: (c) => CLASS_LABEL[c] || c, openRules, onStatus: learnBadge });
   syncOutputs(); syncPreset(); drawBox(); syncTools();
   view.setView('iso', true);
   parts = await api('/api/parts');
   renderParts();
   setStep(store.get('step', 'parts'));
+  if (location.hash === '#learning' && CFG.learn !== false) openLearn();
   if (CFG.job) { startJob(CFG.job, CFG.frames); return; }                 // a job still runs (page reload)
   try {                                                                   // a page reload keeps the last finished result
     const r = await api('/api/jobs/latest');
