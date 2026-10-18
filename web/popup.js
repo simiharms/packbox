@@ -2,7 +2,7 @@
    in its rule-book orientation (penalty + explanation), the part's settings and its face roles: pick a face -> the
    server grows the smooth region around it up to sharp edges (knapsack_rules.segment_region) -> choose its role.
    Issues (I): the issue map of the part as imported and in the rule-book orientation, live with settings and faces. */
-import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
+import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry, viewerColor } from './viewer.js';
 import { $, esc, api, store, GOALS, fmt, penaltyWord, goalPercents, rebalanceGoals, goalFactor } from './util.js';
 import { IssueLegend, issueGeometry, paint, decodeMask, faceTip, rotation4 } from './issues.js';
 
@@ -147,6 +147,7 @@ export function editPart(part, { queued = 0, fresh = false } = {}) {
     $('pd-explain').innerHTML = '<p class="muted">computing the rule-book orientation …</p>';
     syncForm(); renderFaces();
     $('part-dlg').showModal();
+    document.querySelector('#part-dlg .pd-form').scrollTop = 0;     // every part opens at the top of its form
     syncTools();
     showTab('part', true);
     fillFaceIds().then(() => { renderFaces(); drawOverlays(); });
@@ -440,7 +441,7 @@ function drawOverlays() {
     const b = c.prep.g.boundingBox, ctr = b.getCenter(new THREE.Vector3()), len = b.getSize(new THREE.Vector3()).length() * 0.62;
     const d = new THREE.Vector3(...c.rules.load_axis).normalize();
     for (const s of [1, -1]) {
-      const a = new THREE.ArrowHelper(d.clone().multiplyScalar(s), ctr, len, 0xfacc15, len * 0.14, len * 0.07);
+      const a = new THREE.ArrowHelper(d.clone().multiplyScalar(s), ctr, len, viewerColor('load'), len * 0.14, len * 0.07);
       a.userData.overlay = true;
       a.traverse((o) => { o.raycast = () => {}; o.userData.noAO = true; });
       c.obj.add(a);
@@ -472,7 +473,7 @@ function drawAxisArrow(R) {
   const v = new THREE.Vector3(...la), d = new THREE.Vector3(
     R[0][0] * v.x + R[0][1] * v.y + R[0][2] * v.z, R[1][0] * v.x + R[1][1] * v.y + R[1][2] * v.z, R[2][0] * v.x + R[2][1] * v.y + R[2][2] * v.z).normalize();
   const b = view.frameBox3(), ctr = b.getCenter(new THREE.Vector3()), len = b.getSize(new THREE.Vector3()).length() * 0.62;
-  for (const s of [1, -1]) view.overlay.add(new THREE.ArrowHelper(d.clone().multiplyScalar(s), ctr, len, 0xfacc15, len * 0.14, len * 0.07));
+  for (const s of [1, -1]) view.overlay.add(new THREE.ArrowHelper(d.clone().multiplyScalar(s), ctr, len, viewerColor('load'), len * 0.14, len * 0.07));
   view.invalidate();
 }
 

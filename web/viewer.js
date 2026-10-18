@@ -17,8 +17,23 @@ export const DIRS = { iso: [1, -1.3, 0.95], top: [0, -1e-4, 1], front: [0, -1, 0
 export const VIEWS = ['iso', 'top', 'front', 'side'];
 export const CREASE_DEG = 28;                // smooth curves, sharp real edges
 const STILL_MS = 180;                        // depth shading is drawn once the camera has rested this long
-const BG = 0x1b1f27;
 const loader = new GLTFLoader();
+
+/* colours of the viewer follow the page theme: the --viewer* tokens of style.css (light: #f7f7f7 with a light grid,
+   dark: #161616); every viewer is re-coloured when the theme changes (theme toggle or the OS setting) */
+const VIEWERS = new Set();
+let PAL = null;
+function palette() {
+  const cs = getComputedStyle(document.documentElement), v = (k, d) => cs.getPropertyValue(k).trim() || d;
+  return { bg: v('--viewer', '#f7f7f7'), grid: v('--viewer-grid', '#e2e2e2'), plate: v('--viewer-plate', '#d6d6d6'),
+    box: v('--viewer-box', '#8a8a8a'), box2: v('--viewer-box-2', '#b3b3b3'), section: v('--viewer-section', '#2a78d6'),
+    xray: v('--viewer-xray', '#3d4a5c'), load: v('--viewer-load', '#b26b00'),
+    axis: v('--viewer-axis', '#c2412f, #1a7f37, #2a63b8').split(',').map((c) => c.trim()) };
+}
+export const viewerColor = (k) => (PAL || (PAL = palette()))[k];
+function retheme() { PAL = null; VIEWERS.forEach((v) => v.applyTheme()); }
+new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
 
 /* creased normals + feature edges of a geometry (triangle order is kept: face ids of the server stay valid) */
 export function prepGeometry(src, edges = true) {
@@ -72,7 +87,11 @@ export class Viewer {
     renderer.autoClear = false;
     host.appendChild(renderer.domElement);
     const scene = this.scene = new THREE.Scene();
-    scene.background = new THREE.Color(BG);
+    scene.background = new THREE.Color(viewerColor('bg'));
+    this.M = {                                                      // build box, floor grid, section plane (theme colours)
+      box: new THREE.LineBasicMaterial(), box2: new THREE.LineDashedMaterial({ dashSize: 6, gapSize: 5 }),
+      grid: new THREE.LineBasicMaterial(), plate: new THREE.LineBasicMaterial(), secEdge: new THREE.LineBasicMaterial(),
+      secFill: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }) };
     this.persp = new THREE.PerspectiveCamera(30, 1, 1, 200000);
     this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -50000, 50000);   // frustum in px, zoom = px per mm
     this.camera = opt.ortho ? this.ortho : this.persp;
@@ -101,19 +120,36 @@ export class Viewer {
     this.ray = new THREE.Raycaster(); this.ndc = new THREE.Vector2();
     if (opt.axes !== false) this._axes();
     this._events();
-    new ResizeObserver(() => this.resize()).observe(host);
+    VIEWERS.add(this); this.applyTheme();
+    const ro = new ResizeObserver(() => this.resize());
+    ro.observe(host);
+    const tb0 = opt.toolbar?.();
+    if (tb0) ro.observe(tb0);                                       // a toolbar that wraps moves the overlays below it
     this.resize();
     this._loop = this._loop.bind(this);
     requestAnimationFrame(this._loop);
   }
 
   invalidate() { this.dirty = true; }
+  applyTheme() {
+    const c = (k) => viewerColor(k), M = this.M;
+    this.scene.background.set(c('bg'));
+    M.box.color.set(c('box')); M.box2.color.set(c('box2')); M.grid.color.set(c('grid')); M.plate.color.set(c('plate'));
+    M.secEdge.color.set(c('section')); M.secFill.color.set(c('section'));
+    if (this.xray) this.edgeMat.color.set(c('xray'));
+    if (this.axScene) this._axes();
+    this.invalidate();
+  }
   moved() { this.lastChange = performance.now(); this.dirty = true; }
 
   resize() {
     this.W = Math.max(this.host.clientWidth, 1); this.H = Math.max(this.host.clientHeight, 1);
     const tb = this.opt.toolbar?.();
-    if (tb && tb.offsetParent) this.topPad = Math.round(tb.getBoundingClientRect().bottom - this.host.getBoundingClientRect().top) + 6;
+    if (tb && tb.offsetParent) {
+      const b = Math.round(tb.getBoundingClientRect().bottom - this.host.getBoundingClientRect().top);
+      this.topPad = b + 6;
+      this.host.parentElement?.style.setProperty('--tools-b', `${b}px`);   // style.css places the overlays below the toolbar
+    }
     this.renderer.setSize(this.W, this.H, false);
     this.persp.aspect = this.W / this.H; this.persp.updateProjectionMatrix();
     Object.assign(this.ortho, { left: -this.W / 2, right: this.W / 2, top: this.H / 2, bottom: -this.H / 2 }); this.ortho.updateProjectionMatrix();
@@ -204,7 +240,8 @@ export class Viewer {
       const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
       s.scale.set(0.62, 0.62, 1); return s;
     };
-    [[1, 0, 0, 0xe5534b, '#ff7b72', 'X'], [0, 1, 0, 0x3fb950, '#56d364', 'Y'], [0, 0, 1, 0x4c8eda, '#79b8ff', 'Z']].forEach(([x, y, z, c, css, t]) => {
+    const ax = viewerColor('axis');
+    [[1, 0, 0, 0xe5534b, ax[0], 'X'], [0, 1, 0, 0x3fb950, ax[1], 'Y'], [0, 0, 1, 0x4c8eda, ax[2], 'Z']].forEach(([x, y, z, c, css, t]) => {
       const d = new THREE.Vector3(x, y, z);
       this.axScene.add(new THREE.ArrowHelper(d, new THREE.Vector3(), 1, c, 0.3, 0.17));
       const s = label(t, css); s.position.copy(d).multiplyScalar(1.38); this.axScene.add(s);
@@ -224,18 +261,17 @@ export class Viewer {
   drawBox([X, Y, Z], wall = {}) {
     const g = this.boxGroup; g.clear();
     const wxy = wall.xy || 0, wz = wall.floor || 0, wt = wall.top ?? wz;
-    const outer = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(X, Y, Z)), new THREE.LineBasicMaterial({ color: 0x8fb8e6 }));
+    const outer = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(X, Y, Z)), this.M.box);
     outer.position.set(X / 2, Y / 2, Z / 2); g.add(outer);
     if (wxy > 0 || wz > 0 || wt > 0) {
       const ix = Math.max(X - 2 * wxy, 1), iy = Math.max(Y - 2 * wxy, 1), iz = Math.max(Z - wz - wt, 1);
-      const inner = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(ix, iy, iz)),
-        new THREE.LineDashedMaterial({ color: 0x5b7088, dashSize: 6, gapSize: 5 }));
+      const inner = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(ix, iy, iz)), this.M.box2);
       inner.computeLineDistances(); inner.position.set(X / 2, Y / 2, wz + iz / 2); g.add(inner);
     }
     const step = X > 200 ? 20 : 10, pts = [];
     for (let x = 0; x <= X + 1e-6; x += step) pts.push(new THREE.Vector3(x, 0, 0), new THREE.Vector3(x, Y, 0));
     for (let y = 0; y <= Y + 1e-6; y += step) pts.push(new THREE.Vector3(0, y, 0), new THREE.Vector3(X, y, 0));
-    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x2f3744 })));
+    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), this.M.grid));
     this.box = [X, Y, Z];
     this._sectionVisual(X, Y, X / 2, Y / 2);
     this.invalidate();
@@ -250,7 +286,7 @@ export class Viewer {
     const x0 = Math.round(c.x / step) * step, y0 = Math.round(c.y / step) * step, z = b3.min.z;
     for (let x = -hx; x <= hx + 1e-6; x += step) pts.push(new THREE.Vector3(x0 + x, y0 - hy, z), new THREE.Vector3(x0 + x, y0 + hy, z));
     for (let y = -hy; y <= hy + 1e-6; y += step) pts.push(new THREE.Vector3(x0 - hx, y0 + y, z), new THREE.Vector3(x0 + hx, y0 + y, z));
-    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x353e4c })));
+    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), this.M.plate));
     this._sectionVisual(2 * hx, 2 * hy, x0, y0);
     this.invalidate();
   }
@@ -258,9 +294,9 @@ export class Viewer {
   _sectionVisual(sx, sy, cx, cy) {
     this.sectionGroup.clear();
     const pg = new THREE.PlaneGeometry(sx, sy);
-    const pm = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({ color: 0x3b9cf0, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }));
+    const pm = new THREE.Mesh(pg, this.M.secFill);
     pm.position.set(cx, cy, 0); pm.userData.noAO = true; this.sectionGroup.add(pm);
-    const pe = new THREE.LineSegments(new THREE.EdgesGeometry(pg), new THREE.LineBasicMaterial({ color: 0x6fb3f2 }));
+    const pe = new THREE.LineSegments(new THREE.EdgesGeometry(pg), this.M.secEdge);
     pe.position.set(cx, cy, 0); this.sectionGroup.add(pe);
   }
 
@@ -360,6 +396,7 @@ export class Viewer {
     return { target, pos: target.clone().addScaledVector(zc, d), zoom: 1 };
   }
   animateTo(to, dur = 380) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) dur = 1;     // reduced motion: jump, no camera flight
     this.anim = { from: { pos: this.camera.position.clone(), target: this.controls.target.clone(), zoom: this.camera.zoom }, to, t0: performance.now(), dur };
     this.invalidate();
   }
@@ -425,7 +462,7 @@ export class Viewer {
   /* X-ray: see-through parts; their feature edges stay visible (light, through all parts) to show cavities and inner features */
   setXray(on) {
     this.xray = on;
-    this.edgeMat.color.setHex(on ? 0xa9c8ee : 0x0d1015); this.edgeMat.opacity = on ? 0.55 : 0.6;
+    if (on) this.edgeMat.color.set(viewerColor('xray')); else this.edgeMat.color.setHex(0x0d1015); this.edgeMat.opacity = on ? 0.55 : 0.6;
     this.content.traverse((o) => {
       if (o.isMesh && !o.userData.cap && o.material?.isMeshStandardMaterial) {
         o.material.transparent = on; o.material.opacity = on ? 0.28 : 1; o.material.depthWrite = !on; o.material.needsUpdate = true;
