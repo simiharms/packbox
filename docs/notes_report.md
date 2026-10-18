@@ -4,7 +4,7 @@
 * v4 (v4-audit, 2026-10-17), rule book 4.0 - HP documents and HP partners only:
   * the pre-slice checklist is built on the HP guide: 18 items with their source (HP56 pages, HPSS, HPDG, FAM-TPU, or
     PB where knapsack checks something HP does not state); items the rule audit judges take its worst status
-    (orientation lock, grouping, centre / low); the earlier checklist and every reference to the shop handbook are
+    (orientation lock, grouping, centre / low); the earlier checklist and every shop-handbook reference are
     gone from the report
   * fused area: the limits are knapsack defaults (HP gives no number, K24) read from the engine's `jumps` or the
     settings (jump_1mm, +0.10 Fast; jump_5mm; peak_x); six tiles (change in 1 mm / over 5 mm, peak layer, start,

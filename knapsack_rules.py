@@ -317,7 +317,7 @@ RULE_BY_ID = {r["id"]: r for r in RULES}
 # =========================================================================== conflicts and their resolution
 CONFLICTS = [
     # hp: what HP56 says; other: what other HP or HP-partner documents say ('-': nothing); resolution["hp"]: what
-    # knapsack does. "USER" = the owner's decision. Ids of v3 conflicts that came from the shop handbook are retired.
+    # knapsack does. "USER" = the owner's decision. Ids of v3 conflicts with a shop-handbook source are retired.
     dict(id="K1", title="Big thin flat parts: flat, or tilted against capillarity and stepping",
          hp="HP56 p14: big thin parts flat where warpage is the main concern; p17: angle a flat part slightly against "
             "capillarity if that matters more than its accuracy; p24: a real tilt of 0-1 deg gives clear lines.",

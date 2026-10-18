@@ -1,6 +1,7 @@
 # knapsack 3 — design contract
 
-This file is the contract between the parts of knapsack 3. Each workstream owns its files and may rely on the
+This file was the contract between the parts of knapsack 3 (v3 history; v4 is described in `NOTES.md`, `README.md`
+and `RULES.md`). Each workstream owns its files and may rely on the
 interfaces below. If an interface must change, change it here first and say so in the commit message.
 
 Sources and rule decisions live in `knapsack_rules.py` (rule catalogue `RULES`, hierarchy `LEVELS`, conflicts
@@ -8,14 +9,13 @@ Sources and rule decisions live in `knapsack_rules.py` (rule catalogue `RULES`, 
 
 * **HP56** — HP Jet Fusion 5600 *Process recommendations for part quality* (Technical Newsletter, Ed. 3, Aug 2026),
   `/root/.claude/uploads/ecd1a126-06d3-52ab-b3d5-88a8ca0c278c/46cbacf4-Process_Recommendations_for_Part_Quality_for_PA12_PA12S_PA12_W_and_PA12_FR_enabled_by_Evonik_-_HP_Jet_Fusion_5600_Series_3D_Printing_Solution.pdf`
-* **SH** — the shop's *HP MJF 5600 Slicing Handbook v3*,
-  `/root/.claude/uploads/ecd1a126-06d3-52ab-b3d5-88a8ca0c278c/550b8495-HP_MJF5600_Slicing_Handbook_v3.pdf`
+* (shop-handbook reference removed in v4)
 
 (Read PDFs with the Read tool and the `pages` parameter, at most 20 pages per call.)
 
 ## 0. The owner's requirements (2026-10-17), verbatim in substance
 
-1. Re-review all rules against HP56 and SH; define which rule wins when two contradict.
+1. Re-review all rules against HP56 (shop-handbook reference removed in v4); define which rule wins when two contradict.
 2. Test data: a testbench that checks every packing rule 1:1, isolated (one part) and holistic (many parts), under
    different presets, on random STL / STEP / 3MF files; it must show where the code breaks and where rules are
    ambiguous.
@@ -23,7 +23,7 @@ Sources and rule decisions live in `knapsack_rules.py` (rule catalogue `RULES`, 
 4. "Pick cosmetic face" must select a smooth connected surface bounded by clear (sharp) edges, not the whole part.
 5. The build view must show cavities and fine edges of placed parts (if too expensive: note it in `NOTES.md`).
 6. Grouped vs scattered is a **per-part** setting. Grouped = identical parts in the same neighbourhood, ideally on the
-   same plane with minor (stagger) differences as the guides say; scattered parts fill gaps.
+   same plane (shop-handbook reference removed in v4); scattered parts fill gaps.
 7. The base-plate (floor-first) rule applies only when the build volume is scarce. Few parts need not sit on the
    floor. The cross-section optimizer's *sole* role is to avoid large jumps of fused area per layer; with free volume
    it may use a bit more height to protect part quality. Monte Carlo packing should be more sophisticated (take
@@ -65,7 +65,8 @@ lxml, networkx). No new runtime dependencies. The browser app must work offline 
 * `Placement` (core): `template, copy, R, t, gap, obj, orient_index, lo, hi, gap_req, abc, r` — keep.
 * `Settings` (core) — fields and meaning are in the dataclass. New in v3: `wall_top`, `material`, `print_profile`,
   `rule_priority`, `big_part_mm`, `thin_wall_mm`, `zstagger_mm`, `floor_mode` (auto|always|off), `optimizer_time`.
-  Defaults follow SH 6.2 (walls 10 / floor 5 / ceiling 10 mm) and HP56 (gap 5 mm, dense gap 10 mm).
+  Defaults: walls 10 / floor 5 / ceiling 10 mm (shop-handbook reference removed in v4; v4 sources them in C-BOX) and HP56 (gap 5 mm,
+  dense gap 10 mm).
 
 Rule-book functions to use (do not re-implement): `analyze, reclassify, part_weights, part_quality, part_grouping,
 candidate_orientations, allowed_orientation, orientation_penalties, hp_penalty, xsec_term, best_orientation,
@@ -82,7 +83,7 @@ re-scored with `hp_penalty(..., with_xsec=True)` before they join the candidate 
 ### 3.1 Settings plumbing
 * Floor clearance `wall_z`, ceiling clearance `wall_top` (separate limits in `lim_lo/lim_hi`, the wall voxels and
   `FreeSpace` interior).
-* `material == "TPU"`: every gap >= 6 mm (SH 2.2.1, 6.2).
+* `material == "TPU"`: (shop-handbook reference removed in v4).
 * C-PARALLEL: flat & thin parts (`info.plate`) with qty >= 4 and mechanical share >= 0.5 get the dense gap.
 * `reclassify(t, settings)` once per job (already in `pack`).
 
@@ -94,9 +95,7 @@ A grouped family:
   if none of these fits — log it;
 * copies in one neighbourhood (attraction to the family centroid);
 * nearly the same base level: copies prefer the family's base height ± `zstagger_mm`;
-* **Z-stagger**: XY-neighbouring copies of one family differ in bottom height by >= `zstagger_mm` (default 5 mm,
-  SH 5.5). Implement as a placement cost during packing and a final stagger pass (lift alternating copies by
-  `zstagger_mm` where the exact check passes; skip when it would exceed the height limit);
+* **Z-stagger**: (shop-handbook reference removed in v4; v4 has no Z-stagger);
 * XY positions not aligned on the same X or Y lines (HP56 p17): small cost when a copy's centre x or y is within
   3 mm of another copy's; copies stacked above each other are offset in XY (HP56 p17).
 Scattered copies have none of these terms and fill gaps.
@@ -127,7 +126,7 @@ Summary key `scarcity`: `{s, sc, mode, H_min_mm, H_usable_mm, floor_weight, allo
 * `jumps`: fused-area profile per 1 mm (`CS_DZ`): `sum(max(0, rel1 - L1)^2) + sum(max(0, rel5 - 0.25)^2)` +
   1 per near-zero gap (> 5 mm of < 2 % of the mean area between parts), where
   `rel_k(z) = |A(z+k) - A(z)| / max(A(z), A(z+k), 0.25 * mean(A))`, `L1 = 0.40` (0.50 for print_profile "fast")
-  — SH 5.1.4, 8.3.3, 8.3.4; weight 20;
+  (shop-handbook reference removed in v4; v4: knapsack defaults, K24); weight 20;
 * `homog`: XY inhomogeneity: fused volume per cell of a 4 x 3 XY grid, coefficient of variation, Y weighted 1.5
   (HP56 p5); weight 5;
 * `center`: centre-pull costs of the classes in P-CENTER; `low`: heights of the P-LOW parts; `group`: dispersion of
@@ -228,7 +227,7 @@ bodies: JSON <= 32 MB, uploads <= 1 GB (`upload_cap` in `/api/config`), else 413
    cross-section optimizer and its extra height, workers, mesh-in-STEP) and a big **Execute** button bottom right.
 5. **Build room**: the box, parts appearing and moving (frames, interpolated), stage and progress; a "show part
    motion" switch.
-6. **Result**: stats, packing density vs. targets, fused area per height with the SH limits, conflicts applied,
+6. **Result**: stats, packing density vs. targets, fused area per height with the jump limits, conflicts applied,
    advice, downloads (STEP, 3MF, PNG, **PDF report**), replay of the motion.
 * Keep: views 1-4, ortho, fit, section (S) with caps, edges (E), X-ray (X), outline (B), hover tooltip, double-click
   focus, dark mode.
@@ -244,21 +243,21 @@ bodies: JSON <= 32 MB, uploads <= 1 GB (`upload_cap` in `/api/config`), else 413
 only (Agg, `PdfPages`), robust to missing summary keys. A4 pages:
 1. Cover: job name, date, printer / box, material, profile, rule priority, goal mix, key numbers (parts placed of
    requested, height, density vs. target, min gap, objective J), unplaced parts.
-2. Build views (iso / top / front, parts coloured as in the app) and the fused-area profile with the SH limits and
+2. Build views (iso / top / front, parts coloured as in the app) and the fused-area profile with the jump limits and
    the violations marked.
 3+. Parts table: name, copies placed/requested, classes, orientation (Euler xyz), Z range, HP penalty and the top
    terms with rule ids, per-part settings (grouping, faces, load axis, critical).
 * Rule audit (from `audit` or `knapsack_audit.audit(...)` when importable): status per rule id with sources.
 * Hierarchy and conflicts applied (`knapsack_rules.LEVELS`, `CONFLICTS`, active `rule_priority`).
 * Optimizer convergence (trace) and scarcity.
-* Process advice and the pre-slice checklist of SH 8.1, auto-filled where knapsack knows the answer.
+* Process advice and a pre-slice checklist (shop-handbook reference removed in v4), auto-filled where knapsack knows the answer.
 
 ## 6. AUDIT / TESTBENCH
 * `knapsack_audit.audit(summary, placed, unplaced, templates, settings) -> list[dict(rule, part, status, value,
   expected, note, source)]`, statuses PASS / WARN / FAIL / AMBIG / INFO / ERROR. One or more rows for **every** id in
   `knapsack_rules.RULES` (or an INFO "not applicable" row), plus invariants INV-count, INV-box (incl. ceiling),
   INV-gap (exact, every pair >= max gap), INV-spin (spin-invariant terms only: exclude `longy`, `tiger`),
-  ORI-optimal, AMB, JUMPS (SH limits), GROUP (orientation same, neighbourhood, stagger), FLOOR (scarcity behaviour:
+  ORI-optimal, AMB, JUMPS (jump limits), GROUP (orientation same, neighbourhood), FLOOR (scarcity behaviour:
   relaxed builds may be taller, scarce builds must not leave droppable parts).
 * `knapsack_testparts.py`: parametric generators (cadquery for STEP, trimesh export for STL / 3MF) for every rule
   class: plate, flat panel, ribbed panel, rod (short / long), tube, bracket with holes, dense block, hollow box with

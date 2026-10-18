@@ -2,13 +2,14 @@
 
 Notes for the owner: what the viewer leaves out because it costs too much, decisions knapsack had to take where
 the guides or the brief leave room, known limits, and open questions. The day-to-day details of each part of the
-program are in `docs/notes_engine.md`, `docs/notes_ui.md`, `docs/notes_report.md` and `docs/notes_audit.md`; the
-review of v3 with every finding and fix is `docs/REVIEW_v3.md`; the contract is `docs/DESIGN_v3.md` (v4 changes: the
-section "What v4 changed" below).
+program are in `docs/notes_ui.md`, `docs/notes_report.md` and `docs/notes_audit.md`. v3 history, kept for reference
+and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding and fix `docs/REVIEW_v3.md` and
+the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
+changed" below).
 
 ## What v4 changed
 
-* **Sources:** the shop handbook is no longer used. The rules come from HP56 (the 5600 guide, quoted from the PDF)
+* **Sources:** the shop-handbook rules of v3 are gone. The rules come from HP56 (the 5600 guide, quoted from the PDF)
   and from HP / HP-partner documents (HP tips & tricks 2017 hosted by Cimquest, HP's design guide, SmartStream,
   Forward AM for TPU). Those partner documents could not be opened from here, only search excerpts: RULES.md marks
   them "(excerpt)" - please check their wording before you rely on them. Where HP gives no number (fused-area
@@ -22,7 +23,7 @@ section "What v4 changed" below).
   finish (HP56 p6, HP17). The thermal strength is a search gene, so fitting every part still comes first.
 * **Grouping:** per part only. Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a second
   level only when the first is full, with a similar number of copies; later passes move a family only as a whole.
-  The handbook's Z-stagger is gone.
+  v3's Z-stagger is gone.
 * **Run time:** preset Normal (about twice v3's search, up to ~5 min) or Quick (v3's budgets).
 
 ## Rendering cost (build view, part popup)

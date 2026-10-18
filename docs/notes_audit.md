@@ -3,7 +3,7 @@
 ## Progress log (newest first)
 
 * run 4 (v4-audit, 2026-10-17) - rule book 4.0 (HP documents and HP partners only)
-  * removed: the shop rule priority, O-DIAG, P-ZSTAGGER and the Z-stagger checks, the TPU 6 mm gap (C-GAP / INV-gap /
+  * removed: the shop rule priority, O-DIAG, P-ZSTAGGER and the Z-stagger checks, the v3 TPU gap (C-GAP / INV-gap /
     C-DENSEGAP are the same for every material, K31), the face role 'groove' (an unknown role gives an INFO row), the
     retired conflicts K9 / K12 / K22 / K26 / K28 / K29 (an engine report naming one is a FAIL)
   * ORI-lock (new invariant): the orientation lock - every copy's engine penalty <= `t.pen_lock` unless the part is in
@@ -32,7 +32,7 @@
   * FLOOR: unplaced parts are tried in every orientation within the lock's tolerance, or the relaxed searches' 0.9
     with relax_orientation
   * testbench 4: no rule-priority dimension; scenarios group_plane, group_levels, thermal_ends, jump_limits,
-    orient_lock (+ U-LOAD, never exercised before), orient_relax, orient_norelax; tpu without the 6 mm gap; the
+    orient_lock (+ U-LOAD, never exercised before), orient_relax, orient_norelax; tpu without the v3 TPU gap; the
     report counts per rule the isolated / holistic jobs that judged it and lists the rule ids never judged; the
     quick profile judges every rule id
   * test parts: issue cases emboss_up / emboss_down (K4 resolved face down) and plate_tpu; the shop case is gone
@@ -51,8 +51,8 @@
 | knapsack_core.py `settle_pass` (floor mode always) | lowers parts without the thermal terms and doubles J (TPU job: 76.9 -> 151.8, 3 parts lowered 8.9 mm in total): the start of the build becomes big (onset 2.6x) | holistic tpu (floor mode always) | keep a settle move only if it does not raise the onset / peak terms, or judge it with J |
 | knapsack_core.py greedy placement with unplaced copies | the budgets do not bound the run time: 9 plates in 100 x 115 x 85 took 101 s (FFT placement 60 s, 365 FFTs) with optimizer 3 s, compaction and cross-section 2 s | the orient_relax job in a 100 x 115 x 85 box | stop trying a copy's orientations once the previous copy of the same part did not fit in them |
 | knapsack_core.py `objective` docstring, `pack` log line | "group: U-GROUP, P-ZSTAGGER, P-NOARRAY"; the log says "rules hp first" | - | drop P-ZSTAGGER and the rule-priority text |
-| knapsack.py `--material` help | "TPU: every gap >= 6 mm" (v4: the normal gap) | `python knapsack.py -h` | "TPU (not covered by HP56)" |
-| web/app.js:355, :396 | TPU hint cites the removed handbook and K29 with the 6 mm gap; the grouping hint promises a Z-stagger (P-ZSTAGGER) | - | v4 texts: TPU uses the normal gap (K31); grouped copies on one plane, a further level only when needed (U-GROUP) |
+| knapsack.py `--material` help | the TPU help text states the v3 TPU gap (shop-handbook reference removed in v4) (v4: the normal gap) | `python knapsack.py -h` | "TPU (not covered by HP56)" |
+| web/app.js:355, :396 | TPU hint cites K29 and the v3 TPU gap (shop-handbook reference removed in v4); the grouping hint promises a Z-stagger (P-ZSTAGGER) | - | v4 texts: TPU uses the normal gap (K31); grouped copies on one plane, a further level only when needed (U-GROUP) |
 | knapsack_core.py `jump_terms` | REL_FLOOR is still 0.25 inline at 7d2a8e3; the audit and the report read `knapsack_core.REL_FLOOR` (fallback 0.25) | - | define the module constant REL_FLOOR = 1.0 (coordinator's change) |
 
 issue_map vs. hp_penalty: consistent on every test case (17 cases x 2 formats) and on every placed part of the test

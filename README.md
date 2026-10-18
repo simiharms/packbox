@@ -24,7 +24,7 @@ costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weig
 ## New in 4.0
 
 * **HP sources only.** The rules come from HP56 and from HP / HP-partner documents (HP tips & tricks hosted by
-  Cimquest, HP's design guide, SmartStream, Forward AM for TPU); the shop handbook is no longer used. Numbers HP
+  Cimquest, HP's design guide, SmartStream, Forward AM for TPU); the shop-handbook rules of v3 are gone. Numbers HP
   does not give (fused-area limits, floor and top clearance) are labelled knapsack defaults you can change.
 * **Orientation as shown in Parts.** From quality 0.5 up every copy keeps the rule-book best orientation of the part
   popup; the packer only turns it about Z. Only copies that fit in no allowed orientation get a relaxed search, and
