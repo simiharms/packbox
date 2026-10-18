@@ -1216,8 +1216,8 @@ class _Audit:
                                  ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5 else
                                   f"quality {q:.2f} < 0.5: the filter allows worse orientations for the packing"))
                     elif relaxed and relax_on:
-                        # strict D5 (USER): a copy takes a relaxed orientation only as the fallback of its own turn,
-                        # when it fits in no locked orientation then. Not a count: a relaxed search places in its own
+                        # strict D5 (knapsack's reading of the orientation lock): a copy takes a relaxed
+                        # orientation only as the fallback of its own turn, when it fits in no locked orientation then. Not a count: a relaxed search places in its own
                         # order, so more copies may relax than the locked search left over. What the final layout can
                         # tell: whether a locked orientation of a relaxed copy fits it now (bounding box in free space)
                         room = self._locked_room(t, above_k, orients, pen, lock)
