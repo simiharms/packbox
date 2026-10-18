@@ -1639,7 +1639,12 @@ class Packer:
         need = np.minimum(quota, after + remaining) > after
         if not need.any():
             return out
-        js = self.family_set(t, fam["ref"] if fam is not None else i)    # the next copy's orientations
+        fs = list(self.family_set(t, fam["ref"] if fam is not None else i))
+        js, seen = [], set()                         # the next copy's orientations, one per distinct kernel (i first)
+        for j in ([i] if i in fs else []) + fs:
+            h = self.kernel(t, j)[3]
+            if h not in seen:
+                seen.add(h); js.append(j)
         checked = set()
         for _ in range(ROOM_LAYERS):
             b = int(np.argmin(sc + out))
