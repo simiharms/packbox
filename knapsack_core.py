@@ -1459,7 +1459,7 @@ class Packer:
                     lay_cache[(i, z)] = M
                 return lay_cache[(i, z)]
 
-            def score(feas, i, cen, room=True):
+            def score(feas, i, cen, ahead=True):
                 K = self.kernel(t, i)[0]
                 cx, cy, cz = (feas[:, 0] + cen[0]), (feas[:, 1] + cen[1]), (feas[:, 2] + cen[2])
                 sc = gw * (cz + wx * cx + wy * cy) / N[2] + orient_cost(t, i, q_t)
@@ -1495,7 +1495,7 @@ class Packer:
                         sc = sc + TH_CAP * th / (TH_CAP + np.abs(th))       # |thermal| < TH_CAP
                 if fam is not None:                          # grouped family: neighbourhood, one level, no array
                     sc = sc + self._group_score(t, i, fam, feas, cx, cy)
-                if room and room_w and pc_["grouped"] and t.qty > copies[ti]:   # leave the level room for the next
+                if ahead and room_w and pc_["grouped"] and t.qty > copies[ti]:  # leave the level room for the next
                     sc = sc + self._room_score(t, i, fam, feas, sc, r_t, t.qty - copies[ti], room_w, layer_map)
                 return sc
 
@@ -1506,7 +1506,7 @@ class Packer:
                 todo = []
             if s.search == "fast" and primary is None and len(todo) > max(1, s.fine_k) and placed:
                 # (the coarse grid ranks orientations only; the room look-ahead needs the full grid's positions)
-                todo = self._coarse_rank(t, todo, occ, lambda f, i, c: score(f, i, c, room=False), max(1, s.fine_k),
+                todo = self._coarse_rank(t, todo, occ, lambda f, i, c: score(f, i, c, ahead=False), max(1, s.fine_k),
                                          top_occ)
             rkey = (id(t), frozenset(i for _, i in fallback))  # the relaxed ones after every locked one
             if fallback and rkey not in failed:
