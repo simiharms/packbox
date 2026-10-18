@@ -134,6 +134,8 @@ class Settings:
         s.optimizer_time = float(s.optimizer_time or 0)
         s.run_time = "quick" if str(s.run_time).lower() == "quick" else "normal"
         s.use_learned = str(s.use_learned).lower() if str(s.use_learned).lower() in ("auto", "on", "off") else "auto"
+        if s.use_learned == "off":                                  # switched off: no multipliers, whatever was carried in
+            s.learned_weights = None
         s.learn_log = bool(s.learn_log)
         s.optimizer_evals = max(0, int(s.optimizer_evals or 0))
         s.optimize, s.seed = bool(s.optimize), int(s.seed or 0)
@@ -792,7 +794,7 @@ def family_pairs(lo, hi):
     return gxy, np.abs(lo[:, None, 2] - lo[None, :, 2]), neigh
 
 
-def objective(placed, unplaced, ctx):
+def objective(placed, unplaced, ctx, learned=True):
     """the holistic objective J of a layout (DESIGN_v3 3.4), lower is better. Returns (J, terms); every term >= 0:
       unplaced  1000 per part that did not fit (a cage counts its contents)
       height    100 x H / H_usable x (0.2 + 0.8 sc)  - the build height only binds when the volume is scarce -
@@ -804,8 +806,10 @@ def objective(placed, unplaced, ctx):
       center    2 x centre pull and border band (P-CENTER, P-EDGE)
       low       2 x heights of the P-LOW parts (+ tie-break)
       group     2 x grouped families (U-GROUP, P-NOARRAY)
-    With learned build multipliers (Settings.learned_weights["build"], knapsack_learn) every term but 'unplaced' is
-    scaled by its multiplier (bounded to LEARN_BOUNDS)."""
+    With learned build multipliers (Settings.learned_weights["build"], knapsack_learn) the terms of LEARN_BUILD are
+    scaled by their multiplier (bounded to LEARN_BOUNDS); 'unplaced' (L0), 'quality' (holds the L1 face / load / hole
+    terms) and 'group' (the L1 grouping requirement) never are. learned=False: the rule-book J without multipliers
+    (the raw terms of a learning record)."""
     s = ctx.settings
     terms = dict.fromkeys(OBJ_W, 0.0)
     terms["unplaced"] = OBJ_W["unplaced"] * sum(ctx.part(t)["count"] for t, _ in unplaced)
@@ -820,10 +824,10 @@ def objective(placed, unplaced, ctx):
         c, lw = placement_terms(placed, ctx)
         terms["center"], terms["low"] = OBJ_W["center"] * c, OBJ_W["low"] * lw
         terms["group"] = OBJ_W["group"] * group_terms(placed, ctx)[0]
-    lw = (s.learned_weights or {}).get("build") if s.learned_weights else None
+    lw = (s.learned_weights or {}).get("build") if s.learned_weights and learned else None
     if lw:
         for k, m in lw.items():
-            if k in terms and k != "unplaced":                    # L0 is never learned
+            if k in LEARN_BUILD:                                 # L0 / L1 terms are never learned
                 terms[k] *= float(np.clip(float(m), *LEARN_BOUNDS))
     return float(sum(terms.values())), {k: round(float(v), 4) for k, v in terms.items()}
 
@@ -838,6 +842,7 @@ RELAX_STEPS = (0.35, 0.9)           # tolerances of the relaxed searches (copies
 RELAX_W = 3.0                       # placement cost per unit of penalty above the quality filter's limit (pen_lock) ...
 RELAX_J = 10.0                      # ... and in J: a relaxed orientation only where it makes a copy fit
 LEARN_BOUNDS = (0.5, 2.0)           # learned multipliers (knapsack_learn) are clipped to this range
+LEARN_BUILD = ("height", "jumps", "homog", "center", "low")   # the J terms a learned build multiplier may scale
 ORIENT_STATE = ("orients", "penalty", "terms", "n_free", "spins", "spin_base", "kernels", "ext", "profiles", "reserve",
                 "pen_lock")
 
@@ -3110,12 +3115,16 @@ def auto_budget(stage, t, settings):
 
 def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
          formats=("step", "3mf", "png"), frames=None):
-    if settings.learned_weights is None and settings.use_learned != "off":
-        try:                                               # learned multipliers: only if activated (knapsack_learn)
+    # learned multipliers: knapsack_learn.learned_weights is the one source (use_learned off -> none, auto -> the
+    # activated model, on -> the newest); a value carried in by the settings (a replayed job file) is never used
+    lw = None
+    if settings.use_learned != "off":
+        try:
             import knapsack_learn
-            settings.learned_weights = knapsack_learn.learned_weights(settings)
+            lw = knapsack_learn.learned_weights(settings)
         except Exception as ex:
             log(f"knapsack: learned weights not loaded ({type(ex).__name__}: {ex}) - rule book weights")
+    settings.learned_weights = lw or None
     if settings.learned_weights:
         log(f"knapsack: learned weight multipliers v{settings.learned_weights.get('version')} in use "
             f"(orientation {settings.learned_weights.get('orient') or {}}, build {settings.learned_weights.get('build') or {}})")
@@ -3387,6 +3396,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                           metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_settle=True)
         pk.timing["settle"] = time.time() - tst
     J_final, J_terms = objective(placed, unplaced, ctx)
+    # the terms without learned multipliers: what a learning record stores (retraining never fits its own output)
+    J_raw = objective(placed, unplaced, ctx, learned=False)[1] if settings.learned_weights else dict(J_terms)
     groups = groups_summary(placed, ctx)
     jumps = jumps_summary(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw) if placed else None
     if opt_res is not None:
@@ -3438,7 +3449,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    priority_text=settings.priority_text(), goal_shares=settings.shares(), cross_section=cs,
                    per_part=[dict(name=t.name, requested=t.qty, placed=sum(1 for p in placed if p.template is t))
                              for t in templates if t.qty > 0],
-                   groups=groups, scarcity=scar, objective=dict(J=round(J_final, 3), terms=J_terms, stages=stages),
+                   groups=groups, scarcity=scar,
+                   objective=dict(J=round(J_final, 3), terms=J_terms, terms_raw=J_raw, stages=stages),
                    optimizer=optimizer, jumps=jumps, stagger=stag, settle=settle,
                    conflicts_applied=conflicts_applied(placed, settings, advice),
                    templates=[dict(key=t.uid or t.name, name=t.name,
