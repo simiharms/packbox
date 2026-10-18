@@ -80,7 +80,8 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   exact checks per part.
 * Compaction can overrun its time budget by up to ~40 % (one ruin & recreate move re-places several parts).
 * Short optimizer budgets (30 s) give only a few rounds on big jobs; most of the gain then comes from compaction
-  and the cross-section pass. The automatic budget is the greedy time, clipped to 20-180 s.
+  and the cross-section pass. The automatic optimizer budget is twice the greedy time, clipped to 60-240 s (run time
+  Normal), or the greedy time clipped to 20-180 s (Quick); see README, Performance.
 * The print-risk views of the PDF report show the orientation of a part's first copy.
 * The testbench's standard profile takes about an hour on one worker, the full one longer: run them on demand,
   not on every change.

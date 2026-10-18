@@ -1,5 +1,10 @@
 # ENGINE workstream notes (knapsack_core.py, knapsack_optimizer.py, knapsack.py)
 
+*v3 history.* These notes describe the engine of knapsack 3. v4 changed several of the things below: the automatic
+budgets (`knapsack_core.AUTO_BUDGET`, README "Performance"), no TPU-specific gap, no Z-stagger pass, grouped
+copies on one plane, the orientation lock with relaxed searches and the thermal placement term. For v4 see
+`NOTES.md` ("What v4 changed") and `docs/notes_audit.md`.
+
 ## Progress log
 * done (run 1, untested WIP): 3.1 settings, 3.2 grouping terms + stagger pass + `groups`, 3.3 scarcity pre-pack,
   3.4 objective J, 3.5 optimizer (parallel tempering, coarse decoder, prefix cache, best-K, full re-decode),
@@ -46,7 +51,7 @@ Jobs in the scratchpad (`dbg/*.json`), run through `knapsack_core.pack` with fra
   resolution; job_rules: 10 s budget, 12-14 s).
 * The optimizer's round time is ~0.3-0.5 s per decode per process (2x pitch, forced orientations, 1-4 FFT pairs per
   copy); short budgets (30 s) give only 3-5 rounds on example_job, so most of its gain there comes from compaction
-  and the cross-section stage. The auto budget is clip(greedy time, 20, 180) s.
+  and the cross-section stage. The v3 auto budget was clip(greedy time, 20, 180) s (v4: `AUTO_BUDGET`).
 
 ## Review fixes (branch v3-fix-engine)
 Self-tests on the shared 4-core machine, small jobs and short budgets (scripts in the fix scratchpad).

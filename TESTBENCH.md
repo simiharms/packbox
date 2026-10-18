@@ -14,7 +14,8 @@ python testbench.py --profile standard --random 8    # every class in STEP / STL
 python testbench.py --profile full                   # + qualities 0.2 / 0.8, every holistic job and trap
 python testbench.py PARTS_DIR --profile quick        # your own files too (optional PARTS_DIR/parts.csv)
 python testbench.py --profile quick --api            # + smoke test of the app endpoints
-python testbench.py --jobs parts,issue,region        # only the checks that do not pack (~20 s)
+python testbench.py --profile quick --jobs parts,issue,region   # only the checks that do not pack (~30 s; with the
+                                                     # default profile standard: every class in 3 formats, minutes)
 python knapsack_testparts.py -o parts_out             # generate the test parts and verify their analysis
 ```
 
