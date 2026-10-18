@@ -862,6 +862,23 @@ def orient_cost(t, i, q, w=RELAX_W):
     return q * p + w * max(0.0, p - t.pen_lock)
 
 
+def in_lock(t, i):
+    """orientation i is within the quality filter's lock (penalty <= pen_lock; a Z spin of a grouped family counts by
+    its candidate). Outside a relaxed search every orientation is; in one, the others are only a fallback for a copy
+    that fits in none of these (Packer.run, the optimizer's genes, compaction, the cross-section pass)."""
+    if t.penalty is None or not math.isfinite(t.pen_lock):
+        return True
+    b = t.spin_base.get(i, i) if t.spin_base else i
+    return b >= len(t.penalty) or float(t.penalty[b]) <= t.pen_lock + 1e-6
+
+
+def swap_limit(t, i0, slack):
+    """the largest penalty of an orientation that may replace orientation i0 of a placed copy: i0's + slack, never a
+    relaxed one for a copy within the lock (a later stage does not relax a copy that fits locked)"""
+    lim = float(t.penalty[i0]) + slack
+    return min(lim, t.pen_lock + 1e-6) if in_lock(t, i0) else lim
+
+
 def orient_state(t, state=None):
     """save (state None) or restore the orientation list of t and everything indexed by it"""
     if state is None:
@@ -1260,17 +1277,25 @@ class Packer:
                 lb = gw * (cen[2] + wx * cen[0] + wy * cen[1]) / N[2] + orient_cost(t, i, q_t)
                 lb = lb + W_RAISE * max(0, wz + K.shape[2] - top_cur) / N[2]         # lower bound of the raise term
                 return lb + W_CAP * max(0, wz + K.shape[2] - max(top_cur, H_cap)) / N[2] if W_CAP else lb
+            # a relaxed search (orientations above the lock, pen_lock): a copy takes a relaxed orientation only as a
+            # fallback, when none of the locked ones (with their Z spins) fits anywhere - so only the copies that
+            # need it change. The locked ones are looked at first, so the kernel dedupe keeps them.
+            cands = sorted(range(t.n_free), key=lambda i: not in_lock(t, i))
+            fallback = []
             if primary is not None:
                 for i in primary:
                     if i < len(t.orients) and entry(i) is not None:
                         todo.append((-1.0, i))
-                cand = [i for i in range(t.n_free) if i not in primary]
+                cand = [i for i in cands if i not in primary]
                 if forced is not None:                       # decoder: only the best few as a fallback
-                    cand = sorted(cand, key=lambda i: float(t.penalty[i]))[:max(6, s.fine_k)]
-                rest = sorted((lb, i) for i in cand for lb in [entry(i)] if lb is not None)
-                todo += [(float("inf"), i) for _, i in rest]
+                    best_few = lambda c: sorted(c, key=lambda i: float(t.penalty[i]))[:max(6, s.fine_k)]
+                    cand = best_few([i for i in cand if in_lock(t, i)]) + best_few([i for i in cand if not in_lock(t, i)])
+                rest = sorted((not in_lock(t, i), lb, i) for i in cand for lb in [entry(i)] if lb is not None)
+                todo += [(float("inf"), i) for _, _, i in rest]
             else:
-                todo = sorted((lb, i) for i in range(t.n_free) for lb in [entry(i)] if lb is not None)
+                ent = [(lb, i) for i in cands for lb in [entry(i)] if lb is not None]
+                todo = sorted(e for e in ent if in_lock(t, e[1]))
+                fallback = [(float("inf"), i) for _, i in sorted(e for e in ent if not in_lock(t, e[1]))]
 
             def score(feas, i, cen, prof):
                 K = self.kernel(t, i)[0]
@@ -1316,6 +1341,9 @@ class Packer:
                 todo = []
             if s.search == "fast" and primary is None and len(todo) > max(1, s.fine_k) and placed:
                 todo = self._coarse_rank(t, todo, occ, score, max(1, s.fine_k), top_occ)
+            rkey = (id(t), frozenset(i for _, i in fallback))  # the relaxed ones after every locked one
+            if fallback and rkey not in failed:
+                todo = todo + fallback
             space = None
             if todo:
                 big_gap = g_t > base_gap + 1e-9 and placed          # this part needs a larger gap than its neighbours
@@ -1345,6 +1373,10 @@ class Packer:
                     cells[ix, iy] += vol_t
                     if pc_["grouped"] and same and i not in primary:
                         self.log(f"    {t.name}_{copies[ti]}: no room in the group orientation - placed in another orientation")
+                    if not in_lock(t, i) and (primary is None or i not in primary):
+                        self.log(f"    {t.name}_{copies[ti]}: fits in no locked orientation - placed in a relaxed one")
+                        if fallback:                         # the box only fills up: later copies skip the locked ones
+                            failed.add(fkey)
                     pl = Placement(t, copies[ti], R, tr, d, obj, i, vlo, vhi, g_t, tuple(int(x) for x in abc), r_t)
                     placed.append(pl); ok = True
                     top_cur = max(top_cur, int(abc[2]) + K.shape[2])
@@ -1368,6 +1400,8 @@ class Packer:
             if not ok:
                 unplaced.append((t, copies[ti]))
                 failed.add(fkey)
+                if fallback:
+                    failed.add(rkey)
                 self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {t.name}_{copies[ti]:<3d} DOES NOT FIT")
             if snapshots is not None:
                 snapshots[n + 1] = PackState(n + 1, occ.copy(), raw.copy(), layer.copy(), cells.copy(), list(placed),
@@ -1904,9 +1938,9 @@ class CrossSectionOptimizer:
 
     def relocate(self, k, cur):
         p = self.placed[k]; t = p.template
-        pen0 = float(t.penalty[p.orient_index])
+        lim = swap_limit(t, p.orient_index, 0.02)
         wall = self.pk.in_hi - self.pk.in_lo
-        free = [i for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]) if i != p.orient_index and t.penalty[i] <= pen0 + 0.02]
+        free = [i for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]) if i != p.orient_index and t.penalty[i] <= lim]
         idx = [p.orient_index] + free
         seen, ois = set(), []
         for i in idx:
@@ -2065,11 +2099,11 @@ class FloorCompactor:
             return self.pk.family_set(t, i0) if free else [i0]
         if not free or t.rules.get("orientation") == "fixed" or t.source == CAGE_SRC:
             return [i0]
-        pen0 = float(t.penalty[i0])
+        lim = swap_limit(t, i0, 0.05)
         out, seen = [i0], {self.pk.kernel(t, i0)[3]}
         for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]):
             i = int(i)
-            if i == i0 or t.penalty[i] > pen0 + 0.05:
+            if i == i0 or t.penalty[i] > lim:
                 continue
             h = self.pk.kernel(t, i)[3]
             if h in seen:
@@ -2192,10 +2226,13 @@ class FloorCompactor:
             return self.pk.family_set(t, p.orient_index)
         if p is not None and (t.rules.get("orientation") == "fixed" or t.source == CAGE_SRC):
             return [p.orient_index]
-        ois = [int(i) for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)])][:max(1, self.s.fine_k)]
+        # the locked orientations (a relaxed one only for a copy that has one already, or as refill's fallback)
+        idx = [int(i) for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)], kind="stable")]
+        ois = [i for i in idx if in_lock(t, i)][:max(1, self.s.fine_k)]
         if p is not None and p.orient_index not in ois:
             ois = [p.orient_index] + ois[:-1]
-        if p is None:                                    # leftover copies: the rejected orientations last
+        if p is None:                                    # leftover copies: relaxed, then the rejected orientations last
+            ois = ois + [i for i in idx if not in_lock(t, i)][:max(1, self.s.fine_k)]
             ois = ois + list(getattr(self, "extra", {}).get(id(t), []))
         return ois
 
@@ -2238,11 +2275,17 @@ class FloorCompactor:
             self.pk.prepare(t)
             g = self.pk.part_gap(t); r = self.pk.dil_of(g)
             ois = self._insert_orients(t)
+            # as Packer.run: a grouped copy in its family orientation (with its Z spins) first, a relaxed orientation
+            # only if no locked one fits anywhere
+            tiers = [[i for i in ois if in_lock(t, i)], [i for i in ois if not in_lock(t, i)]]
             same = [q for q in self.placed if q.template is t]
             if self.ctx.part(t)["grouped"] and same:
                 fam = self.pk.family_set(t, same[0].orient_index)
-                ois = fam + [i for i in ois if i not in fam]
-            res = self._place(t, ois, r, g, self.placed, self._score_insert(t, self.height() / self.pk.pitch))
+                tiers = [fam] + [[i for i in tr if i not in fam] for tr in tiers]
+            res = None
+            for tier in tiers:
+                if tier and res is None:
+                    res = self._place(t, tier, r, g, self.placed, self._score_insert(t, self.height() / self.pk.pitch))
             if res is None:
                 continue
             (R, tr, d, obj, vlo, vhi, K), i, abc = res
@@ -3272,6 +3315,12 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         return placed, unplaced, J_greedy, opt_res, t_pack, orders, results
 
     placed, unplaced, J_greedy, opt_res, t_pack, orders, results = search()
+    # the locked search (every copy within its part's lock): the copies it left over per part (summary
+    # relaxed_search). A relaxed search gives a relaxed orientation only to a copy that fits in no locked one at its
+    # turn (Packer.run), so a part relaxed in the first step has no more copies above the lock than it left over
+    # unless a relaxed copy took the room of a later one (ORI-lock compares them)
+    locked_unplaced = {t.name: sum(1 for u, _ in unplaced if u is t) for t in work}
+    relax_steps = []
     # ---- relaxed orientations (L0 before O-*): copies that fit in no orientation the quality filter allows. Step 1:
     # the parts with unplaced copies get the tolerance RELAX_STEPS[0]; step 2 (copies still left over): every part
     # gets RELAX_STEPS[1]. Each step runs the search again with 0.4 x the optimizer budget, only while the job stays
@@ -3300,6 +3349,13 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         prev = {id(t): orient_state(t) for t in tight}
         for t in tight:
             pk.reorient(t, max(orient_delta(part_quality(t, settings)), delta))
+        # a part whose reserve is beyond this tolerance gains no orientation: no search for it at this step
+        same = [t for t in tight if all(in_lock(t, i) for i in range(t.n_free))]
+        for t in same:
+            orient_state(t, prev[id(t)])
+        tight = [t for t in tight if t not in same]
+        if not tight:
+            continue
         log(f"  {len(unplaced)} copies did not fit - searching again with orientation tolerance {delta:g} for "
             f"{', '.join(t.name for t in tight)}")
         relax_now.update(step=step + 1, steps=len(RELAX_STEPS), delta=delta, copies=len(unplaced),
@@ -3310,7 +3366,12 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         J_b = objective(res_b[0], res_b[1], ctx)[0]
         n_un = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
         # the relaxed search exists to fit copies: its layout is kept only if it places more of them
-        if n_un(res_b[1]) < n_un(unplaced) and J_b < J_a - 1e-6:
+        keep = n_un(res_b[1]) < n_un(unplaced) and J_b < J_a - 1e-6
+        relax_steps.append(dict(step=step + 1, delta=delta, parts=[t.name for t in tight], kept=bool(keep),
+                                unplaced_before=len(unplaced), unplaced_after=len(res_b[1]),
+                                relaxed_copies={t.name: sum(1 for p in res_b[0] if p.template is t
+                                                            and not in_lock(t, p.orient_index)) for t in tight}))
+        if keep:
             placed, unplaced, J_greedy, opt_res, _, orders, results = res_b
             relaxed = sorted(set(relaxed) | {t.name for t in tight})
             log(f"  relaxed orientations kept: J {J_a:.2f} -> {J_b:.2f}, {len(placed)} placed")
@@ -3457,6 +3518,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    used_height_mm=float(hi[2]) if placed else 0.0,
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
                    compaction=comp_res, relaxed_orientation=relaxed,
+                   relaxed_search=dict(locked_unplaced=locked_unplaced, steps=relax_steps) if relax_steps or relaxed
+                   else None,
                    learned=dict(version=settings.learned_weights.get("version"), orient=settings.learned_weights.get("orient"),
                                 build=settings.learned_weights.get("build")) if settings.learned_weights else None,
                    mean_hp_penalty=float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else None,

@@ -5,7 +5,8 @@ packing must be able to leave local optima).
 netfabb's Monte Carlo packer and the nesting optimisers of Siemens NX search the space of part orders and
 orientations with a fast placement decoder. knapsack does the same:
   encoding  a permutation of all copies + one orientation gene per copy (an index into the part's candidates within
-            the quality tolerance; a grouped family shares one gene and its copies use the Z spins of it) + one
+            the quality tolerance - in a relaxed search only the locked ones, a relaxed orientation stays the decoder's
+            fallback; a grouped family shares one gene and its copies use the Z spins of it) + one
             placement-policy gene per copy (knapsack_core.PLACE_POLICIES: centre pull / border band multiplier and an
             anchor corner, so identical copies are not degenerate) + a strategy gene (floor-weight multiplier, corner bias)
   decoder   the greedy placer knapsack_core.Packer.run with forced orientations, on a 2x coarser voxel grid, with the
@@ -87,25 +88,32 @@ class _Every(dict):
             super().__setitem__(n, v)
 
 
+def gene_choices(t, pk):
+    """the orientation genes of a part, best penalty first: its candidates within the lock (pc.in_lock; a relaxed one is
+    only the decoder's fallback), one per distinct full-resolution voxel kernel (identical kernels decode identically).
+    Computed once in the main process (pk: the job's packer) and sent to the chains, whose templates have no kernels."""
+    n = t.n_free or len(t.orients)
+    idx = sorted((i for i in range(n) if pc.in_lock(t, i)), key=lambda i: float(t.penalty[i]))
+    keep, seen = [], set()
+    for i in idx:
+        h = pk.kernel(t, i)[3] if pk is not None else ("i", i)
+        if h not in seen:
+            seen.add(h); keep.append(i)
+    if not n:
+        return [0]
+    return keep or [int(np.argmin(t.penalty[:n]))]
+
+
 class Problem:
     """the copies of a job and the gene choices of each part (plain data, shared by all chains)"""
 
-    def __init__(self, templates, ctx):
+    def __init__(self, templates, ctx, choices=None, pk=None):
         self.tmpl = [ti for ti, t in enumerate(templates) for _ in range(t.qty)]
         self.first = {}
         for c, ti in enumerate(self.tmpl):
             self.first.setdefault(ti, c)
         self.grouped = [bool(ctx.part(t)["grouped"]) for t in templates]
-        self.choices = []
-        for t in templates:
-            n = t.n_free or len(t.orients)
-            idx = sorted(range(n), key=lambda i: float(t.penalty[i]))
-            keep, seen = [], set()
-            for i in idx:                                   # identical voxel kernels decode identically
-                h = t.kernels[i][3] if i in t.kernels else ("i", i)
-                if h not in seen:
-                    seen.add(h); keep.append(i)
-            self.choices.append(keep or [0])
+        self.choices = [list(c) for c in choices] if choices is not None else [gene_choices(t, pk) for t in templates]
 
     def copy_id(self, ti, copy):
         """copy id of the copy-th (1-based) copy of template ti"""
@@ -298,7 +306,7 @@ class Host:
         self.settings = pc.Settings.from_dict(sdict)
         self.pk = pc.Packer(self.settings, log=None, ctx=ctx, cancel=cancel)
         self.pk.approx = payload["pitch"]                   # expected gaps of the exact packer (pc.Packer.dil_of)
-        self.prob = Problem(self.templates, ctx)
+        self.prob = Problem(self.templates, ctx, choices=payload["choices"])
         self.chains = {c: Chain(c, self.prob, self.pk, self.templates, Solution(*inits[c]), seed) for c in chain_ids}
 
     def run(self, temps, steps):
@@ -373,8 +381,9 @@ def _initial(prob, templates, settings, order0, placed, seed, C):
     for p in placed:
         ti = templates.index(p.template)
         c = prob.copy_id(ti, p.copy)
-        genes[c] = p.orient_index if p.orient_index < (p.template.n_free or len(p.template.orients)) else \
-            p.template.spin_base.get(p.orient_index, prob.choices[ti][0])
+        g = p.orient_index if p.orient_index < (p.template.n_free or len(p.template.orients)) else \
+            (p.template.spin_base or {}).get(p.orient_index, prob.choices[ti][0])
+        genes[c] = g if pc.in_lock(p.template, g) else prob.choices[ti][0]   # a relaxed copy: the decoder's fallback
     for ti, g in enumerate(prob.grouped):                     # a family shares the gene of its first copy
         if g:
             fam = prob.family(ti)
@@ -424,7 +433,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     t0 = time.time()
     s = pk.s
     J_greedy = objective(placed, unplaced, ctx)[0]
-    prob = Problem(templates, ctx)
+    prob = Problem(templates, ctx, pk=pk)
     L = len(prob.tmpl)
     C = max(1, int(s.attempts or 1))
     ncpu = os.cpu_count() or 1
@@ -441,6 +450,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         return placed, unplaced, info
     inits = _initial(prob, templates, s, order0, placed, seed, C)
     payload = _coarse_payload(pk, templates, ctx, inits, seed, max(1, ncpu // nproc))
+    payload["choices"] = prob.choices
     steps = int(np.clip(round(96 / L), 2, 12))
     reserve = float(np.clip(0.2 * budget if t_full is None else t_full, 0.0, 0.5 * budget))
     t_search = budget - reserve                          # time mode: rounds end by then; the finish gets the rest
