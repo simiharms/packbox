@@ -244,7 +244,7 @@ function syncNav() {
   if (step === 'parts') { next.textContent = 'Next: Build ▸'; next.disabled = !ok; next.onclick = () => setStep('build'); }
   else if (step === 'build') { next.textContent = 'Next: Run ▸'; next.onclick = () => setStep('run'); }
   else if (step === 'run') {
-    next.textContent = job || starting ? 'Packing …' : '▶ Execute'; next.classList.add('execute');
+    next.textContent = job || starting ? 'Packing …' : '▶ Execute'; next.classList.add('execute'); next.classList.toggle('running', !!job || starting);
     next.disabled = !ok || !!job || starting; next.title = ok ? 'pack the parts with these settings' : 'add parts with a quantity > 0 first';
     next.onclick = execute;
   } else if (step === 'room') {
@@ -287,7 +287,7 @@ const MATERIAL_HINT = {
 const PROFILE_HINT = { fast: 'Fast: the jump limit within 1 mm is 10 % higher (knapsack default, K24).', standard: 'Standard: less porosity on thin walls, bubbles more likely (HP56 p33).',
   balanced: 'Balanced: tall parts centred (HP56 p14-15); stair-stepping below 25° up / 15° down for PA12.' };
 const FLOOR_HINT = {
-  auto: 'The floor-first rule and the build height count only when the build volume is scarce (a quick compact pre-pack decides); with free volume parts may use a bit more height for quality (P-FLOOR, USER 2026-10-17, K7).',
+  auto: 'The floor-first rule and the build height count only when the build volume is scarce (a quick compact pre-pack decides); with free volume parts may use a bit more height for quality (P\u2011FLOOR, USER 2026\u201110\u201117, K7).',
   always: 'Always fill the floor first and keep the build as low as possible (HP56 p18: minimise Z; p15 / p19: short buckets).',
   off: 'No floor preference: placement follows the part rules only (sensitive parts still low, P-LOW).',
 };
@@ -305,7 +305,7 @@ function syncGoals() {
   GOALS.forEach((g) => ($(`g-${g}`).disabled = locked));
   $('goals').classList.toggle('locked', locked);
   $('unlock').classList.toggle('hidden', !locked);
-  $('lock-state').textContent = locked ? '🔒 preset' : 'custom';
+  $('lock-state').textContent = locked ? 'locked preset' : 'custom';
   GOALS.forEach((g) => ($(`g-${g}-v`).textContent = goalFactor(+$(`g-${g}`).value)));
   $('priority-hint').textContent = PRIORITY_HINT[pr] || '';
 }
@@ -476,7 +476,7 @@ function renderParts() {
       <div class="thumb" title="show in the build view">${p.thumb ? `<img src="${p.thumb}" alt="">` : '<i class="spin"></i>'}</div>
       <div class="pbody">
         <div class="pname"><i class="swatch" style="background:${p.color}"></i>${esc(p.name)}</div>
-        <div class="pmeta">${i.dims.join(' × ')} mm${i.volume_cm3 ? ` · ${i.volume_cm3} cm³` : ''}</div>
+        <div class="pmeta"><span class="nowrap">${i.dims.join(' × ')} mm</span>${i.volume_cm3 ? ` · <span class="nowrap">${i.volume_cm3} cm³</span>` : ''}</div>
         <div class="badges">${badges(p)}</div>
         <div class="psum ${ownSettings(p) ? 'own' : ''}">${ruleSummary(p)}</div>
       </div>
@@ -570,7 +570,7 @@ async function preview(p, keepView) {
     const ext = JSON.parse(r.headers.get('X-Extents') || '[]'), pen = +r.headers.get('X-HP-Penalty');
     const mode = p.rules.orientation || 'auto';
     setLabel(`<b>${esc(p.name)}</b> — ${mode === 'auto' ? 'rule-book orientation' : esc(CFG.orient_rules[mode])}${learnedTag(r.headers.get('X-Learned'))} · ${ext.join(' × ')} mm<br>
-      penalty <b>${pen.toFixed(2)}</b> (${penaltyWord(pen)})${ex.length ? ` · ${ex.map((e) => `${esc(e[1] || e[0])} ${e[4].toFixed(2)}`).join(' · ')}` : ''}`);
+      penalty <b>${pen.toFixed(2)}</b> (${penaltyWord(pen)})${ex.length ? ` · ${ex.map((e) => `<span class="nowrap">${esc(e[1] || e[0])} ${e[4].toFixed(2)}</span>`).join(' · ')}` : ''}`);
     if (!keepView) view.setView(view.curView);
   } catch (err) { setLabel('⚠ ' + esc(err.message)); }
 }
@@ -738,6 +738,7 @@ function renderRoom(d) {
   renderStages(d);
   const { frac, txt } = progressText(d);
   $('room-hud').querySelector('.bar div').style.width = `${Math.round(frac * 100)}%`;
+  $('nav-next').style.setProperty('--p', `${Math.round(frac * 100)}%`);       // the green fill of Execute while packing
   $('hud-text').textContent = txt;
   if (job) pill(`packing ${Math.round(frac * 100)} %`, 'run');
   const best = motion.best || {}, frames = job?.frames || [];
@@ -792,7 +793,7 @@ async function showResult(id, s, go) {
     [`${fmt(s.min_gap_mm, 1)} mm`, 'smallest gap'], [fmt(s.mean_hp_penalty, 2), 'mean HP penalty', HP_PENALTY_HELP],
     J != null ? [fmt(J, 1), 'objective J', 'holistic objective of the layout (DESIGN 3.4): lower is better'] : [`${s.runtime_s}s`, 'run time']];
   if (J != null) st.push([`${s.runtime_s}s`, 'run time']);
-  $('stats').innerHTML = st.map(([b, t, tip]) => `<div class="stat" ${tip ? `title="${esc(tip)}"` : ''}><b>${b}</b><span>${t}${tip ? ' ⓘ' : ''}</span></div>`).join('');
+  $('stats').innerHTML = st.map(([b, t, tip]) => `<div class="stat" ${tip ? `title="${esc(tip)}"` : ''}><b>${b}</b><span>${t}${tip ? '\u00a0ⓘ' : ''}</span></div>`).join('');
   const un = $('unplaced');
   if (s.unplaced?.length) {
     const pp = (s.per_part || []).map((x) => `<li class="${x.placed < x.requested ? 'short' : ''}"><b>${esc(x.name)}</b> ${x.placed} / ${x.requested}</li>`).join('');
@@ -893,10 +894,10 @@ function renderGroups(s) {
   if (!g.length) return;
   const levels = (x) => {
     const lv = x.levels_mm || (x.base_mm != null ? [x.base_mm] : []);
-    return lv.length ? `${lv.length === 1 ? '✓ one plane' : `${lv.length} levels`} · ${lv.map((z) => fmt(z, 0)).join(' / ')} mm` : '–';
+    return lv.length ? `<span class="nowrap">${lv.length === 1 ? '✓ one plane' : `${lv.length} levels`}</span> · <span class="nowrap">${lv.map((z) => fmt(z, 0)).join(' / ')} mm</span>` : '–';
   };
   $('groups').innerHTML = `<table class="tbl"><tr><th>part</th><th>copies</th><th>same orientation</th><th>bottoms</th><th>per level</th><th>shuffled</th></tr>${g.map((x) => `<tr>
-    <td>${esc(x.template)}</td><td>${Array.isArray(x.members) ? x.members.length : x.members}</td>
+    <td>${esc(x.template).replace(/_/g, '_<wbr>')}</td><td>${Array.isArray(x.members) ? x.members.length : x.members}</td>
     <td>${x.orientation_same ? `✓${x.z_spins_deg?.length > 1 ? ` · ${x.z_spins_deg.length} Z spins` : ''}` : '<span class="bad">no</span>'}</td>
     <td>${levels(x)}</td><td>${(x.per_level || []).join(' / ') || '–'}</td>
     <td>${x.aligned == null ? '–' : x.aligned ? `<span class="bad">${x.aligned} lined up</span>` : '✓'}</td></tr>`).join('')}</table>

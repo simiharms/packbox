@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>knapsack · MJF build packer</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%222%22 y=%222%22 width=%2212%22 height=%2212%22 rx=%222%22 fill=%22%230b7bd8%22/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%222%22 y=%222%22 width=%2212%22 height=%2212%22 rx=%222%22 fill=%22%23191919%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/web/style.css">
 <script type="importmap">
 { "imports": { "three": "/web/vendor/three.module.min.js", "three/addons/": "/web/vendor/jsm/" } }
@@ -12,7 +12,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><span class="logo">▣</span> knapsack <span class="sub">MJF build packer</span></div>
+  <div class="brand"><span class="logo" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24"><path d="M9 6.5V5a3 3 0 0 1 6 0v1.5"/><rect x="4.5" y="6.5" width="15" height="14.5" rx="3.5"/><path d="M8.5 13.5h7v4h-7z"/><path d="M4.5 11h15"/></svg></span>knapsack <span class="sub">MJF build packer</span></div>
   <nav id="steps" aria-label="steps">
     <button data-step="parts"><b>1</b><span>Parts</span><em id="step-parts-n"></em></button>
     <button data-step="build"><b>2</b><span>Build</span></button>
@@ -22,9 +22,9 @@
   </nav>
   <div class="hdr-right">
     <span id="status-pill" class="pill">ready</span>
-    <button id="theme" class="ghost icon-btn" title="toggle dark mode">◐</button>
+    <button id="theme" class="ghost icon-btn" title="toggle dark mode" aria-label="toggle dark mode"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
     <div class="menu-wrap">
-      <button id="menu-btn" class="ghost icon-btn" title="menu: rule book, learning" aria-haspopup="menu" aria-expanded="false" aria-controls="menu">☰</button>
+      <button id="menu-btn" class="ghost icon-btn" title="menu: rule book, learning" aria-haspopup="menu" aria-expanded="false" aria-controls="menu" aria-label="menu"><svg class="ic" viewBox="0 0 24 24"><path d="M4.5 7h15M4.5 12h15M4.5 17h15"/></svg></button>
       <div id="menu" class="menu hidden" role="menu" aria-label="menu">
         <button id="rules-btn" role="menuitem"><b>Rule book</b><span>hierarchy, goal weights, conflicts, rules</span></button>
         <button id="learn-btn" role="menuitem"><b>Learning <em id="learn-badge"></em></b><span>label orientations, print feedback, learned weights</span></button>
@@ -38,7 +38,7 @@
     <!-- ============================================================ 1 parts -->
     <section class="panel" data-panel="parts">
       <div id="drop" tabindex="0" role="button" aria-label="add parts">
-        <div class="drop-icon">⇩</div>
+        <div class="drop-icon" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24"><path d="M12 15V4.5M7.5 9 12 4.5 16.5 9"/><path d="M4.5 14.5v3.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3.5"/></svg></div>
         <div class="drop-t">Drop STEP / STL / 3MF files</div>
         <div class="muted">or click to browse · each part opens its settings · multi-solid STEP and 3MF builds are split into parts</div>
         <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
@@ -70,25 +70,27 @@
 
       <section class="card">
         <h3>Distances</h3>
-        <div class="slider"><div class="row between"><span>Between parts</span><output id="gap-v"></output></div>
-          <input id="gap" type="range" min="3" max="20" step="0.5" aria-label="distance between parts"></div>
-        <div class="slider"><div class="row between"><span>To side walls</span><output id="wxy-v"></output></div>
-          <input id="wxy" type="range" min="0" max="40" step="1" aria-label="distance to side walls"></div>
+        <div class="row two">
+          <div class="slider"><div class="row between"><span>Between parts</span><output id="gap-v"></output></div>
+            <input id="gap" type="range" min="3" max="20" step="0.5" aria-label="distance between parts"></div>
+          <div class="slider"><div class="row between"><span>To side walls</span><output id="wxy-v"></output></div>
+            <input id="wxy" type="range" min="0" max="40" step="1" aria-label="distance to side walls"></div>
+        </div>
         <div class="row two">
           <div class="slider"><div class="row between"><span>Floor</span><output id="wz-v"></output></div>
             <input id="wz" type="range" min="0" max="30" step="1" aria-label="distance to the floor"></div>
           <div class="slider"><div class="row between"><span>Ceiling</span><output id="wtop-v"></output></div>
             <input id="wtop" type="range" min="0" max="40" step="1" aria-label="distance below the maximum height"></div>
         </div>
-        <label class="check"><input id="dense" type="checkbox"> dense parts ≥ <input id="dense-gap" type="number" min="5" max="30" step="1" class="tiny"> mm apart <span class="muted">(C-DENSEGAP, HP56 p5)</span></label>
-        <p class="hint small" id="dist-hint">5 mm between parts (HP56 p5, never below 3 mm: K13); ≥ 10 mm from the side walls (HP56 p39); floor 5 mm and ceiling 10 mm are knapsack defaults: HP gives no number (C-BOX, K15).</p>
+        <label class="check"><input id="dense" type="checkbox"> dense parts ≥ <input id="dense-gap" type="number" min="5" max="30" step="1" class="tiny"> mm apart <span class="muted nowrap">(C-DENSEGAP, HP56 p5)</span></label>
+        <p class="hint small" id="dist-hint">5 mm between parts (HP56 p5, never below 3 mm: K13); ≥ 10 mm from the side walls (HP56 p39); floor 5 mm and ceiling 10 mm are knapsack defaults: HP gives no number <span class="nowrap">(C-BOX, K15)</span>.</p>
       </section>
 
       <section class="card">
         <div class="row between"><h3>Goals</h3><span id="lock-state" class="muted"></span></div>
         <div class="row">
           <select id="priority" aria-label="goal preset"></select>
-          <button id="unlock" class="ghost small nowrap" title="unlock the sliders (switches to Custom)">🔒 Edit</button>
+          <button id="unlock" class="ghost small nowrap" title="unlock the sliders (switches to Custom)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>Edit</button>
         </div>
         <div id="goals">
           <div class="slider goal"><div class="row between"><span><i class="gdot g-look"></i>Look &amp; feel</span><output id="g-look-v"></output></div>
@@ -116,8 +118,8 @@
       </section>
 
       <section class="card">
-        <div class="row between"><h3>Small parts cage</h3><label class="switch" title="on / off"><input id="cage" type="checkbox"><span></span></label></div>
-        <p class="hint">Parts below the volume limit are packed together inside a printed grid cage, so they do not get lost in the powder (B-CAGE, HP56 p37).</p>
+        <div class="row between"><h3>Small parts cage</h3><label class="switch" title="on / off"><input id="cage" type="checkbox" aria-label="small parts cage"><span></span></label></div>
+        <p class="hint">Parts below the volume limit are packed together inside a printed grid cage, so they do not get lost in the powder <span class="nowrap">(B-CAGE, HP56 p37)</span>.</p>
         <div class="row three">
           <label>below (cm³) <input id="cage-vol" type="number" min="0.05" max="50" step="0.1"></label>
           <label>bars (mm) <input id="cage-bar" type="number" min="0.8" max="4" step="0.1"></label>
@@ -167,13 +169,13 @@
         </div>
       </section>
       <section class="card">
-        <div class="row between"><h3>Compaction</h3><label class="switch"><input id="compact" type="checkbox"><span></span></label></div>
+        <div class="row between"><h3>Compaction</h3><label class="switch"><input id="compact" type="checkbox" aria-label="compaction"><span></span></label></div>
         <p class="hint">Monte Carlo ruin &amp; recreate after packing: lower build, room for parts that did not fit. Every move passes the exact gap check.</p>
         <label class="check" id="ct-wrap">time <input id="compact-time" type="number" min="0" max="600" step="5" class="tiny"> s <span class="muted">(0 = automatic, follows the run time)</span></label>
       </section>
       <section class="card">
-        <div class="row between"><h3>Cross-section optimizer</h3><label class="switch"><input id="cs" type="checkbox"><span></span></label></div>
-        <p class="hint" id="cs-hint">Its only goal: no large jumps of the fused area per layer (P-JUMPS, HP56 p6).</p>
+        <div class="row between"><h3>Cross-section optimizer</h3><label class="switch"><input id="cs" type="checkbox" aria-label="cross-section optimizer"><span></span></label></div>
+        <p class="hint" id="cs-hint">Its only goal: no large jumps of the fused area per layer <span class="nowrap">(P-JUMPS, HP56 p6)</span>.</p>
         <div class="slider" id="csx-wrap"><div class="row between"><span>Extra build height it may use</span><output id="csx-v"></output></div>
           <input id="csx" type="range" min="0" max="60" step="1" aria-label="allowed extra build height"></div>
       </section>
@@ -303,7 +305,7 @@
 <dialog id="part-dlg" aria-labelledby="pd-name">
   <header class="pd-head">
     <span class="swatch big" id="pd-swatch"></span>
-    <div class="pd-title"><h2 id="pd-name"></h2><div id="pd-meta" class="muted"></div><div id="pd-badges" class="badges"></div></div>
+    <div class="pd-title"><h2 id="pd-name" tabindex="-1" autofocus></h2><div id="pd-meta" class="muted"></div><div id="pd-badges" class="badges"></div></div>
     <span id="pd-queue" class="pill run hidden"></span>
   </header>
   <div class="pd-body">
@@ -337,11 +339,11 @@
         <span class="muted small" id="pd-group-hint"></span></span></div>
       <div class="frow"><span class="fl"></span><span class="col">
         <label class="check"><span class="switch"><input id="pd-crit" type="checkbox"><span></span></span> critical part <span class="muted">centred and low (U-CRIT)</span></label>
-        <label class="check"><span class="switch"><input id="pd-holes" type="checkbox"><span></span></span> holes / threads critical <span class="muted">hole axes vertical, as a part requirement (U-HOLES, L1)</span></label></span></div>
+        <label class="check"><span class="switch"><input id="pd-holes" type="checkbox"><span></span></span> holes / threads critical <span class="muted">hole axes vertical, as a part requirement <span class="nowrap">(U-HOLES, L1)</span></span></label></span></div>
       <div class="frow"><span class="fl">Load axis</span><span class="row"><select id="pd-axis" aria-label="main load axis">
           <option value="none">none</option><option value="x">part X</option><option value="y">part Y</option><option value="z">part Z</option><option value="custom">picked</option></select>
         <button id="pd-axis-pick" class="ghost small" title="click a face: its normal becomes the load axis">pick</button><span id="pd-axis-v" class="muted small"></span></span></div>
-      <p class="hint small">The direction of the highest service load lies in the XY plane (U-LOAD, HP56 p19-20).</p>
+      <p class="hint small">The direction of the highest service load lies in the XY plane <span class="nowrap">(U-LOAD, HP56 p19-20)</span>.</p>
       <div class="faces-head row between"><h4>Face roles <span id="pd-faces-n" class="muted"></span></h4></div>
       <div class="row pickrow"><select id="pd-role" aria-label="role of the next picked face"></select><button id="pd-pick" class="accent-btn">＋ Pick a face</button></div>
       <div id="pd-faces"></div>

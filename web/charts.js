@@ -89,7 +89,7 @@ export function fusedAreaChart(host, cs, summ, { onHover, onPin } = {}) {
       <g class="axis">
         ${xt.map((v) => `<line class="gridl" x1="${sx(v)}" x2="${sx(v)}" y1="${mt}" y2="${mt + ph}"/><text x="${sx(v)}" y="${mt + ph + 13}" text-anchor="${v >= xmax - 1e-9 ? 'end' : 'middle'}">${+v.toFixed(1)}</text>`).join('')}
         ${yt.map((v) => `<line class="gridl" x1="${ml}" x2="${ml + pwA}" y1="${sy(v)}" y2="${sy(v)}"/><line class="gridl" x1="${x0R}" x2="${x0R + pwR}" y1="${sy(v)}" y2="${sy(v)}"/><text x="${ml - 5}" y="${sy(v) + 3.5}" text-anchor="end">${+v.toFixed(0)}</text>`).join('')}
-        ${[0, rmax / 2, rmax].map((v) => `<text x="${sr(v)}" y="${mt + ph + 13}" text-anchor="${v ? 'middle' : 'start'}">${Math.round(100 * v)}%</text>`).join('')}
+        ${[0, rmax / 2, rmax].map((v) => `<text x="${sr(v)}" y="${mt + ph + 13}" text-anchor="${!v ? 'start' : v === rmax ? 'end' : 'middle'}">${Math.round(100 * v)}%</text>`).join('')}
         <text x="${ml + pwA / 2}" y="${Hv - 3}" text-anchor="middle">fused area [cm²]</text>
         <text x="${x0R + pwR / 2}" y="${Hv - 3}" text-anchor="middle">change</text>
         <text x="10" y="${mt + ph / 2}" text-anchor="middle" transform="rotate(-90 10 ${mt + ph / 2})">height [mm]</text>
@@ -125,16 +125,20 @@ export function fusedAreaChart(host, cs, summ, { onHover, onPin } = {}) {
       + `<br><i class="sw r1"></i>change per 1 mm ${r1 === null ? '–' : Math.round(100 * r1) + ' %'} <span class="k">(limit ${Math.round(100 * jc.L1)} %)</span>`
       + `<br><i class="sw r5"></i>per 5 mm ${r5 === null ? '–' : Math.round(100 * r5) + ' %'} <span class="k">(limit ${Math.round(100 * jc.L5)} %)</span>`
       + near.map((v) => `<br><span class="bad">⚠ ${violText(v)}</span>`).join('');
-    const cr = host.getBoundingClientRect();
-    tip.style.left = `${Math.min(ev.clientX - cr.left + 12, cr.width - 210)}px`; tip.style.top = `${ev.clientY - cr.top + 12}px`;
     tip.classList.remove('hidden');
+    // below right of the cursor; above it near the bottom of the window, left of it near the right edge of the chart
+    const cr = host.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+    let x = ev.clientX - cr.left + 12, y = ev.clientY - cr.top + 12;
+    if (x + tw > cr.width) { x = ev.clientX - cr.left - 12 - tw; if (cr.left + x < 8) x = Math.max(cr.width - tw, 8 - cr.left); }
+    if (ev.clientY + 12 + th > innerHeight - 8) y = Math.max(ev.clientY - cr.top - 12 - th, 8 - cr.top);
+    tip.style.left = `${x}px`; tip.style.top = `${y}px`;
     onHover?.(z);
   };
   hit.onmouseleave = () => { xh.classList.add('hidden'); tip.classList.add('hidden'); onHover?.(null); };
   hit.onclick = (ev) => onPin?.(zOf(ev));
   return { jc, pin(z) {
     const p = host.querySelector('.pin'); if (!p) return;
-    if (z === null || z === undefined) { p.classList.add('hidden'); return; }
+    if (z === null || z === undefined || z < 0 || z > ymax) { p.classList.add('hidden'); return; }   // outside the height axis
     p.setAttribute('y1', sy(z)); p.setAttribute('y2', sy(z)); p.classList.remove('hidden');
   } };
 }
@@ -155,9 +159,9 @@ export function densityGauge(d, strict) {
   const hp = strict ? [8, 10] : [8, 12], max = Math.max(30, Math.ceil(d * 100 / 5) * 5 + 5);
   const x = (v) => `${(100 * v) / max}%`;
   const band = (r, cls, label, on, title = label) => `<div class="band ${cls} ${on ? 'on' : ''}" style="left:${x(r[0])};width:${x(r[1] - r[0])}" title="${esc(title)}"><span>${esc(label)}</span></div>`;
-  const ticks = [0, 10, 20, 30, 40, 50].filter((t) => t <= max).map((t) => `<span style="left:${x(t)}">${t}</span>`).join('');
+  const ticks = [0, 10, 20, 30, 40, 50].filter((t) => t <= max).map((t) => `<span style="left:${x(t)}"${t === max ? ' class="end"' : ''}>${t}</span>`).join('');
   return `<div class="dgauge">
-      <div class="track">${band(hp, 'hp', `HP56 ${hp[0]}–${hp[1]} %`, true)}${band([20, max], 'over', '> 20 %', false, 'HP56 p16: > 20 % strongly discouraged')}
+      <div class="track">${band(hp, 'hp', `HP56 ${hp[0]}–${hp[1]} %`, true, `HP56 target: ${hp[0]}–${hp[1]} %`)}${band([20, max], 'over', '> 20 %', false, 'HP56 p16: > 20 % strongly discouraged')}
         <div class="mark" style="left:${x(100 * d)}"><b>${(100 * d).toFixed(1)} %</b></div></div>
       <div class="ticks">${ticks}</div></div>`;
 }
@@ -167,7 +171,7 @@ export function sparkline(pts, { w = 300, h = 64, label = '' } = {}) {
   if (!pts || pts.length < 2) return '';
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs) || 1, y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const sx = (v) => 4 + ((v - x0) / Math.max(x1 - x0, 1e-9)) * (w - 8), sy = (v) => 6 + (1 - (v - y0) / Math.max(y1 - y0, 1e-9)) * (h - 18);
+  const sx = (v) => 4 + ((v - x0) / Math.max(x1 - x0, 1e-9)) * (w - 8), sy = (v) => 6 + (1 - (v - y0) / Math.max(y1 - y0, 1e-9)) * (h - 24);
   const d = pts.map((p, i) => `${i ? 'L' : 'M'}${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join('');
   const last = pts[pts.length - 1];
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}"><path d="${d}"/>
