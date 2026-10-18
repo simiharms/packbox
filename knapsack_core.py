@@ -403,11 +403,24 @@ ONSET_X = 1.0        # ... should not carry more than the reference area (start 
 ONSET_W = 0.25
 LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted mean height, 0..1)
 # weights of the terms of J (DESIGN_v3 3.4). knapsack_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
+# J is tiered by the rule hierarchy (knapsack_rules.LEVELS): J = J0 + J1 + Js (objective())
+#   J0  OBJ_W unplaced per part that did not fit (L0: fitting every requested part)
+#   J1  the discrete units of the user's per-part requirements (L1, L1_UNIT): every base level of a grouped family
+#       beyond the levels it needs (level_quota) 500, every grouped copy outside the family's majority up axis
+#       (family_ref) 200, every copy in a relaxed orientation (not in_lock, the orientation lock D5) 200 + RELAX_J x
+#       its penalty above the lock
+#   Js  SOFT_CAP x r / (SOFT_CAP + r), r = the sum of every continuous term (height, quality q x penalty, jumps,
+#       homog, center, low and the soft group terms GROUP_W), with the learned multipliers applied inside r
+# Js < SOFT_CAP < min(L1_UNIT) <= max(L1_UNIT) < OBJ_W unplaced: no continuous term (L2 .. L5, at any learned
+# multiplier) can pay for an L1 unit and no L1 unit for a part. Js rises strictly with r, so every trade-off between
+# continuous terms is the one of their plain sum. Every selection of a layout compares (unplaced copies, J).
 OBJ_W = dict(unplaced=1000.0, height=100.0, quality=1.0, jumps=20.0, homog=5.0, center=2.0, low=2.0, group=2.0)
-# inside the 'group' term (x OBJ_W["group"]): a level beyond the needed ones (level_quota) costs 250 x 2 = 500,
-# half a part that does not fit - grouping is an explicit part requirement (U-GROUP, L1) and outranks the thermal
-# profile (L4, 'jumps'), which can otherwise pay for splitting a family; only lack of room justifies more levels
-GROUP_W = dict(spread=1.0, level=250.0, over=100.0, balance=0.5, align=0.25, stack=0.5, orient=3.0)
+SOFT_CAP = 150.0                    # Js < SOFT_CAP, whatever the continuous terms and the learned multipliers
+L1_UNIT = dict(level=500.0, orient=200.0, relaxed=200.0)     # J1 units (see above)
+# the continuous group terms (x OBJ_W group, inside r): spread around the family centre, copies above a level's grid
+# quota (the quota is conservative: a level holding more copies means fewer levels), uneven numbers of copies per
+# level, centres on common x / y lines, stacked copies without XY offset
+GROUP_W = dict(spread=1.0, over=100.0, balance=0.5, align=0.25, stack=0.5)
 LEVEL_TOL = 1.0                     # mm: grouped copies whose bottoms differ by less share one level (plane)
 GROUP_SPLIT = False                 # True: split grouped families into levels of a similar number of copies so that
                                     # no level makes a fused-area peak (HP56 p17 Fig 13: 10 plates, 2 per level).
@@ -786,17 +799,18 @@ def level_quota(t, i, ctx, n):
 
 
 def group_terms(placed, ctx):
-    """'group' of J for every grouped family (U-GROUP, P-NOARRAY; HP56 p17: a similar number of identical parts at
-    each level, shuffled so they do not line up along the same XY coordinates; p11: same orientation): spread around
-    the family centre, every base level beyond the levels needed (level_quota; copies whose bottoms differ by less
-    than LEVEL_TOL share a level), copies above a level's quota, uneven numbers of copies per level, aligned centres,
-    stacked copies without XY offset, copies not sharing the orientation up to a Z rotation.
-    Returns (cost, {template: detail})."""
+    """the grouped families' part of J (U-GROUP, P-NOARRAY; HP56 p17: a similar number of identical parts at each
+    level, shuffled so they do not line up along the same XY coordinates; p11: same orientation). The L1 units (J1,
+    L1_UNIT): every base level beyond the levels needed (level_quota of the family's reference copy, family_ref;
+    copies whose bottoms differ by less than LEVEL_TOL share a level) and every copy outside the family's majority up
+    axis. The continuous rest (GROUP_W, x OBJ_W group inside r): spread around the family centre, copies above a
+    level's quota, uneven numbers of copies per level, aligned centres, stacked copies without XY offset.
+    Returns (hard, soft, {template: detail}): hard in J units, soft before OBJ_W group."""
     fams = {}
     for p in placed:
         if ctx.part(p.template)["grouped"]:
             fams.setdefault(p.template.name, []).append(p)
-    total, out = 0.0, {}
+    hard_t, soft_t, out = 0.0, 0.0, {}
     for name, ps in fams.items():
         if len(ps) < 2:
             continue
@@ -824,15 +838,16 @@ def group_terms(placed, ctx):
         stack = float((np.clip(1.0 - off / st_off, 0.0, 1.0) * ((gxy < 0) & zdis))[iu].sum())
         z0 = ref.R[2]
         ori = sum(1 for p in ps if np.abs(p.R[2] - z0).max() > 1e-3)      # copies outside the majority up axis
-        cost = (GROUP_W["spread"] * spread + GROUP_W["level"] * level + GROUP_W["over"] * over
-                + GROUP_W["balance"] * balance + GROUP_W["align"] * align + GROUP_W["stack"] * stack
-                + GROUP_W["orient"] * ori)
-        total += cost
+        hard = L1_UNIT["level"] * level + L1_UNIT["orient"] * ori
+        soft = (GROUP_W["spread"] * spread + GROUP_W["over"] * over + GROUP_W["balance"] * balance
+                + GROUP_W["align"] * align + GROUP_W["stack"] * stack)
+        hard_t += hard; soft_t += soft
         out[name] = dict(members=n, orientation_same=ori == 0, base_mm=round(lv[0], 1) if lv else None,
                          levels=len(lv), levels_needed=need, per_level_quota=quota, levels_mm=[round(z, 1) for z in lv],
-                         per_level=cnt.tolist(), aligned=int(align),
-                         spread=round(spread, 3), cost=round(cost, 3))
-    return total, out
+                         per_level=cnt.tolist(), aligned=int(align), outside_orientation=int(ori),
+                         spread=round(spread, 3), j1=round(hard, 3), soft=round(OBJ_W["group"] * soft, 3),
+                         cost=round(hard + OBJ_W["group"] * soft, 3))
+    return hard_t, soft_t, out
 
 
 def family_pairs(lo, hi):
@@ -847,42 +862,74 @@ def family_pairs(lo, hi):
     return gxy, np.abs(lo[:, None, 2] - lo[None, :, 2]), neigh
 
 
-def objective(placed, unplaced, ctx, learned=True):
-    """the holistic objective J of a layout (DESIGN_v3 3.4), lower is better. Returns (J, terms); every term >= 0:
-      unplaced  1000 per part that did not fit (a cage counts its contents)
-      height    100 x H / H_usable x (0.2 + 0.8 sc)  - the build height only binds when the volume is scarce -
-                + 100 x 0.8 (1 - sc) x (H - H_cap) / H_usable above the compact height + allowance (DESIGN 3.3);
-                sc = 1 with floor_mode "always"
-      quality   sum over parts of quality x orientation penalty
-      jumps     20 x jump cost of the fused-area profile (P-JUMPS)
-      homog     5 x XY inhomogeneity (P-HOMOG)
-      center    2 x centre pull and border band (P-CENTER, P-EDGE)
-      low       2 x heights of the P-LOW parts (+ tie-break)
-      group     2 x grouped families (U-GROUP, P-NOARRAY)
+def objective(placed, unplaced, ctx, learned=True, detail=False):
+    """the holistic objective J of a layout (DESIGN_v3 3.4), lower is better: J = J0 + J1 + Js (the tiers above OBJ_W).
+      J0  unplaced  1000 per part that did not fit (a cage counts its contents)
+      J1  L1 units (L1_UNIT): 500 per base level of a grouped family beyond the levels it needs, 200 per grouped copy
+          outside the family's majority up axis (group_terms), 200 + RELAX_J x its penalty above the lock per copy
+          in a relaxed orientation (not in_lock)
+      Js  SOFT_CAP x r / (SOFT_CAP + r), r = the sum of the continuous terms (each >= 0):
+          height    100 x H / H_usable x (0.2 + 0.8 sc)  - the build height only binds when the volume is scarce -
+                    + 100 x 0.8 (1 - sc) x (H - H_cap) / H_usable above the compact height + allowance (DESIGN 3.3);
+                    sc = 1 with floor_mode "always"
+          quality   sum over parts of quality x orientation penalty (+ RELAX_J x the small excess of a locked Z spin)
+          jumps     20 x jump cost of the fused-area profile (P-JUMPS)
+          homog     5 x XY inhomogeneity (P-HOMOG)
+          center    2 x centre pull and border band (P-CENTER, P-EDGE)
+          low       2 x heights of the P-LOW parts (+ tie-break)
+          group     2 x the continuous group terms (GROUP_W: spread, over the quota, balance, align, stack)
     With learned build multipliers (Settings.learned_weights["build"], knapsack_learn) the terms of LEARN_BUILD are
-    scaled by their multiplier (bounded to LEARN_BOUNDS); 'unplaced' (L0), 'quality' (holds the L1 face / load / hole
-    terms) and 'group' (the L1 grouping requirement) never are. learned=False: the rule-book J without multipliers
-    (the raw terms of a learning record)."""
+    scaled by their multiplier (bounded to LEARN_BOUNDS) inside r; J0 and J1, 'quality' (holds the L1 face / load /
+    hole terms) and 'group' never are. learned=False: the rule-book J without multipliers.
+    Returns (J, terms): terms are the contributions to J (they sum to J): 'unplaced' = J0, the continuous terms
+    their share of Js (x Js / r), 'quality' and 'group' plus their J1 units. detail=True returns (J, terms, d) with
+    d = dict(U=J0, J1, J1_terms={quality, group}, r, Js, slope = dJs / dr = (SOFT_CAP / (SOFT_CAP + r))^2, raw): raw
+    are the terms uncompressed - the continuous ones as they enter r, 'unplaced' = J0 and the J1 units added to
+    'quality' and 'group' (sum(raw) = J0 + J1 + r; with learned=False what a learning record stores)."""
     s = ctx.settings
-    terms = dict.fromkeys(OBJ_W, 0.0)
-    terms["unplaced"] = OBJ_W["unplaced"] * sum(ctx.part(t)["count"] for t, _ in unplaced)
+    raw = dict.fromkeys(OBJ_W, 0.0)                              # the continuous terms (r)
+    U = OBJ_W["unplaced"] * sum(ctx.part(t)["count"] for t, _ in unplaced)
+    hq = hg = 0.0                                                # J1: relaxed copies, grouped families
     if placed:
         H = max(float(p.hi[2]) for p in placed) - s.wall_z
         sc = 1.0 if s.floor_mode == "always" else ctx.sc         # floor first always: the height counts as scarce
-        terms["height"] = OBJ_W["height"] * (H * (0.2 + 0.8 * sc) + 0.8 * (1 - sc) * max(0.0, H - ctx.H_cap)) / ctx.H_usable
-        terms["quality"] = OBJ_W["quality"] * sum(orient_cost(p.template, p.orient_index, ctx.part(p.template)["q"],
-                                                              RELAX_J) for p in placed)
-        terms["jumps"] = OBJ_W["jumps"] * jump_terms(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw)["cost"]
-        terms["homog"] = OBJ_W["homog"] * xy_inhomogeneity(placed, ctx)
+        raw["height"] = OBJ_W["height"] * (H * (0.2 + 0.8 * sc) + 0.8 * (1 - sc) * max(0.0, H - ctx.H_cap)) / ctx.H_usable
+        for p in placed:
+            t, i = p.template, p.orient_index
+            if t.penalty is None or i >= len(t.penalty):
+                continue
+            pen = float(t.penalty[i])
+            ex = max(0.0, pen - t.pen_lock)
+            raw["quality"] += OBJ_W["quality"] * ctx.part(t)["q"] * pen
+            if in_lock(t, i):                                    # a Z spin of a locked candidate: its small excess
+                raw["quality"] += OBJ_W["quality"] * RELAX_J * ex
+            else:                                                # D5: a relaxed copy is an L1 unit
+                hq += L1_UNIT["relaxed"] + RELAX_J * ex
+        raw["jumps"] = OBJ_W["jumps"] * jump_terms(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw)["cost"]
+        raw["homog"] = OBJ_W["homog"] * xy_inhomogeneity(placed, ctx)
         c, lw = placement_terms(placed, ctx)
-        terms["center"], terms["low"] = OBJ_W["center"] * c, OBJ_W["low"] * lw
-        terms["group"] = OBJ_W["group"] * group_terms(placed, ctx)[0]
+        raw["center"], raw["low"] = OBJ_W["center"] * c, OBJ_W["low"] * lw
+        hg, gs, _ = group_terms(placed, ctx)
+        raw["group"] = OBJ_W["group"] * gs
     lw = (s.learned_weights or {}).get("build") if s.learned_weights and learned else None
     if lw:
         for k, m in lw.items():
             if k in LEARN_BUILD:                                 # L0 / L1 terms are never learned
-                terms[k] *= float(np.clip(float(m), *LEARN_BOUNDS))
-    return float(sum(terms.values())), {k: round(float(v), 4) for k, v in terms.items()}
+                raw[k] *= float(np.clip(float(m), *LEARN_BOUNDS))
+    r = float(sum(raw.values()))
+    f = SOFT_CAP / (SOFT_CAP + r)                                # Js / r
+    Js = r * f                                                   # < SOFT_CAP whatever r and the multipliers
+    terms = {k: v * f for k, v in raw.items()}                   # each continuous term's share of Js
+    terms["unplaced"] = U
+    terms["quality"] += hq
+    terms["group"] += hg
+    J = float(U + hq + hg + Js)
+    terms = {k: round(float(v), 4) for k, v in terms.items()}
+    if not detail:
+        return J, terms
+    full = dict(raw, unplaced=U, quality=raw["quality"] + hq, group=raw["group"] + hg)
+    return J, terms, dict(U=float(U), J1=float(hq + hg), J1_terms=dict(quality=float(hq), group=float(hg)), r=r,
+                          Js=float(Js), slope=float(f * f), raw={k: round(float(v), 4) for k, v in full.items()})
 
 
 # =========================================================================== packer
@@ -893,7 +940,8 @@ ORIENT_TIE = 0.05                   # orientations within this penalty of the be
 ORIENT_RELAX = 1.5                  # quality 0: tolerance above the best orientation (falls to 0 at quality 0.5)
 RELAX_STEPS = (0.35, 0.9)           # tolerances of the relaxed searches (copies that fit in no allowed orientation)
 RELAX_W = 3.0                       # placement cost per unit of penalty above the quality filter's limit (pen_lock) ...
-RELAX_J = 10.0                      # ... and in J: a relaxed orientation only where it makes a copy fit
+RELAX_J = 10.0                      # ... and in J1 on top of L1_UNIT relaxed: a relaxed orientation only where it makes
+                                    # a copy fit
 LEARN_BOUNDS = (0.5, 2.0)           # learned multipliers (knapsack_learn) are clipped to this range
 LEARN_BUILD = ("height", "jumps", "homog", "center", "low")   # the J terms a learned build multiplier may scale
 ORIENT_STATE = ("orients", "penalty", "terms", "n_free", "spins", "spin_base", "kernels", "ext", "profiles", "reserve",
@@ -2612,7 +2660,7 @@ def groups_summary(placed, ctx):
     for p in placed:
         if p.template.source != CAGE_SRC and not p.template.info.get("in_cage"):
             fams.setdefault(p.template.name, []).append(p)
-    gt = group_terms(placed, ctx)[1]
+    gt = group_terms(placed, ctx)[2]
     rows = []
     for name, ps in fams.items():
         lo = np.array([p.lo for p in ps]); hi = np.array([p.hi for p in ps])
@@ -3557,9 +3605,14 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]],
                           metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_settle=True)
         pk.timing["settle"] = time.time() - tst
-    J_final, J_terms = objective(placed, unplaced, ctx)
-    # the terms without learned multipliers: what a learning record stores (retraining never fits its own output)
-    J_raw = objective(placed, unplaced, ctx, learned=False)[1] if settings.learned_weights else dict(J_terms)
+    J_final, J_terms, J_det = objective(placed, unplaced, ctx, detail=True)
+    J_tiers = dict(J0=round(J_det["U"], 3), J1=round(J_det["J1"], 3), Js=round(J_det["Js"], 3), r=round(J_det["r"], 3),
+                   soft_cap=SOFT_CAP, slope=round(J_det["slope"], 6),
+                   J1_terms={k: round(v, 3) for k, v in J_det["J1_terms"].items()})
+    # the terms uncompressed and without learned multipliers: what a learning record stores (retraining never fits
+    # its own output); terms (the contributions to J) are compressed by the soft cap
+    J_raw = objective(placed, unplaced, ctx, learned=False, detail=True)[2]["raw"] if settings.learned_weights \
+        else dict(J_det["raw"])
     groups = groups_summary(placed, ctx)
     jumps = jumps_summary(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw) if placed else None
     if opt_res is not None:
@@ -3614,7 +3667,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    per_part=[dict(name=t.name, requested=t.qty, placed=sum(1 for p in placed if p.template is t))
                              for t in templates if t.qty > 0],
                    groups=groups, scarcity=scar,
-                   objective=dict(J=round(J_final, 3), terms=J_terms, terms_raw=J_raw, stages=stages),
+                   objective=dict(J=round(J_final, 3), terms=J_terms, terms_raw=J_raw, tiers=J_tiers, stages=stages),
                    optimizer=optimizer, jumps=jumps, stagger=stag, settle=settle,
                    conflicts_applied=conflicts_applied(placed, settings, advice),
                    templates=[dict(key=t.uid or t.name, name=t.name,

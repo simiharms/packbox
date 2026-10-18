@@ -34,9 +34,23 @@ import numpy as np
 import knapsack_core as pc
 from knapsack_core import OBJ_W, GROUP_W, objective
 
-# the terms of J with the weights in use (docs/gen_weights_page.py shows them on the rule-weights page)
+# the terms of J with the weights in use (docs/gen_weights_page.py shows them on the rule-weights page). J is tiered,
+# J = J0 + J1 + Js (knapsack_core.objective): 'unplaced' is J0, the rows 'J1' and 'Js' say how the rest adds up; the
+# continuous rows (height ... group) are the terms of r, the sum the soft cap compresses into Js.
 OBJECTIVE_DOC = [
-    ("unplaced", f"{OBJ_W['unplaced']:g} per part", "a part that did not fit (a small-parts cage counts its contents)", "C-BOX"),
+    ("unplaced", f"J0: {OBJ_W['unplaced']:g} per part", "a part that did not fit (a small-parts cage counts its contents)",
+     "C-BOX"),
+    ("J1", f"level {pc.L1_UNIT['level']:g}, orient {pc.L1_UNIT['orient']:g}, relaxed {pc.L1_UNIT['relaxed']:g} + "
+     f"{pc.RELAX_J:g} x excess",
+     "the user's per-part requirements (L1) in whole units, outside the soft cap: every base level of a grouped "
+     "family beyond the levels it needs (level_quota: copies side by side in a grid, best locked Z spin), every grouped "
+     "copy outside the family's majority up axis, every copy in a relaxed orientation (orientation lock, from quality "
+     "0.5: only a copy that fits in no locked orientation) plus per unit of penalty above the lock",
+     "U-GROUP, K6, K19, U-FACE, U-LOAD, U-HOLES"),
+    ("Js", f"{pc.SOFT_CAP:g} x r / ({pc.SOFT_CAP:g} + r)",
+     f"r = the sum of the continuous terms below (learned multipliers inside r); Js < {pc.SOFT_CAP:g} < every J1 unit "
+     f"< one part, so no continuous term (L2 - L5) can pay for an L1 unit or a part; Js rises with r, so the soft "
+     "terms trade among themselves as in their plain sum", "hierarchy L0 > L1 > L2 - L5"),
     ("height", f"{OBJ_W['height']:g} x (H x (0.2 + 0.8 sc) + 0.8 (1 - sc) x max(0, H - H_cap)) / H_usable",
      "build height above the floor clearance; cheap while the volume is free (sc = scarcity of the compact pre-pack) "
      "up to H_cap = compact height + height allowance, above it as costly as in a scarce build; floor mode 'always': "
@@ -57,9 +71,9 @@ OBJECTIVE_DOC = [
      "height of warpage-prone, critical and accurate parts, flat parts above the lowest quarter of the build (x2), "
      "volume-weighted mean height of all parts", "P-LOW, U-CRIT, K10"),
     ("group", f"{OBJ_W['group']:g} x (" + ", ".join(f"{k} {v:g}" for k, v in GROUP_W.items()) + ")",
-     "grouped families: spread around the family centre, every base level beyond the first, uneven numbers of "
-     "copies per level, centres on common x / y lines, stacked copies without XY offset, copies not sharing the "
-     "orientation up to a Z spin", "U-GROUP, P-NOARRAY, K6, K19"),
+     "grouped families, continuous part: spread around the family centre, copies above a level's grid quota, uneven "
+     "numbers of copies per level, centres on common x / y lines, stacked copies without XY offset; the base levels "
+     "beyond the needed levels and copies outside the family orientation are J1 units", "U-GROUP, P-NOARRAY, K6, K19"),
 ]
 
 # strategy genes: (floor-weight multiplier, corner bias x, corner bias y, thermal multiplier); 0 = the greedy run's.
