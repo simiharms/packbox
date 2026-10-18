@@ -153,7 +153,8 @@ RULES = [
          sources=["HP56 p7", "HP56 p24 (25 deg up / 15 deg down in Balanced / Standard profiles)", "HP17 (> 20 deg)"],
          rule="Avoid up-facing surfaces below ~20 deg (25 deg in Balanced/Standard) and down-facing below ~10 deg "
               "(15 deg); down-facing surfaces are smoother. A part 'flat' but really tilted 0-1 deg shows clear lines.",
-         impl="Area share of up-facing faces in (0, theta_up), down-facing x0.3 in (0, theta_down), faces tilted 0-1 deg x2.",
+         impl="Area share of up-facing faces in (0, theta_up) x1 and of down-facing faces in (0, theta_down) x0.3, plus "
+              "x2 for any face tilted 0-1 deg (such a face counts x3 facing up, x2.3 facing down).",
          terms=["stair"], conflicts=["K1"]),
     dict(id="O-CAPIL", level=2, scope="orientation", title="Capillarity: small horizontal top areas",
          sources=["HP56 p28", "HP17 (tilt against capillarity on top faces)"],
@@ -164,13 +165,14 @@ RULES = [
                   "HP56 p28 (abraded tops, 45 deg)", "HP56 p33 (sinks)", "HP17 (finish with a small area to fuse)"],
          rule="If the part finishes with a big area to fuse, rotate it > 20 deg (accuracy: only if the last-layer "
               "surface matters).",
-         impl="Near-horizontal up-facing planar faces reaching into the top 3 mm of the part, whole face counted.",
+         impl="Near-horizontal up-facing planar faces reaching into the top band of the part (3 mm; a quarter of its height for a part lower than 12 mm), whole face "
+              "counted.",
          terms=["last"], conflicts=[]),
     dict(id="O-FIRST", level=2, scope="orientation", title="Start small",
          sources=["HP56 p28-29 Fig 27 (start and finish with small areas: capillarity)", "HP17 (start with a small area "
                   "to fuse)"],
          rule="The first cross-section of a part should be small, like the last one.",
-         impl="Near-horizontal down-facing planar faces reaching into the bottom 3 mm of the part.",
+         impl="Near-horizontal down-facing planar faces reaching into the bottom band of the part (3 mm; a quarter of its height for a part lower than 12 mm).",
          terms=["first"], conflicts=["K3"]),
     dict(id="O-XSEC", level=2, scope="orientation", title="The part's own cross-section changes gradually",
          sources=["HP56 p6 Fig 2 (avoid drastic changes of the printed area per layer)", "HP56 p13 (abrupt cross-section "
@@ -183,7 +185,8 @@ RULES = [
     dict(id="O-BLEED", level=2, scope="orientation", title="No big mass above a narrow base (thermal bleed)",
          sources=["HP56 p26 Fig 23"],
          rule="A large section printed above a narrow base bleeds onto its underside: put the bulk at the bottom.",
-         impl="Near-horizontal down-facing area that starts above the bottom 3 mm of the part (an overhang over powder).",
+         impl="Near-horizontal down-facing area that starts above the bottom band of the part (O-FIRST's band: an overhang "
+              "over powder).",
          terms=["bleed"], conflicts=["K3"]),
     dict(id="O-HEIGHT", level=2, scope="orientation", title="Minimise the part's Z dimension",
          sources=["HP56 p18 accuracy flowchart (start: minimize Z dimension)", "HP56 p19-20 (short jobs)"],
@@ -444,7 +447,13 @@ CONFLICTS = [
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
+END_MM = 3.0         # "last / first area" (O-LAST, O-FIRST, O-BLEED): top / bottom band of a part, see end_band
 TALL_MM = 100.0      # PB: "tall in Z" for the Balanced profile (P-CENTER); HP56 p14-15 names no height
+
+
+def end_band(h: float) -> float:
+    """height of the top / bottom band of a part of height h: END_MM, a quarter of h for a part lower than 12 mm"""
+    return min(END_MM, 0.25 * h)
 
 
 def tall_in_z(ext) -> bool:
@@ -464,7 +473,8 @@ UNDEFINED_TERMS = {
     "flat & thin": "Middle / smallest dimension >= 10 (HP56 p11).",
     "flat panel": "Flat & thin with span >= 100 mm or a planar face >= 80 cm2 (knapsack class, no rule of its own).",
     "small feature / thin wall": "Opposite faces closer than thin_wall_mm (default 2 mm, HP56 p33).",
-    "last / first area": "Near-horizontal planar faces reaching into the top / bottom 3 mm of the part.",
+    "last / first area": "Near-horizontal planar faces reaching into the top / bottom 3 mm of the part (a quarter of "
+                         "its height for a part lower than 12 mm).",
     "scarce volume": "Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed).",
     "tall in Z (Balanced)": f"Height in the chosen orientation > {TALL_MM:g} mm (knapsack default, PB: HP56 p14-15 "
                             "gives no number) and larger than its XY size.",
@@ -1073,7 +1083,7 @@ def issue_map(t, R=None, settings=None, prio=None):
     z = m.vertices @ R[2]
     zf = z[m.faces]
     zmin, zmax = float(z.min()), float(z.max())
-    band = min(3.0, 0.25 * max(zmax - zmin, 1e-9))
+    band = end_band(max(zmax - zmin, 1e-9))
     tilted, flat = ang >= 0.05, ang < 2.0
     sin15 = math.sin(math.radians(15.0))
     hit = {}
@@ -1368,7 +1378,8 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     ang = np.degrees(np.arccos(np.clip(np.abs(nz), 0, 1)))           # surface angle to the XY plane
     up, down = nz > 1e-9, nz < -1e-9
     th_up, th_dn = prio.get("_stair", (25.0, 15.0))
-    # O-STAIR: shallow up-facing x1, shallow down-facing x0.3, any face tilted 0-1 deg x2 (HP56 p24)
+    # O-STAIR: shallow up-facing x1, shallow down-facing x0.3, plus x2 for any face tilted 0-1 deg - such a face is
+    # also shallow, so it counts x3 facing up and x2.3 facing down (HP56 p24)
     tilted = ang >= 0.05
     near0 = tilted & (ang < 1.0)
     stair = (a[up & tilted & (ang < th_up)].sum() + 0.3 * a[down & tilted & (ang < th_dn)].sum() + 2.0 * a[near0].sum()) / A
@@ -1378,7 +1389,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     z = m.vertices @ R[2]
     zmin, zmax = float(z.min()), float(z.max())
     H = max(zmax - zmin, 1e-9)
-    band = min(3.0, 0.25 * H)                                         # "the last / first area": top / bottom 3 mm
+    band = end_band(H)                                                # "the last / first area" (UNDEFINED_TERMS)
     # O-LAST / O-FIRST / O-BLEED: a planar face counts completely once any point of it is in the band (a tilt of
     # ~1 deg must not push half of a flat top out of the band)
     order, starts, grp = _planar_groups(t)

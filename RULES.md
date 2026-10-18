@@ -85,7 +85,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 **O-STAIR — Stair-stepping on shallow surfaces** (L2)  
 *Sources:* HP56 p7; HP56 p24 (25 deg up / 15 deg down in Balanced / Standard profiles); HP17 (> 20 deg)  
 *Rule:* Avoid up-facing surfaces below ~20 deg (25 deg in Balanced/Standard) and down-facing below ~10 deg (15 deg); down-facing surfaces are smoother. A part 'flat' but really tilted 0-1 deg shows clear lines.  
-*knapsack:* Area share of up-facing faces in (0, theta_up), down-facing x0.3 in (0, theta_down), faces tilted 0-1 deg x2.  
+*knapsack:* Area share of up-facing faces in (0, theta_up) x1 and of down-facing faces in (0, theta_down) x0.3, plus x2 for any face tilted 0-1 deg (such a face counts x3 facing up, x2.3 facing down).  
 *Terms:* stair  
 *Conflicts:* K1
 
@@ -99,13 +99,13 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 **O-LAST — Finish with a small area (abraded tops, sinks)** (L2)  
 *Sources:* HP56 p7; HP56 p10 look flowchart (rotate > 20 deg); HP56 p18 accuracy flowchart; HP56 p28 (abraded tops, 45 deg); HP56 p33 (sinks); HP17 (finish with a small area to fuse)  
 *Rule:* If the part finishes with a big area to fuse, rotate it > 20 deg (accuracy: only if the last-layer surface matters).  
-*knapsack:* Near-horizontal up-facing planar faces reaching into the top 3 mm of the part, whole face counted.  
+*knapsack:* Near-horizontal up-facing planar faces reaching into the top band of the part (3 mm; a quarter of its height for a part lower than 12 mm), whole face counted.  
 *Terms:* last
 
 **O-FIRST — Start small** (L2)  
 *Sources:* HP56 p28-29 Fig 27 (start and finish with small areas: capillarity); HP17 (start with a small area to fuse)  
 *Rule:* The first cross-section of a part should be small, like the last one.  
-*knapsack:* Near-horizontal down-facing planar faces reaching into the bottom 3 mm of the part.  
+*knapsack:* Near-horizontal down-facing planar faces reaching into the bottom band of the part (3 mm; a quarter of its height for a part lower than 12 mm).  
 *Terms:* first  
 *Conflicts:* K3
 
@@ -119,7 +119,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 **O-BLEED — No big mass above a narrow base (thermal bleed)** (L2)  
 *Sources:* HP56 p26 Fig 23  
 *Rule:* A large section printed above a narrow base bleeds onto its underside: put the bulk at the bottom.  
-*knapsack:* Near-horizontal down-facing area that starts above the bottom 3 mm of the part (an overhang over powder).  
+*knapsack:* Near-horizontal down-facing area that starts above the bottom band of the part (O-FIRST's band: an overhang over powder).  
 *Terms:* bleed  
 *Conflicts:* K3
 
@@ -466,7 +466,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 | flat & thin | Middle / smallest dimension >= 10 (HP56 p11). |
 | flat panel | Flat & thin with span >= 100 mm or a planar face >= 80 cm2 (knapsack class, no rule of its own). |
 | small feature / thin wall | Opposite faces closer than thin_wall_mm (default 2 mm, HP56 p33). |
-| last / first area | Near-horizontal planar faces reaching into the top / bottom 3 mm of the part. |
+| last / first area | Near-horizontal planar faces reaching into the top / bottom 3 mm of the part (a quarter of its height for a part lower than 12 mm). |
 | scarce volume | Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed). |
 | tall in Z (Balanced) | Height in the chosen orientation > 100 mm (knapsack default, PB: HP56 p14-15 gives no number) and larger than its XY size. |
 | level (similar number of parts per level) | Copies of one family whose bottoms lie within 1 mm (one plane). |
