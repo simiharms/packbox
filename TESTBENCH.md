@@ -21,7 +21,8 @@ python knapsack_testparts.py -o parts_out             # generate the test parts 
 Options: `--jobs` (comma list: parts, issue, region, single, holistic, trap, robust, random, api), `--random N`
 and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps and the scenarios that need a
 particular box use their own), `--workers` (engine processes per job, default 1), `--no-files` (no preview images),
-`-o` (output folder).
+`-o` (output folder). Every packing job of the testbench runs with `learn_log` off and `use_learned` "off": it never
+writes to your learning folder and never uses an activated model, so it judges the plain rule book.
 
 Output in `-o` (default `testbench_out`): **report.html** (status tiles, the rule x status matrix with level, what is
 checked, the sources and the number of isolated / holistic jobs that judged the rule, the rule ids never judged, every

@@ -38,8 +38,9 @@ costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weig
   whole. Print-risk colours appear only in the Parts step.
 * **Run time** Normal (up to ~5 min) or Quick.
 * **Learning** (menu ▸ Learning, apart from the packing flow): every job is logged as learning data; you can label
-  orientations and record print results; a trained model adjusts the rule-book weights within 0.5-2x, only when you
-  switch it on.
+  orientations and record print results; a trained model adjusts the weights of the HP orientation rules and of five
+  build-score terms (height, thermal profile, homogeneity, centre, low) within 0.5-2x, only when you activate it -
+  never your part requirements or grouping. The Parts step shows the orientation the packer will lock.
 
 <details><summary>Earlier versions</summary>
 
