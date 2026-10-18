@@ -27,8 +27,9 @@ costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weig
   Cimquest, HP's design guide, SmartStream, Forward AM for TPU); the shop-handbook rules of v3 are gone. Numbers HP
   does not give (fused-area limits, floor and top clearance) are labelled knapsack defaults you can change.
 * **Orientation as shown in Parts.** From quality 0.5 up every copy keeps the rule-book best orientation of the part
-  popup; the packer only turns it about Z. Only copies that fit in no allowed orientation get a relaxed search, and
-  a relaxed orientation costs extra per copy, so only the copies that need it change.
+  popup; the packer only turns it about Z. If copies do not fit, a relaxed search runs; in it a copy takes a relaxed
+  orientation only when it fits in none of the locked ones, so the copies that fit locked keep their orientation.
+  The report lists the relaxed parts; the summary also counts the copies the locked search left over.
 * **Thermal quality while placing.** The placement avoids peaks of the fused area, a heavy start and jumps between
   layers, measured against the job's reference area (part volume / compact height); the build score also wants a
   small finish (HP56 p6; HP tips & tricks, excerpt). On the example job the largest fused-area peak halves and the first

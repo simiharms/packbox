@@ -16,8 +16,10 @@ changed" below).
   limits, floor and top clearance) knapsack uses a labelled default that you can change.
 * **Orientation:** from quality 0.5 up every copy keeps the rule-book best orientation that the Parts step shows
   (only rotations about Z vary). Only if copies do not fit, a second search relaxes the orientation of those parts
-  (then of all parts); a relaxed orientation costs extra per copy, so only the copies that need it change. The
-  summary key `relaxed_orientation` and the report list them.
+  (then of all parts). In it a copy takes a relaxed orientation only as a fallback, when it fits in none of the
+  locked orientations (with their Z spins) anywhere, and the optimizer's orientation genes choose among the locked
+  ones only - so the copies that fit locked keep their orientation. The summary keys `relaxed_orientation` and
+  `relaxed_search` (the copies the locked search left over per part) record it; the report lists the relaxed parts.
 * **Thermal quality:** the placement itself now avoids peaks, a heavy start and interior jumps of the fused area,
   measured against the job's reference area (part volume / compact height); the build score also wants a small
   finish (HP56 p6; HP17, excerpt). The thermal strength is a search gene, so fitting every part still comes first.
@@ -47,7 +49,7 @@ changed" below).
 | topic | decision | where |
 |---|---|---|
 | Hierarchy | L0 hard constraints > L1 your part requirements (weight 3, any goal) > L2 HP56 > L3 other HP / partner documents (only where HP56 is silent) > L4 thermal / fused-area smoothness > L5 productivity, binding only when the volume is scarce | `knapsack_rules.LEVELS`, RULES.md |
-| Orientation lock | quality >= 0.5: the best orientation and its near-ties (0.05) only; below 0.5 the tolerance grows to 1.55 at quality 0. Relaxed searches: 0.35, then 0.9 | `orient_delta`, `RELAX_STEPS` |
+| Orientation lock | quality >= 0.5: the best orientation and its near-ties (0.05) only; below 0.5 the tolerance grows to 1.55 at quality 0. Relaxed searches: 0.35, then 0.9, for copies that fit in no locked orientation | `orient_delta`, `RELAX_STEPS` |
 | Floor first | Applies by scarcity (`floor_mode auto`): a compact pre-pack measures how full the box is; few parts need not sit on the plate. `always` = floor first whatever the scarcity, with a final settle pass; `off` = never | DESIGN 3.3 |
 | Fused-area limits | HP56 p6 asks to avoid drastic changes but gives no number; knapsack defaults: 40 % within 1 mm (50 % Fast), 25 % within 5 mm, peaks above 1.5x the reference area, first / last 3 mm below 1x. Settings `jump_1mm`, `jump_5mm`, `peak_x` | P-JUMPS, K24 |
 | Cross-section pass | Its only goal is the thermal profile; it may use extra height only while the volume is free; grouped families move as a whole | DESIGN 3.6 |
