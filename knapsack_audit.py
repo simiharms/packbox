@@ -1746,7 +1746,8 @@ class _Audit:
         """(index into ks of the reference copy, rotations): the family's up axis is the one most copies share (the
         z row of R, tolerance 1e-3; the first such copy is the reference); its rotations are the placed copies' own
         with that axis and every orientation of the part's list (t.orients) with that axis within the orientation
-        lock (penalty <= pen_lock; every one without a lock) - the best orientation and its Z spins (D5)"""
+        lock (penalty <= pen_lock; every one without a lock) - the best orientation and its Z spins (D5) - and the
+        reference copy's own Z spins (t.spins) whatever their penalty (a relaxed family)"""
         ups = [self.geo[k]["R"][2] for k in ks]
         cnt = [sum(1 for v in ups if np.abs(v - u).max() <= 1e-3) for u in ups]
         ref = int(np.argmax(cnt))
@@ -1754,11 +1755,16 @@ class _Audit:
         Rs = [self.geo[k]["R"] for k, u in zip(ks, ups) if np.abs(u - z0).max() <= 1e-3]
         ors, pen = list(getattr(t, "orients", None) or []), getattr(t, "penalty", None)
         lock = float(getattr(t, "pen_lock", float("inf")))
+        # the reference copy's own Z spins (the engine's spins of its candidate) count even when they are above the
+        # lock: a relaxed family uses them as well
+        oi = int(getattr(self.placed[ks[ref]], "orient_index", -1))
+        sb = getattr(t, "spin_base", None) or {}
+        own = set((getattr(t, "spins", None) or {}).get(sb.get(oi, oi), [])) | {oi}
         for j, R in enumerate(ors):
             R = np.asarray(R, float)
             if np.abs(R[2] - z0).max() > 1e-3:
                 continue
-            if np.isfinite(lock) and pen is not None and j < len(pen) and float(pen[j]) > lock + 1e-6:
+            if j not in own and np.isfinite(lock) and pen is not None and j < len(pen) and float(pen[j]) > lock + 1e-6:
                 continue
             Rs.append(R)
         out = []

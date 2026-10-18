@@ -769,7 +769,8 @@ def family_ref(ps):
 def level_quota(t, i, ctx, n):
     """(copies per level, levels) of a grouped family of n copies whose up axis is that of orientation i: as many side
     by side in one plane as the usable floor holds in a grid (footprint + the spacing the voxel packer keeps, either
-    way round) in the best of the family's Z rotations - every locked orientation with the same z row (and i itself) -
+    way round) in the best of the family's Z rotations - every locked orientation with the same z row, and i itself
+    with its Z spins (a relaxed family orientation, whose spins are not locked) -
     so a Z spin with a larger bounding box (45 deg) never lowers the quota and with it the cost of an extra level.
     With GROUP_SPLIT also no more than the level's fused area allows (LEVEL_FILL x peak_x x reference area over the
     copy's largest cross-section); the levels are then filled evenly (HP56 p17: a similar number at each level) - 7
@@ -785,7 +786,9 @@ def level_quota(t, i, ctx, n):
     W = np.array(s.box[:2], float) - 2 * s.wall_xy + g
     if t.orients is not None and i < len(t.orients):
         zi = np.asarray(t.orients[i][2], float)
-        js = [j for j in range(len(t.orients)) if (j == i or in_lock(t, j))
+        # i's own Z spins (family_set) count whether or not they are locked: a relaxed family uses them too
+        own = set((t.spins or {}).get((t.spin_base or {}).get(i, i), [i])) | {i}
+        js = [j for j in range(len(t.orients)) if (j in own or in_lock(t, j))
               and np.abs(np.asarray(t.orients[j][2], float) - zi).max() < 1e-3]
     else:
         js = [i]
