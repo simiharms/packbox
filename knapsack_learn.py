@@ -347,9 +347,11 @@ def job_record(summary, placed, templates, settings, store, name=""):
         U, J1, S = float(tr.get("J0") or 0.0), float(tr.get("J1") or 0.0), float(tr.get("soft_cap") or 0.0)
         r = max(0.0, float(sum(obj.values())) - U - J1)
         J_rb = U + J1 + (S * r / (S + r) if S > 0 else r)
+        tiers = dict(J0=round(U, 4), J1=round(J1, 4), soft_cap=S)   # build pairs compare these first (_build_pairs)
     else:                                                        # a summary of an engine before the tiered J
         obj = _unscale(ob.get("terms") or {}, lb)
         J_rb = float(sum(obj.values())) if obj else None
+        tiers = None
     J = ob.get("J")
     jumps = summary.get("jumps") or {}
     rid = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha1(json.dumps(
@@ -363,7 +365,7 @@ def job_record(summary, placed, templates, settings, store, name=""):
         build=dict(requested=summary.get("requested"), placed=summary.get("placed"),
                    height_mm=summary.get("used_height_mm"), density=summary.get("density"),
                    J=round(float(J_rb), 4) if lb and J_rb is not None else J,
-                   terms={k: round(float(v), 4) for k, v in obj.items()},
+                   terms={k: round(float(v), 4) for k, v in obj.items()}, tiers=tiers,
                    jumps={k: jumps.get(k) for k in ("max_rel_1mm_interior", "max_rel_5mm_interior", "peak_max",
                                                     "onset_max", "finish_max", "area_ref_cm2", "cost", "ok")},
                    relaxed=summary.get("relaxed_orientation") or []))
@@ -617,17 +619,23 @@ def _newest_ratings(store):
 
 def _build_pairs(store):
     """(x, y, 'build', offset) rows for the build-score model, of two rated builds the higher rating is the better:
-    x_k = term_b,k - term_a,k over BUILD_TERMS, offset = the difference of the other (unscaled) terms of J. Returns
-    (rows, number of rated builds with build terms)."""
+    x_k = term_b,k - term_a,k over BUILD_TERMS, offset = the difference of the other (unscaled) terms of J. Only pairs
+    with the same J0 and J1 (build tiers; a record without them: J0 = its 'unplaced' term, J1 0 - the linear J before
+    the tiers): the engine ranks two builds by J0, then J1, and only then by Js(r), which rises with r - so the
+    multipliers inside r decide nothing between builds that differ in a part or an L1 unit, and the raw soft terms
+    (thousands of units) must not be fitted against them. Returns (rows, number of rated builds with build terms)."""
     rated = []
     for jid, r in _newest_ratings(store).items():
-        terms = ((store.job(jid) or {}).get("build") or {}).get("terms") or {}
+        b = (store.job(jid) or {}).get("build") or {}
+        terms = b.get("terms") or {}
         if terms:
-            rated.append((r["rating"], terms))
+            tr = b.get("tiers") or {}
+            tier = (float(tr.get("J0", terms.get("unplaced", 0.0)) or 0.0), float(tr.get("J1") or 0.0))
+            rated.append((r["rating"], terms, tier))
     rows = []
     for i in range(len(rated)):
         for j in range(len(rated)):
-            if rated[i][0] > rated[j][0]:
+            if rated[i][0] > rated[j][0] and max(abs(a - b) for a, b in zip(rated[i][2], rated[j][2])) < 1e-3:
                 ta, tb = rated[i][1], rated[j][1]
                 x = np.array([float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in BUILD_TERMS])
                 if np.abs(x).sum() > 1e-9:

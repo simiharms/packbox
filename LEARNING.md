@@ -38,7 +38,9 @@ HP rule off or make it dominate everything. The terms of your explicit part requ
 holes critical) still count in every pair, as a fixed part of the score, but are never scaled. The build-score
 multipliers work the same way on five terms of J: height, thermal profile (jumps), homogeneity, centre and low.
 They act inside the soft block of J (Js, always below 150), so even at 2x no soft term can outweigh a requirement
-unit (J1, 200 or 500) or a part that fits (1000).
+unit (J1, 200 or 500) or a part that fits (1000). For the same reason two rated builds form a pair only when they
+have the same J0 and J1 (the job record keeps both): between builds that differ in a part or a requirement unit the
+packer never lets the soft terms decide, so such a pair says nothing about their multipliers.
 
 What learning never changes, following the rule hierarchy: hard constraints (box, gaps), your explicit part
 requirements (face roles, load axis, holes critical, grouping), the orientation-quality term of J (it contains those
