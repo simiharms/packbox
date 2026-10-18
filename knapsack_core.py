@@ -736,23 +736,46 @@ def part_gap(t, s):
     return g
 
 
+def family_ref(ps):
+    """the reference copy of a grouped family (a list of placements): the first copy whose up axis (the z row of its
+    rotation, tolerance 1e-3) the most copies share. The family's orientation, its level quota and the copies counted
+    'outside the family orientation' all refer to it, so one odd copy placed first does not count the others as odd."""
+    best, nb = ps[0], 0
+    for p in ps:
+        n = sum(1 for q in ps if np.abs(np.asarray(q.R[2]) - np.asarray(p.R[2])).max() <= 1e-3)
+        if n > nb:
+            best, nb = p, n
+    return best
+
+
 def level_quota(t, i, ctx, n):
-    """(copies per level, levels) of a grouped family of n copies in orientation i: as many side by side in one plane
-    as the usable floor holds in a grid (footprint + the spacing the voxel packer keeps, either way round), with
-    GROUP_SPLIT also no more than the level's fused area allows (LEVEL_FILL x peak_x x reference area over the copy's
-    largest cross-section); the levels are then filled evenly (HP56 p17: a similar number at each level) - 7 copies
-    at 3 per level: 3 / 2 / 2. The spacing is the part's gap (part_gap: dense parts 10 mm) as the exact packer keeps
-    it - r = Packer.dil_of(gap) empty voxels, (r + 1) x pitch between the parts - not the bare gap: a quota the packer
-    cannot reach charges J for levels no layout avoids."""
+    """(copies per level, levels) of a grouped family of n copies whose up axis is that of orientation i: as many side
+    by side in one plane as the usable floor holds in a grid (footprint + the spacing the voxel packer keeps, either
+    way round) in the best of the family's Z rotations - every locked orientation with the same z row (and i itself) -
+    so a Z spin with a larger bounding box (45 deg) never lowers the quota and with it the cost of an extra level.
+    With GROUP_SPLIT also no more than the level's fused area allows (LEVEL_FILL x peak_x x reference area over the
+    copy's largest cross-section); the levels are then filled evenly (HP56 p17: a similar number at each level) - 7
+    copies at 3 per level: 3 / 2 / 2. The spacing is the part's gap (part_gap: dense parts 10 mm) as the exact packer
+    keeps it - r = Packer.dil_of(gap) empty voxels, (r + 1) x pitch between the parts - not the bare gap: a quota the
+    packer cannot reach charges J for levels no layout avoids. The quota stays the bounding-box grid (not the real
+    capacity of round or nested parts): its margin is one the packer reaches."""
     if n <= 1:
         return max(n, 1), 1
     s = ctx.settings
-    lo, hi = orient_ext(t, i)
-    f = hi[:2] - lo[:2]
     pf = grid_pitch(s)
     g = (math.ceil((part_gap(t, s) + 0.75 * pf) / pf) + 1) * pf
     W = np.array(s.box[:2], float) - 2 * s.wall_xy + g
-    q = max(1, max(int(W[0] // (a + g)) * int(W[1] // (b + g)) for a, b in ((f[0], f[1]), (f[1], f[0]))))
+    if t.orients is not None and i < len(t.orients):
+        zi = np.asarray(t.orients[i][2], float)
+        js = [j for j in range(len(t.orients)) if (j == i or in_lock(t, j))
+              and np.abs(np.asarray(t.orients[j][2], float) - zi).max() < 1e-3]
+    else:
+        js = [i]
+    q = 1
+    for j in js:
+        lo, hi = orient_ext(t, j)
+        f = hi[:2] - lo[:2]
+        q = max(q, max(int(W[0] // (a + g)) * int(W[1] // (b + g)) for a, b in ((f[0], f[1]), (f[1], f[0]))))
     if GROUP_SPLIT and ctx.A_ref:
         a = float(np.max(orient_profile(t, i)))
         q = min(q, max(1, int(LEVEL_FILL * float(s.peak_x) * float(ctx.A_ref) / max(a, 1e-9))))
@@ -785,7 +808,8 @@ def group_terms(placed, ctx):
         r0 = 0.5 * math.sqrt(n * float((fp[:, 0] * fp[:, 1]).mean()))
         spread = max(0.0, r / max(r0, 1.0) - 1.0)
         lab, lv = family_levels(lo[:, 2])
-        quota, need = level_quota(ps[0].template, ps[0].orient_index, ctx, n)
+        ref = family_ref(ps)
+        quota, need = level_quota(ref.template, ref.orient_index, ctx, n)
         cnt = np.bincount(lab)
         level = float(max(0, len(lv) - need))
         over = float(np.maximum(cnt - quota, 0).sum())
@@ -798,8 +822,8 @@ def group_terms(placed, ctx):
         off = np.linalg.norm(mid[:, None, :2] - mid[None, :, :2], axis=2)
         st_off = max(5.0, 0.1 * float(fp.min()))
         stack = float((np.clip(1.0 - off / st_off, 0.0, 1.0) * ((gxy < 0) & zdis))[iu].sum())
-        z0 = ps[0].R[2]
-        ori = sum(1 for p in ps[1:] if np.abs(p.R[2] - z0).max() > 1e-3)
+        z0 = ref.R[2]
+        ori = sum(1 for p in ps if np.abs(p.R[2] - z0).max() > 1e-3)      # copies outside the majority up axis
         cost = (GROUP_W["spread"] * spread + GROUP_W["level"] * level + GROUP_W["over"] * over
                 + GROUP_W["balance"] * balance + GROUP_W["align"] * align + GROUP_W["stack"] * stack
                 + GROUP_W["orient"] * ori)
@@ -1198,9 +1222,10 @@ class Packer:
         mid = (lo + hi) / 2.0
         size = np.min(hi[:, :2] - lo[:, :2], axis=1)
         lab, lv = family_levels(lo[:, 2])
+        ref = family_ref(same)
         return dict(c=mid.mean(0)[:2] / self.pitch, base=float(np.median(lo[:, 2])), levels=lv,
-                    counts=np.bincount(lab, minlength=len(lv)), quota=level_quota(t, same[0].orient_index, self.ctx, t.qty)[0],
-                    lo=lo, hi=hi, mid=mid, size=size)
+                    counts=np.bincount(lab, minlength=len(lv)), quota=level_quota(t, ref.orient_index, self.ctx, t.qty)[0],
+                    lo=lo, hi=hi, mid=mid, size=size, ref=ref.orient_index)
 
     # ---- main loop
     def run(self, templates, order, seed=0, max_verify=300, topk=12, forced=None, state=None, snapshots=None,
@@ -1300,7 +1325,7 @@ class Packer:
             # forced gene first; the others are a fallback, tried only if none of those fits
             primary = None
             if pc_["grouped"] and same:
-                primary = self.family_set(t, same[0].orient_index)
+                primary = self.family_set(t, fam["ref"])
             elif forced is not None:
                 primary = self.family_set(t, forced[n]) if pc_["grouped"] else [forced[n]]
             seen, todo = set(), []
@@ -2317,7 +2342,7 @@ class FloorCompactor:
             tiers = [[i for i in ois if in_lock(t, i)], [i for i in ois if not in_lock(t, i)]]
             same = [q for q in self.placed if q.template is t]
             if self.ctx.part(t)["grouped"] and same:
-                fam = self.pk.family_set(t, same[0].orient_index)
+                fam = self.pk.family_set(t, family_ref(same).orient_index)
                 tiers = [fam] + [[i for i in tr if i not in fam] for tr in tiers]
             res = None
             for tier in tiers:
@@ -2594,8 +2619,9 @@ def groups_summary(placed, ctx):
         gxy, dz, neigh = family_pairs(lo, hi)
         iu = np.triu_indices(len(ps), 1)
         md = dz[iu][neigh[iu]]
-        z0 = ps[0].R[2]
-        spins = sorted({int(round(math.degrees(math.atan2(*(p.R @ np.linalg.inv(ps[0].R))[[1, 0], 0])))) % 360 for p in ps})
+        ref = family_ref(ps)
+        z0 = ref.R[2]
+        spins = sorted({int(round(math.degrees(math.atan2(*(p.R @ np.linalg.inv(ref.R))[[1, 0], 0])))) % 360 for p in ps})
         row = dict(template=name, grouping="grouped" if ctx.part(ps[0].template)["grouped"] else "scattered", members=len(ps),
                    orientation_same=all(np.abs(p.R[2] - z0).max() <= 1e-3 for p in ps), base_mm=round(float(np.median(lo[:, 2])), 1),
                    levels_mm=family_levels(lo[:, 2])[1], min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
