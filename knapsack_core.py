@@ -414,8 +414,9 @@ LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted m
 #   Js  SOFT_CAP x r / (SOFT_CAP + r), r = the sum of every continuous term (height, quality q x penalty, jumps,
 #       homog, center, low and the soft group terms GROUP_W), with the learned multipliers applied inside r
 # Js < SOFT_CAP < min(L1_UNIT) <= max(L1_UNIT) < OBJ_W unplaced: no continuous term (L2 .. L5, at any learned
-# multiplier) can pay for an L1 unit and no L1 unit for a part. Js rises strictly with r, so every trade-off between
-# continuous terms is the one of their plain sum. Every selection of a layout compares (unplaced copies, J).
+# multiplier) can pay for an L1 unit, and no single L1 unit for a part. Js rises strictly with r, so every trade-off
+# between continuous terms is the one of their plain sum. Every selection of a layout compares (unplaced copies, J),
+# so fitting comes first even where several L1 units add up to more than a part.
 OBJ_W = dict(unplaced=1000.0, height=100.0, quality=1.0, jumps=20.0, homog=5.0, center=2.0, low=2.0, group=2.0)
 SOFT_CAP = 150.0                    # Js < SOFT_CAP, whatever the continuous terms and the learned multipliers
 L1_UNIT = dict(level=500.0, orient=200.0, relaxed=200.0)     # J1 units (see above)
