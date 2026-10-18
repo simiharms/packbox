@@ -76,8 +76,8 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Conflicts:* K18
 
 **U-LOAD — Main load axis in the XY plane** (L1)  
-*Sources:* USER (set on the part); HP56 p19-20 (mechanical properties depend on the build direction)  
-*Rule:* The direction of highest service stress lies in the XY plane, where the properties are best.  
+*Sources:* USER (set on the part)  
+*Rule:* The direction of highest service stress set on the part lies in the XY plane (the owner's requirement; HP56 states no build-direction dependence of the mechanical properties).  
 *knapsack:* Optional per part load axis (in part coordinates); penalty |load axis . z|, weight 3.  
 *Terms:* load  
 *Conflicts:* K20
@@ -364,7 +364,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 *knapsack:* Embossed text faces down (p7, Fig 4).
 
 **K5 — Packing density target and how to measure it**  
-*HP56:* HP56 p5: 8-12 %; dense and mechanical jobs 8-10 %; > 20 % strongly discouraged. No definition of the volume.  
+*HP56:* HP56 p5: 8-12 %; p16 / p19: dense and mechanical jobs 8-10 %; p16: > 20 % strongly discouraged. No definition of the volume.  
 *Other HP / partner documents:* HPSS: density = occupied share of the build volume up to the highest part. HP1200: 'up to 20 % volumetric' is a material supply figure, not a quality target (excerpts).  
 *knapsack:* Advice against 8-12 % (dense / mechanical 8-10 %), measured up to the highest part.
 
@@ -411,7 +411,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 *knapsack:* Accuracy weights favour flat or sideways; look & feel and PA12W push away from vertical.
 
 **K18 — Holes / features in XY vs. tilting**  
-*HP56:* HP56 p11: critical features in XY, pins and holes vertical; p8 / p15 / p28: tilt > 20 deg for look, dense parts and abraded tops; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.  
+*HP56:* HP56 p11: critical features in XY, pins and holes vertical; p8 / p28: tilt > 20 deg for look and abraded tops; p15: dense parts at an angle; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.  
 *Other HP / partner documents:* HP17: cylinders vertical; rotate > 20 deg against stair-stepping (excerpts).  
 *knapsack:* The goal mix decides (accuracy: holes vertical; look: tilt); 'holes critical' x3.
 

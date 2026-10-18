@@ -128,8 +128,9 @@ RULES = [
               "axes (all cylinder axes if no hole is found) tilted from Z, full from 10 deg on.", terms=["holes"],
          conflicts=["K18"]),
     dict(id="U-LOAD", level=1, scope="orientation", title="Main load axis in the XY plane",
-         sources=["USER (set on the part)", "HP56 p19-20 (mechanical properties depend on the build direction)"],
-         rule="The direction of highest service stress lies in the XY plane, where the properties are best.",
+         sources=["USER (set on the part)"],
+         rule="The direction of highest service stress set on the part lies in the XY plane (the owner's requirement; "
+              "HP56 states no build-direction dependence of the mechanical properties).",
          impl="Optional per part load axis (in part coordinates); penalty |load axis . z|, weight 3.",
          terms=["load"], conflicts=["K20"]),
     dict(id="U-CRIT", level=1, scope="placement", title="Critical part: centre and low",
@@ -340,8 +341,8 @@ CONFLICTS = [
             "(probably a typo; p7 and Fig 4 agree with each other).", other="-",
          resolution={"hp": "Embossed text faces down (p7, Fig 4)."}),
     dict(id="K5", title="Packing density target and how to measure it",
-         hp="HP56 p5: 8-12 %; dense and mechanical jobs 8-10 %; > 20 % strongly discouraged. No definition of the "
-            "volume.",
+         hp="HP56 p5: 8-12 %; p16 / p19: dense and mechanical jobs 8-10 %; p16: > 20 % strongly discouraged. No "
+            "definition of the volume.",
          other="HPSS: density = occupied share of the build volume up to the highest part. HP1200: 'up to 20 % "
                "volumetric' is a material supply figure, not a quality target (excerpts).",
          resolution={"hp": "Advice against 8-12 % (dense / mechanical 8-10 %), measured up to the highest part."}),
@@ -393,8 +394,8 @@ CONFLICTS = [
             "walls (porosity, bubbles; PA12W colour).", other="-",
          resolution={"hp": "Accuracy weights favour flat or sideways; look & feel and PA12W push away from vertical."}),
     dict(id="K18", title="Holes / features in XY vs. tilting",
-         hp="HP56 p11: critical features in XY, pins and holes vertical; p8 / p15 / p28: tilt > 20 deg for look, dense "
-            "parts and abraded tops; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.",
+         hp="HP56 p11: critical features in XY, pins and holes vertical; p8 / p28: tilt > 20 deg for look and abraded "
+            "tops; p15: dense parts at an angle; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.",
          other="HP17: cylinders vertical; rotate > 20 deg against stair-stepping (excerpts).",
          resolution={"hp": "The goal mix decides (accuracy: holes vertical; look: tilt); 'holes critical' x3."}),
     dict(id="K19", title="Grouped copies: one orientation or varied Z rotation",
@@ -1543,7 +1544,7 @@ def process_advice(templates, placed, settings, density=None):
     if density is not None:
         lo, hi = (0.08, 0.10) if (dense or mech) else (0.08, 0.12)
         d = float(density)
-        src = "HP56 p5, p15, p19"
+        src = "HP56 p5, p16, p19"
         if d > 0.20 and dense:
             adv.append(f"Packing density {100 * d:.1f} % - above 20 % is strongly discouraged for dense parts. [HP56 p16]")
         elif d < lo:
