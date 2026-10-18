@@ -241,6 +241,12 @@ def clone_template(t, share=True):
     return c
 
 
+def geometry_seed(mesh):
+    """a random seed that only depends on the part geometry (vertices to 1 nm, faces)"""
+    v = np.ascontiguousarray(np.round(np.asarray(mesh.vertices, float), 6))
+    return zlib.crc32(np.ascontiguousarray(np.asarray(mesh.faces, np.int64)).tobytes(), zlib.crc32(v.tobytes()))
+
+
 # =========================================================================== loading
 def _mesh_from_shape(shape):
     verts, tris = shape.tessellate(TESS_TOL, 0.2)
@@ -1084,11 +1090,12 @@ class Packer:
     def _refine_orientations(self, t, Rs, pen, terms, prio):
         """Monte Carlo refinement of the orientation: random rotations around the best candidates with a shrinking
         step, scored with the fast penalty (no O-XSEC); a better orientation is re-scored with the cross-section term
-        and added as a new candidate. Deterministic per part name, so parallel processes see identical lists."""
+        and added as a new candidate. Deterministic per part geometry (not its name: pack() renames duplicates), so
+        parallel processes, a renamed copy and the Parts step see identical lists."""
         n_it = dict(fast=0, normal=24, thorough=48).get(self.s.orient_level, 24)
         if n_it == 0 or len(Rs) == 0:
             return Rs, pen, terms
-        rng = np.random.default_rng(zlib.crc32(t.name.encode()))
+        rng = np.random.default_rng(geometry_seed(t.mesh))
         Rs, pen, terms, new = list(Rs), np.asarray(pen, float), list(terms), []
         for k in np.argsort(pen)[:4]:
             Rb, step = Rs[k], 20.0
