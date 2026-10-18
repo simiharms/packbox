@@ -149,6 +149,7 @@ class Chain:
         self.sol = sol
         self.stride = max(1, -(-len(sol.seq) // MAX_SNAPS))
         self.evals, self.acc = 0, dict((m, 0) for m, _ in MOVES)
+        self.t_eval = 0.0                                   # s spent decoding (time mode: the first round's length)
         self.best = []                                      # [(J, key, sol, height, placed, layout)] best K, sorted
         self.new_best = False
         self.snaps = None
@@ -162,10 +163,12 @@ class Chain:
             n = max((n for n in self.snaps if n <= k), default=0)
             start = self.snaps[n] if n > 0 else None
         snaps = _Every(self.stride)
+        td = time.time()
         placed, unplaced = self.pk.run(self.templates, order, forced=forced, state=start, snapshots=snaps, exact=False,
                                        strategy=STRATEGIES[sol.strat], policy=policy)
         J = objective(placed, unplaced, self.pk.ctx)[0]
         self.evals += 1
+        self.t_eval += time.time() - td
         if accept:
             self._accept(sol, k, snaps)
         self._offer(sol, J, placed, unplaced)
@@ -284,7 +287,7 @@ class Chain:
 
     def report(self):
         placed, unplaced = self.layout
-        out = dict(J=self.J, T=self.T, evals=self.evals, acc=dict(self.acc),
+        out = dict(J=self.J, T=self.T, evals=self.evals, acc=dict(self.acc), t_eval=self.t_eval,
                    height=max((float(p.hi[2]) for p in placed), default=0.0),
                    placed=sum(self.pk.ctx.part(p.template)["count"] for p in placed),
                    best=[(b[0], b[2].seq, b[2].genes, b[2].strat, b[3], b[4], b[5], b[2].pol) for b in self.best]
@@ -425,7 +428,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
              under any load and for any number of worker processes. The wall clock is only a safety cap (EVALS_CAP x
              budget); info['stopped_by'] says 'time cap' when it fired. A time-budget run can be replayed with
              evals = its info['evaluations'] (it runs whole rounds too; a candidate the time budget skipped in the
-             finish is decoded in the replay).
+             finish is decoded in the replay) unless its first round was shortened (info['first_round_steps']: in time
+             mode the first round, too, has to end within the search time, judged by the start-up decodes).
     info['trace'] holds full-resolution J only (the greedy layout, then every better candidate of the finish): it is
     the best-so-far J and never rises. info['trace_coarse'] is the best J of the coarse decoder per round, starting with
     the greedy solution decoded on the coarse grid (another scale: 2x the pitch, expected gaps)."""
@@ -541,7 +545,14 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             info["trace_coarse"].append([round(time.time() - t0, 2), round(reports[0]["J"], 3), round(reports[0]["height"], 1),
                                          reports[0]["placed"]])
         take(reports)
-        t_round = 0.0
+        t_round, n_first = 0.0, steps
+        if not evals:                                    # time mode: the first round ends in time too - its length
+            per_step = max((sum(r.get("t_eval", 0.0) / max(1, r["evals"]) for c, r in last.items() if owner[c] == w)
+                            for w in range(nproc) if w not in dead), default=0.0)    # from the start-up decodes
+            n_first = int(np.clip((t_search - (time.time() - t0)) / max(per_step, 1e-6), 0, steps))
+            t_round = per_step * n_first
+            if n_first < steps:                          # a shorter first round (or none)
+                info["first_round_steps"] = n_first
         while True:
             el = time.time() - t0
             ev = sum(r["evals"] for r in last.values())
@@ -557,9 +568,10 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                     log(f"  optimizer: the time cap ({t_cap:.0f} s) stopped the search after {ev} of {evals} evaluations "
                         f"- this run is not reproducible")
                     break
-            elif el + t_round > t_search:                # the next round would end after the search time
+            elif el + t_round > t_search or (rnd_n == 0 and n_first < 1):   # the next round would end too late
                 info["stopped_by"] = "time"
                 break
+            n_steps = n_first if rnd_n == 0 else steps
             if cancel and cancel():
                 raise pc.Cancelled()
             tr0 = time.time()
@@ -567,7 +579,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 for w, cn in enumerate(conns):
                     if w not in dead:
                         try:
-                            cn.send(("run", {c: temps[c] for c in range(C) if owner[c] == w}, steps))
+                            cn.send(("run", {c: temps[c] for c in range(C) if owner[c] == w}, n_steps))
                         except (BrokenPipeError, OSError) as ex:
                             fail(w, type(ex).__name__)
                 reports = {}
@@ -577,7 +589,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 if not reports:
                     raise RuntimeError("every optimizer worker failed")
             else:
-                reports = host.run(temps, steps)
+                reports = host.run(temps, n_steps)
             t_round = time.time() - tr0
             gather(reports)
             rnd_n += 1
@@ -632,7 +644,11 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     out = (J_greedy, placed, unplaced)
     t_dec = 0.0
     for k, b in enumerate(cands):
-        if not evals and k > 0 and time.time() - t0 + t_dec > budget:
+        # time mode: a candidate only while it ends within the budget (the last decode's time); the first one has the
+        # reserve - it is skipped when the search ran past its end by more than half of that (a slow start-up): the
+        # greedy layout is already a valid full-resolution result
+        el = time.time() - t0
+        if not evals and (el + t_dec > budget if k > 0 else el > t_search + 0.5 * reserve):
             log(f"    candidates {k + 1}-{len(cands)}: skipped (budget)")
             break
         if cancel and cancel():
