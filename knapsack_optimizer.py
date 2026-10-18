@@ -14,7 +14,9 @@ orientations with a fast placement decoder. knapsack does the same:
             voxel check only and expected (not guaranteed) gaps: about one FFT pair per copy. The decoder state after every position is cached, so a
             change at position k re-decodes from k only.
   search    parallel tempering: C chains (C = 'attempts', in up to 'workers' processes) at geometric temperatures,
-            Metropolis acceptance on the holistic objective J (knapsack_core.objective); moves: swap two copies, move a
+            Metropolis acceptance on the holistic objective J (knapsack_core.objective), fitting first: a move that
+            leaves more copies out is rejected and one that places more accepted, whatever J says (several J1 units
+            can outweigh one part); moves: swap two copies, move a
             block of copies earlier or later, change an orientation gene, swap two genes, change a placement policy,
             change the strategy gene (a move that gives the same solution is not decoded);
             the chains exchange temperatures between rounds (replica exchange). Anytime: the best K distinct solutions
@@ -105,6 +107,11 @@ class _Every(dict):
     def __setitem__(self, n, v):
         if n % self.k == 0:
             super().__setitem__(n, v)
+
+
+def _n_unplaced(pk, layout):
+    """copies a decoded layout (placed, unplaced) leaves out (a small-parts cage counts its contents)"""
+    return sum(pk.ctx.part(t)["count"] for t, _ in layout[1])
 
 
 def gene_choices(t, pk):
@@ -307,7 +314,11 @@ class Chain:
             return
         J, layout = self._decode(sol, k)
         dJ = J - self.J
-        if dJ <= 0 or self.rng.random() < math.exp(-dJ / max(self.T, 1e-9)):
+        u = self.rng.random() if dJ > 0 else None
+        # fitting first (L0): a move that leaves more copies out is never accepted, one that places more always -
+        # several J1 units (500 per level) can outweigh one part's J0; between equal counts Metropolis on J
+        dn = _n_unplaced(self.pk, layout) - _n_unplaced(self.pk, self.layout)
+        if dn < 0 or (dn == 0 and (u is None or u < math.exp(-dJ / max(self.T, 1e-9)))):
             _, _, snaps, _, _, _ = self._last
             self._accept(sol, k, snaps)
             self.J, self.layout = J, layout
@@ -634,12 +645,15 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             gather(reports)
             rnd_n += 1
             improved = take(reports)
-            # replica exchange: neighbouring temperatures swap their chains with the Metropolis criterion
+            # replica exchange: neighbouring temperatures swap their chains with the Metropolis criterion, fitting
+            # first as in Chain.step: the chain that places more copies always takes the colder temperature
             ordr = sorted(reports, key=lambda c: temps[c])
             for a in range(rnd_n % 2, len(ordr) - 1, 2):
                 ca, cb = ordr[a], ordr[a + 1]
                 d = (1.0 / temps[ca] - 1.0 / temps[cb]) * (reports[ca]["J"] - reports[cb]["J"])
-                if d >= 0 or rng.random() < math.exp(d):
+                u = rng.random() if d < 0 else None
+                dn = reports[ca]["placed"] - reports[cb]["placed"]
+                if dn < 0 or (dn == 0 and (u is None or u < math.exp(d))):
                     temps[ca], temps[cb] = temps[cb], temps[ca]
             ev = sum(r["evals"] for r in last.values())
             bJ, bE = best
