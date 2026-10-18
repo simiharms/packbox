@@ -22,7 +22,7 @@ decide (the conflict id K* is cited); PASS; INFO = measurement or not applicable
 """
 from __future__ import annotations
 
-import math, traceback
+import math, re, traceback
 from types import SimpleNamespace
 
 import numpy as np
@@ -1793,9 +1793,31 @@ class _Audit:
                 return float(dz)
         return None
 
+    def relax_tol(self, t):
+        """the widest orientation tolerance a relaxed search of the engine used for part t: the steps of summary
+        relaxed_search (with the parts each step searched), else the stages 'greedy (relaxed d)' / 'optimizer (relaxed
+        d)' of objective.stages; None when no relaxed search ran (relax_orientation off, the run-time target used up,
+        or no part had a rejected orientation)"""
+        rs = self.summ.get("relaxed_search")
+        steps = rs.get("steps") if isinstance(rs, dict) else None
+        if isinstance(steps, list):
+            d = [float(x["delta"]) for x in steps if isinstance(x, dict) and x.get("delta") is not None
+                 and t.name in (x.get("parts") or [])]
+            return max(d) if d else None
+        d = []
+        for st in self.stages:
+            m = re.search(r"\(relaxed ([0-9.]+)\)", st)
+            if m:
+                d.append(float(m.group(1)))
+        return max(d) if d else None
+
     def _unplaced_test(self):
         if not self.unplaced:
             return
+        if self.s.relax_orientation and not any("relaxed" in st for st in self.stages):
+            self.add("FLOOR", "relaxed searches", "INFO", "no relaxed search ran", "-",
+                     "the engine skips them when the run-time target is used up or no part has a rejected orientation; "
+                     "unplaced copies are judged with the orientations the engine searched (the locked ones)")
         seen = set()
         for t, c in self.unplaced:
             if id(t) in seen:
@@ -1807,9 +1829,12 @@ class _Audit:
             except Exception:
                 Rs, tot = [np.eye(3)], np.zeros(1)
             mode = (t.rules or {}).get("orientation", "auto")
-            # allowed: the locked orientations, or with relax_orientation every one the relaxed searches may take
+            # allowed: the locked orientations, and every one a relaxed search that ran for the part could take
             q = pr.part_quality(t, self.s)
-            tol = max(orient_tol(q), RELAX_TOL[1]) if self.s.relax_orientation else orient_tol(q)
+            rt = self.relax_tol(t) if self.s.relax_orientation else None
+            tol = max(orient_tol(q), rt) if rt is not None else orient_tol(q)
+            how = ("relaxed searches included" if rt is not None else
+                   "relax_orientation off" if not self.s.relax_orientation else "no relaxed search ran for it")
             keep = [R for R, v in sorted(zip(Rs, tot), key=lambda x: x[1]) if mode != "auto" or v <= tot.min() + tol]
             req = self.base_gap(t)
             if t.info.get("dense") and self.s.dense_gap:
@@ -1825,12 +1850,11 @@ class _Audit:
             n = sum(1 for tt, _ in self.unplaced if tt is t)
             if hit is None:
                 self.add("FLOOR", f"{t.name} (x{n} unplaced)", "PASS", "no free region for its box in any allowed orientation",
-                         "unplaced parts do not fit", f"orientations within {tol:.2f} of the best"
-                         + (" (relaxed searches included)" if self.s.relax_orientation else " (relax_orientation off)"))
+                         "unplaced parts do not fit", f"orientations within {tol:.2f} of the best ({how})")
             else:
                 self.add("FLOOR", f"{t.name} (x{n} unplaced)", "FAIL", f"its bounding box fits at {np.round(hit[1], 0).tolist()} mm",
                          "unplaced parts do not fit", f"the packer left out a part that fits into free space (an orientation "
-                         f"within {tol:.2f} of the best" + (", the relaxed searches included)" if self.s.relax_orientation else ")"))
+                         f"within {tol:.2f} of the best; {how})")
 
     # =========================================================================== process
     def c_density(self):
