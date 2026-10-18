@@ -246,15 +246,18 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 5. **Global optimizer** (`knapsack_optimizer.py`). Parallel tempering: several chains change the order of the copies,
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
    gene (floor weight, corner bias, thermal strength, room look-ahead), decode each candidate with the greedy
-   placer on a coarse grid, accept by the build score J at their temperature (set from the soft block of the greedy
-   layout: even the hottest chain takes a move that costs a requirement unit with a probability below 1e-11), and
-   exchange states between rounds. The room gene switches the look-ahead of grouped copies off for some decodes:
+   placer on a coarse grid, accept fitting first - never a move that leaves more copies out, always one that places
+   more - and otherwise by the build score J at their temperature (set from the soft block of the greedy layout:
+   even the hottest chain takes a move that costs a requirement unit with a probability below 1e-11), and exchange
+   states between rounds. The room gene switches the look-ahead of grouped copies off for some decodes:
    where it costs a copy in a full box, a decode without it that fits every part wins. The best layouts are decoded
    again at full resolution with the exact check; the one with the fewest copies left over, then the lowest J, wins.
-   If copies are left over, the relaxed steps (orientation tolerance 0.35, then 0.9) continue from the best solution:
-   it is decoded again with the wider orientation lists, where only a copy that fits in no locked orientation takes a
-   relaxed one, and the optimizer goes on from it with its own seed. With the automatic budgets the steps share the
-   time the run-time target leaves after the later stages' budgets, so an over-full job runs close to the target.
+   (The coarse decoder tries a copy's gene and the best few locked orientations; a full-resolution decode tries
+   every locked one before it leaves the copy out.) If copies are left over, the relaxed steps (orientation
+   tolerance 0.35, then 0.9) continue from the best solution: it is decoded again with the wider orientation lists,
+   where only a copy that fits in no locked orientation at its turn takes a relaxed one, and the optimizer goes on
+   from it with its own seed. With the automatic budgets the steps share the time the run-time target leaves after
+   the later stages' budgets, so an over-full job runs close to the target.
 6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J; it never leaves a copy out that was placed.
    Then the **level merge**: a grouped family with more levels than it needs gets two of its levels re-placed
    together on one layer when there is room (a plate or long thin part no higher than the higher of the two levels
@@ -282,9 +285,9 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 
 The soft terms add up to r, and **Js = 150 × r / (150 + r)**: always below 150, so no soft term (at any learned
 weight) can pay for a J1 unit of 200 or 500, and no J1 unit for a part. Js rises with r, so the soft terms trade
-among themselves exactly as in their plain sum. Every selection of a layout (the attempts, the optimizer's best
-solutions and its finish, the relaxed steps, compaction) compares **(copies not placed, J)**, so fitting every part
-comes first even where several J1 units add up to more than a part. In the summary, `objective.terms` are the
+among themselves exactly as in their plain sum. Every selection of a layout (the attempts, the optimizer's moves,
+best solutions and finish, the relaxed steps, compaction) compares **(copies not placed, J)**, so fitting every
+part comes first even where several J1 units add up to more than a part. In the summary, `objective.terms` are the
 contributions to J (they add up to J: `unplaced` is J0, `quality` and `group` hold their J1 units, the soft terms
 their share of Js), `objective.terms_raw` the same terms uncompressed and without learned multipliers, and
 `objective.tiers` J0, J1, Js and r; the report and the app show the three tiers. The fused-area limits, the report's
@@ -312,8 +315,9 @@ with the engine of the strict orientation lock and the tiered J, the testbench r
 **The example job under the strict orientation lock.** From quality 0.5 every copy keeps its part's locked
 orientation and takes a relaxed one only when it fits in no locked orientation at its turn. The example job is
 over-full: with the default run time Normal (1 worker, seeds 0 / 1 / 2) it places 15 of 16 parts (F_lower_leg_4 left
-out) in 298 / 294 / 293 s at a mean HP penalty of 1.06, no copy relaxed. The 16 / 16 that earlier v4 builds reported
-came from before the strict lock, when a relaxed search could turn copies that also fitted locked.
+out) in 298 / 294 / 293 s at a mean HP penalty of 1.06, no copy relaxed (Quick, seed 0: 15 / 16 in 145 s). The
+16 / 16 that earlier v4 builds reported came from before the strict lock, when a relaxed search could turn copies
+that also fitted locked.
 
 With the default run time Normal the automatic budgets give the optimizer twice the greedy packing time, clipped
 to 60-240 s, and the compaction half of it (20-90 s); Quick gives 1x (20-180 s, v3's budget) and 0.3x (10-60 s).

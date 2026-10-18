@@ -25,10 +25,13 @@ changed" below).
   report lists the relaxed parts.
 * **Thermal quality:** the placement itself now avoids peaks, a heavy start and interior jumps of the fused area,
   measured against the job's reference area (part volume / compact height); the build score also wants a small
-  finish (HP56 p6; HP17, excerpt). Fitting every part comes first by construction: a part that does not fit costs
-  1000 (J0), above every other tier of J, and every selection of a layout compares (copies not placed, J); the
-  thermal terms are soft terms (Js, all of them together below 150), and while placing the thermal term is capped
-  below a grouped copy's level step. The thermal strength is also a search gene.
+  finish (HP56 p6; HP17, excerpt). Fitting every part comes first in every comparison: a part that does not fit
+  costs 1000 (J0), more than one requirement unit (J1) and the whole soft block, and every selection of a layout
+  and every move of the optimizer compares (copies not placed, J), so several J1 units never buy a part either; a
+  full-resolution decode leaves a copy out only after every locked candidate orientation (and in a relaxed step the
+  relaxed fallback) failed at its turn. The thermal terms are soft terms (Js, all of them together below 150),
+  and while placing the thermal term is capped below a grouped copy's level step. The thermal strength is also a
+  search gene.
 * **Grouping:** per part only. Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a second
   level only when the first is full, with a similar number of copies; later passes move a family only as a whole.
   Each base level beyond those the family's grid quota needs is a requirement unit of J (J1, 500). While placing, a
@@ -97,9 +100,15 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   tighter dilation with the exact check as the guarantee would pack denser; not changed, because it needs more
   exact checks per part.
 * Compaction can overrun its time budget by up to ~40 % (one ruin & recreate move re-places several parts).
-* The optimizer's coarse decoder can place more copies than the full-resolution decode of the same solution (the
-  example job: 15 copies on the coarse grid, 14 at full resolution); the finish decodes only the best few
-  candidates again, so such a layout can be missed.
+* The optimizer's coarse decoder (2x coarser grid, voxel check only, expected gaps) can place more copies than the
+  full-resolution decode of the same solution, which tries every locked orientation of a copy before it leaves the
+  copy out; the finish decodes only the best few candidates again, so such a layout can be missed. Measured
+  (1 worker): the example job, seed 0, time mode - the first finish candidate places 15 copies on the coarse grid
+  and 14 at full resolution, the second 15 in both; job2, seed 1, 400 evaluations - three candidates that place
+  every copy on the coarse grid leave one out at full resolution, and the relaxed 0.9 step then finds a 15 / 15
+  layout with no copy relaxed. (In earlier v4 builds a full-resolution decode tried only a copy's gene and the
+  best few locked orientations; most of the copies lost there - job2, seed 0: 14 / 15, now 15 / 15 - were lost to
+  that limit, not to the coarse grid.)
 * Short optimizer budgets (30 s) give only a few rounds on big jobs; most of the gain then comes from compaction
   and the cross-section pass. The automatic optimizer budget is twice the greedy time, clipped to 60-240 s (run time
   Normal), or the greedy time clipped to 20-180 s (Quick); see README, Performance.
