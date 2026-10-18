@@ -1423,9 +1423,13 @@ class Packer:
                     if i < len(t.orients) and entry(i) is not None:
                         todo.append((-1.0, i))
                 cand = [i for i in cands if i not in primary]
-                if forced is not None:                       # decoder: only the best few as a fallback
+                if forced is not None:
+                    # decoder: the relaxed fallback the best few; the locked ones the best few in the coarse decoder
+                    # (speed), but every one (deduped by kernel in entry) in a full-resolution decode - a copy is
+                    # left out, or takes a relaxed orientation, only when no locked one fits at its turn (L0, D5)
                     best_few = lambda c: sorted(c, key=lambda i: float(t.penalty[i]))[:max(6, s.fine_k)]
-                    cand = best_few([i for i in cand if in_lock(t, i)]) + best_few([i for i in cand if not in_lock(t, i)])
+                    lk = [i for i in cand if in_lock(t, i)]
+                    cand = (lk if exact else best_few(lk)) + best_few([i for i in cand if not in_lock(t, i)])
                 rest = sorted((lb, i) for i in cand if in_lock(t, i) for lb in [entry(i)] if lb is not None)
                 todo += [(float("inf"), i) for _, i in rest]
             else:
@@ -2503,9 +2507,16 @@ class FloorCompactor:
             return self.pk.family_set(t, p.orient_index)
         if p is not None and (t.rules.get("orientation") == "fixed" or t.source == CAGE_SRC):
             return [p.orient_index]
-        # the locked orientations (a relaxed one only for a copy that has one already, or as refill's fallback)
+        # the locked orientations (a relaxed one only for a copy that has one already, or as refill's fallback): a
+        # move the best few, the refill of a leftover copy every one (one per kernel) - as a full-resolution decode,
+        # it takes a relaxed orientation only when no locked one fits (L0, D5)
         idx = [int(i) for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)], kind="stable")]
-        ois = [i for i in idx if in_lock(t, i)][:max(1, self.s.fine_k)]
+        ois = [i for i in idx if in_lock(t, i)]
+        if p is None:
+            seen = set()
+            ois = [i for i in ois if not (self.pk.kernel(t, i)[3] in seen or seen.add(self.pk.kernel(t, i)[3]))]
+        else:
+            ois = ois[:max(1, self.s.fine_k)]
         if p is not None and p.orient_index not in ois:
             ois = [p.orient_index] + ois[:-1]
         if p is None:                                    # leftover copies: relaxed, then the rejected orientations last
