@@ -69,3 +69,15 @@ export const penaltyWord = (p) => (p < 0.3 ? 'very good' : p < 1 ? 'compromise' 
 /* the Parts step scores with the learned multipliers the packer uses (X-Learned of the preview, 'learned' of the
    issue map: the model version, empty = the rule book's weights): the labels say so */
 export const learnedTag = (v) => (v ? ` · learned weights v${esc(v)}` : '');
+
+/* sliders: the filled part of the track (style.css draws it from --pct). User drags update at once; values set by
+   code (presets, settings, the coupled goal bars) are picked up by a light periodic pass. */
+export function paintRanges(root = document) {
+  root.querySelectorAll('input[type=range]').forEach((el) => {
+    const mn = el.min === '' ? 0 : +el.min, mx = el.max === '' ? 100 : +el.max;
+    const p = `${Math.max(0, Math.min(100, (100 * (+el.value - mn)) / ((mx - mn) || 1)))}%`;
+    if (el.style.getPropertyValue('--pct') !== p) el.style.setProperty('--pct', p);
+  });
+}
+document.addEventListener('input', (e) => { if (e.target?.type === 'range') paintRanges(e.target.closest('div, label, form') || document); }, true);
+setInterval(() => paintRanges(), 250);

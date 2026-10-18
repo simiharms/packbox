@@ -897,7 +897,7 @@ function renderGroups(s) {
     return lv.length ? `<span class="nowrap">${lv.length === 1 ? '✓ one plane' : `${lv.length} levels`}</span> · <span class="nowrap">${lv.map((z) => fmt(z, 0)).join(' / ')} mm</span>` : '–';
   };
   $('groups').innerHTML = `<table class="tbl"><tr><th>part</th><th>copies</th><th>same orientation</th><th>bottoms</th><th>per level</th><th>shuffled</th></tr>${g.map((x) => `<tr>
-    <td>${esc(x.template).replace(/_/g, '_<wbr>')}</td><td>${Array.isArray(x.members) ? x.members.length : x.members}</td>
+    <td class="nowrap">${esc(x.template)}</td><td>${Array.isArray(x.members) ? x.members.length : x.members}</td>
     <td>${x.orientation_same ? `✓${x.z_spins_deg?.length > 1 ? ` · ${x.z_spins_deg.length} Z spins` : ''}` : '<span class="bad">no</span>'}</td>
     <td>${levels(x)}</td><td>${(x.per_level || []).join(' / ') || '–'}</td>
     <td>${x.aligned == null ? '–' : x.aligned ? `<span class="bad">${x.aligned} lined up</span>` : '✓'}</td></tr>`).join('')}</table>

@@ -395,7 +395,7 @@ async function fillFaceIds() {
 function renderFaces() {
   const faces = cur.rules.faces || [], colors = CFG.face_role_colors;
   $('pd-faces').innerHTML = faces.length ? faces.map((f, i) => `<div class="face" data-i="${i}">
-      <i class="sw" style="background:${colors[f.role] || '#ec4899'}"></i>
+      <i class="sw" style="background:${colors[f.role] || '#d55181'}"></i>
       <select class="frole" aria-label="face role">${Object.keys(CFG.rulebook.face_roles).map((k) => `<option value="${k}" ${k === f.role ? 'selected' : ''}>${esc(ctx.roleLabel(k))}</option>`).join('')}</select>
       <span class="finfo">${f.face_ids ? `${f.face_ids.length} tri.` : '–'}${f._info ? ` · ${fmt(f._info.area_mm2 / 100, 1)} cm²${f._info.planar ? ' · planar' : ''}` : ''}</span>
       <label class="fcrease" title="edges sharper than this bound the region (dihedral angle)">edge ≥ <input type="number" min="1" max="89" step="1" value="${Math.round(f.crease_deg ?? 25)}">°</label>
@@ -424,7 +424,7 @@ function drawOverlays() {
     if (!f.face_ids?.length) continue;
     if (outline) {                                   // issue map: the region's border only, its faces keep the issue colours
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(regionBorder(pos, f.face_ids), 3));
-      const ln = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: CFG.face_role_colors[f.role] || 0xec4899, depthTest: false, transparent: true }));
+      const ln = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: CFG.face_role_colors[f.role] || 0xd55181, depthTest: false, transparent: true }));
       ln.renderOrder = 10; ln.userData.overlay = true; ln.userData.noAO = true; ln.raycast = () => {};
       c.obj.add(ln);
       continue;
@@ -432,7 +432,7 @@ function drawOverlays() {
     const arr = new Float32Array(f.face_ids.length * 9);
     f.face_ids.forEach((id, k) => arr.set(pos.subarray(9 * id, 9 * id + 9), 9 * k));
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: CFG.face_role_colors[f.role] || 0xec4899, transparent: true, opacity: 0.78,
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: CFG.face_role_colors[f.role] || 0xd55181, transparent: true, opacity: 0.78,
       depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     m.userData.overlay = true; m.userData.noAO = true; m.raycast = () => {};
     c.obj.add(m);

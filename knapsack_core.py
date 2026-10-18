@@ -2861,8 +2861,9 @@ def expand_cage(placed, comp, cage_t, sub):
 
 
 # =========================================================================== output
-PALETTE = [(0.40, 0.45, 0.55), (0.85, 0.85, 0.80), (0.30, 0.55, 0.85), (0.95, 0.60, 0.20), (0.45, 0.70, 0.40),
-           (0.75, 0.35, 0.40), (0.55, 0.40, 0.70), (0.90, 0.80, 0.30), (0.35, 0.70, 0.70), (0.60, 0.50, 0.40)]
+# part colours: the dataviz categorical palette (validated for colour-blind separation; mid lightness, so a part
+# reads on the light and the dark viewer); names are always shown next to them
+PALETTE = [(0.165, 0.471, 0.839), (0.922, 0.408, 0.204), (0.106, 0.686, 0.478), (0.929, 0.631, 0.000), (0.910, 0.482, 0.643), (0.000, 0.514, 0.000), (0.384, 0.314, 0.839), (0.890, 0.286, 0.282)]
 
 
 def mesh_to_tessellated(mesh):

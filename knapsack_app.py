@@ -43,7 +43,8 @@ CLIENT_HEADER = "X-Knapsack"
 SIMPLE_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
 JSON_CAP = 32_000_000            # largest JSON request body (face roles with their face ids included)
 UPLOAD_CAP = 1_000_000_000       # largest part file of an upload
-FACE_ROLE_COLORS = {"cosmetic": "#ec4899", "datum": "#22c55e", "text_embossed": "#f59e0b", "text_debossed": "#8b5cf6"}
+# face roles: categorical set validated (dataviz) on the light (#f7f7f7) and dark (#161616) viewer, always labelled
+FACE_ROLE_COLORS = {"cosmetic": "#d55181", "datum": "#008300", "text_embossed": "#c98500", "text_debossed": "#3987e5"}
 FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
                "off": "Off: no floor preference"}
 RUN_TIMES = {"normal": "Normal (up to ~5 min)", "quick": "Quick"}
@@ -909,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
         if regions or cos:
             mm.unmerge_vertices()                         # crisp face colours (no bleeding onto neighbours)
         for role, f in regions:                           # face roles in their colour (as in the part popup)
-            h = FACE_ROLE_COLORS.get(role, "#ec4899")
+            h = FACE_ROLE_COLORS.get(role, "#d55181")
             fc[f] = (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16), 255)
         for n in cos:                                     # v2 cosmetic normals
             nn = np.array(n, float) / (np.linalg.norm(n) + 1e-12)
