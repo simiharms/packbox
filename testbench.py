@@ -16,7 +16,10 @@ Jobs (--jobs, default all but api):
   single   one part per job: class x goal x quality, audited
   holistic many parts per job and rule scenarios: per-part grouping (one plane, further levels), thermal start /
            finish, orientation lock and relaxed search, floor modes, materials, scarce volume, audited
-  trap     optimizer traps: instances with a known better layout that greedy placement misses
+  trap     optimizer traps: instances with a known better layout that greedy placement misses; traps of the rule
+           hierarchy and of grouped levels (job files in test/traps: a plate that must fit, grouped plates on one
+           level, grouped rings on no more levels than needed); static checks of the level quota under a 45 deg Z
+           spin and of the tiered objective's bounds
   robust   open mesh, inverted normals, multi-body, tiny, oversize, inch-scale: load and pack without a crash
   random   --random N parts of random kinds, sizes, orientations and formats: analysis + one holistic job
   api      the app's endpoints on an in-process server (404 / 501 = FAIL; INFO and skipped with --lenient)
@@ -60,6 +63,19 @@ TB_CHECKS = {
                ["USER 2026-10-17 (requirement 4)"] + RULE_BY_ID["U-FACE"]["sources"][:2]),
     "TRAP": ("Optimizer trap: the known better layout is found (all parts placed, height within the known one)",
              ["USER 2026-10-17 (requirement 3)", "DESIGN 3.5"]),
+    "HIER-FIT": ("Rule hierarchy trap: a part whose fused-area profile costs a lot (L4) is placed all the same - fitting "
+                 "every part (L0) comes first", ["knapsack_rules.LEVELS", "USER 2026-10-17"]),
+    "HIER-GROUP": ("Rule hierarchy trap: grouped copies share one level (U-GROUP, L1) against the thermal pull (P-JUMPS, "
+                   "L4); the greedy placement too at the strongest floor and thermal genes", ["knapsack_rules.LEVELS",
+                                                                                            "USER 2026-10-17", "HP56 p17"]),
+    "GROUP-RING": ("Grouped rings: no more base levels than needed - a centred first copy must not block its level",
+                   ["USER 2026-10-17", "HP56 p17"]),
+    "GROUP-LEVELS": ("Holistic grouped families: base levels vs. the audit's needed count (U-GROUP 'levels vs needed')",
+                     ["USER 2026-10-17", "HP56 p17"]),
+    "QUOTA-SPIN": ("The level quota of a grouped family does not drop when its copies use a 45 deg Z spin (engine "
+                   "level_quota, audit level_need)", ["PB", "HP56 p17"]),
+    "TIER-BOUNDS": ("Static bounds of the tiered objective: Js < SOFT_CAP < every L1 unit < an unplaced part; the "
+                    "placement's saturated thermal pull below a grouped copy's level step", ["knapsack_rules.LEVELS", "PB"]),
     "ROBUST": ("Broken, multi-body, tiny, oversize and inch-scale files load (or fail clearly) and pack", ["PB"]),
     "LOAD": ("Part files load and are analysed", ["PB"]),
     "CRASH": ("The packing job finishes without an exception", ["PB"]),
@@ -75,11 +91,12 @@ PROFILES = {
                   goals=("balanced",), qualities=(0.5,),
                   holistic=("mix", "tpu", "pa12w", "flat_parallel", "group_plane", "group_levels", "thermal_ends",
                             "orient_lock", "orient_relax"),
-                  traps=("centre",), formats=("stl",), orient="fast", budget=4.0),
+                  traps=("centre", "hier_fit", "hier_group", "group_ring"), formats=("stl",), orient="fast", budget=4.0),
     "standard": dict(kinds=ALL_KINDS, goals=("look", "accuracy", "mechanical"), qualities=(0.5,),
                      holistic=("mix", "floor_always", "floor_off", "pa12w", "tpu", "scarce", "flat_parallel", "group_plane",
                                "group_levels", "thermal_ends", "jump_limits", "orient_lock", "orient_relax", "orient_norelax"),
-                     traps=("centre", "plates"), formats=("step", "stl", "3mf"), orient="normal", budget=15.0),
+                     traps=("centre", "plates", "hier_fit", "hier_group", "group_ring"), formats=("step", "stl", "3mf"),
+                     orient="normal", budget=15.0),
     "full": dict(kinds=ALL_KINDS, goals=("balanced", "look", "accuracy", "mechanical"), qualities=(0.2, 0.8),
                  holistic=None, traps=None, formats=("step", "stl", "3mf"), orient="normal", budget=40.0),
 }
@@ -134,6 +151,32 @@ TRAPS = {
     "plates": ("plate", dict(L=100.0, W=80.0, T=4.0), 4, dict(critical=True), (228.0, 188.0, 27.0),
                "four 100 x 80 x 4 plates in a 2 x 2 grid on the floor; usable height 12 mm"),
 }
+# traps of the rule hierarchy (knapsack_rules.LEVELS: J = J0 + J1 + Js, fitting first) and of grouped levels: job files
+# with STL fixtures in test/traps, or built here (group_ring). Deterministic: an evaluation budget, not a time budget
+TEST_DIR = Path(__file__).parent / "test"
+TRAP_DIR = TEST_DIR / "traps"
+TRAP_EVALS = 60
+JOB_TRAPS = {
+    # name: (check id, job file in TRAP_DIR or None (built here), the known layout)
+    "hier_fit": ("HIER-FIT", "hier_fit.json", "all 5 placed in 380 x 284 x 280: the 300 x 240 x 3 plate flat (upright "
+                 "only) and four D50 x 260 tubes; the plate's fused-area jumps (L4) must not leave it out (L0)"),
+    "hier_group": ("HIER-GROUP", "hier_group.json", "the 4 grouped 100 x 80 x 3 plates side by side on one level, four "
+                   "D50 x 200 tubes beside them in 380 x 284 x 380; the greedy placement too at STRATEGIES[4] (floor "
+                   "x2.5) and STRATEGIES[10] (thermal x2)"),
+    "group_ring": ("GROUP-RING", None, "6 grouped annuli OD 146 / ID 126 / 3 mm (warpage-prone plates, centre pull) "
+                   "with 2 lid stems and a lower leg (test/) in 380 x 284 x 380: 2 rings side by side per level, 3 "
+                   "levels - a centred first ring leaves 107 mm per side and blocks its level"),
+}
+RING = dict(od=146.0, id=126.0, h=3.0, qty=6, box=(380.0, 284.0, 380.0),
+            fillers=(("F_lid_stem.stl", 2), ("F_lower_leg.stl", 1)))
+# greedy placements checked besides the packing job: knapsack_optimizer.STRATEGIES indices (None: the seed-0 greedy run
+# pack() starts from) - the strongest floor (x2.5) and thermal (x2) genes for the grouped plates, the plain greedy for
+# the rings (without the room look-ahead it opens one level per ring)
+TRAP_GREEDY = {"hier_group": (4, 10), "group_ring": (None,)}
+# holistic jobs with grouped families: the GROUP-LEVELS row when a family has more base levels than the audit's needed
+# count - FAIL (expected to hold) or WARN (a known gap: a joint re-placement of more than two copies' levels); a FAIL
+# of the audit's joint test (room found) stays a FAIL either way
+HOLISTIC_LEVELS = {"group_levels": "FAIL", "group_plane": "WARN"}
 
 
 # =========================================================================== helpers
@@ -172,9 +215,13 @@ def optimizer_available():
 
 
 # =========================================================================== jobs
+LAST = {}                                # the layout of the last packing job (run_job): placed, unplaced, summary
+
+
 def run_job(name, templates, settings, outdir, log, write_files=False, kind="single"):
-    """pack, audit, (rows, job row). An exception of the engine gives a CRASH row."""
+    """pack, audit, (rows, job row). An exception of the engine gives a CRASH row. The layout stays in LAST."""
     t0 = time.time()
+    LAST.clear()
     for t in templates:                                  # fresh caches: every job prepares its own orientations
         t.pts = None; t.kernels = {}; t.profiles = {}
     requested = sum(int(t.qty) for t in templates)
@@ -186,6 +233,7 @@ def run_job(name, templates, settings, outdir, log, write_files=False, kind="sin
         return [row(name, "-", "CRASH", "ERROR", f"{type(ex).__name__}: {ex}", "no exception",
                     traceback.format_exc()[-1500:])], None
     t1 = time.time()
+    LAST.update(placed=placed, unplaced=unplaced, summary=summ)
     rows = [dict(r, job=name) for r in pa.audit(summ, placed, unplaced, templates, settings)]
     rows.append(row(name, "-", "CRASH", "PASS", f"packed in {t1 - t0:.1f} s, audited in {time.time() - t1:.1f} s", "no exception"))
     real = [p for p in placed if p.template.source != pa.CAGE_SOURCE]
@@ -314,6 +362,212 @@ def job_trap(name, a, prof, out, log):
     res.append(row(f"trap_{name}", part.name, "TRAP", "PASS" if ok and not l0 else "FAIL", got, known,
                    "" if ok else "the optimizer misses the known better layout (requirement 3)"))
     return res, jr
+
+
+def load_job(path):
+    """(templates, settings dict) of a knapsack job file (knapsack.py --job): part files relative to the job's folder"""
+    job = json.loads(Path(path).read_text())
+    ts = []
+    for it in job["items"]:
+        f = Path(it["file"])
+        got = pc.load_file(f if f.is_absolute() else Path(path).parent / f, int(it.get("qty", 1)), "solid",
+                           it.get("rules") or {}, it.get("name"))
+        for t in got:
+            t.qty = int(it.get("qty", 1))
+        ts += got
+    return ts, {k: v for k, v in job.items() if k != "items"}
+
+
+def ring_job(out):
+    """the GROUP-RING job: 6 grouped annuli (an STL generated with trimesh) and the fillers from test/"""
+    import trimesh
+    out.mkdir(parents=True, exist_ok=True)
+    f = out / f"ring_{RING['od']:g}_{RING['id']:g}_{RING['h']:g}.stl"
+    m = trimesh.creation.annulus(r_min=RING["id"] / 2, r_max=RING["od"] / 2, height=RING["h"], sections=128)
+    m.apply_translation(-m.bounds[0])
+    m.export(f)
+    ts = pc.load_file(f, RING["qty"], "solid", dict(grouping="grouped"), "ring")
+    for t in ts:
+        t.qty = RING["qty"]
+    for name, qty in RING["fillers"]:
+        got = pc.load_file(TEST_DIR / name, qty, "solid", {})
+        for t in got:
+            t.qty = qty
+        ts += got
+    return ts, dict(box=RING["box"])
+
+
+def greedy_layout(templates, settings, strategy):
+    """one greedy placement (no optimizer) of the job with a strategy gene, as pack() prepares it: (placed, unplaced)"""
+    from knapsack_rules import reclassify
+    pk = pc.Packer(settings, log=None)
+    for t in templates:
+        t.pts = None; t.kernels = {}; t.profiles = {}; t.orients = None; t.ext = {}
+        reclassify(t, settings)
+        pk.prepare(t)
+    ctx, _ = pc.scarcity(templates, settings, None)
+    pk.ctx = ctx
+    return pk.run(templates, pc.make_orders(templates, settings, 1)[0], seed=0, strategy=strategy)
+
+
+def level_text(fl):
+    return (f"{len(fl['levels'])} level(s) {fl['per_level']} at {', '.join(f'{z:.1f}' for z in fl['levels'])} mm, "
+            f"{fl['needed']} needed ({fl['quota']} per level)")
+
+
+def job_trap_job(name, a, prof, out, log):
+    """a trap of JOB_TRAPS: the packing job (audited) and its check row, then the greedy placements of TRAP_GREEDY
+    (hier_group: the strongest floor and thermal genes; group_ring: the seed-0 greedy). Without knapsack_optimizer:
+    INFO, as job_trap"""
+    rid, jf, known = JOB_TRAPS[name]
+    job = f"trap_{name}"
+    try:
+        ts, cfg = load_job(TRAP_DIR / jf) if jf else ring_job(out / "trap")
+    except Exception as ex:
+        return [row(job, "-", "LOAD", "ERROR", f"{type(ex).__name__}: {ex}", "loads", traceback.format_exc()[-900:])], None
+    st = dict(cfg, box=tuple(cfg.get("box") or a.box), optimizer_evals=TRAP_EVALS,
+              optimizer_time=max(10.0, 2 * float(prof["budget"])))
+    s = settings_for(a, prof, **st)
+    res, jr = run_job(job, ts, s, out / "jobs", log, False, "trap")
+    if jr is None:
+        return res, None
+    grouped = [t for t in ts if (t.rules or {}).get("grouping") == "grouped"]
+    l0 = [r for r in res if r["rule"] in ("INV-box", "INV-gap", "C-BOX", "C-GAP") and r["status"] == "FAIL"]
+    got = f"{jr['placed']}/{jr['parts']} placed, height {jr['height_mm']} mm, J {jr['J']}"
+    placed_all = jr["unplaced"] == 0
+    if rid == "HIER-FIT":
+        ok, why = placed_all, "a part left out: fitting (L0) did not come first"
+    else:
+        fams, bad = [], []
+        for t in grouped:
+            fl = pa.family_levels(LAST.get("placed") or [], ts, s, t.name)
+            if fl is None:
+                continue
+            fams.append(f"{t.name} {level_text(fl)}")
+            if (len(fl["levels"]) > 1 if rid == "HIER-GROUP" else len(fl["levels"]) > fl["needed"]):
+                bad.append(t.name)
+        got += "; " + "; ".join(fams)
+        ok = placed_all and not bad and bool(fams)
+        why = (f"{', '.join(bad)}: more base levels than " + ("one" if rid == "HIER-GROUP" else "needed")
+               if bad else "a part left out" if not placed_all else "no grouped family placed")
+    if not optimizer_available():
+        res.append(row(job, name, rid, "INFO", got, known, "knapsack_optimizer is not importable: trap skipped"))
+        return res, jr
+    res.append(row(job, name, rid, "PASS" if ok and not l0 else "FAIL", got, known, "" if ok else why))
+    import knapsack_optimizer as po
+    for k in TRAP_GREEDY.get(name, ()):
+        label = f"{name} greedy " + ("(seed 0)" if k is None else f"STRATEGIES[{k}]")
+        try:
+            pl, un = greedy_layout(ts, s, None if k is None else po.STRATEGIES[k])
+            fams = [(t.name, pa.family_levels(pl, ts, s, t.name)) for t in grouped]
+            fams = [(n, fl) for n, fl in fams if fl is not None]
+            bad = [n for n, fl in fams if (len(fl["levels"]) > 1 if rid == "HIER-GROUP" else len(fl["levels"]) > fl["needed"])]
+            res.append(row(job, label, rid, "FAIL" if bad or not fams else "PASS",
+                           f"{len(pl)} placed; " + "; ".join(f"{n} {level_text(fl)}" for n, fl in fams),
+                           ("one level" if rid == "HIER-GROUP" else "levels <= needed") + " in the greedy placement"
+                           + ("" if k is None else f" with the strategy gene {po.STRATEGIES[k]}"),
+                           ((f"{', '.join(bad)}: the placement score splits the family (the thermal pull outweighs the "
+                             "level step)" if rid == "HIER-GROUP" else f"{', '.join(bad)}: a copy placed without "
+                             "looking ahead blocks the room of the next one on its level")
+                            if bad else ("no grouped family placed" if not fams else ""))))
+        except Exception as ex:
+            res.append(row(job, label, rid, "ERROR", f"{type(ex).__name__}: {ex}", "runs", traceback.format_exc()[-900:]))
+    return res, jr
+
+
+def job_static(out, log):
+    """QUOTA-SPIN and TIER-BOUNDS: checks of the engine and the audit without packing"""
+    rows = []
+    try:
+        for lab, ok, val in pa.tier_bounds() or [("tiers", False, "knapsack_core has no SOFT_CAP / L1_UNIT")]:
+            rows.append(row("static", lab, "TIER-BOUNDS", "PASS" if ok else "FAIL", val, lab,
+                            "" if ok else "the rule hierarchy is not a hierarchy: a lower tier can pay for a higher one"))
+    except Exception as ex:
+        rows.append(row("static", "-", "TIER-BOUNDS", "ERROR", f"{type(ex).__name__}: {ex}", "runs", traceback.format_exc()[-900:]))
+    try:
+        rows += quota_spin(out / "static")
+    except Exception as ex:
+        rows.append(row("static", "-", "QUOTA-SPIN", "ERROR", f"{type(ex).__name__}: {ex}", "runs", traceback.format_exc()[-900:]))
+    log(f"  static: {len(rows)} checks, {sum(1 for r in rows if r['status'] != 'PASS')} not PASS")
+    return rows
+
+
+def quota_spin(out):
+    """8 grouped 100 x 80 x 3 plates lying flat (test/traps, 'upright': as imported, Z spins only): a 45 deg Z spin
+    has a 127 mm square bounding box (2 per level in the grid) against 100 x 80 (9 per level). The quota must come
+    from the best of the
+    family's locked Z spins: the engine's level_quota at the 45 deg orientation equals the one at 0 deg, and the
+    audit's count for copies placed at 45 deg equals the one for copies at 0 deg"""
+    from knapsack_rules import reclassify
+    from scipy.spatial.transform import Rotation
+    n = 8
+    s = pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0), orient_level="fast", learn_log=False, use_learned="off"))
+    t = pc.load_file(TRAP_DIR / "plate_100x80x3.stl", n, "solid", dict(grouping="grouped", orientation="upright"),
+                     "qplate")[0]
+    t.qty = n
+    pk = pc.Packer(s, log=None)
+    reclassify(t, s)
+    pk.prepare(t)
+    ctx = pc.JobContext.default(s)
+    i = int(np.argmin(t.penalty)) if t.penalty is not None and len(t.penalty) else 0
+    R45 = Rotation.from_euler("z", 45, degrees=True).as_matrix() @ np.asarray(t.orients[i], float)
+    d = np.abs(np.asarray(t.orients) - R45).max(axis=(1, 2))
+    if d.min() < 1e-6:
+        j = int(np.argmin(d))
+    else:                                   # the 45 deg spin as an orientation of the lock (the candidate's penalty)
+        t.orients.append(R45)
+        t.penalty = np.r_[t.penalty, t.penalty[i]] if t.penalty is not None else None
+        if t.terms is not None:
+            t.terms.append(t.terms[i])
+        if t.spin_base is not None:
+            t.spin_base[len(t.orients) - 1] = i
+        j = len(t.orients) - 1
+    q0, q45 = pc.level_quota(t, i, ctx, n), pc.level_quota(t, j, ctx, n)
+    hv = np.asarray(t.mesh.vertices, float)
+    alone = pa.level_need(hv, [R45], n, pc.part_gap(t, s), s.box, s.wall_xy, pc.grid_pitch(s))
+    sens = alone[0] < q0[0]                 # the case tests the spin: its bounding box alone holds fewer per level
+    rows = [row("static", "engine level_quota", "QUOTA-SPIN", ("PASS" if sens else "WARN") if q45 == q0 else "FAIL",
+                f"(per level, levels) at 0 deg {q0}, at 45 deg {q45}; the 45 deg bounding box alone gives {alone}",
+                "equal: the best of the family's locked Z spins", "" if q45 == q0 and sens else
+                "the 45 deg bounding box alone gives no lower quota: the case does not test the spin" if q45 == q0 else
+                "the quota of a spun copy is lower: the family counts more levels as needed and J1 charges too few "
+                "(the Z-spin loophole)")]
+    # the audit: two copies side by side, once at 0 deg and once at 45 deg (the count does not depend on the layout)
+    got = []
+    for oi, R in ((i, np.asarray(t.orients[i], float)), (j, R45)):
+        V = hv @ R.T
+        pl = []
+        for c in range(n):
+            tr = np.array([s.wall_xy + 5.0 + 150.0 * (c % 2), s.wall_xy + 5.0, s.wall_z + 10.0 * (c // 2)]) - V.min(0)
+            pl.append(pc.Placement(t, c + 1, R, tr, 0.0, None, oi, V.min(0) + tr, V.max(0) + tr, pc.part_gap(t, s), None, 0))
+        fl = pa.family_levels(pl, [t], s, t.name)
+        got.append((fl["quota"], fl["needed"]))
+    rows.append(row("static", "audit level_need", "QUOTA-SPIN", "PASS" if got[0] == got[1] else "FAIL",
+                    f"(per level, levels) of copies at 0 deg {got[0]}, at 45 deg {got[1]}",
+                    "equal: the best of the family's locked Z spins", "" if got[0] == got[1] else
+                    "the audit's needed count depends on the spin the copies use"))
+    return rows
+
+
+def holistic_levels(name, ts, s, res):
+    """GROUP-LEVELS rows of a holistic job in HOLISTIC_LEVELS: every grouped family's base levels vs. the audit's
+    needed count; more levels: the job's status (FAIL, or WARN for a known gap), FAIL when the audit's joint test found
+    room (its 'levels vs needed' row)"""
+    out = []
+    joint = {r["part"].split(":")[0]: r["status"] for r in res if r["rule"] == "U-GROUP" and r["part"].endswith(": levels vs needed")}
+    for t in ts:
+        if (t.rules or {}).get("grouping") != "grouped":
+            continue
+        fl = pa.family_levels(LAST.get("placed") or [], ts, s, t.name)
+        if fl is None:
+            continue
+        extra = len(fl["levels"]) > fl["needed"]
+        st = "PASS" if not extra else ("FAIL" if joint.get(t.name) == "FAIL" else HOLISTIC_LEVELS[name])
+        note = ("" if not extra else "the audit's joint test found room for two levels' copies on one" if st == "FAIL"
+                and joint.get(t.name) == "FAIL" else "more levels than needed" if st == "FAIL" else
+                "known gap: the split needs a joint re-placement of more than two levels' copies (merge budget)")
+        out.append(row(f"holistic_{name}", t.name, "GROUP-LEVELS", st, level_text(fl), "levels <= needed", note))
+    return out
 
 
 # =========================================================================== app smoke test
@@ -618,15 +872,23 @@ def main(argv=None):
             except Exception as ex:
                 results.append(row(f"holistic_{hn}", "-", "LOAD", "ERROR", f"{type(ex).__name__}: {ex}", "loads"))
                 continue
-            add(run_job(f"holistic_{hn}", ts, settings_for(a, prof, **st), out / "jobs", log, files, "holistic"))
+            hs = settings_for(a, prof, **st)
+            add(run_job(f"holistic_{hn}", ts, hs, out / "jobs", log, files, "holistic"))
+            if hn in HOLISTIC_LEVELS and LAST.get("placed") is not None:
+                try:
+                    results.extend(holistic_levels(hn, ts, hs, [r for r in results if r["job"] == f"holistic_{hn}"]))
+                except Exception as ex:
+                    results.append(row(f"holistic_{hn}", "-", "GROUP-LEVELS", "ERROR", f"{type(ex).__name__}: {ex}",
+                                       "runs", traceback.format_exc()[-900:]))
         if a.folders:
             ts, rows = load_folders([Path(f) for f in a.folders], log)
             results += rows
             if ts:
                 add(run_job("holistic_folders", ts, settings_for(a, prof), out / "jobs", log, files, "holistic"))
     if "trap" in kinds:
-        for name in prof["traps"] or list(TRAPS):
-            add(job_trap(name, a, prof, out, log))
+        results += job_static(out, log)
+        for name in prof["traps"] or list(TRAPS) + list(JOB_TRAPS):
+            add(job_trap_job(name, a, prof, out, log) if name in JOB_TRAPS else job_trap(name, a, prof, out, log))
     if "robust" in kinds:
         add(job_robust(a, prof, out, log))
     if "random" in kinds and a.random:
