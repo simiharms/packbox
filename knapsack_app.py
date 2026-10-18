@@ -72,7 +72,8 @@ class State:
         self.pal: dict[str, int] = {}                    # uid -> palette index of the part card (kept when others go)
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()             # previews set a part's rules for a moment
-        self.orient_cache: dict[tuple, tuple] = {}       # (uid, orient, settings + rules) -> orientation, penalty, terms
+        self.orient_cache: dict[tuple, tuple] = {}       # (uid, orient, settings + rules + learned multipliers) ->
+        #                                                  orientation, penalty, terms
         self.busy = None
         self.load_jobs()
 
@@ -280,9 +281,7 @@ def evict_old_jobs():
 def run_job(job_id, payload):
     job = STATE.jobs[job_id]
     try:
-        settings = pc.Settings.from_dict(payload.get("settings", {}))
-        if LEARN_DIR and not settings.learn_dir:                   # the job's learning data: the folder of the view
-            settings.learn_dir = LEARN_DIR
+        settings = request_settings(payload.get("settings"))       # the app's learning folder and learned weights
         templates = []
         for p in payload.get("parts", []):
             t, qty = STATE.parts.get(p.get("uid")), int(p.get("qty", 0))
@@ -345,7 +344,8 @@ def run_job(job_id, payload):
 
 def rule_book_orientation(t, settings):
     """orientation of the part preview: the rule book's best one (auto / upright), else as imported; with its
-    penalty, the terms and their explanation (rule ids, weights, contributions)"""
+    penalty, the terms and their explanation (rule ids, weights, contributions). With the learned multipliers of
+    settings (request_settings) - the orientation the packer locks."""
     prio = pc.part_weights(t, settings)
     if t.rules.get("orientation", "auto") in ("auto", "upright"):
         R, pen, terms = pc.Packer(settings).best_orientation(t)
@@ -424,6 +424,37 @@ def learn_store():
     return pl.Store(LEARN_DIR or pl.default_dir())
 
 
+def request_settings(d):
+    """Settings of a request (packing, part preview / issue map, log-parts): the client's values, but the learning
+    folder is the app's (--learn-dir, else the default; a client never picks one) and the learned multipliers are the
+    ones knapsack_learn.learned_weights resolves there for use_learned - so the Parts step shows the orientation the
+    packer locks. A learned_weights sent by the client does not count."""
+    s = pc.Settings.from_dict({k: v for k, v in (d if isinstance(d, dict) else {}).items()
+                               if k not in ("learn_dir", "learned_weights")})
+    s.learn_dir = LEARN_DIR
+    try:
+        s.learned_weights = _learn().learned_weights(s)
+    except Exception:                                               # learning not available: the rule book
+        s.learned_weights = None
+    return s
+
+
+def _qint(qs, k, default, lo=None, hi=None):
+    """an integer query value (clipped to lo / hi where given); a malformed one answers 400"""
+    v = qs.get(k, [""])[0]
+    try:
+        n = int(v) if v != "" else int(default)
+    except ValueError:
+        raise Refused(400, f"{k}: integer expected")
+    n = n if lo is None else max(lo, n)
+    return n if hi is None else min(hi, n)
+
+
+def _job_id(x):
+    """a logged job's id (a file name in the learning folder), else '' - never a path"""
+    return x if isinstance(x, str) and re.fullmatch(r"[\w-]+", x) else ""
+
+
 def _lru(d, key, make, keep):
     v = d.get(key)
     if v is None:
@@ -438,19 +469,13 @@ def _tags(v, allowed):
 
 
 def learn_status(st):
-    """Store.stats() plus the counts the Learning view shows: decisive orientation pairs (a / b; ties and 'both bad'
-    are kept but do not train), pairs from print feedback, rated builds (one per job, the newest rating counts)"""
+    """Store.stats() - the counts training uses: decisive orientation pairs (a / b with a learnable difference), pairs
+    from print feedback, rated builds (one per job, the newest rating counts; unreadable jobs are skipped) - plus the
+    orientation labels that do not train (equal, both bad) and the copies with print feedback"""
     pl = _learn()
     d = st.stats()
     lab = st.labels()
-    pairs = [r for r in lab if r.get("kind") == "orient_pair"]
-    decisive = sum(1 for r in pairs if r.get("winner") in ("a", "b"))
-    try:
-        from_prints = sum(1 for r in pl._pairs_from_labels(st) if r[2] == "print")
-    except Exception:
-        from_prints = 0
-    d.update(pairs_decisive=decisive, pairs_print=from_prints, pairs_train=decisive + from_prints,
-             pairs_other=len(pairs) - decisive, rated_builds=len({r.get("job") for r in lab if r.get("kind") == "build"}),
+    d.update(pairs_other=sum(1 for r in lab if r.get("kind") == "orient_pair") - d["pairs_decisive"],
              prints=sum(1 for r in lab if r.get("kind") == "print"), orient_terms=list(pl.ORIENT_TERMS),
              build_terms=list(pl.BUILD_TERMS), app_dir=bool(LEARN_DIR))
     return d
@@ -689,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
             job = STATE.jobs.get(m.group(1))
             if job is None:
                 return self._json({"error": "unknown job"}, 404)
-            since = int(qs.get("since", ["0"])[0])                 # log lines are numbered from the job's start
+            since = _qint(qs, "since", 0, lo=0)                    # log lines are numbered from the job's start
             with job["flock"]:
                 log0, lines = job["log0"], job["log"][max(0, since - job["log0"]):]
                 log_len = log0 + len(job["log"])
@@ -735,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "status":
             return self._json(learn_status(st))
         if p == "next":
-            n = int(np.clip(int(q("n", "8") or 8), 1, 50))
+            n = _qint(qs, "n", 8, lo=1, hi=50)
             cache = {}
             pairs = [learn_pair_json(st, x, cache) for x in pl.next_pairs(st, n, job=q("job") or None)]
             return self._json(dict(pairs=pairs))
@@ -744,6 +769,8 @@ class Handler(BaseHTTPRequestHandler):
                 i = int(q("i"))
             except ValueError:
                 return self._json({"error": "candidate index i expected"}, 400)
+            if not _job_id(q("job")):                              # a file name in the learning folder, never a path
+                return self._json({"error": "unknown job"}, 404)
             key = (q("job"), q("part"), i)
             hit = LEARN_GLB.get(key)
             if hit is None:
@@ -788,6 +815,8 @@ class Handler(BaseHTTPRequestHandler):
                 pair = dict(job=str(pair["job"]), part=str(pair["part"]), ia=int(pair["ia"]), ib=int(pair["ib"]))
             except (KeyError, TypeError, ValueError):
                 return self._json({"error": "pair {job, part, ia, ib} expected"}, 400)
+            if not _job_id(pair["job"]):
+                return self._json({"error": "unknown job"}, 404)
             try:
                 with LEARN_LOCK:
                     lid = pl.label_pair(st, pair, str(d.get("winner")), note, _tags(d.get("defects"), pl.DEFECTS))
@@ -795,10 +824,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": f"label not stored: {ex}"}, 400)
             return self._json(dict(ok=True, id=lid, status=learn_status(st)))
         if p == "log-parts":
-            settings = pc.Settings.from_dict(d.get("settings") if isinstance(d.get("settings"), dict) else {})
+            settings = request_settings(d.get("settings"))
             uids = d.get("uids") if isinstance(d.get("uids"), list) else list(STATE.order)
             with STATE.preview_lock:                                # a preview sets a part's rules for a moment
-                ts = [pc.clone_template(STATE.parts[u], share=False) for u in uids if u in STATE.parts]
+                ts = [pc.clone_template(STATE.parts[u], share=False) for u in uids if isinstance(u, str) and u in STATE.parts]
             for t in ts:                                            # own rules / info: the part stays as it is
                 t.rules, t.info, t.qty = dict(t.rules or {}), dict(t.info), max(1, int(t.qty or 0))
             if not ts:
@@ -809,8 +838,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(dict(ok=True, job=jid, parts=len(rec.get("parts", [])), seconds=round(time.time() - t0, 1),
                                    pairs=len(pl.next_pairs(st, 200, job=jid))))
         if p in ("print", "build"):
-            jid = str(d.get("job") or "")
-            rec = st.job(jid) if re.fullmatch(r"[\w-]+", jid) else None
+            jid = _job_id(d.get("job"))
+            rec = st.job(jid) if jid else None
             if rec is None:
                 return self._json({"error": "unknown job"}, 404)
             if p == "build":
@@ -826,7 +855,7 @@ class Handler(BaseHTTPRequestHandler):
             ids = []
             with LEARN_LOCK:
                 for it in items[:2000]:
-                    if not isinstance(it, dict) or it.get("part") not in keys:
+                    if not isinstance(it, dict) or not isinstance(it.get("part"), str) or it["part"] not in keys:
                         continue
                     try:
                         copy = int(it.get("copy"))
@@ -854,8 +883,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _part_preview(self, uid, qs):
         """GET /api/part/<uid>/glb?settings=<json>&rules=<json>: the part in its rule-book orientation, centred on the
-        floor; X-Explain = explain_terms of that orientation. The rules of the query are used for this preview only
-        (the part popup previews before Confirm); v2 queries (priority, look, accuracy, mechanical) still work."""
+        floor; X-Explain = explain_terms of that orientation, X-Learned = the version of the learned multipliers it is
+        scored with (request_settings; empty = the rule book's weights). The rules of the query are used for this
+        preview only (the part popup previews before Confirm); v2 queries (priority, look, accuracy, mechanical) still
+        work."""
         t = STATE.parts.get(uid)
         if t is None:
             return self._json({"error": "unknown part"}, 404)
@@ -890,24 +921,32 @@ class Handler(BaseHTTPRequestHandler):
             "X-HP-Penalty": f"{pen:.3f}", "X-HP-Terms": json.dumps(clean(terms)), "X-Explain": json.dumps(clean(ex)),
             "X-Extents": json.dumps([round(float(x), 1) for x in mm.extents]),
             "X-Rotation": json.dumps(np.round(R, 6).tolist()), "X-Translation": json.dumps(np.round(shift, 4).tolist()),
-            "X-Classes": json.dumps(t.info.get("classes", []))})
+            "X-Classes": json.dumps(t.info.get("classes", [])), "X-Learned": str((s.learned_weights or {}).get("version") or "")})
 
     @staticmethod
     def _preview_args(t, qs):
         """settings and part rules of a preview query (settings=<json>&rules=<json>; v2: priority, look, accuracy,
-        mechanical, orientation) and their cache key"""
-        sd = json.loads(qs.get("settings", ["{}"])[0] or "{}")
-        if not sd:
-            sd = dict(priority=qs.get("priority", ["balanced"])[0], emphasis={g: float(qs.get(g, [50])[0]) for g in pc.GOALS})
-        sd.setdefault("orient_level", "normal")
-        rq = json.loads(qs.get("rules", ["null"])[0] or "null")
-        rules = part_rules(rq) if isinstance(rq, dict) else dict(t.rules, orientation=qs.get("orientation", [t.rules.get("orientation", "auto")])[0])
-        return pc.Settings.from_dict(sd), rules, json.dumps([sd, rules], sort_keys=True, default=str)
+        mechanical, orientation) and their cache key. The settings carry the learned multipliers the packer would use
+        (request_settings), and the key their version: training or switching a model renews the cached orientation."""
+        try:
+            sd = json.loads(qs.get("settings", ["{}"])[0] or "{}")
+            if not isinstance(sd, dict):
+                raise ValueError("settings: JSON object expected")
+            if not sd:
+                sd = dict(priority=qs.get("priority", ["balanced"])[0], emphasis={g: float(qs.get(g, [50])[0]) for g in pc.GOALS})
+            sd.setdefault("orient_level", "normal")
+            rq = json.loads(qs.get("rules", ["null"])[0] or "null")
+            rules = part_rules(rq) if isinstance(rq, dict) else dict(t.rules, orientation=qs.get("orientation", [t.rules.get("orientation", "auto")])[0])
+        except (ValueError, TypeError, AttributeError) as ex:
+            raise Refused(400, f"bad preview query: {ex}")
+        s = request_settings(sd)
+        return s, rules, json.dumps([sd, rules, s.learned_weights], sort_keys=True, default=str)
 
     def _part_issues(self, uid, qs):
         """GET /api/part/<uid>/issues?orient=best|imported&settings=<json>&rules=<json> -> the issue map of the part in
-        the rule-book orientation or as imported (mask: base64 uint16 per face of mesh.glb, R), its penalty and the
-        problems of the whole part. Same query as the preview: the popup shows the state before Confirm."""
+        the rule-book orientation or as imported (mask: base64 uint16 per face of mesh.glb, R), its penalty, the
+        problems of the whole part and the learned multipliers' version (as X-Learned of the preview). Same query as
+        the preview: the popup shows the state before Confirm."""
         t = STATE.parts.get(uid)
         if t is None:
             return self._json({"error": "unknown part"}, 404)
@@ -924,7 +963,8 @@ class Handler(BaseHTTPRequestHandler):
                 d = issue_json(t, R, s)
             finally:
                 t.rules = saved
-        d.update(orient=orient, penalty=round(float(pen), 4), part=part_problems(explain))
+        d.update(orient=orient, penalty=round(float(pen), 4), part=part_problems(explain),
+                 learned=(s.learned_weights or {}).get("version"))
         return self._json(d)
 
     def _frames(self, job_id, qs):
@@ -932,8 +972,8 @@ class Handler(BaseHTTPRequestHandler):
         job = STATE.jobs.get(job_id)
         if job is None:
             return self._json({"error": "unknown job"}, 404)
-        since = int(qs.get("since", ["0"])[0])
-        limit = int(np.clip(int(qs.get("limit", [FRAME_PAGE])[0]), 1, 2000))
+        since = _qint(qs, "since", 0)
+        limit = _qint(qs, "limit", FRAME_PAGE, lo=1, hi=2000)
         with job["flock"]:
             fr = job["frames"]
             i = bisect.bisect_right(fr, since, key=lambda x: x[0])

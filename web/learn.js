@@ -540,7 +540,8 @@ async function renderModel() {
             : 'train a model first'}</span></span></label>
         ${actMsg ? `<p class="warn">⚠ ${esc(actMsg)}</p>` : ''}
         <p class="muted small">The learned multipliers stay within ${s.bounds[0]}–${s.bounds[1]}× the rule-book weights. Hard constraints (L0), explicit part
-          requirements (L1: face roles, load axis, holes critical) and unplaced copies are never learned.</p>
+          requirements (L1: face roles, load axis, holes critical, grouping) and unplaced copies are never learned; the L1 terms still decide
+          labelled pairs with their fixed weight. The Parts step shows the orientation with the weights in use.</p>
         <h3 class="sp">Data</h3>
         <p class="small">Folder <span class="mono">${esc(s.dir)}</span><br><span class="muted">${s.app_dir ? 'set with --learn-dir' : 'KNAPSACK_LEARN_DIR or ~/.knapsack/learning; knapsack_app.py --learn-dir DIR sets another'}</span></p>
         <a class="ghost lbtn" href="/api/learn/export.zip" download id="md-export">Export data (zip)</a>

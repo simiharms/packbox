@@ -66,3 +66,6 @@ export const goalFactor = (pct) => `${pct} % · ×${(pct / 100).toFixed(2)}`;
 
 /* a penalty in words, the scale used in the part popup and the hover tips */
 export const penaltyWord = (p) => (p < 0.3 ? 'very good' : p < 1 ? 'compromise' : 'rules clearly violated');
+/* the Parts step scores with the learned multipliers the packer uses (X-Learned of the preview, 'learned' of the
+   issue map: the model version, empty = the rule book's weights): the labels say so */
+export const learnedTag = (v) => (v ? ` · learned weights v${esc(v)}` : '');

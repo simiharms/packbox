@@ -114,6 +114,13 @@ def _clip(m):
     return float(np.clip(float(m), *BOUNDS))
 
 
+def _learnable(m):
+    """the multipliers of a model the packer applies: the learnable terms only (a model of an older version may hold
+    others, e.g. 'quality' or 'group'), within BOUNDS"""
+    pick = lambda d, names: {k: _clip(v) for k, v in (d or {}).items() if k in names}
+    return pick(m.get("orient"), ORIENT_TERMS), pick(m.get("build"), BUILD_TERMS)
+
+
 def _unscale(vals, mult):
     """values scaled by learned multipliers back to the rule book's ('unplaced' is never scaled)"""
     mult = mult or {}
@@ -261,7 +268,7 @@ class Store:
         return dict(dir=str(self.root), jobs=self.n_jobs(), labels=kinds,
                     pairs_decisive=sum(1 for r in rows if r[2] == "pair"), pairs_print=sum(1 for r in rows if r[2] == "print"),
                     pairs_train=len(rows), rated_builds=_build_pairs(self)[1], model=m and dict(
-            version=m.get("version"), time=m.get("time"), orient=m.get("orient"), build=m.get("build"),
+            version=m.get("version"), time=m.get("time"), orient=_learnable(m)[0], build=_learnable(m)[1],
             metrics=m.get("metrics")), active=self.active(), min_pairs=MIN_PAIRS, min_builds=MIN_BUILDS,
             defects=list(DEFECTS), build_defects=list(BUILD_DEFECTS), bounds=list(BOUNDS))
 
@@ -400,9 +407,8 @@ def learned_weights(settings):
     m = st.model()
     if not m:
         return None
-    pick = lambda d, names: {k: _clip(v) for k, v in (d or {}).items() if k in names}
-    return dict(version=m.get("version"), orient=pick(m.get("orient"), ORIENT_TERMS),
-                build=pick(m.get("build"), BUILD_TERMS))
+    orient, build = _learnable(m)
+    return dict(version=m.get("version"), orient=orient, build=build)
 
 
 # =========================================================================== pairs to label

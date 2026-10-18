@@ -6,7 +6,7 @@ import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued 
 import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
 import { initRules, openRules } from './rulesview.js';
 import { initLearn, openLearn } from './learn.js';
-import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord, goalPercents, rebalanceGoals, goalFactor } from './util.js';
+import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag } from './util.js';
 
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
 const STEPS = ['parts', 'build', 'run', 'room', 'result'];
@@ -116,8 +116,8 @@ async function showPartIssues(p, keepView) {
     mesh.name = p.name;
     view.setContent(mesh, 'issues-part');
     legend.render(Object.fromEntries(d.issues.map((r) => [r.key, r.share])), d.part,
-      { title: 'Printing issues', sub: `${p.name} · rule-book orientation · penalty ${fmt(d.penalty, 2)}`, place: placeLegend });
-    setLabel(`<b>${esc(p.name)}</b> — issue map of the rule-book orientation · penalty <b>${fmt(d.penalty, 2)}</b> (${penaltyWord(d.penalty)}) · hover a face for details`);
+      { title: 'Printing issues', sub: `${p.name} · rule-book orientation${learnedTag(d.learned)} · penalty ${fmt(d.penalty, 2)}`, place: placeLegend });
+    setLabel(`<b>${esc(p.name)}</b> — issue map of the rule-book orientation${learnedTag(d.learned)} · penalty <b>${fmt(d.penalty, 2)}</b> (${penaltyWord(d.penalty)}) · hover a face for details`);
     if (!keepView) view.setView(view.curView);
   } catch (e) { setLabel('⚠ issue map: ' + esc(e.message)); }
 }
@@ -398,12 +398,16 @@ $('menu').addEventListener('keydown', (e) => {
 });
 $('rules-btn').onclick = () => { menuOpen(false); openRules(); };
 $('learn-btn').onclick = () => { menuOpen(false); openLearn(); };
-/* learned weights in use: the menu says so (the packer uses them only when switched on in Learning > Model) */
+/* learned weights in use: the menu says so (the packer uses them only when switched on in Learning > Model). The
+   Parts step scores with the same weights, so a model switched on / off or retrained renders the part preview again */
+let learnedInUse;
 function learnBadge(s) {
-  const on = !!(s?.active && s.model);
+  const on = !!(s?.active && s.model), v = on ? s.model.version : 0;
   $('learn-badge').textContent = on ? `weights v${s.model.version} on` : '';
   $('menu-btn').classList.toggle('dot', on);
   $('menu-btn').title = `menu: rule book, learning${on ? ' (learned weights in use)' : ''}`;
+  if (learnedInUse !== undefined && v !== learnedInUse && step === 'parts' && currentPreview && !currentPreview.loading) preview(currentPreview, true);
+  learnedInUse = v;
 }
 
 function renderJobSummary() {
@@ -565,7 +569,7 @@ async function preview(p, keepView) {
     const ex = JSON.parse(r.headers.get('X-Explain') || '[]').filter((e) => e[4] > 0.004).slice(0, 4);
     const ext = JSON.parse(r.headers.get('X-Extents') || '[]'), pen = +r.headers.get('X-HP-Penalty');
     const mode = p.rules.orientation || 'auto';
-    setLabel(`<b>${esc(p.name)}</b> — ${mode === 'auto' ? 'rule-book orientation' : esc(CFG.orient_rules[mode])} · ${ext.join(' × ')} mm<br>
+    setLabel(`<b>${esc(p.name)}</b> — ${mode === 'auto' ? 'rule-book orientation' : esc(CFG.orient_rules[mode])}${learnedTag(r.headers.get('X-Learned'))} · ${ext.join(' × ')} mm<br>
       penalty <b>${pen.toFixed(2)}</b> (${penaltyWord(pen)})${ex.length ? ` · ${ex.map((e) => `${esc(e[1] || e[0])} ${e[4].toFixed(2)}`).join(' · ')}` : ''}`);
     if (!keepView) view.setView(view.curView);
   } catch (err) { setLabel('⚠ ' + esc(err.message)); }
