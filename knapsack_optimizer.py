@@ -134,10 +134,12 @@ class Problem:
         self.grouped = [bool(ctx.part(t)["grouped"]) for t in templates]
         self.choices = [list(c) for c in choices] if choices is not None else [gene_choices(t, pk) for t in templates]
         # the strategy as it decodes: without a grouped part the room field changes nothing, so two strategies that
-        # differ only in it are one solution (not decoded twice, one entry among the best)
+        # differ only in it are one solution (not decoded twice, one entry among the best), and only the distinct
+        # ones are drawn (strats: such a job searches as without the room field)
         canon = {}
         self.skey = [canon.setdefault(pc.strategy_fields(st)[:5 if any(self.grouped) else 4], k)
                      for k, st in enumerate(STRATEGIES)]
+        self.strats = [k for k, c in enumerate(self.skey) if c == k]
 
     def copy_id(self, ti, copy):
         """copy id of the copy-th (1-based) copy of template ti"""
@@ -293,7 +295,7 @@ class Chain:
                 pol[c] = (pol[c] + rng.randrange(1, NP)) % NP
                 return kind, Solution(seq, genes, strat, pol), n
             if kind == "strategy":
-                s2 = rng.randrange(len(STRATEGIES))
+                s2 = rng.choice(prob.strats)
                 if s2 == strat:
                     continue
                 return kind, Solution(seq, genes, s2, pol), 0
@@ -438,8 +440,8 @@ def _initial(prob, templates, settings, order0, placed, seed, C):
         if k == 1:
             out.append((seq, list(genes), 0))
         else:                                             # half of the copies with a random placement policy
-            out.append((seq, list(genes), rng.randrange(len(STRATEGIES)), [rng.randrange(NP) if rng.random() < 0.5 else 0
-                                                                            for _ in genes]))
+            out.append((seq, list(genes), rng.choice(prob.strats), [rng.randrange(NP) if rng.random() < 0.5 else 0
+                                                                     for _ in genes]))
     return out
 
 
