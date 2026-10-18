@@ -337,8 +337,20 @@ def job_record(summary, placed, templates, settings, store, name=""):
             copies=[dict(copy=int(p.copy), i=int(p.orient_index), lo=np.round(p.lo, 2).tolist(),
                          hi=np.round(p.hi, 2).tolist()) for p in ps]))
     lb = (summary.get("learned") or {}).get("build") or {}
-    obj = _unscale((summary.get("objective") or {}).get("terms") or {}, lb)
-    J = (summary.get("objective") or {}).get("J")
+    ob = summary.get("objective") or {}
+    if ob.get("terms_raw") and ob.get("tiers"):
+        # tiered J (knapsack_core.objective): terms are compressed contributions to J; terms_raw are the terms
+        # uncompressed and without learned multipliers (sum = J0 + J1 + r). The rule-book J of the layout from them:
+        # J0 + J1 + soft_cap x r / (soft_cap + r)
+        obj = {k: float(v) for k, v in ob["terms_raw"].items()}
+        tr = ob["tiers"]
+        U, J1, S = float(tr.get("J0") or 0.0), float(tr.get("J1") or 0.0), float(tr.get("soft_cap") or 0.0)
+        r = max(0.0, float(sum(obj.values())) - U - J1)
+        J_rb = U + J1 + (S * r / (S + r) if S > 0 else r)
+    else:                                                        # a summary of an engine before the tiered J
+        obj = _unscale(ob.get("terms") or {}, lb)
+        J_rb = float(sum(obj.values())) if obj else None
+    J = ob.get("J")
     jumps = summary.get("jumps") or {}
     rid = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha1(json.dumps(
         [p["mesh"] for p in parts] + [_now()], default=str).encode()).hexdigest()[:6]
@@ -350,7 +362,7 @@ def job_record(summary, placed, templates, settings, store, name=""):
         learned=summary.get("learned"), parts=parts,
         build=dict(requested=summary.get("requested"), placed=summary.get("placed"),
                    height_mm=summary.get("used_height_mm"), density=summary.get("density"),
-                   J=round(float(sum(obj.values())), 4) if lb and obj else J,
+                   J=round(float(J_rb), 4) if lb and J_rb is not None else J,
                    terms={k: round(float(v), 4) for k, v in obj.items()},
                    jumps={k: jumps.get(k) for k in ("max_rel_1mm_interior", "max_rel_5mm_interior", "peak_max",
                                                     "onset_max", "finish_max", "area_ref_cm2", "cost", "ok")},

@@ -3473,7 +3473,6 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     # search (t_pack).
     # With an evaluation budget (optimizer_evals) the wall clock decides nothing here: every step runs, with 0.4 x
     # the evaluations and no time-derived cap, so the same seed gives the same searches on any machine and load.
-    relaxed = []
     # a part that fits the empty box in no candidate orientation is never placed by a relaxed search
     no_fit = {id(t) for t in work if t.orients and not any(pk._fits(t, R) for R in t.orients)}
     for step, delta in enumerate(RELAX_STEPS if settings.relax_orientation else ()):
@@ -3522,7 +3521,6 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                                                             and not in_lock(t, p.orient_index)) for t in tight}))
         if keep:
             placed, unplaced, J_greedy, opt_res, _, orders, results = res_b
-            relaxed = sorted(set(relaxed) | {t.name for t in tight})
             log(f"  relaxed orientations kept: J {J_a:.2f} -> {J_b:.2f}, {len(placed)} placed")
         else:
             for t in tight:
@@ -3567,7 +3565,6 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             fc.refill()
             if len(fc.placed) > n0:
                 placed, unplaced = fc.placed, fc.unplaced
-                relaxed = sorted(set(relaxed) | {p.template.name for p in placed[n0:]})
                 log(f"  leftover copies: {len(placed) - n0} more placed in a rejected orientation")
                 stages.append(dict(stage="leftover", J=round(objective(placed, unplaced, ctx)[0], 3)))
     # ---- cross-section optimizer (P-JUMPS): jump cost only, height limit H0 + allowance
@@ -3620,6 +3617,10 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]],
                           metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_settle=True)
         pk.timing["settle"] = time.time() - tst
+    # summary relaxed_orientation: the parts with copies in a relaxed orientation (not in_lock) in the final layout -
+    # a relaxed search, a leftover refill; not every part a kept relaxed search looked at
+    relaxed = sorted({p.template.name for p in placed if p.template.source != CAGE_SRC
+                      and not in_lock(p.template, p.orient_index)})
     J_final, J_terms, J_det = objective(placed, unplaced, ctx, detail=True)
     J_tiers = dict(J0=round(J_det["U"], 3), J1=round(J_det["J1"], 3), Js=round(J_det["Js"], 3), r=round(J_det["r"], 3),
                    soft_cap=SOFT_CAP, slope=round(J_det["slope"], 6),
