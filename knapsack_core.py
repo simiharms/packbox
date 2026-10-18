@@ -215,7 +215,7 @@ class PackState:
     n: int
     occ: np.ndarray                   # placed parts dilated by their gap + walls (bool)
     raw: np.ndarray                   # placed parts (bool)
-    layer: np.ndarray                 # fused voxels per layer
+    layer: np.ndarray                 # fused area per layer (voxel cells, Packer.layer_area)
     cells: np.ndarray                 # part volume per XY cell (P-HOMOG crowding)
     placed: list
     unplaced: list
@@ -1163,11 +1163,27 @@ class Packer:
             K = np.zeros(idx.max(0) + 1, bool)
             K[idx[:, 0], idx[:, 1], idx[:, 2]] = True
             K = fill_holes(K)
-            prof = K.sum(axis=(0, 1)).astype(np.float32)          # cross-section per layer (voxels)
+            prof = K.sum(axis=(0, 1)).astype(np.float32)          # voxels per layer (the thermal term: layer_area)
             t.kernels[i] = (K, o, np.argwhere(K).mean(0), hash((K.shape, np.packbits(K).tobytes())), prof)
             W = K.sum(axis=2).astype(np.float32)                   # XY columns (P-HOMOG of the objective)
             t.kernels[("col", i)] = (W / max(float(W.sum()), 1.0), o[:2].copy(), self.pitch)
         return t.kernels[i]
+
+    def layer_area(self, t: Template, i: int):
+        """fused area of orientation i per layer of its voxel kernel, in voxel cells (mm² / pitch²), for the
+        placement's thermal term: the exact profile J uses (orient_profile, cached per Z row, so Z spins share it)
+        averaged over each layer. Not the kernel's own voxels: they count every voxel the surface samples touch plus
+        the filled interior, 1.3 - 2x the real area of a thin-walled part (a thin plate also in one layer more), which
+        would put the placement's peak / onset / finish thresholds below J's. Only computed where that term is on."""
+        key = ("area", i)
+        if key not in t.kernels:
+            K, o = self.kernel(t, i)[:2]
+            ex = np.maximum(np.asarray(orient_profile(t, i), float), 0.0)
+            zb = float((np.asarray(t.mesh.vertices) @ t.orients[i][2]).min())   # the profile starts at the lowest point
+            vol = np.r_[0.0, np.cumsum(ex) * CS_FINE]             # volume below each CS_FINE step of the profile
+            edges = np.arange(K.shape[2] + 1) * self.pitch + float(o[2]) - zb     # the kernel's layers
+            t.kernels[key] = (np.diff(np.interp(edges, np.arange(len(vol)) * CS_FINE, vol)) / self.pitch ** 3).astype(np.float32)
+        return t.kernels[key]
 
     def dilated(self, t: Template, i: int, r: int):
         """kernel i padded by r and dilated by its gap ball (cached: used for every stamp and larger-gap check)"""
@@ -1316,7 +1332,7 @@ class Packer:
                 todo = sorted(e for e in ent if in_lock(t, e[1]))
                 fallback = [(float("inf"), i) for _, i in sorted(e for e in ent if not in_lock(t, e[1]))]
 
-            def score(feas, i, cen, prof):
+            def score(feas, i, cen):
                 K = self.kernel(t, i)[0]
                 cx, cy, cz = (feas[:, 0] + cen[0]), (feas[:, 1] + cen[1]), (feas[:, 2] + cen[2])
                 sc = gw * (cz + wx * cx + wy * cy) / N[2] + orient_cost(t, i, q_t)
@@ -1347,7 +1363,7 @@ class Packer:
                         iy = np.clip(((cy - self.in_lo[1]) * HOMOG_GRID[1] / span[1]).astype(int), 0, HOMOG_GRID[1] - 1)
                         sc = sc + q_t * prio["homog"] * HOMOG_PLACE_W * np.minimum(cells[ix, iy] / (cells.mean() + 1e-9), 3.0)
                     if T_vox > 0:                            # P-JUMPS / P-HOMOG in Z: no peaks, start small
-                        g = thermal(prof)
+                        g = thermal(self.layer_area(t, i))
                         sc = sc + q_t * prio["layer"] * TH_PLACE_W * tmul * g[np.clip(feas[:, 2], 0, len(g) - 1)]
                 if fam is not None:                          # grouped family: neighbourhood, one level, no array
                     sc = sc + self._group_score(t, i, fam, feas, cx, cy)
@@ -1384,8 +1400,9 @@ class Packer:
                     R, tr, d, obj, vlo, vhi, K = res
                     self._stamp(occ, self.dilated(t, i, r_t), np.array(abc) - r_t)
                     self._stamp(raw, K, np.array(abc))
-                    prof = self.kernel(t, i)[4]
-                    layer[abc[2]:abc[2] + len(prof)] += prof[:max(0, min(len(prof), N[2] - abc[2]))]
+                    if T_vox > 0:                            # the thermal term's fused area per layer
+                        prof = self.layer_area(t, i)
+                        layer[abc[2]:abc[2] + len(prof)] += prof[:max(0, min(len(prof), N[2] - abc[2]))]
                     cen = self.kernel(t, i)[2]
                     ix = int(np.clip((abc[0] + cen[0] - self.in_lo[0]) * HOMOG_GRID[0] / span[0], 0, HOMOG_GRID[0] - 1))
                     iy = int(np.clip((abc[1] + cen[1] - self.in_lo[1]) * HOMOG_GRID[1] / span[1], 0, HOMOG_GRID[1] - 1))
@@ -1412,7 +1429,7 @@ class Packer:
                 feas = space.positions(K, self.dilated(t, i, r_t) if space.Fraw is not None else None)
                 if len(feas) == 0:
                     continue
-                sc = score(feas, i, cen, prof)
+                sc = score(feas, i, cen)
                 k = min(topk, len(sc))
                 for b in np.argpartition(sc, k - 1)[:k]:
                     heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
@@ -1483,7 +1500,7 @@ class Packer:
             if len(feas) == 0:
                 ranked.append((float("inf"), lb, i)); continue
             Kf, o, cen, h, prof = self.kernel(t, i)
-            sc = float(score(feas * 2, i, cen, prof).min())
+            sc = float(score(feas * 2, i, cen).min())
             ranked.append((sc, lb, i))
             if len(best) < k_fine:
                 heapq.heappush(best, -sc)
