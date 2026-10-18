@@ -19,8 +19,8 @@ orientations with a fast placement decoder. knapsack does the same:
             the chains exchange temperatures between rounds (replica exchange). Anytime: the best K distinct solutions
             are kept, by (copies placed, J): fitting every part comes first (L0).
   finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the one with
-            the fewest unplaced copies, then the lowest J, wins; the greedy layout is kept if none is better. Compaction (LNS), the cross-section optimizer and the
-            settle pass follow in knapsack_core.pack.
+            the fewest unplaced copies, then the lowest J, wins; the greedy layout is kept if none is better.
+            Compaction (LNS), the cross-section optimizer and the settle pass follow in knapsack_core.pack.
 For a seed and an evaluation budget (Settings.optimizer_evals) the result is deterministic on any machine, under any
 load and for any number of worker processes. With the time budget (the default) the machine's speed and load decide
 how many rounds run; info['evaluations'] of such a run replays it as an evaluation budget.
@@ -447,8 +447,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
              finish is decoded in the replay) unless its first round was shortened (info['first_round_steps']: in time
              mode the first round, too, has to end within the search time, judged by the start-up decodes).
     info['trace'] holds full-resolution J only (the greedy layout, then every better candidate of the finish): it is
-    the best so far by (copies placed, J) - J never rises at the same number of copies placed. info['trace_coarse'] is the best J of the coarse decoder per round, starting with
-    the greedy solution decoded on the coarse grid (another scale: 2x the pitch, expected gaps)."""
+    the best so far by (copies placed, J) - J never rises at the same number of copies placed. info['trace_coarse'] is
+    the best J of the coarse decoder per round, starting with the greedy solution decoded on the coarse grid (another
+    scale: 2x the pitch, expected gaps)."""
     log = log or (lambda *a: None)
     t0 = time.time()
     s = pk.s
