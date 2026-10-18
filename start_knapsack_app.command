@@ -8,6 +8,7 @@ cd "$(dirname "$0")" || exit 1
 chmod +x "$0" 2>/dev/null
 VENV="$HOME/.knapsack/venv"
 PYV="$VENV/bin/python"
+echo "knapsack: launcher in $(pwd)"
 
 fail() { echo; echo "knapsack: $1"; echo "Press Enter to close."; read -r _; exit 1; }
 
@@ -22,12 +23,17 @@ sys.exit(0 if ok else 1)' >/dev/null 2>&1
 deps_ok() { "$PYV" -c "import cadquery, trimesh, fcl, scipy, numpy, matplotlib, lxml, networkx" >/dev/null 2>&1; }
 
 setup() {
+  echo "knapsack: looking for Python 3.10 - 3.13 ..."
   PY=""
   for c in python3.13 python3.12 python3.11 python3.14 python3 \
            /opt/homebrew/bin/python3 /usr/local/bin/python3 \
            /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 \
            /Library/Frameworks/Python.framework/Versions/3.12/bin/python3; do
-    if command -v "$c" >/dev/null 2>&1 && ok_py "$c"; then PY="$c"; break; fi
+    p=$(command -v "$c" 2>/dev/null) || continue
+    # macOS: /usr/bin/python3 is only a stub until the Command Line Tools are installed (running it opens an
+    # install dialog), so it counts only when they are there
+    if [ "$p" = /usr/bin/python3 ] && [ "$(uname)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then continue; fi
+    if ok_py "$p"; then PY="$p"; break; fi
   done
   [ -n "$PY" ] || fail "no suitable Python found (need 3.10 - 3.13).
 Install Python 3.13 from https://www.python.org/downloads/macos/ and start this again."
@@ -39,6 +45,10 @@ Install Python 3.13 from https://www.python.org/downloads/macos/ and start this 
   "$PYV" -m pip install -r requirements.txt || { rm -rf "$VENV"; fail "package installation failed - see the messages above"; }
 }
 
+if [ -x "$PYV" ]; then
+  echo "knapsack: checking the Python environment in $VENV"
+  echo "          (after a restart of the Mac this can take up to a minute) ..."
+fi
 if [ ! -x "$PYV" ] || ! deps_ok; then
   setup
   deps_ok || fail "packages installed but cannot be imported - see the messages above"
