@@ -8,7 +8,8 @@ orientations with a fast placement decoder. knapsack does the same:
             the quality tolerance - in a relaxed search only the locked ones, a relaxed orientation stays the decoder's
             fallback; a grouped family shares one gene and its copies use the Z spins of it) + one
             placement-policy gene per copy (knapsack_core.PLACE_POLICIES: centre pull / border band multiplier and an
-            anchor corner, so identical copies are not degenerate) + a strategy gene (floor-weight multiplier, corner bias)
+            anchor corner, so identical copies are not degenerate) + a strategy gene (floor-weight multiplier, corner
+            bias, thermal strength, room look-ahead of grouped copies)
   decoder   the greedy placer knapsack_core.Packer.run with forced orientations, on a 2x coarser voxel grid, with the
             voxel check only and expected (not guaranteed) gaps: about one FFT pair per copy. The decoder state after every position is cached, so a
             change at position k re-decodes from k only.
@@ -76,12 +77,16 @@ OBJECTIVE_DOC = [
      "beyond the needed levels and copies outside the family orientation are J1 units", "U-GROUP, P-NOARRAY, K6, K19"),
 ]
 
-# strategy genes: (floor-weight multiplier, corner bias x, corner bias y, thermal multiplier); 0 = the greedy run's.
-# The thermal multiplier scales the thermal term while placing (P-JUMPS; None = the greedy default, weaker while the
-# volume is scarce); J decides which strength wins, so a smooth profile never costs a part that would otherwise fit.
-STRATEGIES = [(1.0, 0.04, 0.02, None), (0.4, 0.04, 0.02, 1.0), (0.7, 0.02, 0.04, 1.0), (1.5, 0.04, 0.02, 1.0),
-              (2.5, 0.012, 0.006, 1.0), (1.0, 0.08, 0.01, 1.0), (1.0, 0.01, 0.08, 1.0), (0.7, 0.0, 0.0, 1.0),
-              (1.0, 0.04, 0.02, 0.3), (1.0, 0.04, 0.02, 0.0), (0.7, 0.02, 0.04, 2.0), (1.5, 0.04, 0.02, 0.3)]
+# strategy genes: (floor-weight multiplier, corner bias x, corner bias y, thermal multiplier, room); 0 = the greedy
+# run's. The thermal multiplier scales the thermal term while placing (P-JUMPS; None = the greedy default, weaker while
+# the volume is scarce); room scales the look-ahead that keeps a grouped copy from taking the middle of its level
+# (knapsack_core.ROOM_W, U-GROUP; 1 = on). J decides which strength wins, and the selection by (unplaced copies, J)
+# which variant: where the look-ahead costs a copy in a full box, a room-0 decode that fits every part wins.
+STRATEGIES = [(1.0, 0.04, 0.02, None, 1.0), (0.4, 0.04, 0.02, 1.0, 1.0), (0.7, 0.02, 0.04, 1.0, 1.0),
+              (1.5, 0.04, 0.02, 1.0, 1.0), (2.5, 0.012, 0.006, 1.0, 1.0), (1.0, 0.08, 0.01, 1.0, 1.0),
+              (1.0, 0.01, 0.08, 1.0, 1.0), (0.7, 0.0, 0.0, 1.0, 1.0), (1.0, 0.04, 0.02, 0.3, 1.0),
+              (1.0, 0.04, 0.02, 0.0, 1.0), (0.7, 0.02, 0.04, 2.0, 1.0), (1.5, 0.04, 0.02, 0.3, 1.0),
+              (1.0, 0.04, 0.02, None, 0.0), (0.7, 0.0, 0.0, 1.0, 0.0)]
 MOVES = (("swap", 0.26), ("insert", 0.26), ("gene", 0.20), ("geneswap", 0.05), ("policy", 0.15), ("strategy", 0.08))
 NP = len(pc.PLACE_POLICIES)
 BEST_K = 3                          # distinct solutions kept per chain and decoded at full resolution
@@ -128,6 +133,11 @@ class Problem:
             self.first.setdefault(ti, c)
         self.grouped = [bool(ctx.part(t)["grouped"]) for t in templates]
         self.choices = [list(c) for c in choices] if choices is not None else [gene_choices(t, pk) for t in templates]
+        # the strategy as it decodes: without a grouped part the room field changes nothing, so two strategies that
+        # differ only in it are one solution (not decoded twice, one entry among the best)
+        canon = {}
+        self.skey = [canon.setdefault(pc.strategy_fields(st)[:5 if any(self.grouped) else 4], k)
+                     for k, st in enumerate(STRATEGIES)]
 
     def copy_id(self, ti, copy):
         """copy id of the copy-th (1-based) copy of template ti"""
@@ -145,7 +155,7 @@ class Solution:
         self.pol = list(pol) if pol is not None else [0] * len(self.genes)
 
     def key(self, prob):
-        return (tuple(prob.tmpl[c] for c in self.seq), tuple(self.genes[c] for c in self.seq), self.strat,
+        return (tuple(prob.tmpl[c] for c in self.seq), tuple(self.genes[c] for c in self.seq), prob.skey[self.strat],
                 tuple(self.pol[c] for c in self.seq))
 
     def order(self, prob):
@@ -492,7 +502,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         nonlocal best
         for c in sorted(reps):                           # chain order: the same for any number of processes
             for b in reps[c]["best"] or []:
-                key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3], tuple(b[7][x] for x in b[1]))
+                key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), prob.skey[b[3]],
+                       tuple(b[7][x] for x in b[1]))
                 # distinct: another key with the very same J (and as many copies placed) is almost always the same
                 # layout (genes or order changes that the decoder maps to identical placements) - not worth a
                 # full-resolution decode
