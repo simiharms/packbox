@@ -22,10 +22,19 @@ changed" below).
   `relaxed_search` (the copies the locked search left over per part) record it; the report lists the relaxed parts.
 * **Thermal quality:** the placement itself now avoids peaks, a heavy start and interior jumps of the fused area,
   measured against the job's reference area (part volume / compact height); the build score also wants a small
-  finish (HP56 p6; HP17, excerpt). The thermal strength is a search gene, so fitting every part still comes first.
+  finish (HP56 p6; HP17, excerpt). Fitting every part comes first by construction: a part that does not fit costs
+  1000 (J0), above every other tier of J, and every selection of a layout compares (copies not placed, J); the
+  thermal terms are soft terms (Js, all of them together below 150), and while placing the thermal term is capped
+  below a grouped copy's level step. The thermal strength is also a search gene.
 * **Grouping:** per part only. Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a second
   level only when the first is full, with a similar number of copies; later passes move a family only as a whole.
-  v3's Z-stagger is gone.
+  Each base level beyond those the family's grid quota needs is a requirement unit of J (J1, 500). While placing, a
+  copy that opens a level leaves room there for the next copy (room look-ahead, a strategy gene); after compaction
+  a level merge re-places two under-filled levels together on one layer. v3's Z-stagger is gone.
+* **Build score J:** tiered by the rule hierarchy, J = J0 + J1 + Js: J0 1000 per part that did not fit; J1 your part
+  requirements in whole units (500 per extra level of a grouped family, 200 per grouped copy outside the family's up
+  axis, 200 + 10 x excess per copy in a relaxed orientation); Js = 150 r / (150 + r) of the sum r of every soft term
+  (height, orientation quality, thermal profile, homogeneity, centre, low, the rest of grouping).
 * **Run time:** preset Normal (about twice v3's search, up to ~5 min) or Quick (v3's budgets).
 
 ## Rendering cost (build view, part popup)
@@ -58,7 +67,12 @@ changed" below).
 | Dense part | At least half of the material lies inside walls thicker than `dense_wall` (default 10 mm; HP56 itself names 10, 15 and 15-20 mm in different places) | O-DENSE, UNDEFINED_TERMS |
 | Gaps | Default 5 mm (HP56 p5), never below 3 mm (L0; HP's design guide allows 3 mm - excerpt); dense parts 10 mm; no TPU special case (HP gives none) | C-GAP, K13 |
 | Wall clearances | Side walls 10 mm (HP56 p39: avoid the 10-15 mm edge); floor 5 mm and top 10 mm are knapsack defaults | C-BOX, K15 |
-| Build score J | One function judges every layout. Fitting every part (1000 each) comes first; then height (scaled by scarcity), orientation quality, the thermal profile (20), homogeneity, centre, low, grouping | DESIGN 3.4, `docs/rule_weights.html` |
+| Build score J | One function judges every layout, tiered by the hierarchy: J = J0 (1000 per part that did not fit) + J1 (your part requirements in whole units) + Js (the soft block: height scaled by scarcity, orientation quality, the thermal profile (20), homogeneity, centre, low, the rest of grouping, compressed below 150). Every selection compares (copies not placed, J) | DESIGN 3.4, `objective`, `docs/rule_weights.html` |
+| J1 units (owner 2026-10-18) | 500 per base level of a grouped family beyond the levels it needs; 200 per grouped copy outside the family's majority up axis; 200 + 10 (RELAX_J) x the penalty above the lock per copy in a relaxed orientation (outside the lock). Copies above the grid quota on one level ('over') and uneven levels ('balance') stay soft terms inside Js: the grid quota is conservative, and a level holding more copies than the grid says means fewer levels, which is what you want | `L1_UNIT`, `group_terms` |
+| Soft block (owner 2026-10-18) | SOFT_CAP 150 (Js = 150 r / (150 + r)), J1 units 200 / 500, a part 1000, the placement's thermal term capped at 2.5 points (under a grouped copy's 9-point level step). Learned build multipliers act inside r only. `objective.terms_raw` stays uncompressed (learning records read it); the P-JUMPS limits, the report's thermal figures and the cross-section pass use the raw jump terms | `SOFT_CAP`, `TH_CAP`, `knapsack_learn` |
+| Orientation lock, strict (owner 2026-10-18) | From quality 0.5 every copy keeps the rule-book best orientation (Z spins only); a copy takes a relaxed orientation only as a fallback, when it fits in no locked orientation at its turn. No count-level variant for over-full jobs and no move that re-places locked copies to make room for a leftover: the example job stays at 15 / 16 (see Open questions) | `Packer.run`, D5 |
+| Level quota (owner 2026-10-18) | Copies per level from the bounding-box grid (2 rings around the centre per level), the best over the family's locked Z spins; the reference copy is the one whose up axis most copies share | `level_quota`, `family_ref` |
+| Level merge (owner 2026-10-18) | Always keeps the hard plate limit: a plate or long thin part goes no higher than the higher of the two levels unless it stays in the lowest quarter of the build (P-LOW, as compaction and the cross-section pass); no switch | `merge_levels` |
 
 ## Local vs. global optimum
 
@@ -80,6 +94,9 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   tighter dilation with the exact check as the guarantee would pack denser; not changed, because it needs more
   exact checks per part.
 * Compaction can overrun its time budget by up to ~40 % (one ruin & recreate move re-places several parts).
+* The optimizer's coarse decoder can place more copies than the full-resolution decode of the same solution (the
+  example job: 15 copies on the coarse grid, 14 at full resolution); the finish decodes only the best few
+  candidates again, so such a layout can be missed.
 * Short optimizer budgets (30 s) give only a few rounds on big jobs; most of the gain then comes from compaction
   and the cross-section pass. The automatic optimizer budget is twice the greedy time, clipped to 60-240 s (run time
   Normal), or the greedy time clipped to 20-180 s (Quick); see README, Performance.
@@ -96,5 +113,22 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
 * **Partner documents:** the HP17 / HPDG / HPSS / Forward AM statements are search excerpts. If you can upload
   those PDFs, knapsack can quote them by page like HP56.
 * **Over-full jobs:** when even the compact pre-pack leaves parts out (the example job), the relaxed searches
-  continue from the best layout found so far (no new greedy run) and still may not fit everything; knapsack then
-  reports the copies that did not fit.
+  continue from the best layout found so far (no new greedy run), share the time up to the run-time target, and
+  still may not fit everything; knapsack then reports the copies that did not fit. Under the strict orientation lock
+  the example job places 15 of 16 (F_lower_leg_4 left out; Normal, 1 worker, seeds 0 / 1 / 2: 298 / 294 / 293 s,
+  mean HP penalty 1.06); the 16 / 16 of earlier v4 builds came from before the strict lock.
+* **Count-level orientation lock for over-full jobs?** Allow as many relaxed copies per part as the locked search
+  left over, whichever copies take them. Measured on the example: 16 / 16 on 2 of 3 seeds, on those two at a mean
+  HP penalty of 1.19 and a thermal cost of 3.6 / 4.1 (strict: 15 / 16 on all three, 1.06, 1.5-2.3). Not
+  implemented; the strict reading stays.
+* **P-LOW against P-JUMPS inside the soft block:** 'low' weighs 2, the thermal profile 20, so J alone would move
+  plates to the top of a build (a level merge without the plate limit put grouped rings at 337-357 mm in the tests).
+  Today only the movement limits of compaction, the cross-section pass and the level merge keep P-LOW (L2) above
+  P-JUMPS (L4). Should P-LOW get its own tier or a hard rule?
+* **Real-capacity quota:** the grid quota (bounding boxes side by side) allows 2 clamp rings per level; 3 fit in
+  reality with a 3.2 mm margin. Keep the grid (recommended: a margin the packer actually reaches) or count the real
+  capacity?
+* **Closeness in Z for quota-1 families:** a family whose copies cannot share a level (quota 1, e.g. job2's
+  F_lower_leg on 4 levels at 5 / 41 / 122 / 160 mm) has no term that keeps its levels close together. Add one?
+* **Merge budget:** the level merge gets half the packing time, 3-15 s. A 6-copy merge (testbench group_plane) took
+  2.6 s; a bigger family could hit the 3 s floor. A 10 s floor for merges that re-place more than 2 copies?

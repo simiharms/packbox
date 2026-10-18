@@ -1,6 +1,21 @@
 # REPORT workstream notes (knapsack_report.py)
 
 ## Progress log
+* v4f-docs (2026-10-18), the tiered objective of the engine (J = J0 + J1 + Js, knapsack_core.objective):
+  * holistic layout: four tiles (J, J0 fit, J1 your requirements, Js soft block with r and the cap), the hierarchy in
+    one paragraph (units and caps read from knapsack_core when importable), the J1 items of the layout (families
+    with more levels than needed from `groups[].levels_needed`, copies outside the family's up axis, relaxed copies),
+    then the soft terms as bars: each one's contribution to J (`terms` less the J1 units, they add up to Js) with
+    its raw value in r (`terms_raw`). A summary without `tiers` (an engine before the tiered J) keeps the old bars
+    of `terms`, labelled as terms that add up to J. The section starts on a new page unless 150 mm are left, so the
+    tiles, the text and the bars stay together
+  * stages: J after each stage (`objective.stages`), the relaxed search per step (tolerance, start 'previous best' /
+    'greedy', copies left over before / after, kept) and the copies the locked search left over, the level merge
+    (`merge`: merges, copies re-placed, joint placements tried; or "no grouped family had more levels than it needs")
+  * cover: the J tile's subline gives J0 / J1 / Js; the "Relaxed orientation" row and the parts page say when the
+    relaxed search ran but no copy fitted in a relaxed orientation (instead of "none needed"); the relaxed note says
+    a relaxed copy costs a requirement unit (J1)
+  * malformed `terms` (not a dict) and `levels_mm` (not a list) no longer fail the holistic and families sections
 * v4 (v4-audit, 2026-10-17), rule book 4.0 - HP documents and HP partners only:
   * the pre-slice checklist is built on the HP guide: 18 items with their source (HP56 pages, HPSS, HPDG, FAM-TPU, or
     PB where knapsack checks something HP does not state); items the rule audit judges take its worst status
@@ -20,7 +35,10 @@
     the retired ids are gone); hierarchy: HP56 first, L2 highlighted; no rule-priority text anywhere
   * density measured as SmartStream does (up to the highest part), HP56 bands only; one gap for every material
   * holistic layout: the relaxed search and the settle pass in the intro, reference area in the scarcity block
-  * docs/sample_report.pdf (+ docs/report_page1-N.png, 80 dpi) from a short pack of example_job.json (see below)
+  * docs/sample_report.pdf (+ docs/report_page1-N.png, 80 dpi) from a short pack of example_job.json (see below):
+    `python knapsack.py --job example_job.json --optimizer-time 8 --compact-time 4 --cs-time 4 --run-time quick
+    --workers 1 --seed 0 -o OUT/sample_report --report-pdf OUT/sample_report.pdf`, then
+    `pdftoppm -r 80 -png OUT/sample_report.pdf` (one docs/report_pageN.png per page)
 * v3 runs: write_report_pdf with cover, build views (numpy z-buffer rasteriser), fused-area profile, parts, groups,
   print-risk areas (issue_map colours), rule audit, hierarchy / conflicts, optimizer / scarcity, advice and checklist;
   synthetic, empty, unplaced-only, summary-only and malformed-summary jobs render without a failed section.
@@ -36,19 +54,23 @@
   unplaced, used_height_mm, density.used, min_gap_mm, closest_pair, envelope_mm, runtime_s, timing, settings
   (incl. jump_1mm, jump_5mm, peak_x, relax_orientation, run_time), per_part, advice, cross_section{before, after,
   dz_mm, metrics_before, metrics_after, moves, enabled, reverted}, compaction, cage, templates[{key, name, color}],
-  colors, objective{J, terms}, optimizer{method, chains, evaluations, runtime_s, J_greedy, J_final, trace,
+  colors, objective{J, terms, terms_raw, tiers{J0, J1, Js, r, soft_cap, slope, J1_terms{quality, group}}, stages},
+  optimizer{method, chains, evaluations, runtime_s, J_greedy, J_final, trace,
   trace_coarse}, scarcity{s, sc, mode, H_min_mm, H_usable_mm, floor_weight, allowance_mm, area_ref_cm2},
   jumps{limit_1mm, limit_5mm, limit_peak, area_ref_cm2, max_rel_*, peak_max, onset_max, finish_max, violations,
-  ok}, groups[{template, grouping, members, orientation_same, base_mm, levels_mm, per_level, aligned}],
-  relaxed_orientation[...], conflicts_applied[{id, resolution, parts}]`. Without `jumps` / `groups` /
+  ok}, groups[{template, grouping, members, orientation_same, base_mm, levels_mm, per_level, aligned,
+  levels_needed}], relaxed_orientation[...], relaxed_search{locked_unplaced, steps[{delta, start, unplaced_before,
+  unplaced_after, kept}]}, merge{families, moves, merges, tried, runtime_s}, conflicts_applied[{id, resolution,
+  parts}]`. Without `jumps` / `groups` /
   `conflicts_applied` the report measures them itself (and says so).
 * A section that fails anyway is replaced by a short ERROR note on its page (logged with the traceback); the rest of
   the report is still written.
 
-## Measured (4 shared cores, 2026-10-17, v4 engine 7d2a8e3)
+## Measured (4 shared cores, 2026-10-17, v4 engine 7d2a8e3; the sample report again on 2026-10-18)
 | job | pages | time |
 |---|---|---|
-| example_job.json, 16 parts, short pack (docs/sample_report.pdf; optimizer 8 s, compaction / cross-section 4 s, quick budgets, 1 worker; 16 / 16 placed after the relaxed search, height 278 mm) | 16 | report ~8 s of a 150 s run |
+| example_job.json, 16 parts, short pack (docs/sample_report.pdf; optimizer 8 s, compaction / cross-section 4 s, quick budgets, 1 worker; strict orientation lock: 13 / 16 placed, height 258 mm; v4f-docs 2026-10-18) | 15 | report ~28 s of a 110 s run (another job on the machine) |
+| the same short pack at 7d2a8e3 (before the strict lock: 16 / 16 after the relaxed search, height 278 mm) | 16 | report ~8 s of a 150 s run |
 | 6 grouped plates, 2 brackets, debossed relief, cone in 300 x 220 x 220 | 14 | 6.7 s (build views 2.1 s) |
 | summary only (the same job as JSON) | 8 | 1.7 s |
 | empty job | 5 | 0.8 s |
@@ -64,7 +86,6 @@
 ## Open points
 * Fonts: the first installed of Inter / Segoe UI / Roboto / Helvetica / Arial / Liberation Sans / DejaVu Sans,
   embedded as TrueType (Type 3 for .otf). Offline, matplotlib only.
-* The relative jump measure follows `knapsack_core.REL_FLOOR` (0.25 at 7d2a8e3; 1.0 once the engine defines it): the
-  1 mm / 5 mm figures of the sample drop with the integration.
+* The relative jump measure follows `knapsack_core.REL_FLOOR` (1.0 since v4; 0.25 at 7d2a8e3).
 * Tests used (not shipped): the short packs above -> report -> pdftoppm PNGs, checked page by page; summary-only,
   empty and malformed summaries.

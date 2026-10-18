@@ -2,6 +2,15 @@
 
 ## Progress log (newest first)
 
+* **v4f-docs (2026-10-18)** — the result step for the tiered objective (J = J0 + J1 + Js, `knapsack_core.objective`).
+  * Objective card: the header reads "J = … = J0 + J1 + Js"; three tiles J0 fit, J1 requirements, Js soft (< cap),
+    each with a hover tip (the units, the J1 split into grouped families / relaxed copies, r and the soft cap); the
+    bars show the soft terms only, as their contribution to J (`terms` less the J1 units of `tiers.J1_terms`, they add
+    up to Js), each labelled with its raw value in r (`terms_raw`, uncompressed, without learned multipliers); a line
+    says layouts are compared by (copies not placed, J). A summary without `tiers` keeps the old bars of `terms`.
+  * Result stat "objective J": the tip names the three tiers.
+  * Grouped parts card: "N levels (M needed)" from `groups[].levels_needed`, in the bad colour when a family has more
+    levels than needed (each extra level is a J1 unit); the note under the table says so.
 * **v4 learning run (v4-learn-ui)** — the owner's "setup for data labelling and machine learning, separate from the
   packing algorithm, apart in a menu" on top of `knapsack_learn` (backend unchanged).
   * Header: a menu button ☰ at the far right (after the theme toggle) with **Rule book** (the former "Rules" button,
