@@ -1145,8 +1145,12 @@ class _Audit:
         filter's tolerance (orient_tol: 0.05 from quality 0.5 up) and its Z spins, unless the engine lists the part in
         summary relaxed_orientation (copies that fit in no locked orientation at their turn, L0 before O-*: the strict
         reading of D5, a fallback per copy and not a count - more copies may relax than the locked search left over,
-        the relaxed search places in its own order). A relaxed copy for which a locked orientation fits the final
-        layout is named in the WARN (room that opened after its turn). Engine bookkeeping:
+        the relaxed search places in its own order). The turn of a relaxed copy (summary relaxed_search turns, engines
+        that record it): FAIL when the copy has no record of a locked search, when its search did not try every
+        locked candidate, or when a locked orientation fits the final layout while the copy and every copy placed
+        before it are still where they were at its turn (the room was there then). Otherwise a relaxed copy for
+        which a locked orientation fits the final layout is named in the WARN (room that opened after its turn).
+        Engine bookkeeping:
         every copy's penalty <= t.pen_lock, pen_lock >= the best penalty + orient_tol(q). Then the owner's question
         'did you really avoid stair-stepping?': the O-STAIR share of the chosen orientation vs. the best one, per part
         and over the build (rule-book terms recomputed on the final R)."""
@@ -1160,6 +1164,8 @@ class _Audit:
         # orientation is the fallback of a copy that fits in no locked one, so only that many copies may change
         rs = self.summ.get("relaxed_search")
         left_n = rs.get("locked_unplaced") if isinstance(rs, dict) and isinstance(rs.get("locked_unplaced"), dict) else None
+        # ... and per relaxed copy its turn (None: an engine that does not record it)
+        turns = rs.get("turns") if isinstance(rs, dict) and isinstance(rs.get("turns"), dict) else None
         n_all = a_chosen = a_best = 0.0
         for ks in by_t.values():
             t = self.placed[ks[0]].template
@@ -1216,16 +1222,37 @@ class _Audit:
                         # tell: whether a locked orientation of a relaxed copy fits it now (bounding box in free space)
                         room = self._locked_room(t, above_k, orients, pen, lock)
                         nl = int(left_n.get(t.name) or 0) if left_n is not None else None
-                        self.add("ORI-lock", label, "WARN", val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}"
-                                 + (f"; the locked search left {nl} over" if nl is not None else ""),
-                                 "every copy <= pen_lock, unless it fits in no locked orientation at its turn (relaxed part)",
-                                 "relaxed_orientation: copies that fit in no locked orientation at their turn (L0 before O-*), "
-                                 "each an L1 unit of J: " + ", ".join(n for n, _ in above[:4])
-                                 + (f"; a locked orientation fits the final layout for {', '.join(room)}: room that opened "
-                                    "after the copy's turn (compaction, level merge, cross-section)" if room else
-                                    "; no locked orientation of these copies fits the final layout")
-                                 + (f"; more relaxed copies than the {nl} the locked search left over (the relaxed search "
-                                    "places in its own order)" if nl is not None and len(above) > nl else ""))
+                        exp = "every copy <= pen_lock, unless it fits in no locked orientation at its turn (relaxed part)"
+                        val = val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}" \
+                            + (f"; the locked search left {nl} over" if nl is not None else "")
+                        # the engine's record of each relaxed copy's turn: a violation of strict D5 is a FAIL
+                        bad = []
+                        for nm, _ in (above if turns is not None else []):
+                            tr = turns.get(nm)
+                            if not isinstance(tr, dict):
+                                bad.append(f"{nm}: no record of a locked search at its turn")
+                            elif int(tr.get("locked_tried") or 0) < int(tr.get("locked_n") or 0):
+                                bad.append(f"{nm}: its search ({tr.get('stage')}) tried {tr.get('locked_tried')} of the "
+                                           f"{tr.get('locked_n')} locked candidates")
+                        for nm, z in room:
+                            tr = (turns or {}).get(nm)
+                            if isinstance(tr, dict) and tr.get("unmoved"):
+                                bad.append(f"{nm}: a locked orientation fits the final layout at z {z:.0f} mm, and neither "
+                                           "the copy nor any copy placed before it moved since its turn")
+                        if bad:
+                            self.add("ORI-lock", label, "FAIL", val, exp, "strict D5: a relaxed orientation only for a copy "
+                                     "that fits in no locked one at its turn - " + "; ".join(bad[:4]))
+                        else:
+                            self.add("ORI-lock", label, "WARN", val, exp,
+                                     "relaxed_orientation: copies that fit in no locked orientation at their turn (L0 before "
+                                     "O-*), each an L1 unit of J: " + ", ".join(n for n, _ in above[:4])
+                                     + ("; every one tried all locked candidates at its turn" if turns is not None else "")
+                                     + (f"; a locked orientation fits the final layout for "
+                                        f"{', '.join(f'{nm} (at z {z:.0f} mm)' for nm, z in room)}: room that opened "
+                                        "after the copy's turn (compaction, level merge, cross-section)" if room else
+                                        "; no locked orientation of these copies fits the final layout")
+                                     + (f"; more relaxed copies than the {nl} the locked search left over (the relaxed "
+                                        "search places in its own order)" if nl is not None and len(above) > nl else ""))
                     else:
                         self.add("ORI-lock", label, "FAIL", val + f"; {len(above)} above, up to +{max(d for _, d in above):.2f}",
                                  "every copy <= pen_lock unless the part is relaxed",
@@ -1261,9 +1288,9 @@ class _Audit:
                      f"(+{100 * STAIR_SLACK:g} % slack)", "O-STAIR term (shallow up x1, down x0.3, 0-1 deg x2), area-weighted over every copy")
 
     def _locked_room(self, t, ks, orients, pen, lock, n=4):
-        """names of the relaxed copies ks (at most n tried) for which a locked orientation (penalty <= pen_lock) fits
-        the final layout: its bounding box in free space with every gap requirement (_aabb_free), the copy itself left
-        out"""
+        """(name, bottom z) of the relaxed copies ks (at most n tried) for which a locked orientation (penalty <=
+        pen_lock) fits the final layout: its bounding box in free space with every gap requirement (_aabb_free), the
+        copy itself left out"""
         sizes = []
         hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
         for j, R in enumerate(orients):
@@ -1279,7 +1306,7 @@ class _Audit:
             for sz in sizes[:6]:
                 p = self._aabb_free(sz, need, box)
                 if p is not None:
-                    out.append(f"{self.geo[k]['name']} (at z {p[2]:.0f} mm)")
+                    out.append((self.geo[k]["name"], float(p[2])))
                     break
         return out
 

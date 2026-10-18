@@ -206,6 +206,7 @@ class Placement:
     gap_req: float = 0.0
     abc: tuple = None                 # voxel position of the kernel
     r: int = 0                        # voxel dilation radius (gap)
+    turn: dict = None                 # a copy placed in a relaxed orientation: its turn (Packer._turn, strict D5)
 
     @property
     def name(self):
@@ -1514,7 +1515,9 @@ class Packer:
             # ids are not deduped by kernel like the entries, so an equal key still means the same orientations.
             fkey = (id(t), frozenset(i for _, i in todo) | (frozenset(lazy) if primary is not None else frozenset()))
             rkey = (id(t), frozenset(lazy)) if lazy and primary is None else None
+            searched = set()                                  # orientations this copy's search looked at (_turn)
             if fkey in failed:
+                searched = set(fkey[1])                       # ids: an earlier copy searched them in vain
                 todo = []
                 if primary is not None:
                     lazy = []
@@ -1561,6 +1564,8 @@ class Packer:
                         if primary is None:                  # the box only fills up: later copies skip the locked ones
                             failed.add(fkey)
                     pl = Placement(t, copies[ti], R, tr, d, obj, i, vlo, vhi, g_t, tuple(int(x) for x in abc), r_t)
+                    if exact and not in_lock(t, i):
+                        pl.turn = self._turn(t, searched, placed, "decode", vlo)
                     placed.append(pl); ok = True
                     top_cur = max(top_cur, int(abc[2]) + K.shape[2])
                     top_occ = max(top_occ, int(abc[2]) + K.shape[2] + r_t)
@@ -1582,6 +1587,7 @@ class Packer:
                     break
                 _, i = todo[oi]
                 K, o, cen, h, prof = self.kernel(t, i)
+                searched.add(i)
                 feas = positions(i)
                 if len(feas) == 0:
                     continue
@@ -1599,6 +1605,17 @@ class Packer:
                 snapshots[n + 1] = PackState(n + 1, occ.copy(), raw.copy(), layer.copy(), cells.copy(), list(placed),
                                              list(unplaced), dict(copies), top_cur, top_occ)
         return placed, unplaced
+
+    def _turn(self, t, searched, before, stage, lo):
+        """the record of a copy that takes a relaxed orientation (strict D5; summary relaxed_search turns, the audit's
+        ORI-lock): of the part's locked candidates (one per kernel, those that fit the box) how many its search at this
+        turn tried (searched: orientation ids), and where it and the copies placed before it were"""
+        def h(j):
+            K, _, _, hj, _ = self.kernel(t, j)
+            return None if np.any(np.array(K.shape) > self.in_hi - self.in_lo) else hj
+        lk = {h(j) for j in range(t.n_free or len(t.orients)) if in_lock(t, j)} - {None}
+        return dict(stage=stage, locked_tried=len(lk & {h(j) for j in searched}), locked_n=len(lk),
+                    lo=np.array(lo, float), before=[(q.name, np.array(q.lo, float)) for q in before])
 
     def _pair_mask(self, t, i, j, r):
         """(D, u0): a copy in orientation j on the same voxel layer as a copy in orientation i comes closer than the
@@ -1837,20 +1854,20 @@ def _attempt_worker(args):
     pk = Packer(Settings.from_dict(sdict), log=None, progress=_count, ctx=ctx)
     placed, unplaced = pk.run(ts, order, seed)
     idx = {id(t): k for k, t in enumerate(ts)}
-    return ([(idx[id(p.template)], p.copy, p.R, p.t, p.orient_index, p.abc, p.r, p.gap, p.gap_req) for p in placed],
-            [(idx[id(t)], c) for t, c in unplaced], pk.timing)
+    return ([(idx[id(p.template)], p.copy, p.R, p.t, p.orient_index, p.abc, p.r, p.gap, p.gap_req, p.turn)
+             for p in placed], [(idx[id(t)], c) for t, c in unplaced], pk.timing)
 
 
 def _rebuild(pk, templates, res):
     pl_data, un_data, _ = res
     placed = []
-    for k, c, R, tr, oi, abc, r, gap, greq in pl_data:
+    for k, c, R, tr, oi, abc, r, gap, greq, turn in pl_data:
         t = templates[k]
         pk.prepare(t)
         pk.kernel(t, oi)                                   # the objective reads the kernel's XY columns
         V = t.mesh.vertices @ R.T + tr
         obj = fcl.CollisionObject(t.bvh, fcl.Transform(R, tr))
-        placed.append(Placement(t, c, R, tr, gap, obj, oi, V.min(0), V.max(0), greq, abc, r))
+        placed.append(Placement(t, c, R, tr, gap, obj, oi, V.min(0), V.max(0), greq, abc, r, turn))
     return placed, [(templates[k], c) for k, c in un_data]
 
 
@@ -2573,14 +2590,17 @@ class FloorCompactor:
             if self.ctx.part(t)["grouped"] and same:
                 fam = self.pk.family_set(t, family_ref(same).orient_index)
                 tiers = [fam] + [[i for i in tr if i not in fam] for tr in tiers]
-            res = None
+            res, searched = None, set()
             for tier in tiers:
                 if tier and res is None:
                     res = self._place(t, tier, r, g, self.placed, self._score_insert(t, self.height() / self.pk.pitch))
+                    searched |= set(tier)
             if res is None:
                 continue
             (R, tr, d, obj, vlo, vhi, K), i, abc = res
             pl = Placement(t, c, R, tr, d, obj, i, vlo, vhi, g, tuple(abc), r)
+            if not in_lock(t, i):
+                pl.turn = self.pk._turn(t, searched, self.placed, "refill", vlo)
             self.placed.append(pl); self.stamp(pl, +1)
             self.unplaced.remove((t, c)); added += 1
             self.log(f"    compaction: {pl.name} now fits (bottom {vlo[2]:.1f} mm)")
@@ -4097,6 +4117,15 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     # a relaxed search, a leftover refill; not every part a kept relaxed search looked at
     relaxed = sorted({p.template.name for p in placed if p.template.source != CAGE_SRC
                       and not in_lock(p.template, p.orient_index)})
+    # ... and per such copy its turn (strict D5, the audit's ORI-lock): where it took the relaxed orientation, how many
+    # of the part's locked candidates its search tried, and whether it and every copy placed before it are still
+    # where they were then (so the final layout shows the room it had); None: no record of a locked search
+    lo_now = {p.name: np.asarray(p.lo, float) for p in placed}
+    same_lo = lambda n, lo: n in lo_now and float(np.abs(lo_now[n] - lo).max()) < 1e-6
+    turns = {p.name: None if p.turn is None else dict(
+        stage=p.turn["stage"], locked_tried=p.turn["locked_tried"], locked_n=p.turn["locked_n"],
+        unmoved=bool(same_lo(p.name, p.turn["lo"]) and all(same_lo(n, lo) for n, lo in p.turn["before"])))
+        for p in placed if p.template.source != CAGE_SRC and not in_lock(p.template, p.orient_index)}
     J_final, J_terms, J_det = objective(placed, unplaced, ctx, detail=True)
     J_tiers = dict(J0=round(J_det["U"], 3), J1=round(J_det["J1"], 3), Js=round(J_det["Js"], 3), r=round(J_det["r"], 3),
                    soft_cap=SOFT_CAP, slope=round(J_det["slope"], 6),
@@ -4149,8 +4178,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    used_height_mm=float(hi[2]) if placed else 0.0,
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
                    compaction=comp_res, merge=merge, relaxed_orientation=relaxed,
-                   relaxed_search=dict(locked_unplaced=locked_unplaced, steps=relax_steps) if relax_steps or relaxed
-                   else None,
+                   relaxed_search=dict(locked_unplaced=locked_unplaced, steps=relax_steps, turns=turns)
+                   if relax_steps or relaxed else None,
                    learned=dict(version=settings.learned_weights.get("version"), orient=settings.learned_weights.get("orient"),
                                 build=settings.learned_weights.get("build")) if settings.learned_weights else None,
                    mean_hp_penalty=float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else None,

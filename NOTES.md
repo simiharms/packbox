@@ -19,7 +19,10 @@ changed" below).
   (then of all parts). In it a copy takes a relaxed orientation only as a fallback, when it fits in none of the
   locked orientations (with their Z spins) anywhere, and the optimizer's orientation genes choose among the locked
   ones only - so the copies that fit locked keep their orientation. The summary keys `relaxed_orientation` and
-  `relaxed_search` (the copies the locked search left over per part) record it; the report lists the relaxed parts.
+  `relaxed_search` (the copies the locked search left over per part, and per relaxed copy its turn: how many of the
+  locked candidates its search tried and whether it and the copies before it still stand where they stood) record
+  it; the audit fails a relaxed copy whose turn shows a locked orientation it did not try or that fitted then. The
+  report lists the relaxed parts.
 * **Thermal quality:** the placement itself now avoids peaks, a heavy start and interior jumps of the fused area,
   measured against the job's reference area (part volume / compact height); the build score also wants a small
   finish (HP56 p6; HP17, excerpt). Fitting every part comes first by construction: a part that does not fit costs
