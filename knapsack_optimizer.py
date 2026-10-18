@@ -590,7 +590,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                     raise RuntimeError("every optimizer worker failed")
             else:
                 reports = host.run(temps, n_steps)
-            t_round = time.time() - tr0
+            t_round = (time.time() - tr0) * steps / max(1, n_steps)   # a full round (the first may have been shorter)
             gather(reports)
             rnd_n += 1
             improved = take(reports)
