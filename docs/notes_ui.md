@@ -66,8 +66,7 @@
   * Advanced run settings: Run time "Normal (up to ~5 min)" / "Quick", "Relax orientation only when a part does not
     fit" (`relax_orientation`), the fused-area limits `jump_1mm` / `jump_5mm` / `peak_x` (knapsack defaults, K24), and a
     compaction time field.
-  * Relaxed searches: the app reads the engine's log lines ("... searching again with orientation tolerance X for ..."
-    / "relaxed orientations kept | not better") and adds `progress.relaxed = {step, steps, delta, copies, parts}` while
+  * Relaxed searches: the engine's progress carries `relaxed = {step, steps, delta, copies, parts}` while
     the placement or the optimizer runs again; the build room says "relaxed orientation search 1/2 (tolerance 0.35): N
     copies did not fit – parts · placing …" and tags the stage. The result names `relaxed_orientation` parts and lists
     the stages with their J (e.g. "greedy (relaxed 0.35)").
@@ -184,8 +183,8 @@ depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only),
 
 ## Open points / for the integrator
 
-* v4 engine wish: the progress dicts of a relaxed search could carry `relaxed=dict(step, steps, delta, copies, parts)`
-  themselves; the app then stops reading the engine's log lines (it already prefers an engine-given `relaxed`).
+* Done in v4: the progress dicts of a relaxed search carry `relaxed=dict(step, steps, delta, copies, parts)`; the app
+  no longer reads the engine's log lines.
 
 * `testbench.py` `api_smoke` `call()`: send `X-Knapsack: 1` with every request. Its JSON and binary POSTs pass by
   their Content-Type, but the body-less `POST /api/job/<id>/export/pdf` is refused with 403 without the header.

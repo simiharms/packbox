@@ -439,8 +439,9 @@ def _job_pairs(f):
     except OSError:
         return []
     stamp = (fs.st_mtime_ns, fs.st_size)
-    hit = _JOB_PAIRS.get(str(f))
-    if hit is not None and hit[0] == stamp:
+    hit = _JOB_PAIRS.pop(str(f), None)                  # LRU: a hit moves to the end (a full scan never evicts
+    if hit is not None and hit[0] == stamp:              # the entry it needs next)
+        _JOB_PAIRS[str(f)] = hit
         return hit[1]
     rec = _upgrade(_read(f)) or {}
     out = []

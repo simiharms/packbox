@@ -274,7 +274,7 @@ upper bounds:
 
 | job | result | time |
 |---|---|---|
-| `example_job.json` (16 parts, 380 × 284 × 380 mm) with short budgets: optimizer 8 s, compaction / cross-section 4 s, Quick, 1 worker (`docs/sample_report.pdf`) | 16 / 16 placed only after the relaxed search (the locked orientations leave 2 copies out: the job is over-full), build height 278 mm | 150 s, the PDF report ~8 s of it |
+| `example_job.json` (16 parts, 380 × 380 × 284 mm) with short budgets: optimizer 8 s, compaction / cross-section 4 s, Quick, 1 worker (`docs/sample_report.pdf`) | 16 / 16 placed only after the relaxed search (the locked orientations leave 2 copies out: the job is over-full), build height 278 mm | 150 s, the PDF report ~8 s of it |
 | testbench `--profile quick --random 4 --no-files --box 300 220 220` | 2360 checks, 0 FAIL, 0 ERROR, 51 of 51 rule ids judged | 247 s |
 | testbench `--profile quick --jobs parts,issue,region` (no packing) | 74 checks, all PASS | 32 s |
 

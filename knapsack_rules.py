@@ -95,7 +95,7 @@ RULES = [
          terms=[], conflicts=["K15"]),
     dict(id="C-GAP", level=0, scope="constraint", title="Part-to-part clearance",
          sources=["HP56 p5 (5 mm)", "HPDG (3 mm; 2 mm for parts of about 1 cm3)", "HP1200 (about 3 mm)"],
-         rule="Minimum 5 mm between parts. HP's design guide allows 3 mm (2 mm for tiny parts). A pair uses the larger "
+         rule="Minimum 5 mm between parts. HP's design guide allows 3 mm (2 mm for tiny parts; excerpt). A pair uses the larger "
               "of its two requirements.",
          impl="Exact mesh-to-mesh distance (FCL) for every pair >= max(gap_i, gap_j); default 5 mm, never below 3 mm.",
          terms=[], conflicts=["K13", "K14"]),

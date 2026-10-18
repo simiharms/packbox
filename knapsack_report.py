@@ -2092,7 +2092,7 @@ CHECKLIST = [
     ("Inside the build volume; >= 10 mm from the side walls, away from the 10-15 mm edge", "HP56 p39, p28 Fig 25"),
     ("Part-to-part gap >= 5 mm, never below 3 mm; dense parts >= 10 mm", "HP56 p5, p16; HPDG"),
     ("Packing density 8-12 % (dense / mechanical 8-10 %), not above 20 %", "HP56 p5, p16, p19; HPSS"),
-    ("Visible and datum faces down, debossed text up, embossed down; load axis in XY", "HP56 p7-8 Fig 4, p24, p19-20"),
+    ("Visible and datum faces down, debossed text up, embossed down; a set load axis in XY", "HP56 p7-8 Fig 4, p24; U-LOAD (your requirement)"),
     ("No stair-stepping: up-facing faces >= 20-25 deg, down-facing >= 10-15 deg, or flat", "HP56 p7, p24"),
     ("Each part starts and finishes with a small area", "HP56 p7, p28-29 Fig 27"),
     ("Fused area even over the height: no drastic changes, no peaks, small start and finish", "HP56 p5-6 Fig 2, HP17"),

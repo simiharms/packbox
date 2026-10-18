@@ -1249,28 +1249,29 @@ class Packer:
         # thermal term (jump_terms in the voxel grid): reference area per layer in voxel cells, onset layers
         T_vox = float(ctx.A_ref) / self.pitch ** 2 if ctx.A_ref else 0.0
         k_on = max(1, int(round(ONSET_MM / self.pitch)))
+        k5 = max(2, int(round(5.0 / self.pitch)))                 # the 5 mm window of jump_terms in voxel layers
 
         def thermal(prof):
             """increase of the thermal cost of the layer profile for every bottom layer z of a part: peak / onset
-            (mm units) and the jumps between neighbouring layers over L1, from the layer below the part to the layer
-            above it. Below the expected build top H_ref every window counts (empty layers there will be filled);
+            (mm units) and the jumps over L1 between neighbouring layers and over jump_5mm across k5 layers (about
+            5 mm), from below the part to above it. Below the expected build top H_ref every window counts (empty layers there will be filled);
             above it a window into empty powder is the build's end, not a jump."""
             L, Z = len(prof), int(N[2])
-            idx = np.arange(Z)[:, None] + np.arange(-1, L + 1)[None, :]
-            base = np.where(idx >= 0, np.r_[layer, np.zeros(L + 1)][np.maximum(idx, 0)], 0.0)
-            new = base + np.r_[0.0, prof, 0.0][None, :]
+            idx = np.arange(Z)[:, None] + np.arange(-k5, L + k5)[None, :]
+            base = np.where(idx >= 0, np.r_[layer, np.zeros(L + k5)][np.maximum(idx, 0)], 0.0)
+            new = base + np.r_[np.zeros(k5), prof, np.zeros(k5)][None, :]
             # as jump_terms: peaks everywhere, and the start (first ONSET_MM) and the end (from the expected build
             # top H_ref on) against 1 x the reference area - a big flat part is no cheaper on top of the build
             ends = ((idx >= wz) & (idx < wz + k_on)) | (idx >= H_ref - k_on)
             f = lambda x: (np.maximum(x / T_vox - float(s.peak_x), 0.0) ** 2
                            + ends * np.maximum(x / T_vox - ONSET_X, 0.0) ** 2)
-            inner, below = idx[:, 1:] > wz, idx[:, 1:] < H_ref
-
-            def jc(x):
-                x0, x1 = x[:, :-1], x[:, 1:]
+            def jc(x, k, lim):                              # windows of k layers, as jump_terms' 1 mm / 5 mm
+                x0, x1, e = x[:, :-k], x[:, k:], idx[:, k:]
                 r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), REL_FLOOR * T_vox)
-                return (np.maximum(r - ctx.L1, 0.0) ** 2 * (((x0 > 1e-6) & (x1 > 1e-6)) | below) * inner).sum(1)
-            return (f(new) - f(base)).sum(1) * self.pitch + jc(new) - jc(base)
+                return (np.maximum(r - lim, 0.0) ** 2 * (((x0 > 1e-6) & (x1 > 1e-6)) | (e < H_ref)) * (e > wz)).sum(1)
+            L5 = float(s.jump_5mm)
+            return ((f(new) - f(base)).sum(1) * self.pitch + jc(new, 1, ctx.L1) - jc(base, 1, ctx.L1)
+                    + jc(new, k5, L5) - jc(base, k5, L5))
         H_cap = wz + ctx.H_cap / self.pitch if math.isfinite(ctx.H_cap) else float("inf")
         if not math.isfinite(H_cap):
             W_CAP = 0.0
@@ -2600,7 +2601,8 @@ def groups_summary(placed, ctx):
                    levels_mm=family_levels(lo[:, 2])[1], min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
                    neighbour_pairs=int(len(md)), z_spins_deg=spins)
         if name in gt:
-            row.update(per_level=gt[name]["per_level"], aligned=gt[name]["aligned"], spread=gt[name]["spread"])
+            row.update(per_level=gt[name]["per_level"], aligned=gt[name]["aligned"], spread=gt[name]["spread"],
+                       levels_needed=gt[name].get("levels_needed"), per_level_quota=gt[name].get("per_level_quota"))
         rows.append(row)
     return rows
 

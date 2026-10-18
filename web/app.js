@@ -275,7 +275,7 @@ const PRIORITY_HINT = {
   balanced: 'Equal weight on the three goals.',
   look: 'Stair-stepping, capillarity and the last fused area count most; tilt rather than lay flat (HP56 p7, p24).',
   accuracy: 'Holes and cylinders vertical, plates flat, warpage-prone parts low and centred (HP56 p11-18).',
-  mechanical: 'Short parts, gradual cross-sections, load axis in XY (HP56 p19-20).',
+  mechanical: 'Short parts (HP56 p18-20), gradual cross-sections (HP56 p6, p13); a load axis you set lies in XY (U-LOAD).',
   custom: 'Custom mix: the weight tables of the three goals are blended by these shares (see Rules ▸ Weights).',
 };
 const MATERIAL_HINT = {

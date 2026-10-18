@@ -44,7 +44,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 
 **C-GAP — Part-to-part clearance** (L0)  
 *Sources:* HP56 p5 (5 mm); HPDG (3 mm; 2 mm for parts of about 1 cm3; excerpt); HP1200 (about 3 mm; excerpt)  
-*Rule:* Minimum 5 mm between parts. HP's design guide allows 3 mm (2 mm for tiny parts). A pair uses the larger of its two requirements.  
+*Rule:* Minimum 5 mm between parts. HP's design guide allows 3 mm (2 mm for tiny parts; excerpt). A pair uses the larger of its two requirements.  
 *knapsack:* Exact mesh-to-mesh distance (FCL) for every pair >= max(gap_i, gap_j); default 5 mm, never below 3 mm.  
 *Conflicts:* K13, K14
 

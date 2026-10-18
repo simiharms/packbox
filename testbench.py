@@ -106,7 +106,7 @@ HOLISTIC = {
                     dict(box=(300.0, 220.0, 220.0)), "U-GROUP: two grouped families side by side, bottoms in one plane "
                     "(LEVEL_TOL 1 mm), shuffled XY (P-NOARRAY), one orientation up to Z spins"),
     "group_levels": ([("pins_block", 12, dict(grouping="grouped"))], dict(box=(150.0, 110.0, 80.0)),
-                     "U-GROUP: a family that does not fit one level - a further level only when the base is full, a "
+                     "U-GROUP: a family that does not fit one level - a further level only when the levels below are full, a "
                      "similar number per level (HP56 p17)"),
     "thermal_ends": ([("ribbed_panel", 1, {}), ("plate", 3, {}), ("cone", 2, {}), ("sphere", 2, {})],
                      dict(box=(300.0, 220.0, 220.0)), "P-JUMPS: start and finish small (first / last 3 mm <= 1x the "
