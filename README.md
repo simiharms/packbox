@@ -157,7 +157,9 @@ python knapsack.py --job example_job.json -o out/build --report-pdf out/build.pd
 }
 ```
 
-**Windows drag & drop**: edit the settings at the top of `pack_dropped_files.bat`, then drop files onto it.
+**Windows drag & drop**: edit the settings at the top of `pack_dropped_files.bat` (the rule book's clearances 10 / 5 / 10 mm
+by default), then drop files onto it; it uses the Python environment that `start_knapsack_app.bat` sets up, so start the
+app once first.
 
 `python knapsack.py --help` lists every option with its default. The most used:
 
