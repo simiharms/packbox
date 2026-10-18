@@ -243,7 +243,8 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    The best layouts are decoded again at full resolution with the exact check. If copies are left over, the
    relaxed steps (orientation tolerance 0.35, then 0.9) continue from the best solution: it is decoded again with
    the wider orientation lists, where only a copy that fits in no locked orientation takes a relaxed one, and the
-   optimizer goes on from it with its own seed, ending in time for the later stages (run-time target).
+   optimizer goes on from it with its own seed. The steps share the time the run-time target leaves after the later
+   stages' budgets, so an over-full job runs close to the target.
 6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J. Then the **level merge**: a grouped family
    with more levels than it needs gets two of its levels re-placed together on one layer when there is room (flat
    parts no higher than before unless they stay in the lowest quarter of the build).
@@ -285,8 +286,9 @@ upper bounds:
 
 With the default run time Normal the automatic budgets give the optimizer twice the greedy packing time, clipped
 to 60-240 s, and the compaction half of it (20-90 s); Quick gives 1x (20-180 s, v3's budget) and 0.3x (10-60 s).
-Relaxed orientation searches run only while the job stays below ~300 s (Normal) or ~150 s (Quick), each with 0.4x
-the optimizer budget, so a job with default settings takes up to about 5 minutes. For crowded or awkward builds give the optimizer
+Relaxed orientation searches run only while the job stays below ~300 s (Normal) or ~150 s (Quick); each gets at
+least 0.4x the optimizer budget, and together they use the time up to that target less the later stages' budgets,
+so a job with copies left over takes about 5 minutes (2.5 in Quick). For crowded or awkward builds give the optimizer
 more time (`--optimizer-time 120`, or the Run step in the app). Analysis takes 0.2-3 s per part type (a solid
 60 mm block is the slowest case, because of the wall-thickness measurement).
 

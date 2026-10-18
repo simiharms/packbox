@@ -3677,6 +3677,8 @@ def _restore_states(placed, states):
 
 # automatic time budgets (s) per run-time preset, from the greedy time t: (factor, min, max)
 RUN_TARGET = dict(quick=150.0, normal=300.0)    # s: relaxed searches only while the job stays below this
+RUN_SLACK = 5.0                                 # s: ... less this for the later stages' overruns (their last move,
+                                                # the final check and the summary)
 AUTO_BUDGET = dict(quick=dict(optimizer=(1.0, 20, 180), compaction=(0.3, 10, 60)),
                    normal=dict(optimizer=(2.0, 60, 240), compaction=(0.5, 20, 90)))
 
@@ -3789,19 +3791,22 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             if g >= n and t.spin_base:
                 g = t.spin_base.get(g, g)
             if d.min() > 1e-6 or g >= n or not in_lock(t, g):
-                g = min((i for i in range(n) if in_lock(t, i)), key=lambda i: float(t.penalty[i]), default=0)
+                g = min((i for i in range(n) if in_lock(t, i)), default=0,
+                        key=lambda i: float(t.penalty[i]) if t.penalty is not None else 0.0)
             genes.append(g)
         seq, strat, pol = list(bs["seq"]), int(bs["strat"]), list(bs["pol"])
         return ([tmpl[c] for c in seq], [genes[c] for c in seq], strat, [pol[c] for c in seq],
                 (seq, genes, strat, pol), bs.get("t_decode"))
 
-    def search(scale=1.0, tag="", cap=float("inf"), init=None, t_ref=None, seed=None, deadline=None):
+    def search(scale=1.0, tag="", init=None, t_ref=None, seed=None, deadline=None, share=1):
         """greedy placement (one run, or the v2 restarts when the optimizer is off) and the global optimizer.
         A relaxed step continues the search before it: init (map_solution of its best solution) is decoded at full
         resolution instead of a new greedy run - a copy that fits in no locked orientation takes the decoder's
         relaxed fallback there - and starts chain 0 of the optimizer, which runs with its own seed. t_ref: the
-        greedy time the budgets scale with (the first search's); deadline: the optimizer ends by then (time mode,
-        the run-time target less the later stages); the finish reserve is the measured decode time."""
+        greedy time the budgets scale with (the first search's); deadline (time mode: the run-time target less the
+        later stages): the optimizer ends by then, and it gets 1 / share of the time to it if that is more than its
+        scaled budget (share: this step and the relaxed steps after it); the finish reserve is the measured decode
+        time."""
         # ---- greedy placement (one run), or the v2 restarts when the optimizer is off; a relaxed step: the decode
         t_run = time.time()
         if init is not None:
@@ -3852,10 +3857,11 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         seed = settings.seed if seed is None else seed
         if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
             tg = time.time()
-            budget = min(cap, scale * (settings.optimizer_time if settings.optimizer_time > 0
-                                       else auto_budget("optimizer", t_pack if t_ref is None else t_ref, settings)))
+            budget = scale * (settings.optimizer_time if settings.optimizer_time > 0
+                              else auto_budget("optimizer", t_pack if t_ref is None else t_ref, settings))
             if deadline is not None:                              # time mode: what the run-time target leaves
-                budget = min(budget, max(10.0, deadline - time.time()))
+                left_s = deadline - time.time()
+                budget = max(10.0, min(left_s, max(budget, left_s / share)))
             # the finish: a full-resolution decode with forced orientations - about the greedy run without its
             # orientation ranking; a relaxed step measured one (its decode above, and the previous search's longest)
             t_full = max(t_pack, init[5] or 0.0) if init is not None else max(0.0, t_pack - pk.timing.get("coarse", 0.0))
@@ -3899,9 +3905,10 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     # far), its genes re-indexed to the new orientation lists, is decoded at full resolution - only a copy that fits
     # in no locked orientation at its turn takes a relaxed one there (D5) - and starts the optimizer (chain 0) with
     # 0.4 x the optimizer budget and its own seed (seed + 1000 x step). Without such a solution (optimizer off) the
-    # step runs the greedy again. A step runs only while the job stays within RUN_TARGET, and its optimizer ends by
-    # the deadline that leaves the later stages their budgets; its layout is kept when it places more copies. The
-    # later stages keep the budgets of the first search (t_pack).
+    # step runs the greedy again. A step runs only while the job stays within RUN_TARGET; in time mode the steps
+    # share the time to the deadline that leaves the later stages their budgets (each at least its 0.4 x, the last
+    # one the rest), since fitting a copy comes first (L0). Its layout is kept when it places more copies. The later
+    # stages keep the budgets of the first search (t_pack).
     # With an evaluation budget (optimizer_evals) the wall clock decides nothing here: every step runs, with 0.4 x
     # the evaluations and no time-derived cap, so the same seed gives the same searches on any machine and load.
     # a part that fits the empty box in no candidate orientation is never placed by a relaxed search
@@ -3920,7 +3927,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         # run-time target: the later stages keep their budgets (compaction, cross-section, level merge: tail); the
         # step's start is one full-resolution decode (the previous search's longest), a relaxed greedy run instead
         # takes up to ~2.5x the first one
-        tail = auto_budget("compaction", t_pack, settings) + float(np.clip(0.5 * t_pack, 15, 120))
+        tail = auto_budget("compaction", t_pack, settings) + float(np.clip(0.5 * t_pack, 15, 120)) + RUN_SLACK
         if any(ctx.part(t)["grouped"] for t in work):           # + the level merge (merge_levels)
             tail += float(np.clip(0.5 * t_pack, 3.0, 15.0))
         left = RUN_TARGET[settings.run_time] - (time.time() - t0) - tail
@@ -3947,8 +3954,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         init = map_solution(bs) if bs else None
         seed = settings.seed + 1000 * (step + 1)
         res_b = search(0.4, f" (relaxed {delta:g})", init=init, t_ref=t_pack if init is not None else None, seed=seed,
-                       cap=max(10.0, left - 2.5 * t_pack) if timed and init is None else float("inf"),
-                       deadline=t0 + RUN_TARGET[settings.run_time] - tail if timed else None)
+                       deadline=t0 + RUN_TARGET[settings.run_time] - tail if timed else None, share=len(RELAX_STEPS) - step)
         relax_now.clear()
         J_b = objective(res_b[0], res_b[1], ctx)[0]
         n_un = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
