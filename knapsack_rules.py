@@ -145,8 +145,13 @@ RULES = [
          rule="Grouped: identical parts side by side in one neighbourhood, with their bottoms in one plane, in the same "
               "orientation up to a rotation about Z, shuffled so they do not line up along the same XY coordinates. "
               "If one level is full, the next level holds a similar number. Scattered: copies fill gaps anywhere.",
-         impl="Per part setting grouped / scattered. Grouped copies: neighbourhood pull, one base level (a second level "
-              "costs as much as a copy 3 mm off), balanced levels; later passes move a family only as a whole.",
+         impl="Per part setting grouped / scattered. Grouped copies: neighbourhood pull; while placing, a position off a "
+              "level that still has room costs a fixed step, and a room look-ahead keeps a copy from taking the space the "
+              "next copy of its level needs; a level holds a grid of copies side by side (best locked Z spin). In J each "
+              "base level beyond the needed ones costs 500 and each copy outside the family's up axis 200 (J1: above "
+              "every soft term); spread and balance are soft terms. After compaction a level merge re-places two "
+              "under-filled levels together on one layer (a plate or long thin part no higher than the higher of the two, "
+              "unless it stays in the lowest quarter); later passes move a family only as a whole.",
          terms=["group"], conflicts=["K6", "K19"]),
     # ---- L2 / L3 orientation
     dict(id="O-STAIR", level=2, scope="orientation", title="Stair-stepping on shallow surfaces",
@@ -279,7 +284,10 @@ RULES = [
               "areas. HP gives no numbers; knapsack defaults (adjustable): <= 40 % change within 1 mm (50 % in Fast), "
               "<= 25 % within 5 mm, no layer above 1.5x the reference area, first and last 3 mm below 1x.",
          impl="Thermal term while placing (peaks, start, interior jumps), the build score J and the cross-section "
-              "optimizer; the reference area is the parts' volume over the compact build height.",
+              "optimizer; the reference area is the parts' volume over the compact build height. Bounded by the "
+              "hierarchy: while placing the thermal term saturates below 2.5 points, under a grouped copy's level step; "
+              "in J it is a soft term (Js, all soft terms below 150), so it never outweighs fitting a part or a "
+              "requirement unit (L1). The limits, the report and the cross-section pass use the raw jump cost.",
          terms=["jumps"], conflicts=["K24", "K25"]),
     dict(id="P-NOARRAY", level=2, scope="build", title="Not in clear array patterns; shuffle XY",
          sources=["HP56 p15 Fig 12", "HP56 p17 (shuffle, printhead load)", "HP56 p9 (rotation about Z)"],

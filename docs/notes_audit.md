@@ -63,8 +63,8 @@ jobs.
 * "Similar number per level" (HP56 p17 gives no number): max - min <= max(1, 25 % of the largest level).
 * "A further level only when needed": a copy above the base level counts as misplaced when its bounding box fits at
   the base level's height somewhere in free space with every gap (grid search, conservative: the real part fits
-  there too). The engine treats the level as a cost (a level beyond the needed ones costs GROUP_W level 250 x OBJ_W group 2 = 500
-  in J, knapsack_core), so this is a WARN.
+  there too). The engine treats the level as a cost (a level beyond the needed ones is a requirement unit of 500 in J,
+  J1 = knapsack_core.L1_UNIT level, above every soft term), so this is a WARN.
 * Stair-stepping slack: a chosen orientation may step 1 % of the surface more than the best one before it is a WARN
   (the O-STAIR term is rounded to 1e-3).
 * The audit's profile samples each part's own area profile at the slice centres of the build (as the rule book's
@@ -85,5 +85,8 @@ jobs.
   * an earlier run of the same command (before the quick profile got pa12w, flat_parallel, orient_lock): FAIL 1 -
     FLOOR orient_relax, the unplaced plate that fits flat on top (table above); never judged then: C-PARALLEL,
     U-LOAD, O-TIGER (now covered)
-* `knapsack.py --job example_job.json` with short budgets (docs/sample_report.pdf): 16 / 16 placed only after the
-  relaxed search at 0.9 for all four parts (the locked orientations leave 2 copies out), build height 278 mm.
+* `knapsack.py --job example_job.json` with short budgets (docs/sample_report.pdf): at 7d2a8e3, before the strict
+  orientation lock, 16 / 16 placed only after the relaxed search at 0.9 for all four parts, build height 278 mm.
+  Regenerated with the strict lock and the tiered J (v4f-docs, 2026-10-18): 13 / 16 placed (F_upper 1 of 4; the
+  relaxed steps get 3 s each at these budgets and fit no further copy), build height 258 mm, J 3075.8 (J0 3000,
+  J1 0, Js 75.8). With the default run time Normal the strict lock places 15 / 16 (seeds 0 / 1 / 2).

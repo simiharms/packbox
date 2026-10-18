@@ -791,7 +791,8 @@ async function showResult(id, s, go) {
   const st = [[`${s.placed}/${s.requested}`, 'parts placed'], [`${fmt(s.used_height_mm, 0)} mm`, 'used height'],
     [`${((s.density?.used ?? s.fill_ratio) * 100).toFixed(1)} %`, 'packing density', DENSITY_HELP],
     [`${fmt(s.min_gap_mm, 1)} mm`, 'smallest gap'], [fmt(s.mean_hp_penalty, 2), 'mean HP penalty', HP_PENALTY_HELP],
-    J != null ? [fmt(J, 1), 'objective J', 'holistic objective of the layout (DESIGN 3.4): lower is better'] : [`${s.runtime_s}s`, 'run time']];
+    J != null ? [fmt(J, 1), 'objective J', 'holistic objective of the layout (DESIGN 3.4), lower is better: J = J0 (1000 per part that did not fit) '
+      + '+ J1 (your part requirements in units of 200 / 500) + Js (every soft term, compressed below 150)'] : [`${s.runtime_s}s`, 'run time']];
   if (J != null) st.push([`${s.runtime_s}s`, 'run time']);
   $('stats').innerHTML = st.map(([b, t, tip]) => `<div class="stat" ${tip ? `title="${esc(tip)}"` : ''}><b>${b}</b><span>${t}${tip ? '\u00a0ⓘ' : ''}</span></div>`).join('');
   const un = $('unplaced');
@@ -875,11 +876,33 @@ function renderCS(s) {
   $('cs-table').innerHTML = `<table><tr><th>height mm</th>${cs.before ? '<th>after packing cm²</th>' : ''}<th>${cs.before ? 'after optimizer' : 'fused area'} cm²</th></tr>${rows.join('')}</table>`;
 }
 
+/* the tiered objective (knapsack_core.objective): J = J0 + J1 + Js. objective.terms are contributions to J (they add
+   up to J): 'unplaced' is J0, 'quality' and 'group' hold their J1 units (tiers.J1_terms), the continuous terms their
+   share of Js. objective.terms_raw are the same terms uncompressed and without learned multipliers (what enters r). */
+const OBJ_UNPLACED = 1000;                     // knapsack_core.OBJ_W unplaced (J0 per part)
+function objectiveTiers(o) {
+  const tr = o.tiers, j1 = tr.J1_terms || {}, raw = o.terms_raw || {}, cap = tr.soft_cap ?? 150;
+  const soft = Object.entries(o.terms).filter(([k]) => k !== 'unplaced')
+    .map(([k, v]) => [k, Math.max(0, (+v || 0) - (+j1[k] || 0)), raw[k] != null ? Math.max(0, +raw[k] - (+j1[k] || 0)) : null])
+    .sort((a, b) => b[1] - a[1]);
+  const tile = (b, t, tip) => `<div class="stat" title="${esc(tip)}"><b>${b}</b><span>${t}\u00a0ⓘ</span></div>`;
+  return `<div class="bigstats">${tile(fmt(tr.J0, 0), 'J0 fit', `L0: ${fmt(OBJ_UNPLACED, 0)} per part that did not fit`)}`
+    + tile(fmt(tr.J1, 0), 'J1 requirements', 'L1 in whole units: 500 per base level of a grouped family beyond the levels it needs, '
+      + '200 per grouped copy outside the family\'s up axis, 200 + 10 per unit of penalty above the lock for each copy in a relaxed orientation'
+      + (tr.J1 > 0 ? ` – here: grouped families ${fmt(j1.group, 0)}, relaxed copies ${fmt(j1.quality, 0)}` : ''))
+    + tile(fmt(tr.Js, 1), `Js soft (< ${fmt(cap, 0)})`, `L2–L5: the continuous terms add up to r = ${fmt(tr.r, 1)}, compressed to `
+      + `${fmt(cap, 0)} r / (${fmt(cap, 0)} + r): no soft term can pay for a J1 unit or a part`) + '</div>'
+    + (tr.Js > 0 ? `<p class="muted small">Soft block by term: contribution to J (they add up to Js) · raw = the term in r, before the soft cap</p>`
+      + barRows(soft.map(([k, v, r]) => ({ label: `${esc(k)}${r != null ? ` <span class="muted small">raw ${fmt(r, 1)}</span>` : ''}`, value: v,
+        title: `${k}: ${fmt(v, 2)} of J${r != null ? `, ${fmt(r, 2)} in r (uncompressed, without learned multipliers)` : ''}` })), { dec: 1 }) : '')
+    + '<p class="muted small">Layouts are compared by (copies not placed, J): fitting every part comes first.</p>';
+}
 function renderObjective(s) {
   const o = s.objective, opt = s.optimizer, sc = s.scarcity;
   $('obj-card').classList.toggle('hidden', !o && !opt && !sc);
-  $('obj-j').textContent = o?.J != null ? `J = ${fmt(o.J, 1)}` : '';
-  $('obj-terms').innerHTML = (o?.terms ? barRows(Object.entries(o.terms).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: esc(k), value: +v || 0 })), { dec: 1 }) : '')
+  $('obj-j').textContent = o?.J != null ? `J = ${fmt(o.J, 1)}${o.tiers ? ' = J0 + J1 + Js' : ''}` : '';
+  $('obj-terms').innerHTML = (o?.terms && o.tiers ? objectiveTiers(o)
+    : o?.terms ? barRows(Object.entries(o.terms).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: esc(k), value: +v || 0 })), { dec: 1 }) : '')
     // the stages and their J; a relaxed orientation search shows as "previous best (relaxed 0.35)" (its start: the
     // best solution so far, decoded again), "optimizer (relaxed 0.35)"
     + (o?.stages?.length ? `<p class="muted small">stages: ${o.stages.map((x) => `${esc(x.stage)} <b>${fmt(x.J, 1)}</b>`).join(' → ')}</p>` : '');
@@ -895,14 +918,18 @@ function renderGroups(s) {
   if (!g.length) return;
   const levels = (x) => {
     const lv = x.levels_mm || (x.base_mm != null ? [x.base_mm] : []);
-    return lv.length ? `<span class="nowrap">${lv.length === 1 ? '✓ one plane' : `${lv.length} levels`}</span> · <span class="nowrap">${lv.map((z) => fmt(z, 0)).join(' / ')} mm</span>` : '–';
+    // levels_needed: the levels the family's grid quota needs (level_quota); each level beyond them is a J1 unit (500)
+    const need = x.levels_needed, extra = need != null && lv.length > need;
+    return lv.length ? `<span class="nowrap${extra ? ' bad' : ''}">${lv.length === 1 ? '✓ one plane' : `${lv.length} levels`}${need != null && lv.length > 1 ? ` (${need} needed)` : ''}</span>`
+      + ` <span class="nowrap">· ${lv.map((z) => fmt(z, 0)).join(' / ')} mm</span>` : '–';
   };
   $('groups').innerHTML = `<table class="tbl"><tr><th>part</th><th>copies</th><th>same orientation</th><th>bottoms</th><th>per level</th><th>shuffled</th></tr>${g.map((x) => `<tr>
     <td class="nowrap">${esc(x.template)}</td><td>${Array.isArray(x.members) ? x.members.length : x.members}</td>
     <td>${x.orientation_same ? `✓${x.z_spins_deg?.length > 1 ? ` · ${x.z_spins_deg.length} Z spins` : ''}` : '<span class="bad">no</span>'}</td>
     <td>${levels(x)}</td><td>${(x.per_level || []).join(' / ') || '–'}</td>
     <td>${x.aligned == null ? '–' : x.aligned ? `<span class="bad">${x.aligned} lined up</span>` : '✓'}</td></tr>`).join('')}</table>
-    <p class="muted small">Copies side by side, bottoms in one plane, same orientation up to a Z rotation, not lined up on the same XY coordinates (U-GROUP, P-NOARRAY, HP56 p17).</p>`;
+    <p class="muted small">Copies side by side, bottoms in one plane, same orientation up to a Z rotation, not lined up on the same XY coordinates (U-GROUP, P-NOARRAY, HP56 p17).
+      A further level only when one is full: each level beyond the needed ones costs a J1 unit of the objective.</p>`;
 }
 function renderConflicts(s) {
   const list = s.conflicts_applied, byId = Object.fromEntries(CFG.rulebook.conflicts.map((c) => [c.id, c]));

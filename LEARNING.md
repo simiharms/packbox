@@ -11,7 +11,9 @@ with the same learned weights.
   rule-book goal weights and its candidate orientations with every rule-book term, the orientation of every placed
   copy, and the build-score terms and fused-area figures of the layout. Weights and build-score terms are stored as
   the rule book computes them, without any learned multiplier, together with the version of the model the job used
-  (if any): a new model is never trained on its own output. The part meshes are stored once each (by content).
+  (if any): a new model is never trained on its own output. The build-score terms are the uncompressed ones
+  (`objective.terms_raw` of the summary, before the soft cap of J), with the rule-book J computed from them. The part
+  meshes are stored once each (by content).
   Nothing leaves your computer.
 * The folder is `~/.knapsack/learning` (or the environment variable `KNAPSACK_LEARN_DIR`, or the setting `learn_dir`).
   Logging is the setting `learn_log` (on by default). The testbench and the audit's own packing runs never write to
@@ -35,11 +37,13 @@ starting point (one label moves them only a little), and **bounded to 0.5-2x**: 
 HP rule off or make it dominate everything. The terms of your explicit part requirements (face roles, load axis,
 holes critical) still count in every pair, as a fixed part of the score, but are never scaled. The build-score
 multipliers work the same way on five terms of J: height, thermal profile (jumps), homogeneity, centre and low.
+They act inside the soft block of J (Js, always below 150), so even at 2x no soft term can outweigh a requirement
+unit (J1, 200 or 500) or a part that fits (1000).
 
 What learning never changes, following the rule hierarchy: hard constraints (box, gaps), your explicit part
 requirements (face roles, load axis, holes critical, grouping), the orientation-quality term of J (it contains those
-requirements), the grouping term of J (U-GROUP keeps its full weight against the thermal profile) and the cost of a
-part that does not fit.
+requirements), the grouping term of J, the requirement units J1 (extra levels and orientation of grouped families,
+relaxed orientations) and the cost of a part that does not fit (J0).
 
 A model is trained only with enough data (20 orientation pairs, 8 rated builds). The Model tab shows how often the
 plain rule book and the learned model agree with your labels (cross-validated from 30 pairs), and every model is

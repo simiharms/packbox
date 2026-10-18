@@ -36,7 +36,13 @@ costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weig
   layers carry a quarter of v3's area.
 * **Grouping per part only.** Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a further
   level only when the plane is full, with a similar number of copies per level; later passes move a level only as a
-  whole. Print-risk colours appear only in the Parts step.
+  whole. A copy that opens a level leaves room there for the next one, and a level merge after compaction joins two
+  under-filled levels. Print-risk colours appear only in the Parts step.
+* **The rule hierarchy in the build score.** J = J0 + J1 + Js: a part that does not fit (J0, 1000) outweighs your
+  part requirements (J1, whole units of 200 or 500: an extra level of a grouped family, a copy outside the family's
+  orientation, a relaxed orientation), and they outweigh every soft term together (Js, always below 150: height,
+  orientation quality, thermal profile, centre, low, the rest of grouping). Every selection of a layout compares
+  (copies not placed, J), so fitting every part comes first.
 * **Run time** Normal (up to ~5 min) or Quick.
 * **Learning** (menu ▸ Learning, apart from the packing flow): every job is logged as learning data; you can label
   orientations and record print results; a trained model adjusts the weights of the HP orientation rules and of five
@@ -202,7 +208,7 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 |---|---|
 | `build.step` | packed assembly: one named, colour-coded instance per part copy, in box coordinates (0…X, 0…Y, 0…Z) |
 | `build.3mf` | the same layout as meshes, ready for the print software. Each part is stored once, and every copy is a build item with its transform, so the file stays small. Written as zip64, so large builds work |
-| `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, HP penalty, part classes. The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective`, `optimizer`, `groups`, `conflicts_applied` and `templates` |
+| `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, HP penalty, part classes. The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective` (J, its tiers J0 / J1 / Js, the terms as contributions to J and uncompressed), `optimizer`, `relaxed_search`, `merge` (level merge), `groups`, `conflicts_applied` and `templates` |
 | `build_preview.png` | isometric, top and front view, plus the fused-area chart |
 | `build_view.glb` | the layout for the app's 3D viewer |
 | `build.pdf` (`--report-pdf`, or the PDF button in the app) | the print report: cover with the key numbers, build views, fused area per mm of height against the limits, parts table, print-risk views per part type, rule audit, hierarchy and the conflicts applied, build score and optimizer convergence, scarcity, process advice and the HP-based pre-print checklist. Example: [docs/sample_report.pdf](docs/sample_report.pdf) |
@@ -234,36 +240,55 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 4. **Greedy placement.** Parts are placed one after the other at the best free position of a voxel search (FFT
    correlation), with the placement rules of each class: sensitive parts towards the centre, away from the border,
    warpage-prone and accurate parts low, grouped copies side by side on one level (a copy that opens a level leaves
-   room there for the next one), and a thermal term against peaks, a heavy start and jumps of the fused area. Every
-   position is confirmed with an exact distance check (FCL).
+   room there for the next one), and a thermal term against peaks, a heavy start and jumps of the fused area. The
+   thermal term is capped (below 2.5 points), so it never outweighs the fixed step (9 points) a grouped copy pays
+   for a position off a level that still has room. Every position is confirmed with an exact distance check (FCL).
 5. **Global optimizer** (`knapsack_optimizer.py`). Parallel tempering: several chains change the order of the copies,
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
    gene (floor weight, corner bias, thermal strength, room look-ahead), decode each candidate with the greedy
-   placer on a coarse grid, accept by the build score J at their temperature, and exchange states between rounds.
-   The best layouts are decoded again at full resolution with the exact check. If copies are left over, the
-   relaxed steps (orientation tolerance 0.35, then 0.9) continue from the best solution: it is decoded again with
-   the wider orientation lists, where only a copy that fits in no locked orientation takes a relaxed one, and the
-   optimizer goes on from it with its own seed. The steps share the time the run-time target leaves after the later
-   stages' budgets, so an over-full job runs close to the target.
-6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J. Then the **level merge**: a grouped family
-   with more levels than it needs gets two of its levels re-placed together on one layer when there is room (flat
-   parts no higher than before unless they stay in the lowest quarter of the build).
+   placer on a coarse grid, accept by the build score J at their temperature (set from the soft block of the greedy
+   layout: even the hottest chain takes a move that costs a requirement unit with a probability below 1e-11), and
+   exchange states between rounds. The room gene switches the look-ahead of grouped copies off for some decodes:
+   where it costs a copy in a full box, a decode without it that fits every part wins. The best layouts are decoded
+   again at full resolution with the exact check; the one with the fewest copies left over, then the lowest J, wins.
+   If copies are left over, the relaxed steps (orientation tolerance 0.35, then 0.9) continue from the best solution:
+   it is decoded again with the wider orientation lists, where only a copy that fits in no locked orientation takes a
+   relaxed one, and the optimizer goes on from it with its own seed. With the automatic budgets the steps share the
+   time the run-time target leaves after the later stages' budgets, so an over-full job runs close to the target.
+6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J; it never leaves a copy out that was placed.
+   Then the **level merge**: a grouped family with more levels than it needs gets two of its levels re-placed
+   together on one layer when there is room (a plate or long thin part no higher than the higher of the two levels
+   unless it stays in the lowest quarter of the build). Its budget is half the packing time, 3-15 s.
 7. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
    never accepts a move that raises the largest jump or peak, and stays within the current height plus the
    scarcity allowance.
 8. With floor mode *always* a final **settle** pass.
 9. **Final check** of every distance and limit, then the outputs and the advice.
 
-**The build score J** (lower is better; one function for every stage):
+**The build score J** (lower is better; one function for every stage) is tiered by the rule hierarchy:
+**J = J0 + J1 + Js**.
 
-| term | weight | measures |
-|---|---|---|
-| unplaced | 1000 per part | a part that did not fit |
-| height | 100 × H / H_usable × (0.2 + 0.8 sc), more above the compact height + allowance | build height; cheap while the volume is free |
-| quality | Σ part quality × orientation penalty | the rule book per part |
-| jumps | 20 | fused-area jumps, peaks, start and finish against the reference area |
-| homog | 5 | uneven part volume over the floor (Y counts 1.5×) |
-| center / low / group | 2 each | centre pull, low parts, grouped families (an extra level costs 500) |
+| tier | term | weight | measures |
+|---|---|---|---|
+| J0 (L0) | unplaced | 1000 per part | a part that did not fit |
+| J1 (L1, your part requirements) | level | 500 per level | a base level of a grouped family beyond the levels its grid quota needs (copies side by side, best locked Z spin) |
+| | orient | 200 per copy | a grouped copy outside the family's up axis |
+| | relaxed | 200 + 10 × excess per copy | a copy in a relaxed orientation (outside the orientation lock), plus 10 per unit of HP penalty above the lock |
+| Js (L2-L5, the soft block) | height | 100 × H / H_usable × (0.2 + 0.8 sc), more above the compact height + allowance | build height; cheap while the volume is free |
+| | quality | Σ part quality × orientation penalty | the rule book per part |
+| | jumps | 20 | fused-area jumps, peaks, start and finish against the reference area |
+| | homog | 5 | uneven part volume over the floor (Y counts 1.5×) |
+| | center / low / group | 2 each | centre pull, low parts, the rest of grouping (spread, uneven levels, copies above a level's grid quota, copies lined up or stacked) |
+
+The soft terms add up to r, and **Js = 150 × r / (150 + r)**: always below 150, so no soft term (at any learned
+weight) can pay for a J1 unit of 200 or 500, and no J1 unit for a part. Js rises with r, so the soft terms trade
+among themselves exactly as in their plain sum. Every selection of a layout (the attempts, the optimizer's best
+solutions and its finish, the relaxed steps, compaction) compares **(copies not placed, J)**, so fitting every part
+comes first even where several J1 units add up to more than a part. In the summary, `objective.terms` are the
+contributions to J (they add up to J: `unplaced` is J0, `quality` and `group` hold their J1 units, the soft terms
+their share of Js), `objective.terms_raw` the same terms uncompressed and without learned multipliers, and
+`objective.tiers` J0, J1, Js and r; the report and the app show the three tiers. The fused-area limits, the report's
+thermal figures and the cross-section pass use the raw jump cost.
 
 The exact formulas are in `knapsack_optimizer.OBJECTIVE_DOC`, shown on `docs/rule_weights.html`.
 
@@ -275,22 +300,28 @@ testbench contains trap jobs built so that greedy placement fails: two critical 
 
 ### Performance
 
-Measured for v4 (engine 7d2a8e3 and later) on a shared 4-core machine with other jobs running, so the times are
-upper bounds:
+Measured for v4 on a shared 4-core machine with other jobs running, so the times are upper bounds (the example row
+with the engine of the strict orientation lock and the tiered J, the testbench rows with engine 7d2a8e3):
 
 | job | result | time |
 |---|---|---|
-| `example_job.json` (16 parts, 380 × 380 × 284 mm) with short budgets: optimizer 8 s, compaction / cross-section 4 s, Quick, 1 worker (`docs/sample_report.pdf`) | 16 / 16 placed only after the relaxed search (the locked orientations leave 2 copies out: the job is over-full), build height 278 mm | 150 s, the PDF report ~8 s of it |
+| `example_job.json` (16 parts, 380 × 380 × 284 mm) with short budgets: optimizer 8 s, compaction / cross-section 4 s, Quick, 1 worker (`docs/sample_report.pdf`) | 13 / 16 placed (F_upper 1 of 4: the job is over-full, and with these short budgets the relaxed steps get 3 s each and fit no further copy), build height 258 mm, 15 pages | 110 s, the PDF report ~28 s of it |
 | testbench `--profile quick --random 4 --no-files --box 300 220 220` | 2360 checks, 0 FAIL, 0 ERROR, 51 of 51 rule ids judged | 247 s |
 | testbench `--profile quick --jobs parts,issue,region` (no packing) | 74 checks, all PASS | 32 s |
 
+**The example job under the strict orientation lock.** From quality 0.5 every copy keeps its part's locked
+orientation and takes a relaxed one only when it fits in no locked orientation at its turn. The example job is
+over-full: with the default run time Normal (1 worker, seeds 0 / 1 / 2) it places 15 of 16 parts (F_lower_leg_4 left
+out) in 298 / 294 / 293 s at a mean HP penalty of 1.06, no copy relaxed. The 16 / 16 that earlier v4 builds reported
+came from before the strict lock, when a relaxed search could turn copies that also fitted locked.
+
 With the default run time Normal the automatic budgets give the optimizer twice the greedy packing time, clipped
 to 60-240 s, and the compaction half of it (20-90 s); Quick gives 1x (20-180 s, v3's budget) and 0.3x (10-60 s).
-Relaxed orientation searches run only while the job stays below ~300 s (Normal) or ~150 s (Quick); each gets at
-least 0.4x the optimizer budget, and together they use the time up to that target less the later stages' budgets,
-so a job with copies left over takes about 5 minutes (2.5 in Quick). For crowded or awkward builds give the optimizer
-more time (`--optimizer-time 120`, or the Run step in the app). Analysis takes 0.2-3 s per part type (a solid
-60 mm block is the slowest case, because of the wall-thickness measurement).
+Relaxed orientation searches run only while the job stays below ~300 s (Normal) or ~150 s (Quick); each gets at least
+0.4x the optimizer budget, and with the automatic budgets (no `--optimizer-time`) together they use the time up to
+that target less the later stages' budgets, so a job with copies left over takes about 5 minutes (2.5 in Quick). For
+crowded or awkward builds give the optimizer more time (`--optimizer-time 120`, or the Run step in the app). Analysis
+takes 0.2-3 s per part type (a solid 60 mm block is the slowest case, because of the wall-thickness measurement).
 
 ## Testbench
 
