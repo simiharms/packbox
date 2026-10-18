@@ -3962,7 +3962,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         # comes first, L0 - J1 charges each relaxed copy, so J may rise by its units)
         keep = n_un(res_b[1]) < n_un(unplaced)
         relax_steps.append(dict(step=step + 1, delta=delta, parts=[t.name for t in tight], kept=bool(keep),
-                                start="previous best" if init is not None else "greedy", seed=seed,
+                                start="previous best" if init is not None else "greedy",
+                                seed=seed if res_b[3] is not None else None,      # the optimizer's (None: no optimizer)
                                 unplaced_before=len(unplaced), unplaced_after=len(res_b[1]),
                                 relaxed_copies={t.name: sum(1 for p in res_b[0] if p.template is t
                                                             and not in_lock(t, p.orient_index)) for t in tight}))
