@@ -1,0 +1,10 @@
+{
+ "box": [380, 284, 380],
+ "gap": 5,
+ "quality": 0.5,
+ "priority": "balanced",
+ "items": [
+  {"file": "plate_100x80x3.stl", "qty": 4, "name": "gplate", "rules": {"grouping": "grouped", "orientation": "upright"}},
+  {"file": "tube_D50_H200.stl", "qty": 4, "name": "tube"}
+ ]
+}

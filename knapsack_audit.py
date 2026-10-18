@@ -22,11 +22,13 @@ decide (the conflict id K* is cited); PASS; INFO = measurement or not applicable
 """
 from __future__ import annotations
 
-import math, re, traceback
+import math, re, time, traceback
 from types import SimpleNamespace
 
 import numpy as np
 import fcl
+import scipy.signal
+from scipy.ndimage import binary_dilation
 
 import knapsack_rules as pr
 from knapsack_rules import RULES, RULE_BY_ID, CONFLICT_BY_ID, TERM_RULE, L1_WEIGHT
@@ -44,6 +46,13 @@ SPIN_VARIANT = ("longy", "tiger")  # DESIGN 6: spin-dependent by definition (O-L
 # +0.10 in Fast, jump_5mm, peak_x); start and finish small: the first / last ONSET_MM at most ONSET_X x the reference
 ONSET_MM, ONSET_X, GAP_MM = 3.0, 1.0, 5.0
 LEVEL_TOL = 1.0                  # mm, U-GROUP: bottoms within this share one level (UNDEFINED_TERMS 'level')
+# U-GROUP 'levels vs needed': the joint test re-places the copies of two under-filled levels together at one bottom
+# height (the two level heights, then the layers between, one audit pitch apart). A copy counts as placed when every
+# exact (FCL) distance keeps the pair's requirement rounded up to the voxel packer's dilation, ceil((need + 0.75 p) /
+# p) x p: room the packer itself can reach, not room only an exact optimiser would find
+JOINT_BUDGET = 20.0              # s per family
+JOINT_TRY = 6                    # exact-checked positions per copy, Z spin, anchor order and free map
+JOINT_SPINS = 8                  # most distinct Z spins tried per copy
 ALIGN_MM = 3.0                   # mm, P-NOARRAY: centres closer than this in x or y share an XY line (HP56 p17)
 STAIR_SLACK = 0.01               # ORI-lock: stair-stepping share above the best orientation's that still counts as equal
 RELAX_TOL = (0.35, 0.9)          # tolerances of the engine's relaxed searches (copies that fit in no locked orientation)
@@ -53,6 +62,62 @@ def orient_tol(q):
     """orientation tolerance of the quality filter (DESIGN 2, v4): 0.05 above the rule-book best from quality 0.5 up
     (the orientation lock: the best orientation and its Z spins), growing to 1.55 at quality 0"""
     return 0.05 + 1.5 * max(0.0, 1.0 - 2.0 * float(q)) ** 2
+
+
+def level_need(V, Rs, n, gap, box, wall_xy, pitch):
+    """U-GROUP: (copies per level, levels needed) of a grouped family of n copies, the audit's own count: as many copies
+    side by side in one plane as the usable floor (box minus wall_xy on each side) holds in a grid of bounding boxes -
+    each copy's footprint plus the spacing the voxel packer keeps, (ceil((gap + 0.75 p) / p) + 1) x p, either way
+    round - in the best of the rotations Rs (the family's up axis with every Z spin the orientation lock allows, so a
+    45 deg spin with a larger bounding box never lowers the count); the levels filled evenly (HP56 p17: a similar
+    number at each level), 7 copies at 3 per level: 3 levels of 3 / 2 / 2. V: the part's vertices (part coordinates).
+    The same definition as the engine's level_quota, computed from the mesh and the orientations, not from the
+    engine's report."""
+    if n <= 1:
+        return max(int(n), 1), 1
+    p = float(pitch)
+    g = (math.ceil((float(gap) + 0.75 * p) / p) + 1) * p
+    W = np.array(box[:2], float) - 2.0 * float(wall_xy) + g
+    q = 1
+    V = np.asarray(V, float)
+    for R in Rs:
+        f = np.ptp(V @ np.asarray(R, float).T, axis=0)[:2]
+        q = max(q, max(int(W[0] // (a + g)) * int(W[1] // (b + g)) for a, b in ((f[0], f[1]), (f[1], f[0]))))
+    if q >= n:
+        return int(n), 1
+    lv = -(-int(n) // q)
+    return -(-int(n) // lv), lv
+
+
+def engine_constants():
+    """the engine's objective constants the audit checks the tiered J against (knapsack_core: SOFT_CAP, L1_UNIT,
+    OBJ_W unplaced, TH_CAP, PLACE_GROUP_W level); None for a constant the engine does not define"""
+    try:
+        import knapsack_core as kc
+    except Exception:
+        return {}
+    return dict(soft_cap=getattr(kc, "SOFT_CAP", None), l1_unit=dict(getattr(kc, "L1_UNIT", None) or {}) or None,
+                unplaced=(getattr(kc, "OBJ_W", None) or {}).get("unplaced"), th_cap=getattr(kc, "TH_CAP", None),
+                place_level=(getattr(kc, "PLACE_GROUP_W", None) or {}).get("level"))
+
+
+def tier_bounds(c=None):
+    """the bounds of the tiered objective (J = J0 + J1 + Js, knapsack_core.objective): Js < SOFT_CAP < every L1 unit
+    < the cost of an unplaced part, so no continuous term pays for an L1 unit and no single L1 unit for a part; the
+    placement score's saturated thermal pull below one grouped copy's level step (2 x TH_CAP < 3 x PLACE_GROUP_W
+    level). Returns [(label, ok, value text)]; an empty list when the engine has no tiers."""
+    c = engine_constants() if c is None else c
+    cap, l1, un = c.get("soft_cap"), c.get("l1_unit"), c.get("unplaced")
+    if cap is None or not l1 or un is None:
+        return []
+    js = cap * 1e9 / (cap + 1e9)
+    out = [("Js < SOFT_CAP", js < cap, f"Js(r = 1e9) {cap:g} - {cap - js:.1e}"),
+           ("SOFT_CAP < min L1 unit", cap < min(l1.values()), f"{cap:g} < {min(l1.values()):g}"),
+           ("max L1 unit < unplaced", max(l1.values()) < un, f"{max(l1.values()):g} < {un:g}")]
+    th, lvw = c.get("th_cap"), c.get("place_level")
+    if th is not None and lvw is not None:
+        out.append(("2 TH_CAP < 3 PLACE_GROUP_W level", 2 * th < 3 * lvw, f"{2 * th:g} < {3 * lvw:g}"))
+    return out
 
 
 def rel_floor():
@@ -123,21 +188,24 @@ INVARIANTS = {
                 "the placements; no part inside another",
                 RULE_BY_ID["C-GAP"]["sources"] + RULE_BY_ID["C-DENSEGAP"]["sources"][:1]),
     "INV-spin": ("Spin-invariant orientation terms unchanged by a rotation about Z (all but longy, tiger)", ["PB"]),
-    "INV-summary": ("Summary keys consistent with the layout: counts, objective J, optimizer, templates, v4 settings "
-                    "(HP rule book only, no Z-stagger)", ["PB", "DESIGN 3.4-3.8"]),
+    "INV-summary": ("Summary keys consistent with the layout: counts, objective J and its tiers (J = J0 + J1 + Js, Js < "
+                    "SOFT_CAP < every L1 unit < an unplaced part), optimizer ((unplaced, J) of the final layout no worse "
+                    "than the greedy one's), templates, v4 settings (HP rule book only, no Z-stagger)",
+                    ["PB", "DESIGN 3.4-3.8", "knapsack_rules.LEVELS"]),
     "ORI-optimal": ("Final orientation within the quality tolerance of the rule-book optimum (two-stage, O-XSEC incl.; "
                     "relaxed parts within the relaxed search's tolerance, leftover copies in a rejected orientation "
                     "WARN)", ["PB", "DESIGN 2 (orientation_penalties)"]),
     "ORI-lock": ("Orientation lock: every copy within its part's best orientation + the quality tolerance unless the "
-                 "part is listed in relaxed_orientation, and then no more copies above the lock than the locked search "
-                 "left over; stair-stepping share of the chosen vs. the best orientation",
+                 "part is listed in relaxed_orientation (a copy that fits in no locked orientation at its turn; WARN, "
+                 "naming a relaxed copy for which a locked orientation fits the final layout); stair-stepping share of "
+                 "the chosen vs. the best orientation",
                  ["HP56 p7", "HP56 p24", "HP56 p11 (keep the orientation constant)", "PB (tolerance)"]),
     "AMB": ("Orientation ties between physically different orientations (AMBIG when a guide conflict spans the rules "
             "pulling apart, INFO for a tie of the rule book's weights); conflicts that applied", ["CONFLICTS K1-K31"]),
     "JUMPS": ("Fused-area profile from the meshes vs. the engine report: limits, reference area, interior jumps, peaks, "
               "start and finish; the cross-section optimizer's guarantee", RULE_BY_ID["P-JUMPS"]["sources"]),
-    "GROUP": ("Grouped families: engine report (orientation, levels, copies per level, aligned pairs) vs. the layout; "
-              "long warpage-prone parts keep Y", RULE_BY_ID["U-GROUP"]["sources"]),
+    "GROUP": ("Grouped families: engine report (orientation, levels, copies per level, aligned pairs, levels needed "
+              "vs. the audit's own count) vs. the layout; long warpage-prone parts keep Y", RULE_BY_ID["U-GROUP"]["sources"]),
     "FLOOR": ("Scarcity: relaxed builds may be taller; scarce builds leave no droppable (grouped copies: with their "
               "level) or fitting unplaced part",
               RULE_BY_ID["P-FLOOR"]["sources"]),
@@ -201,6 +269,19 @@ def audit(summary, placed, unplaced, templates, settings):
     a = _Audit(summary, placed, unplaced, templates, settings)
     a.run()
     return a.rows
+
+
+def family_levels(placed, templates, settings, name):
+    """the audit's own U-GROUP measures of the family of part `name` in a finished layout (the testbench's level
+    checks): dict(levels = base level heights (mm), per_level = copies per level, quota, needed = levels needed by
+    level_need over the family's locked Z spins, spins) or None when fewer than two copies are placed outside the cage"""
+    a = _Audit({}, placed, [], templates, settings)
+    ks = [k for k in a.parts if a.placed[k].template.name == name and not a.in_cage[k]]
+    if len(ks) < 2:
+        return None
+    lab, lv = a.levels([a.geo[k]["lo"][2] for k in ks])
+    q, need, Rs, _ = a._level_need(a.placed[ks[0]].template, ks)
+    return dict(levels=lv, per_level=np.bincount(lab).tolist(), quota=q, needed=need, spins=len(Rs))
 
 
 # =========================================================================== helpers
@@ -308,6 +389,8 @@ class _Audit:
         self.material = str(s.material).upper()
         self.profile = str(s.print_profile).lower()
         self._bvh, self._prof, self._pts, self._cand, self._fit = {}, {}, {}, {}, {}
+        self._jpts, self._jworld, self._jslab = {}, {}, {}
+        self.extra_levels = None         # U-GROUP: base levels beyond the audit's needed count, over every family
         self.geo = [self._geom(p) for p in self.placed]
         self.is_cage = [p.template.source == CAGE_SOURCE for p in self.placed]
         cages = [g for g, c in zip(self.geo, self.is_cage) if c]
@@ -1060,9 +1143,10 @@ class _Audit:
     def c_lock(self):
         """the orientation lock of v4: every copy keeps its part's rule-book best orientation within the quality
         filter's tolerance (orient_tol: 0.05 from quality 0.5 up) and its Z spins, unless the engine lists the part in
-        summary relaxed_orientation (copies that fit in no locked orientation, L0 before O-*) - and then, when the engine
-        reports relaxed_search, no more of its copies above the lock than the locked search left over (a relaxed
-        orientation is only the fallback of a copy that fits in no locked one). Engine bookkeeping:
+        summary relaxed_orientation (copies that fit in no locked orientation at their turn, L0 before O-*: the strict
+        reading of D5, a fallback per copy and not a count - more copies may relax than the locked search left over,
+        the relaxed search places in its own order). A relaxed copy for which a locked orientation fits the final
+        layout is named in the WARN (room that opened after its turn). Engine bookkeeping:
         every copy's penalty <= t.pen_lock, pen_lock >= the best penalty + orient_tol(q). Then the owner's question
         'did you really avoid stair-stepping?': the O-STAIR share of the chosen orientation vs. the best one, per part
         and over the build (rule-book terms recomputed on the final R)."""
@@ -1094,7 +1178,7 @@ class _Audit:
             relaxed = t.name in self.relaxed
             pen, orients = getattr(t, "penalty", None), list(getattr(t, "orients", None) or [])
             lock = float(getattr(t, "pen_lock", float("inf")))
-            Rbest, above = None, []
+            Rbest, above, above_k = None, [], []
             if pen is None or not len(pen) or len(orients) != len(pen):
                 self.add("ORI-lock", label, "INFO", "no orientation list", "-", "the engine keeps no penalties for this part")
             else:
@@ -1107,6 +1191,7 @@ class _Audit:
                         foreign.append(self.geo[k]["name"])
                     elif float(pen[oi]) > lock + 1e-6:
                         above.append((self.geo[k]["name"], float(pen[oi]) - lock))
+                        above_k.append(k)
                 if foreign:
                     self.add("ORI-lock", label, "FAIL", f"{len(foreign)} copies whose R is not orients[orient_index]",
                              "R = the engine's orientation of the copy", "engine bookkeeping: " + ", ".join(foreign[:4]))
@@ -1124,23 +1209,23 @@ class _Audit:
                                  "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
                                  ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5 else
                                   f"quality {q:.2f} < 0.5: the filter allows worse orientations for the packing"))
-                    elif relaxed and relax_on and left_n is not None and len(above) > int(left_n.get(t.name) or 0):
-                        # more copies changed than needed: a locked copy took a relaxed orientation. A relaxed copy of
-                        # another part may have taken the room of a locked one (it then fits in no locked orientation)
-                        nl, oth = int(left_n.get(t.name) or 0), sorted(self.relaxed - {t.name})
-                        self.add("ORI-lock", label, "WARN" if oth else "FAIL",
-                                 val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}; the locked search "
-                                 f"left {nl} over", f"copies above the lock <= the {nl} the locked search left over",
-                                 (f"relaxed copies of {', '.join(oth[:3])}{' ...' if len(oth) > 3 else ''} may have "
-                                  "taken the room of locked ones" if oth else
-                                  "relaxed orientations beyond the copies that need one: only copies that fit in no locked "
-                                  "orientation may change") + ": " + ", ".join(n for n, _ in above[:4]))
                     elif relaxed and relax_on:
+                        # strict D5 (USER): a copy takes a relaxed orientation only as the fallback of its own turn,
+                        # when it fits in no locked orientation then. Not a count: a relaxed search places in its own
+                        # order, so more copies may relax than the locked search left over. What the final layout can
+                        # tell: whether a locked orientation of a relaxed copy fits it now (bounding box in free space)
+                        room = self._locked_room(t, above_k, orients, pen, lock)
+                        nl = int(left_n.get(t.name) or 0) if left_n is not None else None
                         self.add("ORI-lock", label, "WARN", val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}"
-                                 + (f"; the locked search left {int(left_n.get(t.name) or 0)} over" if left_n is not None else ""),
-                                 "every copy <= pen_lock unless the part is relaxed",
-                                 "relaxed_orientation: copies that fit in no locked orientation (L0 before O-*), each "
-                                 "charged per unit above the lock: " + ", ".join(n for n, _ in above[:4]))
+                                 + (f"; the locked search left {nl} over" if nl is not None else ""),
+                                 "every copy <= pen_lock, unless it fits in no locked orientation at its turn (relaxed part)",
+                                 "relaxed_orientation: copies that fit in no locked orientation at their turn (L0 before O-*), "
+                                 "each an L1 unit of J: " + ", ".join(n for n, _ in above[:4])
+                                 + (f"; a locked orientation fits the final layout for {', '.join(room)}: room that opened "
+                                    "after the copy's turn (compaction, level merge, cross-section)" if room else
+                                    "; no locked orientation of these copies fits the final layout")
+                                 + (f"; more relaxed copies than the {nl} the locked search left over (the relaxed search "
+                                    "places in its own order)" if nl is not None and len(above) > nl else ""))
                     else:
                         self.add("ORI-lock", label, "FAIL", val + f"; {len(above)} above, up to +{max(d for _, d in above):.2f}",
                                  "every copy <= pen_lock unless the part is relaxed",
@@ -1174,6 +1259,29 @@ class _Audit:
             self.add("ORI-lock", "build: stair", "PASS" if ch <= be + STAIR_SLACK else "WARN",
                      f"stair-stepping {100 * ch:.2f} % of the placed surface", f"<= the best orientations' {100 * be:.2f} % "
                      f"(+{100 * STAIR_SLACK:g} % slack)", "O-STAIR term (shallow up x1, down x0.3, 0-1 deg x2), area-weighted over every copy")
+
+    def _locked_room(self, t, ks, orients, pen, lock, n=4):
+        """names of the relaxed copies ks (at most n tried) for which a locked orientation (penalty <= pen_lock) fits
+        the final layout: its bounding box in free space with every gap requirement (_aabb_free), the copy itself left
+        out"""
+        sizes = []
+        hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
+        for j, R in enumerate(orients):
+            if float(pen[j]) <= lock + 1e-6:
+                sz = np.ptp(np.asarray(hv, float) @ np.asarray(R, float).T, axis=0)
+                if not any(np.abs(sz - x).max() < 0.5 for x in sizes):
+                    sizes.append(sz)
+        out = []
+        for k in ks[:n]:
+            others = [j for j in range(len(self.placed)) if j != k]
+            need = [self.pair_need(k, j) for j in others]
+            box = [(self.geo[j]["lo"], self.geo[j]["hi"]) for j in others]
+            for sz in sizes[:6]:
+                p = self._aabb_free(sz, need, box)
+                if p is not None:
+                    out.append(f"{self.geo[k]['name']} (at z {p[2]:.0f} mm)")
+                    break
+        return out
 
     # =========================================================================== placement
     def _dxy(self, k):
@@ -1565,6 +1673,7 @@ class _Audit:
             lab, lv = self.levels(bot)
             cnt = np.bincount(lab).tolist()
             span = max(float(np.ptp(bot[lab == j])) for j in range(len(lv)))
+            quota, need, Rs, gap = self._level_need(t, ks)
             val = (f"{len(lv)} level(s) at {', '.join(f'{z:.1f}' for z in lv)} mm, copies per level {cnt}, "
                    f"bottoms within a level {span:.2f} mm")
             if len(lv) == 1:
@@ -1572,26 +1681,21 @@ class _Audit:
                 self.add("U-GROUP", f"{t.name}: level", st, val, f"one plane: bottoms within {LEVEL_TOL:g} mm",
                          "K6 (USER 2026-10-17, HP56 p17)" + ("" if st == "PASS" else "; the bottoms drift along a chain"))
             else:
-                # copies of the highest levels first: each one tried at the height of every level below its own
-                up = sorted((i for i in range(n) if lab[i] > 0), key=lambda i: -lab[i])
-                fits = []
-                for i in up[:6]:
-                    z = next((lv[j] for j in range(lab[i]) if self._fits_level(ks[i], lv[j])), None)
-                    if z is not None:
-                        fits.append(f"{self.geo[ks[i]]['name']} (at {z:.1f} mm)")
+                # 'similar' alone accepts [2, 2, 1, 1]: the count of levels is judged against the audit's needed count
                 diff = max(cnt) - min(cnt)
                 similar = diff <= max(1, round(0.25 * max(cnt)))
-                st = "PASS" if not fits and similar and span <= LEVEL_TOL + 1e-6 else "WARN"
+                st = "PASS" if len(lv) <= need and similar and span <= LEVEL_TOL + 1e-6 else "WARN"
                 why = []
-                if fits:
-                    why.append(f"a further level although {', '.join(fits[:3])} fit(s) on a lower level")
+                if len(lv) > need:
+                    why.append(f"{len(lv)} levels where {need} are needed ({quota} per level; see 'levels vs needed')")
                 if not similar:
                     why.append(f"copies per level {cnt}: not a similar number")
                 if span > LEVEL_TOL + 1e-6:
                     why.append(f"bottoms within a level span {span:.2f} mm")
                 self.add("U-GROUP", f"{t.name}: level", st, val, "a further level only when the levels below are full, a "
-                         "similar number per level", ("; ".join(why) or "further level needed: no room for those copies on a "
-                                                      "lower level") + "; K6 (HP56 p17)")
+                         "similar number per level", ("; ".join(why) or f"further levels needed: {quota} per level side by "
+                                                      f"side") + "; K6 (HP56 p17)")
+            self._levels_row(t, ks, lab, lv, cnt, quota, need, Rs, gap, r)
             # the engine's report of the family
             if r is not None:
                 bad = []
@@ -1601,7 +1705,15 @@ class _Audit:
                 if r.get("per_level") is not None and list(r["per_level"]) != cnt:
                     bad.append(f"per_level {r['per_level']} vs {cnt}")
                 al = int(sum(1 for a, b in pairs for ax in (0, 1) if abs(mid[a][ax] - mid[b][ax]) < ALIGN_MM))
+                # the engine's needed levels (J1 charges the levels beyond them) against the audit's own count: more
+                # needed levels than the grid over the locked Z spins gives is the quota loophole (a spun bounding box)
+                en = r.get("levels_needed")
+                if en is not None and int(en) > need:
+                    bad.append(f"levels_needed {en} > the audit's {need} ({quota} per level in the best locked Z spin): "
+                               f"J1 charges {int(en) - need} level(s) too few")
                 note = "; ".join(bad) or "engine 'groups' report"
+                if en is not None and int(en) < need:
+                    note += f"; levels_needed {en} < the audit's {need} (the engine counts more room per level)"
                 if r.get("aligned") is not None and int(r["aligned"]) != al:
                     note += f"; aligned {r['aligned']} vs {al} (pair x axis)"
                 quota = (f", levels needed {r['levels_needed']} ({r.get('per_level_quota')} per level)"
@@ -1629,13 +1741,307 @@ class _Audit:
         lab[o] = np.r_[0, np.cumsum(np.diff(bot[o]) > tol)]
         return lab, [float(np.median(bot[lab == j])) for j in range(int(lab.max()) + 1)]
 
-    def _fits_level(self, k, z):
-        """the bounding box of placement k fits at bottom height z (the family's base level) somewhere in XY, keeping
-        every other part's gap requirement (the part itself left out)"""
-        g = self.geo[k]
-        others = [j for j in range(len(self.placed)) if j != k]
-        return self._aabb_free(g["hi"] - g["lo"], [self.pair_need(k, j) for j in others],
-                               [(self.geo[j]["lo"], self.geo[j]["hi"]) for j in others], z_at=z) is not None
+    # ---- U-GROUP: levels vs needed (the audit's own count and the joint exact test)
+    def _family_spins(self, t, ks):
+        """(index into ks of the reference copy, rotations): the family's up axis is the one most copies share (the
+        z row of R, tolerance 1e-3; the first such copy is the reference); its rotations are the placed copies' own
+        with that axis and every orientation of the part's list (t.orients) with that axis within the orientation
+        lock (penalty <= pen_lock; every one without a lock) - the best orientation and its Z spins (D5)"""
+        ups = [self.geo[k]["R"][2] for k in ks]
+        cnt = [sum(1 for v in ups if np.abs(v - u).max() <= 1e-3) for u in ups]
+        ref = int(np.argmax(cnt))
+        z0 = ups[ref]
+        Rs = [self.geo[k]["R"] for k, u in zip(ks, ups) if np.abs(u - z0).max() <= 1e-3]
+        ors, pen = list(getattr(t, "orients", None) or []), getattr(t, "penalty", None)
+        lock = float(getattr(t, "pen_lock", float("inf")))
+        for j, R in enumerate(ors):
+            R = np.asarray(R, float)
+            if np.abs(R[2] - z0).max() > 1e-3:
+                continue
+            if np.isfinite(lock) and pen is not None and j < len(pen) and float(pen[j]) > lock + 1e-6:
+                continue
+            Rs.append(R)
+        out = []
+        for R in Rs:                                     # distinct rotations, the placed copies' first
+            if not any(np.abs(R - S).max() <= 1e-6 for S in out):
+                out.append(R)
+        return ref, out
+
+    def _level_need(self, t, ks):
+        """(copies per level, levels needed, the family's rotations, gap) of a grouped family by the audit's own
+        bounding-box grid (level_need) over the family's locked Z spins - not the engine's levels_needed"""
+        _, Rs = self._family_spins(t, ks)
+        gap = max(self.req_gap(k) for k in ks)
+        hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
+        q, lv = level_need(hv, Rs, len(ks), gap, self.box, self.s.wall_xy, self.pitch)
+        return q, lv, Rs, gap
+
+    def _levels_row(self, t, ks, lab, lv, cnt, quota, need, Rs, gap, r):
+        """U-GROUP '<part>: levels vs needed': PASS when the family has no more base levels than the audit's needed
+        count; otherwise the joint test - take the copies of two under-filled levels (together within one level's
+        quota) out and re-place them side by side at one bottom height (the two level heights and the layers
+        between) with the exact distances: FAIL when it finds room (a level the layout did not need), WARN when not"""
+        self.extra_levels = (self.extra_levels or 0) + max(0, len(lv) - need)
+        en = r.get("levels_needed") if r is not None else None
+        p = self.pitch
+        sp = (math.ceil((gap + 0.75 * p) / p) + 1) * p
+        val = (f"{len(lv)} level(s), copies per level {cnt}; {need} needed: {quota} per level side by side in the best "
+               f"of {len(Rs)} locked Z spin(s) (bounding-box grid, {sp:.1f} mm spacing)"
+               + (f"; engine levels_needed {en}" if en is not None else ""))
+        exp = "levels <= needed (a further level only when one is full, HP56 p17)"
+        if len(lv) <= need:
+            return self.add("U-GROUP", f"{t.name}: levels vs needed", "PASS", val, exp, "K6 (USER 2026-10-17, HP56 p17)")
+        found, info = self._joint_test(t, ks, lab, lv, cnt, quota, Rs)
+        if found is not None:
+            (a, b), z, put, mg = found
+            names = ", ".join(f"{self.geo[k]['name']} at ({tr[0]:.0f}, {tr[1]:.0f})" for k, R, tr in put)
+            return self.add("U-GROUP", f"{t.name}: levels vs needed", "FAIL", val, exp,
+                            f"joint test: the {len(put)} copies of the levels at {lv[a]:.1f} and {lv[b]:.1f} mm fit side by "
+                            f"side at bottom {z:.1f} mm, every exact distance at least {mg:.2f} mm above the packer's "
+                            f"spacing ({names}): a level the layout did not need; {info}")
+        self.add("U-GROUP", f"{t.name}: levels vs needed", "WARN", val, exp,
+                 f"more levels than needed; joint test: {info}; K6 (HP56 p17)")
+
+    def _joint_test(self, t, ks, lab, lv, cnt, quota, Rs):
+        """the joint exact test of _levels_row: ((a, b), z, [(k, R, t)], min margin) of the first pair of levels whose
+        copies fit together at one bottom height, or None; and a text of what was tried. Pairs: every two levels
+        whose copies fit one level's quota, the most copies first, then the nearest. Heights: the two levels', then
+        the layers between, nearest first, one audit pitch apart - never above the higher level, so a plate or a long
+        thin part stays within the plate limit (P-LOW: not higher than the higher of the two levels). Bounded by
+        JOINT_BUDGET."""
+        t0 = time.time()
+        pairs = sorted(((a, b) for a in range(len(lv)) for b in range(a + 1, len(lv)) if cnt[a] + cnt[b] <= quota),
+                       key=lambda ab: (-(cnt[ab[0]] + cnt[ab[1]]), abs(lv[ab[0]] - lv[ab[1]])))
+        if not pairs:
+            return None, f"no two levels whose copies ({cnt}) fit one level's quota of {quota}"
+        plate = bool(t.info.get("plate") or t.info.get("long_thin"))
+        n_l, done = 0, 0
+        for a, b in pairs:
+            if time.time() - t0 > JOINT_BUDGET:
+                break
+            za, zb = sorted((lv[a], lv[b]))
+            # the layers between on one grid from the family's lowest level (the pairs share their heights' maps)
+            k0, k1 = math.floor((za - lv[0]) / self.pitch) + 1, math.ceil((zb - lv[0]) / self.pitch) - 1
+            zs = [za, zb] + sorted((lv[0] + k * self.pitch for k in range(k0, k1 + 1)
+                                    if za + 0.5 * self.pitch < lv[0] + k * self.pitch < zb - 0.5 * self.pitch),
+                                   key=lambda z: min(z - za, zb - z))
+            mov = [k for k, l in zip(ks, lab) if l in (a, b)]
+            res = self._joint_place(mov, Rs, zs, t0)
+            n_l += res[1]
+            if res[0] is not None:
+                z, put, mg = res[0]
+                return ((a, b), z, put, mg), f"{done + 1} of {len(pairs)} level pair(s) tried"
+            done += 1
+        info = (f"{done} of {len(pairs)} level pair(s) whose copies fit one level, {n_l} height(s) "
+                f"{'within the plate limit (not above the higher level, P-LOW)' if plate else 'between the two levels'}: "
+                f"no room for them side by side")
+        if done < len(pairs):
+            info += f" (budget {JOINT_BUDGET:g} s ended)"
+        return None, info
+
+    def _jpoints(self, t):
+        """points of the part's solid for the joint test's free maps (part coordinates): the vertices, surface samples
+        half a pitch apart and, for a closed mesh, the filled voxel centres one pitch apart (the interior), thinned to
+        the centres of the half-pitch cubes they occupy"""
+        if id(t) not in self._jpts:
+            V, F = np.asarray(t.mesh.vertices, float), np.asarray(t.mesh.faces)
+            P = [V, surface_points(V, F, 0.5 * self.pitch)]
+            if t.mesh.is_watertight:
+                try:
+                    P.append(_solid_points(t.mesh, self.pitch))
+                except Exception:
+                    pass
+            h = 0.5 * self.pitch                         # one point per half-pitch cube (its centre)
+            q = np.unique(np.floor(np.concatenate(P, 0) / h).astype(np.int64), axis=0)
+            self._jpts[id(t)] = (q + 0.5) * h
+        return self._jpts[id(t)]
+
+    def _jcells(self, P, z0, z1, d, shape):
+        """flat indices into the (nx, ny) grid over the usable floor (audit pitch) of the cells of the points P with z
+        in [z0 - d, z1 + d]; P sorted by z (_world_pts, _jpoints of a re-placed copy sorted as well)"""
+        sel = P[np.searchsorted(P[:, 2], z0 - d, "left"):np.searchsorted(P[:, 2], z1 + d, "right")]
+        if not len(sel):
+            return np.zeros(0, np.int64)
+        ij = np.floor((sel[:, :2] - self.lim_lo[:2]) / self.pitch).astype(np.int64)
+        ok = (ij[:, 0] >= 0) & (ij[:, 1] >= 0) & (ij[:, 0] < shape[0]) & (ij[:, 1] < shape[1])
+        return np.unique(ij[ok, 0] * shape[1] + ij[ok, 1])
+
+    def _slab(self, k, z0, z1, d, shape):
+        """_jcells of placement k (cached: the level pairs of a family share most of their heights)"""
+        key = (k, round(z0, 3), round(z1, 3), round(d, 3))
+        if key not in self._jslab:
+            g = self.geo[k]
+            self._jslab[key] = (self._jcells(self._world_pts(k), z0, z1, d, shape)
+                                if g["hi"][2] >= z0 - d and g["lo"][2] <= z1 + d else np.zeros(0, np.int64))
+        return self._jslab[key]
+
+    def _world_pts(self, k):
+        """_jpoints of placement k in world coordinates, sorted by z"""
+        if k not in self._jworld:
+            g = self.geo[k]
+            W = self._jpoints(self.placed[k].template) @ g["R"].T + g["t"]
+            self._jworld[k] = W[np.argsort(W[:, 2], kind="stable")]
+        return self._jworld[k]
+
+    def _joint_place(self, mov, Rs, zs, t0):
+        """re-place the copies mov (placement indices) together with their bottoms at one height, trying the heights
+        zs in order: ((z, [(k, R, t)], min margin) or None, heights tried). Each copy in turn: its own rotation, then
+        the family's other locked Z spins (at most JOINT_SPINS distinct footprints); positions from a free map of the
+        floor (the other parts' points in the copy's height band, dilated by the required distance; a stricter map one
+        cell wider first), in five anchor orders (near the copy's own place, the four corners), the first JOINT_TRY
+        of each exact-checked: inside the clearances, FCL distance to every other part and to the copies already
+        re-placed >= the pair's requirement rounded up to the packer's dilation, no part inside another."""
+        c = self.pitch
+        shape = tuple(int(x) for x in np.floor((self.lim_hi[:2] - self.lim_lo[:2]) / c + 1e-9))
+        if min(shape) < 1:
+            return None, 0
+        mset = set(mov)
+        fixed = [j for j in range(len(self.placed)) if j not in mset]
+        reach = lambda nd: math.ceil((nd + 0.75 * c) / c) * c          # the packer's dilation radius (mm)
+        req = {(m, j): reach(self.pair_need(m, j)) for m in mov for j in list(fixed) + mov if j != m}
+        d = max(req.values()) if req else reach(self.s.gap)
+        r0 = int(math.ceil(d / c))
+        disk = lambda r: (lambda a: a[:, None] ** 2 + a[None, :] ** 2 <= r * r)(np.arange(-r, r + 1))
+        S_loose, S_strict = disk(r0), disk(r0 + 1)
+        t = self.placed[mov[0]].template
+        hv = np.asarray(t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices, float)
+        P0 = self._jpoints(t)
+        objs = {}
+
+        def spin_data(R):
+            P = P0 @ R.T
+            pmin = P.min(0)
+            ij = np.floor((P[:, :2] - pmin[:2]) / c).astype(int)
+            F = np.zeros(ij.max(0) + 1, bool)
+            F[ij[:, 0], ij[:, 1]] = True
+            V = hv @ R.T
+            return dict(R=R, P=P[np.argsort(P[:, 2], kind="stable")], pmin=pmin, F=F, vlo=V.min(0), vhi=V.max(0))
+        spins = {}
+
+        def spins_of(k):
+            own = self.geo[k]["R"]
+            out, seen = [], []
+            for R in [own] + [S for S in Rs if np.abs(S - own).max() > 1e-6]:
+                key = tuple(np.round(R, 6).ravel())
+                if key not in spins:
+                    spins[key] = spin_data(np.asarray(R, float))
+                sd = spins[key]
+                fk = (sd["F"].shape, sd["F"].tobytes(), round(float(sd["vhi"][2] - sd["vlo"][2]), 3))
+                if fk in seen:
+                    continue
+                seen.append(fk)
+                out.append(sd)
+                if len(out) >= JOINT_SPINS:
+                    break
+            return out
+
+        def exact_ok(m, sd, tr, put):
+            """(fcl object, min margin in mm over the pairs) if copy m at (R of sd, tr) passes, else None"""
+            lo, hi = sd["vlo"] + tr, sd["vhi"] + tr
+            if np.any(lo < self.lim_lo - TOL) or np.any(hi > self.lim_hi + TOL):
+                return None
+            o = fcl.CollisionObject(self.bvh(t), fcl.Transform(sd["R"], tr))
+            mg = np.inf
+            others = ([(j, self.geo[j]["lo"], self.geo[j]["hi"], None) for j in fixed]
+                      + [(k, plo, phi, po) for k, _, _, plo, phi, po, _, _ in put])
+            for j, olo, ohi, po in others:
+                nd = req[(m, j)]
+                bd = _box_dist(lo, hi, olo, ohi)
+                if bd >= nd:
+                    mg = min(mg, bd - nd)
+                    continue
+                if po is None:
+                    if j not in objs:
+                        objs[j] = self.obj(j)
+                    po = objs[j]
+                dd = self.dist(o, po)
+                if dd < nd:
+                    return None
+                if bd <= 0 and j in fixed:                   # a part inside the other's solid (FCL: surfaces only)
+                    tj = self.placed[j].template
+                    if np.all(lo >= olo - TOL) and np.all(hi <= ohi + TOL) and tj.mesh.is_watertight:
+                        v = np.asarray(t.mesh.vertices[0], float) @ sd["R"].T + tr
+                        gj = self.geo[j]
+                        if _inside_solid(np.asarray(tj.mesh.vertices, float), np.asarray(tj.mesh.faces), (v - gj["t"]) @ gj["R"]):
+                            return None
+                mg = min(mg, dd - nd)
+            return o, mg
+
+        base, fmaps = {}, {}
+
+        def free_map(sd, z, put, strict):
+            """the free anchors (cells) of spin sd with its bottom at z, the copies put already re-placed, in the
+            strict (one cell wider) or the loose map; cached while no copy is put"""
+            key = (round(z, 4), id(sd), strict)
+            if not put and key in fmaps:
+                return fmaps[key]
+            F = sd["F"]
+            if F.shape[0] > shape[0] or F.shape[1] > shape[1]:
+                return np.zeros((0, 2), int)
+            h = float(sd["vhi"][2] - sd["vlo"][2])
+            bkey = (round(z, 4), round(h, 4), strict)
+            if put:
+                G = np.zeros(shape, bool)
+                for j in fixed:
+                    G.flat[self._slab(j, z, z + h, d, shape)] = True
+                for _, _, tr, _, _, _, _, P in put:          # a re-placed copy: its spin's points, sorted by z
+                    G.flat[self._jcells(P + tr, z, z + h, d, shape)] = True
+                Od = binary_dilation(G, structure=S_strict if strict else S_loose).astype(np.float32)
+            else:                                    # the dilated base map: the same for every spin of that height
+                if bkey not in base:
+                    G = np.zeros(shape, bool)
+                    for j in fixed:
+                        G.flat[self._slab(j, z, z + h, d, shape)] = True
+                    base[bkey] = binary_dilation(G, structure=S_strict if strict else S_loose).astype(np.float32)
+                Od = base[bkey]
+            out = np.argwhere(scipy.signal.fftconvolve(Od, F[::-1, ::-1].astype(np.float32), mode="valid") < 0.5)
+            if not put:
+                fmaps[key] = out
+            return out
+
+        n_z = 0
+        for z in zs:
+            if time.time() - t0 > JOINT_BUDGET:
+                break
+            n_z += 1
+            # every copy needs room on its own first: a height where one of them has none is skipped at once
+            if any(not any(len(free_map(sd, z, [], False)) for sd in spins_of(m)) for m in mov):
+                continue
+            for anc in (None, (-1, -1), (1, -1), (-1, 1), (1, 1)):
+                if time.time() - t0 > JOINT_BUDGET:
+                    break
+                put, ok_all = [], True                       # (k, R, tr, lo, hi, fcl object, margin, points)
+                for m in mov:
+                    ok = None
+                    own = (self.geo[m]["lo"][:2] - self.lim_lo[:2]) / c
+                    for sd in spins_of(m):
+                        tz = z - sd["vlo"][2]
+                        for strict in (True, False):
+                            cand = free_map(sd, z, put, strict)
+                            if not len(cand):
+                                continue
+                            if anc is None:
+                                key = np.hypot(cand[:, 0] - own[0], cand[:, 1] - own[1])
+                            else:
+                                key = anc[0] * cand[:, 0] + anc[1] * cand[:, 1] + 1e-3 * anc[1] * cand[:, 0]
+                            for ab in cand[np.argsort(key, kind="stable")[:JOINT_TRY]]:
+                                tr = np.r_[self.lim_lo[:2] + ab * c - sd["pmin"][:2], tz]
+                                res = exact_ok(m, sd, tr, put)
+                                if res is not None:
+                                    ok = (sd, tr) + res
+                                    break
+                            if ok is not None:
+                                break
+                        if ok is not None:
+                            break
+                    if ok is None:
+                        ok_all = False
+                        break
+                    sd, tr, po, mg = ok
+                    put.append((m, sd["R"], tr, sd["vlo"] + tr, sd["vhi"] + tr, po, mg, sd["P"]))
+                if ok_all:
+                    return (z, [(k, R, tr) for k, R, tr, *_ in put], float(min(x[6] for x in put))), n_z
+        return None, n_z
 
     def _array_rows(self, G):
         best = 1
@@ -2031,12 +2437,21 @@ class _Audit:
                 bad.append(f"unplaced term {u} with {len(self.unplaced)} unplaced parts")
             self.add("INV-summary", "objective", "FAIL" if bad else "PASS", f"J {J}, terms " + ", ".join(f"{k} {float(v):.3g}" for k, v in terms.items()),
                      "J = sum of terms, all >= 0", "; ".join(bad))
+            self._summary_tiers(ob)
             if "quality" in terms:
                 qs = 0.0
                 for k in self.parts:
                     t = self.placed[k].template
                     qs += pr.part_quality(t, self.s) * pr.hp_penalty(t, self.geo[k]["R"], pr.part_weights(t, self.s))[0]
-                self.add("INV-summary", "objective.quality", "INFO", f"engine {float(terms['quality']):.3f}, audit {qs:.3f}",
+                # tiered J: terms are contributions to J (compressed by the soft cap); terms_raw holds the term as it
+                # enters r, plus the J1 units of relaxed copies (J1_terms quality)
+                raw, tiers = ob.get("terms_raw"), ob.get("tiers") if isinstance(ob.get("tiers"), dict) else {}
+                if isinstance(raw, dict) and raw.get("quality") is not None:
+                    hq = float((tiers.get("J1_terms") or {}).get("quality") or 0.0)
+                    eq, how = float(raw["quality"]) - hq, "terms_raw quality without its J1 units"
+                else:
+                    eq, how = float(terms["quality"]), "terms quality"
+                self.add("INV-summary", "objective.quality", "INFO", f"engine {eq:.3f} ({how}), audit {qs:.3f}",
                          "sum(q x hp_penalty) (fast penalties)", "")
         op = S.get("optimizer")
         if not op:
@@ -2054,17 +2469,33 @@ class _Audit:
                     self.add("INV-summary", "settle", "INFO", f"J {Jc} -> {Jf} by the settle pass "
                              f"({(S.get('settle') or {}).get('moves', '?')} moves, {(S.get('settle') or {}).get('lowered_mm', '?')} mm)",
                              "floor mode 'always': the floor wins", "the settle pass ignores the thermal terms of J (P-JUMPS)")
-            if Jg is not None and Jc is not None and float(Jc) > float(Jg) + 1e-6:
-                bad.append(f"J_final {Jc} > J_greedy {Jg}" + (" (before the settle pass)" if Jc != Jf else ""))
-            tr = op.get("trace") or []
-            bj = [float(x[1]) for x in tr if isinstance(x, (list, tuple)) and len(x) > 1 and x[1] is not None]
-            if any(b > a + 1e-6 for a, b in zip(bj[:-1], bj[1:])):
-                bad.append("best J rises in the trace")
+            # fitting first (L0): every selection compares (copies unplaced, J). The final layout is at least as good
+            # as the greedy one by that key - more copies placed may cost a higher J (an L1 unit), never fewer; the
+            # trace entries [t, J, height, copies placed] never get worse by it. The greedy layout's copies come
+            # from the trace's first entry (older engines without the count: J alone)
+            tr = [x for x in (op.get("trace") or []) if isinstance(x, (list, tuple)) and len(x) > 1 and x[1] is not None]
+            n_of = lambda x: int(x[3]) if len(x) > 3 and x[3] is not None else None
+            n_g = n_of(tr[0]) if tr else None
+            n_f = len(self.placed) - sum(1 for c in self.is_cage if c)              # copies placed (cage contents)
+            when = " (before the settle pass)" if Jc != Jf else ""
+            if n_g is not None and n_f < n_g:
+                bad.append(f"{n_f} copies placed in the final layout, {n_g} in the greedy one")
+            elif Jg is not None and Jc is not None and float(Jc) > float(Jg) + 1e-6 and (n_g is None or n_f == n_g):
+                bad.append(f"J_final {Jc} > J_greedy {Jg}{when} with the same {n_f} copies placed" if n_g is not None
+                           else f"J_final {Jc} > J_greedy {Jg}{when}")
+            key = [((-n_of(x) if n_of(x) is not None else 0), float(x[1])) for x in tr]
+            if any(b[0] > a[0] or (b[0] == a[0] and b[1] > a[1] + 1e-6) for a, b in zip(key[:-1], key[1:])):
+                bad.append("the best (unplaced, J) rises in the trace")
             if ob and ob.get("J") is not None and Jf is not None and abs(float(ob["J"]) - float(Jf)) > 1e-3 * max(1.0, abs(float(Jf))):
                 bad.append(f"J_final {Jf} != objective J {ob['J']}")
+            more = (n_g is not None and n_f > n_g)
             self.add("INV-summary", "optimizer", "FAIL" if bad else "PASS",
                      f"{op.get('method')} {op.get('chains')} chains, {op.get('evaluations')} evaluations, {op.get('runtime_s')} s, "
-                     f"J {Jg} -> {Jf}", "J_final <= J_greedy, monotone best-J trace", "; ".join(bad))
+                     f"J {Jg} -> {Jf}" + (f", copies placed {n_g} -> {n_f}" if n_g is not None else ""),
+                     "(unplaced, J) of the final layout <= the greedy one's (fitting first), the trace monotone by it",
+                     "; ".join(bad) or (f"{n_f - n_g} more cop{'y' if n_f - n_g == 1 else 'ies'} placed than greedy: a "
+                                        f"higher J is allowed" if more and Jg is not None and Jc is not None
+                                        and float(Jc) > float(Jg) + 1e-6 else ""))
         tl = S.get("templates")
         if tl is None:
             self.add("INV-summary", "templates", "INFO", "-", "-", "engine does not report templates")
@@ -2089,6 +2520,63 @@ class _Audit:
                                          ("mode / resolution not the rule book's: " + ", ".join(map(str, off))) if off else "") if x)
             self.add("AMB", "conflicts", "FAIL" if unk or off else "INFO", ids or "none",
                      "ids and resolutions of knapsack_rules.CONFLICTS", note or "conflicts the engine applied")
+
+    def _summary_tiers(self, ob):
+        """INV-summary 'objective.tiers': the tiered objective (knapsack_core.objective, rule hierarchy L0 > L1 > the
+        rest) J = J0 + J1 + Js - J0 = the unplaced cost per part that did not fit, J1 = the L1 units (J1_terms quality
+        + group), Js = SOFT_CAP r / (SOFT_CAP + r) of the continuous terms r, below SOFT_CAP - and the bounds that make
+        it a hierarchy, Js < SOFT_CAP < min L1 unit <= max L1 unit < unplaced (the engine's constants). J1's group
+        units cover at least the base levels the audit counts beyond the needed ones (U-GROUP 'levels vs needed')."""
+        tiers = ob.get("tiers")
+        if not isinstance(tiers, dict):
+            return self.add("INV-summary", "objective.tiers", "INFO", "-", "J = J0 + J1 + Js",
+                            "engine reports no objective.tiers (an objective before the tiered J)")
+        f = lambda k: float(tiers[k]) if tiers.get(k) is not None else None
+        J = float(ob["J"]) if ob.get("J") is not None else None
+        J0, J1, Js, r, cap = f("J0"), f("J1"), f("Js"), f("r"), f("soft_cap")
+        c = engine_constants()
+        bad, tol = [], 2.0 * J_ROUND + 1e-9
+        if None in (J, J0, J1, Js):
+            bad.append("tiers incomplete: " + ", ".join(k for k in ("J0", "J1", "Js") if tiers.get(k) is None))
+        else:
+            if abs(J - (J0 + J1 + Js)) > tol + 1e-9 * abs(J):
+                bad.append(f"J {J:g} != J0 + J1 + Js = {J0 + J1 + Js:.3f}")
+            if min(J0, J1, Js) < -1e-9:
+                bad.append("a negative tier")
+        if cap is None:
+            bad.append("soft_cap missing")
+        else:
+            if c.get("soft_cap") is not None and abs(cap - float(c["soft_cap"])) > 1e-9:
+                bad.append(f"soft_cap {cap:g} != knapsack_core.SOFT_CAP {c['soft_cap']:g}")
+            if Js is not None and Js >= cap - 1e-9:
+                bad.append(f"Js {Js:g} >= SOFT_CAP {cap:g}")
+            if Js is not None and r is not None and r >= 0 and abs(Js - cap * r / (cap + r)) > tol:
+                bad.append(f"Js {Js:g} != SOFT_CAP r / (SOFT_CAP + r) = {cap * r / (cap + r):.3f} (r {r:g})")
+            sl = f("slope")
+            if sl is not None and r is not None and r >= 0 and abs(sl - (cap / (cap + r)) ** 2) > 1e-5:
+                bad.append(f"slope {sl:g} != (SOFT_CAP / (SOFT_CAP + r))^2")
+        jt = tiers.get("J1_terms") if isinstance(tiers.get("J1_terms"), dict) else None
+        if jt is not None and J1 is not None and abs(sum(float(v) for v in jt.values()) - J1) > tol * max(1, len(jt)):
+            bad.append(f"J1 {J1:g} != the sum of J1_terms {sum(float(v) for v in jt.values()):.3f}")
+        terms = ob.get("terms") or {}
+        if J0 is not None and terms.get("unplaced") is not None and abs(float(terms["unplaced"]) - J0) > tol:
+            bad.append(f"terms unplaced {terms['unplaced']} != J0 {J0:g}")
+        if J0 is not None and c.get("unplaced") is not None and abs(J0 - float(c["unplaced"]) * len(self.unplaced)) > tol:
+            bad.append(f"J0 {J0:g} != {float(c['unplaced']):g} x {len(self.unplaced)} unplaced parts")
+        lv_unit = (c.get("l1_unit") or {}).get("level")
+        if jt is not None and jt.get("group") is not None and lv_unit and self.extra_levels:
+            if float(jt["group"]) < lv_unit * self.extra_levels - tol:
+                bad.append(f"J1 group {float(jt['group']):g} < {lv_unit:g} x the {self.extra_levels} base level(s) beyond "
+                           f"the needed ones (the audit's count): the engine charges too few levels")
+        bounds = tier_bounds(c)
+        off = [f"{lab} ({val})" for lab, ok, val in bounds if not ok]
+        if off:
+            bad.append("bounds broken: " + "; ".join(off))
+        self.add("INV-summary", "objective.tiers", "FAIL" if bad else "PASS",
+                 f"J {J} = J0 {J0} + J1 {J1} + Js {Js} (r {r}, soft cap {cap})"
+                 + (f"; J1 {', '.join(f'{k} {float(v):g}' for k, v in jt.items())}" if jt else ""),
+                 "J = J0 + J1 + Js; Js < SOFT_CAP < min L1 unit < unplaced; J1 covers the extra levels",
+                 "; ".join(bad) or ("; ".join(val for _, _, val in bounds) if bounds else ""))
 
     def _summary_v4(self):
         """INV-summary 'v4': the HP-only rule book (no shop priority, no Z-stagger) and the relaxed-orientation list"""
