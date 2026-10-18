@@ -305,7 +305,7 @@ function syncGoals() {
   GOALS.forEach((g) => ($(`g-${g}`).disabled = locked));
   $('goals').classList.toggle('locked', locked);
   $('unlock').classList.toggle('hidden', !locked);
-  $('lock-state').textContent = locked ? '🔒 preset' : 'custom';
+  $('lock-state').textContent = locked ? 'locked preset' : 'custom';
   GOALS.forEach((g) => ($(`g-${g}-v`).textContent = goalFactor(+$(`g-${g}`).value)));
   $('priority-hint').textContent = PRIORITY_HINT[pr] || '';
 }

@@ -280,6 +280,7 @@ input#g-look { accent-color: var(--g-look); } input#g-accuracy { accent-color: v
 .stages li.on::before { border-color: var(--accent); background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 .bigstats, #stats, #cs-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 20px; }
+#cs-metrics { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 .stat { background: none; border-top: 1px solid var(--line-2); border-radius: 0; padding: 10px 0 0; min-width: 0; }
 .stat b { display: block; font-size: 20px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -478,7 +479,7 @@ dialog { border: 1px solid var(--sheet-line); border-radius: 8px; background: va
 dialog::backdrop { background: rgba(10, 10, 10, .42); }
 #part-dlg { width: min(1320px, 95vw); height: min(860px, 93vh); max-width: none; max-height: none; }
 #part-dlg[open] { display: flex; flex-direction: column; }
-.pd-head { display: flex; gap: 14px; align-items: flex-start; padding: 24px 32px 18px; border-bottom: 1px solid var(--line); }
+.pd-head { display: flex; gap: 14px; align-items: flex-start; padding: 20px 32px 14px; border-bottom: 1px solid var(--line); }
 .pd-title { flex: 1; min-width: 0; }
 .pd-title h2 { overflow-wrap: anywhere; }
 #pd-meta { margin-top: 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -544,7 +545,7 @@ label.mini input { margin: 0; }
 #rules-tabs button:focus-visible, #learn-tabs button:focus-visible { outline-offset: -2px; }
 #rules-tabs { max-width: none; }
 #rules-body { flex: 1; overflow: auto; font-size: 13.5px; line-height: 1.5; padding-right: 6px; scrollbar-width: thin; }
-#rules-body > p:first-child { margin-top: 4px; }
+#rules-body > p:first-child { margin: 6px 0 14px; max-width: 920px; font-family: var(--serif); font-size: 16px; line-height: 1.6; }
 #rules-body h3 { margin-top: 20px; }
 .levels { list-style: none; padding: 0; margin: 16px 0; display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .levels li { width: var(--w); border-radius: 6px; padding: 12px 16px; border: 1px solid var(--line-2); background: transparent; }
