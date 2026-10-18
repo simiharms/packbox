@@ -880,7 +880,8 @@ function renderObjective(s) {
   $('obj-card').classList.toggle('hidden', !o && !opt && !sc);
   $('obj-j').textContent = o?.J != null ? `J = ${fmt(o.J, 1)}` : '';
   $('obj-terms').innerHTML = (o?.terms ? barRows(Object.entries(o.terms).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: esc(k), value: +v || 0 })), { dec: 1 }) : '')
-    // the stages and their J; a relaxed orientation search shows as "greedy (relaxed 0.35)", "optimizer (relaxed 0.35)"
+    // the stages and their J; a relaxed orientation search shows as "previous best (relaxed 0.35)" (its start: the
+    // best solution so far, decoded again), "optimizer (relaxed 0.35)"
     + (o?.stages?.length ? `<p class="muted small">stages: ${o.stages.map((x) => `${esc(x.stage)} <b>${fmt(x.J, 1)}</b>`).join(' → ')}</p>` : '');
   $('opt-trace').innerHTML = opt ? `<div class="muted small">${esc(opt.method || 'optimizer')}${opt.chains ? ` · ${opt.chains} chains` : ''}${opt.evaluations ? ` · ${opt.evaluations} layouts` : ''}${opt.runtime_s ? ` · ${fmt(opt.runtime_s, 0)} s` : ''}${opt.J_greedy != null ? ` · J ${fmt(opt.J_greedy, 1)} (greedy) → ${fmt(opt.J_final, 1)}` : ''}</div>`
     + sparkline((opt.trace || []).map((t) => [t[0], t[1]]), { label: 'best objective over time' }) : '';

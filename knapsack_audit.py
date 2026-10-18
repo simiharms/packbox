@@ -1848,9 +1848,9 @@ class _Audit:
 
     def relax_tol(self, t):
         """the widest orientation tolerance a relaxed search of the engine used for part t: the steps of summary
-        relaxed_search (with the parts each step searched), else the stages 'greedy (relaxed d)' / 'optimizer (relaxed
-        d)' of objective.stages; None when no relaxed search ran (relax_orientation off, the run-time target used up,
-        or no part had a rejected orientation)"""
+        relaxed_search (with the parts each step searched), else the stages 'previous best (relaxed d)' (older
+        engines: 'greedy (relaxed d)') / 'optimizer (relaxed d)' of objective.stages; None when no relaxed search ran
+        (relax_orientation off, the run-time target used up, or no part had a rejected orientation)"""
         rs = self.summ.get("relaxed_search")
         steps = rs.get("steps") if isinstance(rs, dict) else None
         if isinstance(steps, list):

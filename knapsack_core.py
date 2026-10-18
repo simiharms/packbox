@@ -9,7 +9,8 @@ Pipeline of pack() (docs/DESIGN_v3.md section 3):
   2. scarcity: a quick compact pre-pack decides how much the build height matters (P-FLOOR)
   3. greedy placement (voxel FFT correlation, exact FCL gap check; thermal, grouping and placement rules)
   4. global optimizer (knapsack_optimizer): parallel tempering over part order, orientations and strategy
-  5. relaxed searches, only for copies that fit in no orientation the quality filter allows (RELAX_STEPS)
+  5. relaxed searches, only for copies that fit in no orientation the quality filter allows (RELAX_STEPS): each one
+     continues from the best solution so far (decoded again with the wider orientation lists, then optimized further)
   6. large neighbourhood search (ruin & recreate compaction), level merge of grouped families, cross-section optimizer
 The learning data (knapsack_learn) is written at the end; learned multipliers are used only when activated.
 Every layout is judged by one holistic objective J (objective(), section "holistic objective"), tiered by the rule
@@ -3767,11 +3768,46 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     pk.ctx = ctx
     pk.timing["scarcity"] = time.time() - ts
     stages = []
-    def search(scale=1.0, tag="", cap=float("inf")):
-        """greedy placement (one run, or the v2 restarts when the optimizer is off) and the global optimizer"""
-        # ---- greedy placement (one run), or the v2 restarts when the optimizer is off
+
+    def map_solution(bs):
+        """the optimizer's best solution (its info best_solution: genes as rotation matrices) in the orientation lists
+        as they are now - a relaxed step has re-oriented some parts: (order, forced genes, strategy, policy) per
+        position and the solution (seq, genes, strategy, policy) for the optimizer's init; None if it does not belong
+        to this job. A gene takes the index of its rotation (a Z spin: its candidate); one that is no longer a locked
+        candidate takes the part's best locked one - a relaxed orientation stays the decoder's fallback (D5)."""
+        import knapsack_optimizer as po
+        tmpl = [ti for ti, t in enumerate(work) for _ in range(t.qty)]
+        if list(bs.get("tmpl") or []) != tmpl or sorted(bs["seq"]) != list(range(len(tmpl))) or \
+                len(bs["R"]) != len(tmpl) or not 0 <= int(bs["strat"]) < len(po.STRATEGIES):
+            return None
+        genes = []
+        for c, R in enumerate(bs["R"]):
+            t = work[tmpl[c]]
+            n = t.n_free or len(t.orients)
+            d = np.abs(np.asarray(t.orients) - np.asarray(R)).max(axis=(1, 2))
+            g = int(np.argmin(d))
+            if g >= n and t.spin_base:
+                g = t.spin_base.get(g, g)
+            if d.min() > 1e-6 or g >= n or not in_lock(t, g):
+                g = min((i for i in range(n) if in_lock(t, i)), key=lambda i: float(t.penalty[i]), default=0)
+            genes.append(g)
+        seq, strat, pol = list(bs["seq"]), int(bs["strat"]), list(bs["pol"])
+        return ([tmpl[c] for c in seq], [genes[c] for c in seq], strat, [pol[c] for c in seq],
+                (seq, genes, strat, pol), bs.get("t_decode"))
+
+    def search(scale=1.0, tag="", cap=float("inf"), init=None, t_ref=None, seed=None, deadline=None):
+        """greedy placement (one run, or the v2 restarts when the optimizer is off) and the global optimizer.
+        A relaxed step continues the search before it: init (map_solution of its best solution) is decoded at full
+        resolution instead of a new greedy run - a copy that fits in no locked orientation takes the decoder's
+        relaxed fallback there - and starts chain 0 of the optimizer, which runs with its own seed. t_ref: the
+        greedy time the budgets scale with (the first search's); deadline: the optimizer ends by then (time mode,
+        the run-time target less the later stages); the finish reserve is the measured decode time."""
+        # ---- greedy placement (one run), or the v2 restarts when the optimizer is off; a relaxed step: the decode
         t_run = time.time()
-        orders = make_orders(work, settings, 1 if settings.optimize else settings.attempts)
+        if init is not None:
+            orders = [init[0]]
+        else:
+            orders = make_orders(work, settings, 1 if settings.optimize else settings.attempts)
         live = dict(placed=0, height_mm=0.0)
 
         def on_place(p):                                          # live frames; J is only known for whole layouts
@@ -3786,7 +3822,13 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 progress(dict(stage="placing", index=0, total=len(orders[0]), done=0, total_all=len(orders[0]),
                               estimate_s=pk.estimate_s, part=""))
             pk.total_all = len(orders[0])
-            results = [pk.run(work, orders[0], seed=0, on_place=on_place if fr else None)]
+            if init is not None:
+                import knapsack_optimizer as po
+                o0, forced0, st0, pol0 = init[:4]
+                results = [pk.run(work, o0, forced=forced0, exact=True, strategy=po.STRATEGIES[st0], policy=pol0,
+                                  on_place=on_place if fr else None)]
+            else:
+                results = [pk.run(work, orders[0], seed=0, on_place=on_place if fr else None)]
         else:
             results = run_attempts(pk, work, settings, orders, log, progress, cancel)
         pk.timing["placement_wall"] = time.time() - t_run
@@ -3795,30 +3837,36 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             J, _ = objective(placed, unplaced, ctx)
             top = max((float(p.hi[2]) for p in placed), default=0.0)
             pen = float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else 0.0
-            log(f"  attempt {a+1}: {len(placed)}/{len(orders[a])} placed, used height {top:.1f} mm, mean HP penalty {pen:.2f}, J {J:.2f}")
+            log(f"  {'previous best' if init is not None else f'attempt {a+1}'}: {len(placed)}/{len(orders[a])} placed, "
+                f"used height {top:.1f} mm, mean HP penalty {pen:.2f}, J {J:.2f}")
             nu = sum(ctx.part(t)["count"] for t, _ in unplaced)      # fitting first (L0), then J
             if best is None or (nu, J) < (best[4], best[0]):
                 best = (J, placed, unplaced, a, nu)
         J_greedy, placed, unplaced, _, _ = best
-        stages.append(dict(stage="greedy" + tag, J=round(J_greedy, 3)))
+        stages.append(dict(stage=("previous best" if init is not None else "greedy") + tag, J=round(J_greedy, 3)))
         t_pack = time.time() - t_run
         if fr:
             fr.layout("placing", placed, best_info(placed, unplaced, ctx, J_greedy), force=True)
         # ---- global optimizer (parallel tempering over order, orientations and strategy)
         opt_res = None
+        seed = settings.seed if seed is None else seed
         if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
             tg = time.time()
             budget = min(cap, scale * (settings.optimizer_time if settings.optimizer_time > 0
-                                       else auto_budget("optimizer", t_pack, settings)))
-            # a full-resolution decode with forced orientations: about the greedy run without its orientation ranking
-            t_full = max(0.0, t_pack - pk.timing.get("coarse", 0.0))
+                                       else auto_budget("optimizer", t_pack if t_ref is None else t_ref, settings)))
+            if deadline is not None:                              # time mode: what the run-time target leaves
+                budget = min(budget, max(10.0, deadline - time.time()))
+            # the finish: a full-resolution decode with forced orientations - about the greedy run without its
+            # orientation ranking; a relaxed step measured one (its decode above, and the previous search's longest)
+            t_full = max(t_pack, init[5] or 0.0) if init is not None else max(0.0, t_pack - pk.timing.get("coarse", 0.0))
             try:
                 import knapsack_optimizer as po
                 # evaluation mode: the budget scales the evaluations as well (a relaxed search: 0.4 x)
                 evals = max(1, int(round(scale * settings.optimizer_evals))) if settings.optimizer_evals else 0
                 placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
-                                                        progress=progress, cancel=cancel, frames=fr, seed=settings.seed,
-                                                        evals=evals, t_full=t_full)
+                                                        progress=progress, cancel=cancel, frames=fr, seed=seed,
+                                                        evals=evals, t_full=t_full,
+                                                        init=init[4] if init is not None else None)
             except Cancelled:
                 raise
             except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
@@ -3830,7 +3878,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 opt_res = dict(method="none", error=err, chains=0, processes=0, evaluations=0, rounds=0,
                                runtime_s=round(time.time() - tg, 1), J_greedy=round(J_greedy, 3), J_optimizer=round(J_greedy, 3),
                                J_final=round(J_greedy, 3), improved=False, moves_accepted={}, budget_s=round(budget, 1),
-                               seed=settings.seed, stopped_by="error", trace_coarse=[],
+                               seed=seed, stopped_by="error", trace_coarse=[],
                                trace=[[0.0, round(J_greedy, 3), round(max((float(p.hi[2]) for p in placed), default=0.0), 1),
                                        sum(ctx.part(p.template)["count"] for p in placed)]])
             pk.timing["optimizer"] = time.time() - tg
@@ -3838,6 +3886,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         return placed, unplaced, J_greedy, opt_res, t_pack, orders, results
 
     placed, unplaced, J_greedy, opt_res, t_pack, orders, results = search()
+    t_full0 = max(0.0, t_pack - pk.timing.get("coarse", 0.0))   # the first search's estimate of a full decode
     # the locked search (every copy within its part's lock): the copies it left over per part (summary
     # relaxed_search). A relaxed search gives a relaxed orientation only to a copy that fits in no locked one at its
     # turn (Packer.run), so a part relaxed in the first step has no more copies above the lock than it left over
@@ -3846,9 +3895,13 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     relax_steps = []
     # ---- relaxed orientations (L0 before O-*): copies that fit in no orientation the quality filter allows. Step 1:
     # the parts with unplaced copies get the tolerance RELAX_STEPS[0]; step 2 (copies still left over): every part
-    # gets RELAX_STEPS[1]. Each step runs the search again with 0.4 x the optimizer budget, only while the job stays
-    # within RUN_TARGET; its layout is kept when it places more copies. The later stages keep the budgets of the first
-    # search (t_pack).
+    # gets RELAX_STEPS[1]. Each step continues the search before it: that search's best solution (the layout kept so
+    # far), its genes re-indexed to the new orientation lists, is decoded at full resolution - only a copy that fits
+    # in no locked orientation at its turn takes a relaxed one there (D5) - and starts the optimizer (chain 0) with
+    # 0.4 x the optimizer budget and its own seed (seed + 1000 x step). Without such a solution (optimizer off) the
+    # step runs the greedy again. A step runs only while the job stays within RUN_TARGET, and its optimizer ends by
+    # the deadline that leaves the later stages their budgets; its layout is kept when it places more copies. The
+    # later stages keep the budgets of the first search (t_pack).
     # With an evaluation budget (optimizer_evals) the wall clock decides nothing here: every step runs, with 0.4 x
     # the evaluations and no time-derived cap, so the same seed gives the same searches on any machine and load.
     # a part that fits the empty box in no candidate orientation is never placed by a relaxed search
@@ -3864,13 +3917,16 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         tight = [t for t in {id(t): t for t in pool}.values() if t.reserve]
         if not tight:
             continue
-        # run-time target: the later stages keep their budgets; a relaxed greedy run takes up to ~2.5x the first one
+        # run-time target: the later stages keep their budgets (compaction, cross-section, level merge: tail); the
+        # step's start is one full-resolution decode (the previous search's longest), a relaxed greedy run instead
+        # takes up to ~2.5x the first one
         tail = auto_budget("compaction", t_pack, settings) + float(np.clip(0.5 * t_pack, 15, 120))
         if any(ctx.part(t)["grouped"] for t in work):           # + the level merge (merge_levels)
             tail += float(np.clip(0.5 * t_pack, 3.0, 15.0))
         left = RUN_TARGET[settings.run_time] - (time.time() - t0) - tail
         timed = settings.optimizer_time <= 0 and not settings.optimizer_evals     # auto budget, time mode
-        if timed and left < 2.5 * t_pack + 10:
+        bs = (opt_res or {}).get("best_solution")
+        if timed and left < ((bs.get("t_decode") or t_full0) if bs else 2.5 * t_pack) + 10:
             log(f"  {len(unplaced)} copies did not fit - no time left for a relaxed search (run time {settings.run_time})")
             break
         J_a = objective(placed, unplaced, ctx)[0]
@@ -3888,7 +3944,11 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             f"{', '.join(t.name for t in tight)}")
         relax_now.update(step=step + 1, steps=len(RELAX_STEPS), delta=delta, copies=len(unplaced),
                          parts=[t.name for t in tight])
-        res_b = search(0.4, f" (relaxed {delta:g})", cap=max(10.0, left - 2.5 * t_pack) if timed else float("inf"))
+        init = map_solution(bs) if bs else None
+        seed = settings.seed + 1000 * (step + 1)
+        res_b = search(0.4, f" (relaxed {delta:g})", init=init, t_ref=t_pack if init is not None else None, seed=seed,
+                       cap=max(10.0, left - 2.5 * t_pack) if timed and init is None else float("inf"),
+                       deadline=t0 + RUN_TARGET[settings.run_time] - tail if timed else None)
         relax_now.clear()
         J_b = objective(res_b[0], res_b[1], ctx)[0]
         n_un = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
@@ -3896,6 +3956,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         # comes first, L0 - J1 charges each relaxed copy, so J may rise by its units)
         keep = n_un(res_b[1]) < n_un(unplaced)
         relax_steps.append(dict(step=step + 1, delta=delta, parts=[t.name for t in tight], kept=bool(keep),
+                                start="previous best" if init is not None else "greedy", seed=seed,
                                 unplaced_before=len(unplaced), unplaced_after=len(res_b[1]),
                                 relaxed_copies={t.name: sum(1 for p in res_b[0] if p.template is t
                                                             and not in_lock(t, p.orient_index)) for t in tight}))
@@ -3907,6 +3968,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 orient_state(t, prev[id(t)])
             log(f"  relaxed orientations place no more copies ({len(res_b[1])} vs {len(unplaced)} left over, J {J_b:.2f} "
                 f"vs {J_a:.2f}) - layout kept")
+    if opt_res:
+        opt_res.pop("best_solution", None)                  # engine-internal (rotation matrices), not for the summary
     # ---- large neighbourhood search: ruin & recreate compaction judged by J
     comp_res = None
     if settings.compact and placed and (len(placed) > 1 or unplaced):

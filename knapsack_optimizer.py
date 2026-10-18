@@ -446,11 +446,16 @@ def _initial(prob, templates, settings, order0, placed, seed, C):
 
 
 def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, progress=None, cancel=None, frames=None,
-             seed=0, max_rounds=None, workers=None, evals=0, t_full=None):
+             seed=0, max_rounds=None, workers=None, evals=0, t_full=None, init=None):
     """Parallel tempering from the greedy layout (placed, unplaced; decoded from order0). Returns (placed, unplaced,
     info) at full resolution - the greedy layout itself if nothing better was found.
     budget   s for the whole stage; the search stops early enough to leave t_full (the expected time of one
              full-resolution decode, default 0.2 x budget, at most half the budget) for the finish
+    init     (seq, genes, strategy, policy): the solution that placed / unplaced were decoded from, instead of the
+             greedy run - chain 0 starts from it (knapsack_core.pack: a relaxed step continues from the previous
+             search's best). info['best_solution'] is the solution of the returned layout, its genes as rotation
+             matrices (a relaxed step re-indexes the orientations), with t_decode, the longest full-resolution decode
+             of the finish (None if none ran); engine-internal, pack() pops it before the summary
     evals    > 0: the search stops after this many decoder evaluations (whole rounds) instead of the time budget, and
              every best candidate is decoded at full resolution - the result is then the same for a seed on any machine,
              under any load and for any number of worker processes. The wall clock is only a safety cap (EVALS_CAP x
@@ -482,6 +487,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     if L < 2 or budget <= 0:
         return placed, unplaced, info
     inits = _initial(prob, templates, s, order0, placed, seed, C)
+    if init is not None:                                 # chain 0 starts from the solution `placed` was decoded from
+        inits[0] = (list(init[0]), list(init[1]), int(init[2]), list(init[3]))
     payload = _coarse_payload(pk, templates, ctx, inits, seed, max(1, ncpu // nproc))
     payload["choices"] = prob.choices
     steps = int(np.clip(round(96 / L), 2, 12))
@@ -676,7 +683,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         f"decoding the best {len(cands)} at full resolution")
     out = (J_greedy, placed, unplaced)
     nu = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
-    t_dec = 0.0
+    best_sol = Solution(*inits[0])                       # the solution of the layout returned (the greedy one so far)
+    t_dec, t_dec_max = 0.0, None
     for k, b in enumerate(cands):
         # time mode: a candidate only while it ends within the budget (the last decode's time); the first one has the
         # reserve - it is skipped when the search ran past its end by more than half of that (a slow start-up): the
@@ -693,13 +701,19 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat], policy=policy)
         J = objective(pl, un, ctx)[0]
         t_dec = time.time() - td
+        t_dec_max = max(t_dec_max or 0.0, t_dec)
         H = max((float(p.hi[2]) for p in pl), default=0.0)
         log(f"    candidate {k + 1}: coarse J {b[0]:.2f} -> full resolution J {J:.2f} ({len(pl)} placed, height {H:.1f} mm, "
             f"{t_dec:.1f} s)")
         if (nu(un), J) < (nu(out[2]), out[0] - 1e-9):          # fitting first (L0): fewer unplaced, then J
             out = (J, pl, un)
+            best_sol = sol
             info["trace"].append([round(time.time() - t0, 2), round(J, 3), round(H, 1), sum(ctx.part(p.template)["count"] for p in pl)])
     J_opt, placed_o, unplaced = out
+    # the returned layout's solution, its genes as rotation matrices: a relaxed step re-indexes the orientation lists
+    info["best_solution"] = dict(seq=list(best_sol.seq), tmpl=list(prob.tmpl), strat=int(best_sol.strat),
+                                 pol=list(best_sol.pol), t_decode=t_dec_max,
+                                 R=[np.array(templates[prob.tmpl[c]].orients[g]) for c, g in enumerate(best_sol.genes)])
     info.update(J_optimizer=round(J_opt, 3), improved=placed_o is not placed, runtime_s=round(time.time() - t0, 1))
     placed = placed_o
     log(f"  optimizer: J {J_greedy:.2f} (greedy) -> {J_opt:.2f}{'' if info['improved'] else ' (greedy layout kept)'} in "

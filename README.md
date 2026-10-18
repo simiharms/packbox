@@ -240,7 +240,10 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
    gene (floor weight, corner bias, thermal strength, room look-ahead), decode each candidate with the greedy
    placer on a coarse grid, accept by the build score J at their temperature, and exchange states between rounds.
-   The best layouts are decoded again at full resolution with the exact check.
+   The best layouts are decoded again at full resolution with the exact check. If copies are left over, the
+   relaxed steps (orientation tolerance 0.35, then 0.9) continue from the best solution: it is decoded again with
+   the wider orientation lists, where only a copy that fits in no locked orientation takes a relaxed one, and the
+   optimizer goes on from it with its own seed, ending in time for the later stages (run-time target).
 6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J. Then the **level merge**: a grouped family
    with more levels than it needs gets two of its levels re-placed together on one layer when there is room (flat
    parts no higher than before unless they stay in the lowest quarter of the build).
