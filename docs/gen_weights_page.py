@@ -35,7 +35,11 @@ FACTORS = {
 
 # Build objective J (DESIGN_v3 3.4). Replaced by the engine's own constants when it exposes them.
 OBJECTIVE = [
-    ("unplaced", "1000 per part", "a part that did not fit", "C-BOX"),
+    ("unplaced", "J0: 1000 per part", "a part that did not fit", "C-BOX"),
+    ("J1", "level 500, orient 200, relaxed 200", "your part requirements in whole units: a base level of a grouped "
+     "family beyond the needed ones, a grouped copy outside the family's up axis, a copy in a relaxed orientation",
+     "U-GROUP, U-*"),
+    ("Js", "150 x r / (150 + r)", "r = the sum of the soft terms below, compressed below 150", "L2 - L5"),
     ("height", "100 x H / H_usable x (0.2 + 0.8 sc)", "build height; cheap while the volume is free", "P-FLOOR"),
     ("quality", "sum of q x orientation penalty", "each part's orientation cost times its quality slider", "O-*, U-*"),
     ("jumps", "20", "fused-area jumps, peaks, start and finish against the reference area", "P-JUMPS"),

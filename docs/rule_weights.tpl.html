@@ -203,7 +203,10 @@ footer { color: var(--muted); font-size: 13px; margin-top: 24px; }
   <section class="card" aria-labelledby="h-j">
     <h2 id="h-j">Build objective J</h2>
     <p class="sub">One function judges every layout: the greedy pass, the parallel-tempering optimizer, the ruin &amp;
-      recreate compactor and the cross-section pass. Lower is better.</p>
+      recreate compactor, the level merge and the cross-section pass. Lower is better. J is tiered by the rule
+      hierarchy: J = J0 (parts that did not fit) + J1 (your part requirements, in whole units) + Js (every soft term,
+      compressed below 150), and every selection compares (copies not placed, J), so fitting every part comes
+      first.</p>
     <div class="tw"><table id="jtab"><thead><tr><th>term</th><th>weight</th><th>measures</th><th>rule</th></tr></thead>
       <tbody></tbody></table></div>
   </section>
