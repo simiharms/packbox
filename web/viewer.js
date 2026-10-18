@@ -17,7 +17,15 @@ export const DIRS = { iso: [1, -1.3, 0.95], top: [0, -1e-4, 1], front: [0, -1, 0
 export const VIEWS = ['iso', 'top', 'front', 'side'];
 export const CREASE_DEG = 28;                // smooth curves, sharp real edges
 const STILL_MS = 180;                        // depth shading is drawn once the camera has rested this long
-const BG = 0x1b1f27;
+/* viewer colours per theme: the light one is quiet (white page, light grey ground, ink lines, green section plane) */
+const PALETTES = {
+  dark: { bg: 0x1b1f27, ground: 0x2a3140, edge: 0x0d1015, edgeX: 0xa9c8ee, box: 0x8fb8e6, clear: 0x5b7088, grid: 0x2f3744,
+    plate: 0x353e4c, plane: 0x3b9cf0, planeEdge: 0x6fb3f2, hover: 0x1d3a5c },
+  light: { bg: 0xf7f7f7, ground: 0xd9dce1, edge: 0x2b2b2b, edgeX: 0x4d5560, box: 0x6b6b6b, clear: 0xa8adb3, grid: 0xe3e5e8,
+    plate: 0xdfe2e6, plane: 0x1a8917, planeEdge: 0x1a8917, hover: 0x16351a },
+};
+const viewerTheme = () => document.documentElement.dataset.theme
+  || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 const loader = new GLTFLoader();
 
 /* creased normals + feature edges of a geometry (triangle order is kept: face ids of the server stay valid) */
@@ -72,7 +80,8 @@ export class Viewer {
     renderer.autoClear = false;
     host.appendChild(renderer.domElement);
     const scene = this.scene = new THREE.Scene();
-    scene.background = new THREE.Color(BG);
+    this.pal = PALETTES[viewerTheme()] || PALETTES.dark;
+    scene.background = new THREE.Color(this.pal.bg);
     this.persp = new THREE.PerspectiveCamera(30, 1, 1, 200000);
     this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -50000, 50000);   // frustum in px, zoom = px per mm
     this.camera = opt.ortho ? this.ortho : this.persp;
@@ -83,11 +92,15 @@ export class Viewer {
     controls.minZoom = 0.02; controls.maxZoom = 400; controls.minDistance = 2; controls.maxDistance = 60000;
     controls.addEventListener('start', () => { this.anim = null; this.dragging = true; this.opt.onUserMove?.(); });
     controls.addEventListener('end', () => { this.dragging = false; });
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x2a3140, 0.75));
+    this.hemi = new THREE.HemisphereLight(0xffffff, this.pal.ground, 0.75); scene.add(this.hemi);
     const sun = new THREE.DirectionalLight(0xffffff, 1.25); sun.position.set(0.8, -1.4, 2.0); scene.add(sun);
     const fill = new THREE.DirectionalLight(0xffffff, 0.35); fill.position.set(-1, 1, 0.4); scene.add(fill);
     this.head = new THREE.DirectionalLight(0xffffff, 0.95); scene.add(this.head); scene.add(this.head.target);   // lights cavities facing you
-    this.edgeMat = new THREE.LineBasicMaterial({ color: 0x0d1015, transparent: true, opacity: 0.6 });
+    this.edgeMat = new THREE.LineBasicMaterial({ color: this.pal.edge, transparent: true, opacity: 0.6 });
+    // follow the page theme (toggle = data-theme on <html>, or the system setting)
+    this._themeObs = new MutationObserver(() => this.setTheme(viewerTheme()));
+    this._themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.setTheme(viewerTheme()));
     this.showEdges = opt.edges ?? true; this.xray = false; this.ao = opt.ao ?? true;
     this.boxGroup = new THREE.Group(); scene.add(this.boxGroup);
     this.content = new THREE.Group(); scene.add(this.content);
@@ -220,22 +233,35 @@ export class Viewer {
     r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H);
   }
 
+  /* ---- theme: background, light, edges, and the box / plate / section visuals redrawn in the new colours */
+  setTheme(t) {
+    const pal = PALETTES[t] || PALETTES.dark;
+    if (pal === this.pal) return;
+    this.pal = pal;
+    this.scene.background = new THREE.Color(pal.bg);
+    this.hemi.groundColor.setHex(pal.ground);
+    this.edgeMat.color.setHex(this.xray ? pal.edgeX : pal.edge);
+    if (this._boxArgs) this[this._boxArgs[0]](...this._boxArgs[1]);
+    this.invalidate();
+  }
+
   /* ---- build box (outline, clearances, floor grid) and the section plane visual */
   drawBox([X, Y, Z], wall = {}) {
-    const g = this.boxGroup; g.clear();
+    this._boxArgs = ['drawBox', [[X, Y, Z], wall]];
+    const g = this.boxGroup; g.clear(); const pal = this.pal;
     const wxy = wall.xy || 0, wz = wall.floor || 0, wt = wall.top ?? wz;
-    const outer = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(X, Y, Z)), new THREE.LineBasicMaterial({ color: 0x8fb8e6 }));
+    const outer = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(X, Y, Z)), new THREE.LineBasicMaterial({ color: pal.box }));
     outer.position.set(X / 2, Y / 2, Z / 2); g.add(outer);
     if (wxy > 0 || wz > 0 || wt > 0) {
       const ix = Math.max(X - 2 * wxy, 1), iy = Math.max(Y - 2 * wxy, 1), iz = Math.max(Z - wz - wt, 1);
       const inner = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(ix, iy, iz)),
-        new THREE.LineDashedMaterial({ color: 0x5b7088, dashSize: 6, gapSize: 5 }));
+        new THREE.LineDashedMaterial({ color: pal.clear, dashSize: 6, gapSize: 5 }));
       inner.computeLineDistances(); inner.position.set(X / 2, Y / 2, wz + iz / 2); g.add(inner);
     }
     const step = X > 200 ? 20 : 10, pts = [];
     for (let x = 0; x <= X + 1e-6; x += step) pts.push(new THREE.Vector3(x, 0, 0), new THREE.Vector3(x, Y, 0));
     for (let y = 0; y <= Y + 1e-6; y += step) pts.push(new THREE.Vector3(0, y, 0), new THREE.Vector3(X, y, 0));
-    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x2f3744 })));
+    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: pal.grid })));
     this.box = [X, Y, Z];
     this._sectionVisual(X, Y, X / 2, Y / 2);
     this.invalidate();
@@ -243,6 +269,7 @@ export class Viewer {
 
   /* a floor grid under a single part (part popup) */
   drawPlate(b3) {
+    this._boxArgs = ['drawPlate', [b3.clone()]];
     const g = this.boxGroup; g.clear();
     const s = b3.getSize(new THREE.Vector3()), c = b3.getCenter(new THREE.Vector3());
     const step = Math.max(s.x, s.y) > 150 ? 20 : Math.max(s.x, s.y) > 40 ? 10 : 5;
@@ -250,7 +277,7 @@ export class Viewer {
     const x0 = Math.round(c.x / step) * step, y0 = Math.round(c.y / step) * step, z = b3.min.z;
     for (let x = -hx; x <= hx + 1e-6; x += step) pts.push(new THREE.Vector3(x0 + x, y0 - hy, z), new THREE.Vector3(x0 + x, y0 + hy, z));
     for (let y = -hy; y <= hy + 1e-6; y += step) pts.push(new THREE.Vector3(x0 - hx, y0 + y, z), new THREE.Vector3(x0 + hx, y0 + y, z));
-    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x353e4c })));
+    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: this.pal.plate })));
     this._sectionVisual(2 * hx, 2 * hy, x0, y0);
     this.invalidate();
   }
@@ -258,9 +285,9 @@ export class Viewer {
   _sectionVisual(sx, sy, cx, cy) {
     this.sectionGroup.clear();
     const pg = new THREE.PlaneGeometry(sx, sy);
-    const pm = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({ color: 0x3b9cf0, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }));
+    const pm = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({ color: this.pal.plane, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }));
     pm.position.set(cx, cy, 0); pm.userData.noAO = true; this.sectionGroup.add(pm);
-    const pe = new THREE.LineSegments(new THREE.EdgesGeometry(pg), new THREE.LineBasicMaterial({ color: 0x6fb3f2 }));
+    const pe = new THREE.LineSegments(new THREE.EdgesGeometry(pg), new THREE.LineBasicMaterial({ color: this.pal.planeEdge }));
     pe.position.set(cx, cy, 0); this.sectionGroup.add(pe);
   }
 
@@ -425,7 +452,7 @@ export class Viewer {
   /* X-ray: see-through parts; their feature edges stay visible (light, through all parts) to show cavities and inner features */
   setXray(on) {
     this.xray = on;
-    this.edgeMat.color.setHex(on ? 0xa9c8ee : 0x0d1015); this.edgeMat.opacity = on ? 0.55 : 0.6;
+    this.edgeMat.color.setHex(on ? this.pal.edgeX : this.pal.edge); this.edgeMat.opacity = on ? 0.55 : 0.6;
     this.content.traverse((o) => {
       if (o.isMesh && !o.userData.cap && o.material?.isMeshStandardMaterial) {
         o.material.transparent = on; o.material.opacity = on ? 0.28 : 1; o.material.depthWrite = !on; o.material.needsUpdate = true;
@@ -465,7 +492,7 @@ export class Viewer {
   setHover(obj) {
     if (this.hoverObj && this.hoverObj !== obj && this.hoverObj.material?.emissive) this.hoverObj.material.emissive.setHex(0x000000);
     this.hoverObj = obj;
-    if (obj?.material?.emissive) obj.material.emissive.setHex(0x1d3a5c);
+    if (obj?.material?.emissive) obj.material.emissive.setHex(this.pal.hover);
     this.invalidate();
   }
   _events() {
