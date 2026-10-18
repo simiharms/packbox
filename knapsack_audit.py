@@ -2079,7 +2079,7 @@ class _Audit:
         if ca is None:
             self.add("AMB", "conflicts", "INFO", "-", "-", "engine does not report conflicts_applied")
         else:
-            # rule book 4: resolution {"hp": ...} only; the ids of retired (shop-handbook) conflicts are unknown
+            # rule book 4: resolution {"hp": ...} only; the ids of conflicts retired with rule book 3 are unknown
             unk = [c.get("id") for c in ca if isinstance(c, dict) and c.get("id") not in CONFLICT_BY_ID]
             off = [c.get("id") for c in ca if isinstance(c, dict) and c.get("id") in CONFLICT_BY_ID
                    and (c.get("mode", "hp") != "hp" or (c.get("resolution") is not None
