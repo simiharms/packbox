@@ -12,7 +12,9 @@ Pipeline of pack() (docs/DESIGN_v3.md section 3):
   5. relaxed searches, only for copies that fit in no orientation the quality filter allows (RELAX_STEPS)
   6. large neighbourhood search (ruin & recreate compaction), cross-section optimizer
 The learning data (knapsack_learn) is written at the end; learned multipliers are used only when activated.
-Every layout is judged by one holistic objective J (objective(), section "holistic objective").
+Every layout is judged by one holistic objective J (objective(), section "holistic objective"), tiered by the rule
+hierarchy: J = J0 (unplaced parts) + J1 (L1 units) + Js (the continuous terms, capped below one L1 unit); every
+selection of a layout compares (unplaced copies, J).
 """
 from __future__ import annotations
 
