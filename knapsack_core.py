@@ -10,7 +10,7 @@ Pipeline of pack() (docs/DESIGN_v3.md section 3):
   3. greedy placement (voxel FFT correlation, exact FCL gap check; thermal, grouping and placement rules)
   4. global optimizer (knapsack_optimizer): parallel tempering over part order, orientations and strategy
   5. relaxed searches, only for copies that fit in no orientation the quality filter allows (RELAX_STEPS)
-  6. large neighbourhood search (ruin & recreate compaction), cross-section optimizer
+  6. large neighbourhood search (ruin & recreate compaction), level merge of grouped families, cross-section optimizer
 The learning data (knapsack_learn) is written at the end; learned multipliers are used only when activated.
 Every layout is judged by one holistic objective J (objective(), section "holistic objective"), tiered by the rule
 hierarchy: J = J0 (unplaced parts) + J1 (L1 units) + Js (the continuous terms, capped below one L1 unit); every
@@ -2697,6 +2697,230 @@ def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
     return res
 
 
+MERGE_SPAN = 2                      # voxel layers beyond the two levels' own that a level merge tries
+MERGE_LAYERS = 24                   # at most this many near layers per merge (more: the layers around each level)
+MERGE_GLOBAL = 16                   # then up to this many far layers whose room map holds two copies side by side
+
+
+def _apply_conflict(M, ab, mask, u0):
+    """M[ab + d - u0] = False wherever mask[d]: the anchors a copy at ab blocks on its layer (Packer._pair_mask)"""
+    ax, ay = int(ab[0]) - u0[0], int(ab[1]) - u0[1]
+    x0, y0 = max(0, ax), max(0, ay)
+    x1, y1 = min(M.shape[0], ax + mask.shape[0]), min(M.shape[1], ay + mask.shape[1])
+    if x1 > x0 and y1 > y0:
+        M[x0:x1, y0:y1] &= ~mask[x0 - ax:x1 - ax, y0 - ay:y1 - ay]
+
+
+def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
+    """U-GROUP (HP56 p17: copies side by side in one plane, a further level only when one is full): a grouped family
+    with more base levels than it needs (level_quota of its reference copy, family_ref) gets two of its levels whose
+    copies together fit one level's quota re-placed jointly on one voxel layer, anywhere in XY - copy by copy from an
+    anchor corner (4 corners) or near the copy's own place, in the Z spins of the family, each copy exact checked
+    (Packer._try); the copies placed before block their room on the layer (pair masks). Placement, the optimizer and
+    compaction leave such splits behind: they place or move one copy at a time, and the copy that opened a level often
+    leaves the room for a second one only a few mm short.
+    Layers: the two levels' own, those between them and MERGE_SPAN beyond (at most MERGE_LAYERS, else the layers
+    around each level); the one with the lowest J wins if J falls. Only when none of them helps, the nearest
+    MERGE_GLOBAL far layers whose room map holds two copies side by side, the lowest J again. A plate or long thin part
+    goes no higher than the higher of the two levels unless it stays in the lowest quarter of the build (P-LOW, as
+    compaction and the cross-section pass; HP56 p11, p14, p17). Nothing is unplaced, so plain J judges a merge: one
+    level fewer saves an L1 level unit. Bounded by budget (s). Returns dict(families = families with more levels
+    than needed, moves = copies re-placed, merges, tried = joint placements tried, runtime_s)."""
+    log = log or (lambda *a: None)
+    t0 = time.time()
+    res = dict(families=0, moves=0, merges=0, tried=0, runtime_s=0.0)
+    fams = {}
+    for p in placed:
+        if ctx.part(p.template)["grouped"] and p.template.source != CAGE_SRC:
+            fams.setdefault(id(p.template), []).append(p)
+    nlv = lambda ps: len(family_levels([float(p.lo[2]) for p in ps])[1])
+    need_of = lambda ps: level_quota(ps[0].template, family_ref(ps).orient_index, ctx, len(ps))[1]
+    fams = [ps for ps in fams.values() if len(ps) > 1 and all(p.abc is not None for p in ps) and nlv(ps) > need_of(ps)]
+    res["families"] = len(fams)
+    if not fams:
+        return res
+    fc = FloorCompactor(pk, [], placed, unplaced, ctx=ctx)
+    N0, N1 = int(pk.N[0]), int(pk.N[1])
+    st = lambda p: (p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap)
+
+    def put(p, s_):
+        p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap = s_
+
+    def over():
+        if cancel and cancel():
+            raise Cancelled()
+        return time.time() - t0 > budget
+
+    def free_map(t, i, z):
+        """(N0, N1) grid of the anchors where kernel i fits on voxel layer z in fc's grid (walls included), None
+        where the kernel does not fit the interior at that layer"""
+        K = pk.kernel(t, i)[0]
+        kx, ky, kz = K.shape
+        if z < pk.in_lo[2] or z + kz > pk.in_hi[2] or kx > pk.in_hi[0] - pk.in_lo[0] or ky > pk.in_hi[1] - pk.in_lo[1]:
+            return None
+        slab = (fc.occ[:, :, z:z + kz] > 0).astype(np.float32)
+        V = scipy.signal.fftconvolve(slab, K[::-1, ::-1, ::-1].astype(np.float32), mode="valid")[:, :, 0] < 0.5
+        M = np.zeros((N0, N1), bool)
+        M[:V.shape[0], :V.shape[1]] = V
+        M[:pk.in_lo[0]] = False; M[max(0, pk.in_hi[0] - kx + 1):] = False
+        M[:, :pk.in_lo[1]] = False; M[:, max(0, pk.in_hi[1] - ky + 1):] = False
+        return M
+
+    for ps in fams:
+        t = ps[0].template
+        for _ in range(len(ps)):                             # every merge removes a level
+            if over():
+                break
+            lab, lv = family_levels([float(p.lo[2]) for p in ps])
+            quota, need = level_quota(t, family_ref(ps).orient_index, ctx, len(ps))
+            if len(lv) <= need:
+                break
+            cnt = np.bincount(lab, minlength=len(lv))
+            layer = [int(np.median([p.abc[2] for p, l in zip(ps, lab) if l == j])) for j in range(len(lv))]
+            # the most copies merged first, then the nearest levels
+            pairs = sorted(((a, b) for a in range(len(lv)) for b in range(a + 1, len(lv)) if cnt[a] + cnt[b] <= quota),
+                           key=lambda ab: (-(cnt[ab[0]] + cnt[ab[1]]), abs(lv[ab[0]] - lv[ab[1]])))
+            merged = False
+            for a, b in pairs:
+                if over():
+                    break
+                mov = [p for p, l in zip(ps, lab) if l in (a, b)]
+                za, zb = sorted((layer[a], layer[b]))
+                if t.info.get("long_thin") or t.info.get("plate"):
+                    # P-LOW: not above the higher of the two levels, unless the copies stay in the lowest quarter
+                    H0 = max(float(q.hi[2]) for q in placed)
+                    low_top = pk.s.wall_z + 0.25 * (H0 - pk.s.wall_z)
+                    hz = max(float(p.hi[2] - p.lo[2]) for p in mov)
+                    ok_z = lambda z: z <= zb or z * pk.pitch + hz <= low_top
+                else:
+                    ok_z = lambda z: True
+                near = list(range(za - MERGE_SPAN, zb + MERGE_SPAN + 1))
+                if len(near) > MERGE_LAYERS:
+                    near = sorted(set(range(za - MERGE_SPAN, za + MERGE_SPAN + 1))
+                                  | set(range(zb - MERGE_SPAN, zb + MERGE_SPAN + 1)))
+                # the two levels' own layers first, then the nearest (the order only matters when the budget ends)
+                near = sorted((z for z in near if ok_z(z)),
+                              key=lambda z: (z not in (za, zb), min(abs(z - za), abs(z - zb))))
+                J0 = objective(placed, unplaced, ctx)[0]
+                saved = [st(p) for p in mov]
+                for p in mov:
+                    fc.stamp(p, -1)
+                fixed0 = [q for q in placed if all(q is not m for m in mov)]
+                maps, seen = {}, set()
+
+                def fmap(i, z):
+                    if (i, z) not in maps:
+                        maps[(i, z)] = free_map(t, i, z)
+                    return maps[(i, z)]
+
+                def place_at(z):
+                    """the copies of mov jointly on layer z, from each anchor: (J, states) of the best, or None"""
+                    best = None
+                    for anc in ((-1, -1), (1, -1), (-1, 1), (1, 1), None):
+                        res["tried"] += 1
+                        fixed, done = list(fixed0), []
+                        for p in mov:
+                            ok = False
+                            for i in pk.family_set(t, p.orient_index):
+                                M0 = fmap(i, z)
+                                if M0 is None:
+                                    continue
+                                M = M0.copy()
+                                for j, ab0 in done:          # the room the copies already put take (gap included)
+                                    _apply_conflict(M, ab0, *pk._pair_mask(t, j, i, p.r))
+                                cand = np.argwhere(M)
+                                if not len(cand):
+                                    continue
+                                if anc is None:              # near the copy's own place
+                                    key = np.hypot(*(cand - np.array(p.abc[:2])).T)
+                                else:
+                                    key = anc[0] * cand[:, 0] + anc[1] * cand[:, 1] + 1e-3 * (anc[1] * cand[:, 0])
+                                for ab in cand[np.argsort(key, kind="stable")[:8]]:
+                                    abc = (int(ab[0]), int(ab[1]), int(z))
+                                    r_ = pk._try(t, i, abc, fixed, pk.lim_lo, pk.lim_hi, p.gap_req)
+                                    if r_ is None:
+                                        continue
+                                    R, tr, d, obj, vlo, vhi, K = r_
+                                    put(p, (R, tr, obj, vlo, vhi, i, abc, d))
+                                    done.append((i, abc[:2]))
+                                    ok = True
+                                    break
+                                if ok:
+                                    break
+                            if not ok:
+                                break
+                            fixed.append(p)
+                        sig = tuple(done)
+                        if len(done) == len(mov) and sig not in seen:      # (another anchor may give the same)
+                            seen.add(sig)
+                            J = objective(placed, unplaced, ctx)[0]
+                            if best is None or J < best[0]:
+                                best = (J, [st(p) for p in mov])
+                        for p, s_ in zip(mov, saved):
+                            put(p, s_)
+                    return best
+
+                def scan(zs):
+                    """the lowest J over the layers zs: (J, states, z) or None"""
+                    best = None
+                    for z in zs:
+                        if over():
+                            break
+                        b_ = place_at(z)
+                        if b_ is not None and (best is None or b_[0] < best[0]):
+                            best = (b_[0], b_[1], z)
+                    return best
+
+                def room(z):
+                    """layer z holds two copies side by side (the first moving copy's orientation and its spins)"""
+                    i0 = mov[0].orient_index
+                    Mi = fmap(i0, z)
+                    if Mi is None or not Mi.any():
+                        return False
+                    empty = np.zeros_like(Mi)
+                    return any(pk._room_layer(t, i0, [j], mov[0].r, Mi,
+                                              lambda j_: empty if fmap(j_, z) is None else fmap(j_, z)).any()
+                               for j in pk.family_set(t, i0))
+
+                best = scan(near)
+                if (best is None or best[0] >= J0 - 1e-6) and MERGE_GLOBAL and not over():
+                    # far layers only when no layer near the two levels helps: the nearest ones with room for two
+                    kz = pk.kernel(t, mov[0].orient_index)[0].shape[2]
+                    mid = 0.5 * (za + zb)
+                    far = []
+                    for z in sorted((z for z in range(int(pk.in_lo[2]), int(pk.in_hi[2]) - kz + 1)
+                                     if z not in near and ok_z(z)), key=lambda z: abs(z - mid)):
+                        if len(far) >= MERGE_GLOBAL or over():
+                            break
+                        if room(z):
+                            far.append(z)
+                    fb = scan(far)
+                    if fb is not None and (best is None or fb[0] < best[0]):
+                        best = fb
+                if best is not None and best[0] < J0 - 1e-6:
+                    for p, s_ in zip(mov, best[1]):
+                        put(p, s_)
+                    for p in mov:
+                        fc.stamp(p, +1)
+                    res["moves"] += len(mov); res["merges"] += 1
+                    log(f"    level merge: {t.name}: levels {lv[a]:.1f} + {lv[b]:.1f} mm ({cnt[a]} + {cnt[b]} copies) "
+                        f"-> {len(mov)} copies at bottom {min(float(p.lo[2]) for p in mov):.1f} mm, "
+                        f"J {J0:.2f} -> {best[0]:.2f}")
+                    merged = True
+                    break
+                for p in mov:
+                    fc.stamp(p, +1)
+            if not merged:
+                break
+        lab, lv = family_levels([float(p.lo[2]) for p in ps])
+        need = need_of(ps)
+        if len(lv) > need:
+            log(f"    level merge: {t.name}: {len(lv)} levels {np.bincount(lab).tolist()}, {need} needed - no joint "
+                f"layer found for two of them" + (" (budget)" if time.time() - t0 > budget else ""))
+    res["runtime_s"] = round(time.time() - t0, 1)
+    return res
+
+
 def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
     """P-FLOOR with floor mode 'always' (floor first, whatever the scarcity): every part that is not a copy of a
     grouped family (a family keeps its common levels, U-GROUP) is lowered straight down as far as the exact check
@@ -3621,6 +3845,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             continue
         # run-time target: the later stages keep their budgets; a relaxed greedy run takes up to ~2.5x the first one
         tail = auto_budget("compaction", t_pack, settings) + float(np.clip(0.5 * t_pack, 15, 120))
+        if any(ctx.part(t)["grouped"] for t in work):           # + the level merge (merge_levels)
+            tail += float(np.clip(0.5 * t_pack, 3.0, 15.0))
         left = RUN_TARGET[settings.run_time] - (time.time() - t0) - tail
         timed = settings.optimizer_time <= 0 and not settings.optimizer_evals     # auto budget, time mode
         if timed and left < 2.5 * t_pack + 10:
@@ -3675,6 +3901,18 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             f"moves {comp_res['moves']} ({comp_res['tried']} tried) in {comp_res['runtime_s']} s")
         pk.timing["compaction"] = time.time() - tcm
         stages.append(dict(stage="compaction", J=round(objective(placed, unplaced, ctx)[0], 3)))
+    # ---- grouped families: two under-filled levels re-placed jointly on one layer (one level fewer, U-GROUP)
+    merge = None
+    if placed and any(ctx.part(t)["grouped"] for t in work):
+        tmg = time.time()
+        budget = float(np.clip(0.5 * t_pack, 3.0, 15.0))
+        merge = merge_levels(pk, placed, unplaced, ctx, log, cancel, budget=budget)
+        pk.timing["merge"] = time.time() - tmg
+        if merge["families"]:
+            log(f"  level merge: {merge['merges']} merges, {merge['moves']} grouped copies re-placed "
+                f"({merge['tried']} joint placements tried) in {merge['runtime_s']} s, budget {budget:.0f} s")
+        if merge["merges"]:
+            stages.append(dict(stage="level merge", J=round(objective(placed, unplaced, ctx)[0], 3)))
     # ---- grouped families: copies a few mm off a fuller level of their family onto it (one plane per level)
     if placed and any(ctx.part(t)["grouped"] for t in work):
         snap = snap_levels(pk, placed, unplaced, ctx, log, cancel)
@@ -3805,7 +4043,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    envelope_mm=[lo.tolist(), hi.tolist()] if placed else None,
                    used_height_mm=float(hi[2]) if placed else 0.0,
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
-                   compaction=comp_res, relaxed_orientation=relaxed,
+                   compaction=comp_res, merge=merge, relaxed_orientation=relaxed,
                    relaxed_search=dict(locked_unplaced=locked_unplaced, steps=relax_steps) if relax_steps or relaxed
                    else None,
                    learned=dict(version=settings.learned_weights.get("version"), orient=settings.learned_weights.get("orient"),
