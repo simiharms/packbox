@@ -138,7 +138,8 @@ INVARIANTS = {
               "start and finish; the cross-section optimizer's guarantee", RULE_BY_ID["P-JUMPS"]["sources"]),
     "GROUP": ("Grouped families: engine report (orientation, levels, copies per level, aligned pairs) vs. the layout; "
               "long warpage-prone parts keep Y", RULE_BY_ID["U-GROUP"]["sources"]),
-    "FLOOR": ("Scarcity: relaxed builds may be taller; scarce builds leave no droppable or fitting unplaced part",
+    "FLOOR": ("Scarcity: relaxed builds may be taller; scarce builds leave no droppable (grouped copies: with their "
+              "level) or fitting unplaced part",
               RULE_BY_ID["P-FLOOR"]["sources"]),
     "ISSUES": ("Face-level problems of every placed part (knapsack_rules.issue_map) and their consistency with the "
                "penalty terms (hp_penalty)", ["PB", "knapsack_rules.ISSUES"]),
@@ -1559,7 +1560,7 @@ class _Audit:
             self.add("U-GROUP", f"{t.name}: neighbourhood", "PASS" if comp == 1 else "WARN",
                      f"{comp} cluster(s) of neighbouring copies", "1 (side by side in one neighbourhood)",
                      "neighbour = XY footprints closer than their own size (UNDEFINED_TERMS)")
-            # one base plane (LEVEL_TOL); a further level only when the base level is full, similar counts (HP56 p17)
+            # one base plane (LEVEL_TOL); a further level only when the levels below are full, similar counts (HP56 p17)
             bot = np.array([g["lo"][2] for g in G])
             lab, lv = self.levels(bot)
             cnt = np.bincount(lab).tolist()
@@ -1571,21 +1572,26 @@ class _Audit:
                 self.add("U-GROUP", f"{t.name}: level", st, val, f"one plane: bottoms within {LEVEL_TOL:g} mm",
                          "K6 (USER 2026-10-17, HP56 p17)" + ("" if st == "PASS" else "; the bottoms drift along a chain"))
             else:
-                up = [ks[i] for i in range(n) if lab[i] > 0]
-                fits = [self.geo[k]["name"] for k in up[:6] if self._fits_level(k, lv[0])]
+                # copies of the highest levels first: each one tried at the height of every level below its own
+                up = sorted((i for i in range(n) if lab[i] > 0), key=lambda i: -lab[i])
+                fits = []
+                for i in up[:6]:
+                    z = next((lv[j] for j in range(lab[i]) if self._fits_level(ks[i], lv[j])), None)
+                    if z is not None:
+                        fits.append(f"{self.geo[ks[i]]['name']} (at {z:.1f} mm)")
                 diff = max(cnt) - min(cnt)
                 similar = diff <= max(1, round(0.25 * max(cnt)))
                 st = "PASS" if not fits and similar and span <= LEVEL_TOL + 1e-6 else "WARN"
                 why = []
                 if fits:
-                    why.append(f"a further level although {', '.join(fits[:3])} fit(s) on the base level")
+                    why.append(f"a further level although {', '.join(fits[:3])} fit(s) on a lower level")
                 if not similar:
                     why.append(f"copies per level {cnt}: not a similar number")
                 if span > LEVEL_TOL + 1e-6:
                     why.append(f"bottoms within a level span {span:.2f} mm")
-                self.add("U-GROUP", f"{t.name}: level", st, val, "a further level only when the base level is full, a similar "
-                         "number per level", ("; ".join(why) or "further level needed: no room for those copies on the base "
-                                              "level") + "; K6 (HP56 p17)")
+                self.add("U-GROUP", f"{t.name}: level", st, val, "a further level only when the levels below are full, a "
+                         "similar number per level", ("; ".join(why) or "further level needed: no room for those copies on a "
+                                                      "lower level") + "; K6 (HP56 p17)")
             # the engine's report of the family
             if r is not None:
                 bad = []
@@ -1598,8 +1604,10 @@ class _Audit:
                 note = "; ".join(bad) or "engine 'groups' report"
                 if r.get("aligned") is not None and int(r["aligned"]) != al:
                     note += f"; aligned {r['aligned']} vs {al} (pair x axis)"
+                quota = (f", levels needed {r['levels_needed']} ({r.get('per_level_quota')} per level)"
+                         if r.get("levels_needed") is not None else "")
                 self.add("GROUP", t.name, "FAIL" if bad else "PASS", f"engine levels {r.get('levels_mm')}, per level "
-                         f"{r.get('per_level')}, aligned {r.get('aligned')}, spread {r.get('spread')}",
+                         f"{r.get('per_level')}{quota}, aligned {r.get('aligned')}, spread {r.get('spread')}",
                          "= the layout (levels, copies per level)", ("engine bookkeeping: " + note) if bad else note)
             elif self.summ.get("groups") is None:
                 self.add("GROUP", t.name, "INFO", "-", "-", "engine does not report groups")
