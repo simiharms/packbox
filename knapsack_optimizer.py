@@ -553,9 +553,11 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         if not reports:
             raise RuntimeError("no optimizer chain started")
         gather(reports)
-        J0 = min(r["J"] for r in reports.values())
-        scale = max(1.0, J0 - OBJ_W["unplaced"] * len(unplaced))
-        T_hi = max(0.5, 0.05 * scale); T_lo = T_hi / 50.0
+        # temperatures from the continuous terms only: 5 % of r of the greedy layout, as a J difference (x the slope of
+        # Js); the L1 units and the unplaced parts are no part of the scale. T_hi <= 0.05 x SOFT_CAP / 4, so the
+        # hottest chain accepts a move that costs an L1 unit (>= 200 against Js < 150) with p <= exp(-50 / 1.875)
+        r0 = objective(placed, unplaced, ctx, detail=True)[2]["r"]
+        T_hi = max(0.02, 0.05 * r0 * (pc.SOFT_CAP / (pc.SOFT_CAP + r0)) ** 2); T_lo = T_hi / 50.0
         temps = {c: (T_lo * (T_hi / T_lo) ** (k / (C - 1)) if C > 1 else T_lo) for k, c in enumerate(range(C))}
         rng = random.Random(seed)
         if 0 in reports:                                 # chain 0 starts from the greedy solution
