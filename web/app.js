@@ -725,7 +725,7 @@ function progressText(d) {
     // the bar stays between the optimizer and compaction; the text says why the parts are placed again
     frac = 0.6 + 0.2 * (pr.stage === 'placing' ? 0.5 * (frac / 0.6) : 0.5 + 2.5 * (frac - 0.6));
     txt = `relaxed orientation search ${rx.step}/${rx.steps} (tolerance ${rx.delta}): ${rx.copies} cop${rx.copies === 1 ? 'y' : 'ies'} did not fit`
-      + `${rx.parts ? ` – ${rx.parts}` : ''} · ${txt}`;
+      + `${rx.parts?.length ? ` – ${esc([].concat(rx.parts).join(', '))}` : ''} · ${txt}`;
   }
   if (left !== null) frac = Math.max(frac, el / (el + left));
   return { frac: Math.min(frac, 0.995), txt: `${txt} · ${mmss(el)} elapsed${left !== null ? ` · ≈ ${mmss(left)} left` : ''}` };

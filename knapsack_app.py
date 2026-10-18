@@ -37,9 +37,6 @@ FRAME_PAGE = 200                 # frames per response of /frames
 FRAME_LAYOUT_CAP = 600           # stored "layout" frames per job; older ones are thinned out (replay keeps the shape)
 LOG_KEEP = 400                   # log lines kept per job; older ones are dropped (job["log0"] counts them)
 KEEP_JOBS = 3                    # finished jobs that keep placement, templates, frames and geometry in memory
-# the engine's log lines around a relaxed orientation search (copies that fit in no allowed orientation)
-RELAX_START = re.compile(r"(\d+) copies did not fit - searching again with orientation tolerance ([\d.]+) for (.+)$")
-RELAX_END = re.compile(r"relaxed orientations (kept|not better)")
 # requests from other web sites (DESIGN 4.1): a POST / DELETE carries this header (web/util.js api(), the uploader) or
 # a JSON / binary Content-Type; a cross-site page can send neither without a CORS preflight, which is never answered
 CLIENT_HEADER = "X-Knapsack"
@@ -304,17 +301,7 @@ def run_job(job_id, payload):
         register_templates(job, templates)
         out = STATE.work / "jobs" / job_id / job["name"]
 
-        relax = {}                     # the relaxed orientation search running now (from the engine's log lines)
-
         def log(msg):
-            m = RELAX_START.search(msg)
-            if m:
-                delta = float(m.group(2))
-                steps = list(getattr(pc, "RELAX_STEPS", (0.35, 0.9)))
-                relax.update(delta=delta, copies=int(m.group(1)), parts=m.group(3).strip(),
-                             step=steps.index(delta) + 1 if delta in steps else len(steps), steps=len(steps))
-            elif RELAX_END.search(msg):
-                relax.clear()
             with job["flock"]:
                 job["log"].append(msg)
                 if len(job["log"]) > LOG_KEEP:
@@ -322,9 +309,7 @@ def run_job(job_id, payload):
                     del job["log"][:-LOG_KEEP]
 
         def progress(d):
-            # the greedy placement and the optimizer run again for a relaxed search: the browser says so
-            if relax and "relaxed" not in d and d.get("stage") in ("placing", "optimizing"):
-                d = dict(d, relaxed=dict(relax))
+            # a relaxed orientation search: the engine adds relaxed = {step, steps, delta, copies, parts (names)}
             job["progress"] = d
 
         mis = payload.get("mesh_in_step", "tessellated")

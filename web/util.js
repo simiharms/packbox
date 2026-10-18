@@ -1,7 +1,15 @@
 /* small helpers shared by the modules of the knapsack app */
 export const $ = (id) => document.getElementById(id);
+/* localStorage under 'knapsack.<key>'; a key the app saved before the rename (v3: 'packbox.<key>', same key names) is
+   taken over on its first read, so an update keeps the saved settings */
 export const store = {
-  get(k, d) { try { const v = localStorage.getItem('knapsack.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  get(k, d) {
+    try {
+      let v = localStorage.getItem('knapsack.' + k);
+      if (v === null && (v = localStorage.getItem('packbox.' + k)) !== null) localStorage.setItem('knapsack.' + k, v);
+      return v === null ? d : JSON.parse(v);
+    } catch { return d; }
+  },
   set(k, v) { try { localStorage.setItem('knapsack.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
