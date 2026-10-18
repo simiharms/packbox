@@ -15,7 +15,7 @@ This file is generated from `knapsack_rules.py` by `docs/gen_rules_md.py`; edit 
 | PB | knapsack default (HP gives no number; adjustable) |
 | USER | shop owner's decision given to knapsack |
 
-HP56 page numbers are the PDF pages of the HP document; HP56 is quoted from the document itself. The other HP and HP-partner documents could only be read as search excerpts so far: those statements are marked '(excerpt)' and their wording and page are to be checked. PB marks knapsack defaults for numbers HP does not give - they are settings.
+HP56 page numbers are the PDF pages of the HP document; HP56 is quoted from the document itself. The other HP and HP-partner documents could only be read as search excerpts so far: the table above calls them excerpts, every statement taken from them is marked 'excerpt' (rule sources, conflicts, definitions), and their wording and page are to be checked. PB marks knapsack defaults for numbers HP does not give - they are settings.
 
 ## Hierarchy: which rule wins
 
@@ -37,19 +37,19 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 ### Hard constraints
 
 **C-BOX — Inside the printable volume, away from walls, floor and ceiling** (L0)  
-*Sources:* HP56 p39 (avoid the 10-15 mm edge: lava); HP56 p28 Fig 25; HP17 (avoid the borders); PB (floor 5 mm, ceiling 10 mm: HP gives no number)  
+*Sources:* HP56 p39 (avoid the 10-15 mm edge: lava); HP56 p28 Fig 25; HP17 (avoid the borders; excerpt); PB (floor 5 mm, ceiling 10 mm: HP gives no number)  
 *Rule:* Avoid the borders of the build unit: parts at least 10 mm (up to 15 mm) from the side walls. HP gives no number for the floor and the top.  
 *knapsack:* Hard limits wall_xy (default 10 mm, HP56 p39), wall_z (5 mm) and wall_top (10 mm) - the last two are knapsack defaults; every placement is checked on the mesh.  
 *Conflicts:* K15
 
 **C-GAP — Part-to-part clearance** (L0)  
-*Sources:* HP56 p5 (5 mm); HPDG (3 mm; 2 mm for parts of about 1 cm3); HP1200 (about 3 mm)  
+*Sources:* HP56 p5 (5 mm); HPDG (3 mm; 2 mm for parts of about 1 cm3; excerpt); HP1200 (about 3 mm; excerpt)  
 *Rule:* Minimum 5 mm between parts. HP's design guide allows 3 mm (2 mm for tiny parts). A pair uses the larger of its two requirements.  
 *knapsack:* Exact mesh-to-mesh distance (FCL) for every pair >= max(gap_i, gap_j); default 5 mm, never below 3 mm.  
 *Conflicts:* K13, K14
 
 **C-DENSEGAP — Dense / big / sink-prone parts further apart** (L0)  
-*Sources:* HP56 p5 (>10 mm); HP56 p7 (sinks, bubbles: >10 mm, esp. above); HP56 p16 (10-15 mm); HP56 p27 (big parts >10 mm); HP17 (>= 10 mm for dense parts and elephant skin)  
+*Sources:* HP56 p5 (>10 mm); HP56 p7 (sinks, bubbles: >10 mm, esp. above); HP56 p16 (10-15 mm); HP56 p27 (big parts >10 mm); HP17 (>= 10 mm for dense parts and elephant skin; excerpt)  
 *Rule:* Dense parts (walls thicker than ~10 mm) at least 10 mm from any neighbour.  
 *knapsack:* dense_gap (default 10 mm) for parts classed dense; the pair rule applies it to all their neighbours.  
 *Conflicts:* K30
@@ -69,43 +69,43 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Conflicts:* K4, K8, K23
 
 **U-HOLES — Holes / threads critical** (L1)  
-*Sources:* HP56 p11 Fig 7; HP56 p16 (holes in the XY plane); HP17 (cylinders vertical)  
+*Sources:* HP56 p11 Fig 7; HP56 p16 (holes in the XY plane); HP17 (cylinders vertical; excerpt)  
 *Rule:* Precision bores, threads, gears: axis vertical (round in the XY plane).  
 *knapsack:* Per part 'holes / threads critical' adds an L1 term with weight 3 whatever the goal: the share of hole axes (all cylinder axes if no hole is found) tilted from Z, full from 10 deg on.  
 *Terms:* holes  
 *Conflicts:* K18
 
 **U-LOAD — Main load axis in the XY plane** (L1)  
-*Sources:* USER (set on the part); HP56 p19-20 (mechanical properties depend on the build direction)  
-*Rule:* The direction of highest service stress lies in the XY plane, where the properties are best.  
+*Sources:* USER (set on the part)  
+*Rule:* The direction of highest service stress set on the part lies in the XY plane (the owner's requirement; HP56 states no build-direction dependence of the mechanical properties).  
 *knapsack:* Optional per part load axis (in part coordinates); penalty |load axis . z|, weight 3.  
 *Terms:* load  
 *Conflicts:* K20
 
 **O-STAIR — Stair-stepping on shallow surfaces** (L2)  
-*Sources:* HP56 p7; HP56 p24 (25 deg up / 15 deg down in Balanced / Standard profiles); HP17 (> 20 deg)  
+*Sources:* HP56 p7; HP56 p24 (25 deg up / 15 deg down in Balanced / Standard profiles); HP17 (> 20 deg; excerpt)  
 *Rule:* Avoid up-facing surfaces below ~20 deg (25 deg in Balanced/Standard) and down-facing below ~10 deg (15 deg); down-facing surfaces are smoother. A part 'flat' but really tilted 0-1 deg shows clear lines.  
-*knapsack:* Area share of up-facing faces in (0, theta_up), down-facing x0.3 in (0, theta_down), faces tilted 0-1 deg x2.  
+*knapsack:* Area share of up-facing faces in (0, theta_up) x1 and of down-facing faces in (0, theta_down) x0.3, plus x2 for any face tilted 0-1 deg (such a face counts x3 facing up, x2.3 facing down).  
 *Terms:* stair  
 *Conflicts:* K1
 
 **O-CAPIL — Capillarity: small horizontal top areas** (L2)  
-*Sources:* HP56 p28; HP17 (tilt against capillarity on top faces)  
+*Sources:* HP56 p28; HP17 (tilt against capillarity on top faces; excerpt)  
 *Rule:* Large areas parallel to the XY plane facing up show capillarity: rotate the part.  
 *knapsack:* Near-horizontal up-facing area anywhere (weight fades from 2 deg to theta_up).  
 *Terms:* top  
 *Conflicts:* K1
 
 **O-LAST — Finish with a small area (abraded tops, sinks)** (L2)  
-*Sources:* HP56 p7; HP56 p10 look flowchart (rotate > 20 deg); HP56 p18 accuracy flowchart; HP56 p28 (abraded tops, 45 deg); HP56 p33 (sinks); HP17 (finish with a small area to fuse)  
+*Sources:* HP56 p7; HP56 p10 look flowchart (rotate > 20 deg); HP56 p18 accuracy flowchart; HP56 p28 (abraded tops, 45 deg); HP56 p33 (sinks); HP17 (finish with a small area to fuse; excerpt)  
 *Rule:* If the part finishes with a big area to fuse, rotate it > 20 deg (accuracy: only if the last-layer surface matters).  
-*knapsack:* Near-horizontal up-facing planar faces reaching into the top 3 mm of the part, whole face counted.  
+*knapsack:* Near-horizontal up-facing planar faces reaching into the top band of the part (3 mm; a quarter of its height for a part lower than 12 mm), whole face counted.  
 *Terms:* last
 
 **O-FIRST — Start small** (L2)  
-*Sources:* HP56 p28-29 Fig 27 (start and finish with small areas: capillarity); HP17 (start with a small area to fuse)  
+*Sources:* HP56 p28-29 Fig 27 (start and finish with small areas: capillarity); HP17 (start with a small area to fuse; excerpt)  
 *Rule:* The first cross-section of a part should be small, like the last one.  
-*knapsack:* Near-horizontal down-facing planar faces reaching into the bottom 3 mm of the part.  
+*knapsack:* Near-horizontal down-facing planar faces reaching into the bottom band of the part (3 mm; a quarter of its height for a part lower than 12 mm).  
 *Terms:* first  
 *Conflicts:* K3
 
@@ -119,7 +119,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 **O-BLEED — No big mass above a narrow base (thermal bleed)** (L2)  
 *Sources:* HP56 p26 Fig 23  
 *Rule:* A large section printed above a narrow base bleeds onto its underside: put the bulk at the bottom.  
-*knapsack:* Near-horizontal down-facing area that starts above the bottom 3 mm of the part (an overhang over powder).  
+*knapsack:* Near-horizontal down-facing area that starts above the bottom band of the part (O-FIRST's band: an overhang over powder).  
 *Terms:* bleed  
 *Conflicts:* K3
 
@@ -130,16 +130,16 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Terms:* height
 
 **O-WARP — Flat & thin parts (warpage)** (L2)  
-*Sources:* HP56 p11 (aspect > 10:1); HP56 p14 (big thin parts flat); HP56 p15 / p17 (small thin: sideways); HP56 p16-17 honeycomb (angle slightly against capillarity); HP17 (aspect > 10:1: low, centred)  
+*Sources:* HP56 p11 (aspect > 10:1); HP56 p14 (big thin parts flat); HP56 p15 / p17 (small thin: sideways); HP56 p16-17 honeycomb (angle slightly against capillarity); HP17 (aspect > 10:1: low, centred; excerpt)  
 *Rule:* Big thin parts flat (parallel to XY) where warpage is the concern; small thin parts may stand sideways along Y. Angle slightly against capillarity only if that matters more than accuracy.  
 *knapsack:* Distance of the orientation from the rule's targets (flat or sideways).  
 *Terms:* warp  
 *Conflicts:* K1, K17
 
 **O-LONG — Thin & long parts** (L2)  
-*Sources:* HP56 p13 (aspect > 10:1); HP56 p18 accuracy flowchart (minimize Z; big: horizontal, small: vertical (sideways)); HP56 p14 (along Y); HP56 p15 / p17 (small thin parts on their side); HP17 (200 mm)  
+*Sources:* HP56 p13 (aspect > 10:1); HP56 p18 accuracy flowchart (minimize Z; big: horizontal, small: vertical (sideways)); HP56 p14 (along Y); HP56 p15 / p17 (small thin parts on their side); HP17 (200 mm; excerpt)  
 *Rule:* Minimize Z, long parts along Y; big -> horizontal (flat), small -> 'vertical (sideways)', i.e. on its side; natural cooling +50 %, bottom of the bucket.  
-*knapsack:* Long axis horizontal. A strip (mid >= 1.5 x thin dimension) stands on its edge when small and lies flat when big. 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17; HP56 does not define it).  
+*knapsack:* Long axis horizontal. A strip (mid >= 1.5 x thin dimension) stands on its edge when small and lies flat when big. 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17 - excerpt; HP56 does not define it).  
 *Terms:* long  
 *Conflicts:* K2, K20
 
@@ -150,7 +150,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Terms:* longy
 
 **O-HOLES — Holes, pins and cylinders vertical** (L2)  
-*Sources:* HP56 p11 Fig 7; HP56 p16 (holes in the XY plane); HP17 (cylinders vertical)  
+*Sources:* HP56 p11 Fig 7; HP56 p16 (holes in the XY plane); HP17 (cylinders vertical; excerpt)  
 *Rule:* Pins and holes with critical diameters: axis vertical, diameter in the XY plane.  
 *knapsack:* Cylinder and hole axes from STEP faces or mesh facet strips.  
 *Terms:* cyl  
@@ -194,8 +194,8 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Terms:* tiger
 
 **O-MATSURF — Material-specific horizontal faces** (L2)  
-*Sources:* HP56 p30; FAM-TPU (TPU: avoid large horizontal cross-sections)  
-*Rule:* PA12W: avoid down-facing surfaces parallel to the bed. PA12FR: avoid horizontal top surfaces. TPU (not covered by HP56; Forward AM): avoid large horizontal cross-sections.  
+*Sources:* HP56 p30; FAM-TPU (TPU: avoid large horizontal cross-sections; excerpt)  
+*Rule:* PA12W: avoid down-facing surfaces parallel to the bed. PA12FR: avoid horizontal top surfaces. TPU (not covered by HP56; Forward AM, excerpt): avoid large horizontal cross-sections.  
 *knapsack:* PA12W: horizontal down-facing area; PA12FR: capillarity term x1.4; TPU: horizontal area (up and down).  
 *Terms:* matsurf, top  
 *Conflicts:* K23, K31
@@ -216,21 +216,21 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Conflicts:* K6, K19
 
 **P-CENTER — Centre of the platform for sensitive parts** (L2)  
-*Sources:* HP56 p7; HP56 p9; HP56 p11; HP56 p14; HP56 p17; HP56 p19; HP56 p28; HP56 p34; HP17 (aspect > 10:1: centred)  
+*Sources:* HP56 p7; HP56 p9; HP56 p11; HP56 p14; HP56 p17; HP56 p19; HP56 p28; HP56 p34; HP17 (aspect > 10:1: centred; excerpt)  
 *Rule:* Critical, warpage-prone and dense parts and small features as centred as possible; dense parts away from walls and corners; with the 5600 Balanced profile parts that are tall in Z centred (HP56 p14-15). (PA12FR: no massive parts in the centre, HP56 p31.)  
 *knapsack:* Centre pull for critical / warpage-prone / dense / thin-walled parts and, in Balanced, parts taller than 100 mm in Z (not dense ones in PA12FR); homogeneity keeps them from piling up (K16).  
 *Terms:* center  
 *Conflicts:* K11, K16
 
 **P-EDGE — Avoid the borders of the bed** (L2)  
-*Sources:* HP56 p12 Fig 7; HP56 p28 Fig 25; HP56 p39 (10-15 mm, lava); HP56 p18 flowchart start; HP17 (avoid the borders)  
+*Sources:* HP56 p12 Fig 7; HP56 p28 Fig 25; HP56 p39 (10-15 mm, lava); HP56 p18 flowchart start; HP17 (avoid the borders; excerpt)  
 *Rule:* Avoid the borders of the print bed, at least 10-15 mm from the edge.  
 *knapsack:* Soft cost in the outer border band of the floor for every part.  
 *Terms:* center  
 *Conflicts:* K15
 
 **P-LOW — Warpage-prone and accurate parts low** (L2)  
-*Sources:* HP56 p11; HP56 p14; HP56 p17 (lowest quarter); HP56 p18 flowchart (thin & long: bottom of the bucket); HP17 (aspect > 10:1: low)  
+*Sources:* HP56 p11; HP56 p14; HP56 p17 (lowest quarter); HP56 p18 flowchart (thin & long: bottom of the bucket); HP17 (aspect > 10:1: low; excerpt)  
 *Rule:* Warpage-prone and Z-critical parts as low as possible (flat plates in the lowest quarter).  
 *knapsack:* Gravity term per part class, independent of the floor-first rule; flat & thin parts aim for the lowest quarter of the build.  
 *Terms:* low  
@@ -245,7 +245,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Terms:* homog
 
 **P-JUMPS — Smooth fused area per layer; start and finish small** (L4)  
-*Sources:* HP56 p6 Fig 2 (avoid drastic changes of the printed area per layer; rotate parts so the last layers are small); HP17 (start with a small area to fuse and finish with a small area); PB (thresholds: HP gives no number)  
+*Sources:* HP56 p6 Fig 2 (avoid drastic changes of the printed area per layer; rotate parts so the last layers are small); HP17 (start with a small area to fuse and finish with a small area; excerpt); PB (thresholds: HP gives no number)  
 *Rule:* The fused area per layer changes gradually, has no peaks, and the build starts and ends with small areas. HP gives no numbers; knapsack defaults (adjustable): <= 40 % change within 1 mm (50 % in Fast), <= 25 % within 5 mm, no layer above 1.5x the reference area, first and last 3 mm below 1x.  
 *knapsack:* Thermal term while placing (peaks, start, interior jumps), the build score J and the cross-section optimizer; the reference area is the parts' volume over the compact build height.  
 *Terms:* jumps  
@@ -268,20 +268,20 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 ### Process advice
 
 **B-DENSITY — Packing density** (L5)  
-*Sources:* HP56 p5 (8-12 %); HP56 p16 (dense: 8-10 %, > 20 % strongly discouraged); HP56 p19 (mechanical 8-10 %); HPSS (definition: occupied share of the build volume up to the highest part)  
+*Sources:* HP56 p5 (8-12 %); HP56 p16 (dense: 8-10 %, > 20 % strongly discouraged); HP56 p19 (mechanical 8-10 %); HPSS (definition: occupied share of the build volume up to the highest part; excerpt)  
 *Rule:* 8-12 % of the build volume up to the highest part; 8-10 % for dense and mechanical jobs; above 20 % strongly discouraged.  
 *knapsack:* Report and advice.  
 *Conflicts:* K5
 
 **B-COOLING — Cooling profile** (L2)  
-*Sources:* HP56 p9; HP56 p15 (no fast cooling for warpage-prone; slow +50 %); HP56 p17; HP56 p19-20; HP56 p43; HP17 (aspect > 10:1: no fast cooling, up to +50 %)  
+*Sources:* HP56 p9; HP56 p15 (no fast cooling for warpage-prone; slow +50 %); HP56 p17; HP56 p19-20; HP56 p43; HP17 (aspect > 10:1: no fast cooling, up to +50 %; excerpt)  
 *Rule:* Natural cooling for look & accuracy; +50 % for warpage-prone parts; fast cooling only for mechanical parts that are not warpage-prone; Extract profile when the job goes to the natural cooling unit.  
 *knapsack:* Advice; CONFLICT when mechanical parts share a job with warpage-prone ones.  
 *Conflicts:* K27
 
 **B-PROFILE — Print profile** (L2)  
-*Sources:* HP56 p14-15 (Balanced vs Standard for tall parts); HP56 p16 (Fast for dense PA12); HP56 p33-34 (porosity / bubbles)  
-*Rule:* Profile per job; Fast helps dense parts and sinks, Standard reduces PA12 porosity, Balanced tall parts centred.  
+*Sources:* HP56 p14-15 (Balanced vs Standard for tall parts); HP56 p16 (Fast for dense PA12: less time at high temperature); HP56 p33 (sinks: Balanced is more prone; Inner Lid depletion, Standard or PA12S); HP56 p33-34 (porosity / bubbles)  
+*Rule:* Profile per job; Fast shortens the time dense PA12 parts spend at high temperature, Balanced is more prone to sinks (Inner Lid depletion, or Standard / PA12S), Standard reduces PA12 porosity, Balanced tall parts centred.  
 *knapsack:* Advice.  
 *Conflicts:* K27
 
@@ -364,7 +364,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 *knapsack:* Embossed text faces down (p7, Fig 4).
 
 **K5 — Packing density target and how to measure it**  
-*HP56:* HP56 p5: 8-12 %; dense and mechanical jobs 8-10 %; > 20 % strongly discouraged. No definition of the volume.  
+*HP56:* HP56 p5: 8-12 %; p16 / p19: dense and mechanical jobs 8-10 %; p16: > 20 % strongly discouraged. No definition of the volume.  
 *Other HP / partner documents:* HPSS: density = occupied share of the build volume up to the highest part. HP1200: 'up to 20 % volumetric' is a material supply figure, not a quality target (excerpts).  
 *knapsack:* Advice against 8-12 % (dense / mechanical 8-10 %), measured up to the highest part.
 
@@ -411,7 +411,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 *knapsack:* Accuracy weights favour flat or sideways; look & feel and PA12W push away from vertical.
 
 **K18 — Holes / features in XY vs. tilting**  
-*HP56:* HP56 p11: critical features in XY, pins and holes vertical; p8 / p15 / p28: tilt > 20 deg for look, dense parts and abraded tops; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.  
+*HP56:* HP56 p11: critical features in XY, pins and holes vertical; p8 / p28: tilt > 20 deg for look and abraded tops; p15: dense parts at an angle; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.  
 *Other HP / partner documents:* HP17: cylinders vertical; rotate > 20 deg against stair-stepping (excerpts).  
 *knapsack:* The goal mix decides (accuracy: holes vertical; look: tilt); 'holes critical' x3.
 
@@ -433,7 +433,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 
 **K24 — Fused-area thresholds**  
 *HP56:* HP56 p6: avoid drastic changes of the printed area per layer (no number).  
-*Other HP / partner documents:* HP17: start and finish with a small area to fuse (no number). No HP or partner document gives a limit per layer.  
+*Other HP / partner documents:* HP17: start and finish with a small area to fuse (no number; excerpt). No HP or partner document gives a limit per layer.  
 *knapsack:* knapsack defaults, adjustable: > 40 % within 1 mm (50 % Fast) and > 25 % within 5 mm are jumps; layers above 1.5x the reference area are peaks; the first and last 3 mm should stay below the reference area.
 
 **K25 — Even layers vs. tapering ends**  
@@ -461,14 +461,14 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 | term | knapsack |
 |---|---|
 | dense part | HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). knapsack: at least half of the material lies inside walls thicker than dense_wall (default 10 mm): the part of the solid that balls of that diameter fill (voxel distance transform, near-limit voxels by their distance to the surface). Half, because the dense rules are about thermal mass: a part with a few thick bosses but 4 mm walls elsewhere is not dense. |
-| big part | HP56 p18 does not define it. knapsack: longest dimension > big_part_mm (default 200 mm, HP17's threshold). |
+| big part | HP56 p18 does not define it. knapsack: longest dimension > big_part_mm (default 200 mm, HP17's threshold - excerpt). |
 | thin & long | Longest / middle dimension >= 10 (HP56 p13). |
 | flat & thin | Middle / smallest dimension >= 10 (HP56 p11). |
 | flat panel | Flat & thin with span >= 100 mm or a planar face >= 80 cm2 (knapsack class, no rule of its own). |
 | small feature / thin wall | Opposite faces closer than thin_wall_mm (default 2 mm, HP56 p33). |
-| last / first area | Near-horizontal planar faces reaching into the top / bottom 3 mm of the part. |
+| last / first area | Near-horizontal planar faces reaching into the top / bottom 3 mm of the part (a quarter of its height for a part lower than 12 mm). |
 | scarce volume | Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed). |
-| tall in Z (Balanced) | Height in the chosen orientation > 100 mm and larger than its XY size. |
+| tall in Z (Balanced) | Height in the chosen orientation > 100 mm (knapsack default, PB: HP56 p14-15 gives no number) and larger than its XY size. |
 | level (similar number of parts per level) | Copies of one family whose bottoms lie within 1 mm (one plane). |
 | neighbour | Copies of one family whose XY footprints are closer than their own size. |
 | not detectable | Gears, O-ring grooves, snap fits, threads without cylinders, cups and text are not recognised automatically: mark them with face roles, a load axis or 'holes critical'. |

@@ -1,5 +1,10 @@
 # ENGINE workstream notes (knapsack_core.py, knapsack_optimizer.py, knapsack.py)
 
+*v3 history.* These notes describe the engine of knapsack 3. v4 changed several of the things below: the automatic
+budgets (`knapsack_core.AUTO_BUDGET`, README "Performance"), no TPU-specific gap, no Z-stagger pass, grouped
+copies on one plane, the orientation lock with relaxed searches and the thermal placement term. For v4 see
+`NOTES.md` ("What v4 changed") and `docs/notes_audit.md`.
+
 ## Progress log
 * done (run 1, untested WIP): 3.1 settings, 3.2 grouping terms + stagger pass + `groups`, 3.3 scarcity pre-pack,
   3.4 objective J, 3.5 optimizer (parallel tempering, coarse decoder, prefix cache, best-K, full re-decode),
@@ -28,8 +33,8 @@ Jobs in the scratchpad (`dbg/*.json`), run through `knapsack_core.pack` with fra
   (J 262.2), 548 evaluations in 17 rounds of 40 s. With a 75 mm box (all fit) J 244.3 -> 195.1.
 * (c) scarcity: 3 parts in 380 x 284 x 380: s 0.17, sc 0.00, floor weight 0.30, allowance 15 mm; the parts are
   staggered in Z (build 95 mm, compact 61 mm). 10 block_60 in 200 x 200 x 150: s 1.0 (8 left out), sc 1.00.
-* (d) 6 grouped bracket_holes + 3 tubes: same orientation (Z spins 0 / 180), min neighbour dz 5.0 mm >= zstagger
-  5 mm, 0 stagger violations, 0 aligned centres, J 150.2 -> 99.2.
+* (d) 6 grouped bracket_holes + 3 tubes: same orientation (Z spins 0 / 180), Z-stagger met (shop-handbook reference removed in v4), 0 stagger
+  violations, 0 aligned centres, J 150.2 -> 99.2.
 
 ## Notes for the integrator
 * The jumps term dominates J on most builds (job_rules: 471 of 579; example_job: 114 of 227): every part bottom
@@ -46,7 +51,7 @@ Jobs in the scratchpad (`dbg/*.json`), run through `knapsack_core.pack` with fra
   resolution; job_rules: 10 s budget, 12-14 s).
 * The optimizer's round time is ~0.3-0.5 s per decode per process (2x pitch, forced orientations, 1-4 FFT pairs per
   copy); short budgets (30 s) give only 3-5 rounds on example_job, so most of its gain there comes from compaction
-  and the cross-section stage. The auto budget is clip(greedy time, 20, 180) s.
+  and the cross-section stage. The v3 auto budget was clip(greedy time, 20, 180) s (v4: `AUTO_BUDGET`).
 
 ## Review fixes (branch v3-fix-engine)
 Self-tests on the shared 4-core machine, small jobs and short budgets (scripts in the fix scratchpad).
@@ -90,7 +95,7 @@ Self-tests on the shared 4-core machine, small jobs and short budgets (scripts i
 * ENGINE-9: the scarcity pre-pack places without quality terms (orientations still pass the job's quality filter).
   trap_centre: s 1.00 / sc 1.00 (one part left out) -> s 0.74 / sc 0.85, floor weight 5.11, allowance 1 mm.
 * RULES-4: GAP_MIN 3 mm for the build gap and the cage gap (Settings.from_dict) and every part gap
-  (Packer.part_gap); pack() logs each clamp. TPU 6 mm and the dense gap stay on top.
+  (Packer.part_gap); pack() logs each clamp. The v3 TPU gap (shop-handbook reference removed in v4) and the dense gap stay on top.
 * ENGINE-10: exit code 3 when --report-pdf was asked for but not written; help defaults come from Settings.
 * REPORT-3 (engine side): cross_section.after / metrics_after are refreshed after the stagger pass (after_stagger);
   2 stagger moves: difference to the final profile 0.0 cm2.

@@ -14,14 +14,16 @@ python testbench.py --profile standard --random 8    # every class in STEP / STL
 python testbench.py --profile full                   # + qualities 0.2 / 0.8, every holistic job and trap
 python testbench.py PARTS_DIR --profile quick        # your own files too (optional PARTS_DIR/parts.csv)
 python testbench.py --profile quick --api            # + smoke test of the app endpoints
-python testbench.py --jobs parts,issue,region        # only the checks that do not pack (~20 s)
+python testbench.py --profile quick --jobs parts,issue,region   # only the checks that do not pack (~30 s; with the
+                                                     # default profile standard: every class in 3 formats, minutes)
 python knapsack_testparts.py -o parts_out             # generate the test parts and verify their analysis
 ```
 
 Options: `--jobs` (comma list: parts, issue, region, single, holistic, trap, robust, random, api), `--random N`
 and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps and the scenarios that need a
 particular box use their own), `--workers` (engine processes per job, default 1), `--no-files` (no preview images),
-`-o` (output folder).
+`-o` (output folder). Every packing job of the testbench runs with `learn_log` off and `use_learned` "off": it never
+writes to your learning folder and never uses an activated model, so it judges the plain rule book.
 
 Output in `-o` (default `testbench_out`): **report.html** (status tiles, the rule x status matrix with level, what is
 checked, the sources and the number of isolated / holistic jobs that judged the rule, the rule ids never judged, every
@@ -80,7 +82,7 @@ judges every rule id at least once.
   | thermal_ends | ribbed panel, 3 plates, 2 cones, 2 spheres; 300 x 220 x 220 | P-JUMPS: start and finish small (first / last 3 mm <= 1x the reference area), peaks, interior jumps; JUMPS reference area |
   | jump_limits | 3 plates, 2 hollow boxes, 2 cones; Fast, jump_1mm 0.30, jump_5mm 0.20, peak_x 1.3 | JUMPS: the adjustable limits reach the engine's report (1 mm limit 0.40 with Fast's +0.10) |
   | orient_lock | 2 brackets with a load axis, 2 rods, debossed relief, cone; quality 0.8, roomy box | ORI-lock: every copy in its best orientation (+ Z spins); U-LOAD |
-  | orient_relax | 9 plates 80 x 60 x 4; 90 x 110 x 87, quality 0.8 | ORI-lock: the standing plates fill the floor, a further plate fits only lying flat on top - the relaxed search (relax_orientation) |
+  | orient_relax | 9 plates 80 x 60 x 4; 90 x 110 x 87, quality 0.8 | ORI-lock: the standing plates fill the floor, a further plate fits only lying flat on top - the relaxed search (relax_orientation) may relax only the copies the locked search left over; the plates that fit standing keep their orientation (FAIL otherwise) |
   | orient_norelax | as orient_relax, relax_orientation off | ORI-lock: the copies stay locked, the rest is unplaced; FLOOR judges the unplaced ones with the lock's tolerance |
 * **trap** - optimizer traps (requirement 3): instances where greedy placement with the centre pull of critical parts
   takes the middle with the first part and leaves no room for the rest; a known layout places everything.
@@ -101,7 +103,8 @@ Thresholds below are the audit's (`knapsack_audit.py`); "weight" is the part's g
 (`knapsack_rules.part_weights`). An orientation rule that is not met gives WARN when its weight is >= 0.5 for the
 part's goals (the note says whether the rule-book best candidate misses it too or which heavier terms it was traded
 against), INFO when the weight is lower. Orientation rules are judged once per template and up direction. Sources
-are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = knapsack default, USER = the owner's decision).
+are the rule book's (HP56 pages; HP17, HPDG, HPSS, HP1200, FAM-TPU = HP and partner documents known from search
+excerpts only; PB = knapsack default; USER = the owner's decision).
 
 ### L0 hard constraints and invariants
 
@@ -124,7 +127,7 @@ are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = knapsac
 |---|---|---|---|---|---|
 | U-FACE | every face role region (`face_role_regions`) in the final R: wrong-facing share and stepping band; debossed text up, every other role down | region faces the right way, outside the band | otherwise (PA12W: a down face must be tilted, K23) | INFO K4 resolved for embossed text (HP56 p7 / Fig 4 down, p11 up); INFO a role rule book 4 does not know (e.g. v3 'groove') | HP56 p7-8 Fig 4, p10, p24 |
 | U-HOLES | hole axes of parts with "holes critical" | <= 10 deg from vertical | otherwise | INFO no holes detected | HP56 p11, p16, HP17 |
-| U-LOAD | load axis out of the XY plane | <= 10 deg | otherwise | - | USER, HP56 p19-20 |
+| U-LOAD | load axis out of the XY plane | <= 10 deg | otherwise | - | USER |
 | U-CRIT | XY centre distance (0 = centre, 1 = corner) and bottom height of critical parts | <= 0.35 or better than the others, and lowest quarter, within 5 mm of the floor clearance or lower than the others | otherwise | - | HP56 p11-12 |
 | U-GROUP | grouped families, one row each: orientation (up direction spread over the copies), neighbourhood (clusters of copies whose footprints are closer than their own size), level (base levels: bottoms sorted and split where they differ by more than LEVEL_TOL 1 mm; copies per level; every copy above the base level is tried on the base level - its bounding box at that height in free space, every gap kept); scattered: spread (INFO) | <= 2 deg; one cluster; one plane (bottoms within 1 mm), or further levels that were needed (no copy above fits on the base) with a similar number per level (max - min <= max(1, 25 % of the largest)) | otherwise; the note names the copies that fit on the base level | - | USER 2026-10-17, HP56 p17, p11, p9 |
 
@@ -133,12 +136,12 @@ are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = knapsac
 | id | measured on the final R (`hp_penalty` term) | PASS when | AMBIG | sources |
 |---|---|---|---|---|
 | ORI-optimal | penalty with O-XSEC vs. the best allowed candidate that fits the box (`orientation_penalties`, two-stage) | regret <= the quality tolerance 0.05 + 1.5 max(0, 1 - 2q)^2 (+0.03); WARN for a part in `relaxed_orientation` within the relaxed search's 0.9; FAIL otherwise; FAIL when the engine's stored penalty of the orientation index matches neither the exact O-XSEC nor the one the engine used | - | PB, DESIGN 2 |
-| ORI-lock | the engine's orientation lock per part: every copy's penalty `t.penalty[orient_index]` <= `t.pen_lock`, the lock >= best + tolerance, R = orients[orient_index]; then the O-STAIR share of the chosen orientation vs. the engine's best orientation (and the least any candidate allows), per part and area-weighted over the build | every copy within the lock; stair-stepping <= the best orientation's + 1 % of the surface | a relaxed part with copies above the lock; more stair-stepping than the best (relaxed, or traded within the quality tolerance) | FAIL: a copy above the lock that is not relaxed (or relax_orientation off), bookkeeping | HP56 p7, p24, p11, PB |
+| ORI-lock | the engine's orientation lock per part: every copy's penalty `t.penalty[orient_index]` <= `t.pen_lock`, the lock >= best + tolerance, R = orients[orient_index]; then the O-STAIR share of the chosen orientation vs. the engine's best orientation (and the least any candidate allows), per part and area-weighted over the build | every copy within the lock; stair-stepping <= the best orientation's + 1 % of the surface | a relaxed part with copies above the lock, no more than the locked search left over; more stair-stepping than the best (relaxed, or traded within the quality tolerance) | FAIL: a copy above the lock that is not relaxed (or relax_orientation off); a relaxed part with more copies above the lock than the locked search left over (summary `relaxed_search`); bookkeeping | HP56 p7, p24, p11, PB |
 | AMB | candidates within 0.03 (2 %) of the best with up axes > 25 deg apart and different terms | one clear optimum | AMBIG: tie, the terms pulling apart and a conflict listed by two of their rules; INFO 'rule-book tie' otherwise | CONFLICTS |
-| O-STAIR | stair (shallow up x1, down x0.3, 0-1 deg x2) | <= 5 % | - (K1 noted for flat parts) | HP56 p7, p24, HP17 |
+| O-STAIR | stair (shallow up x1, down x0.3, plus x2 for 0-1 deg: x3 up / x2.3 down) | <= 5 % | - (K1 noted for flat parts) | HP56 p7, p24, HP17 |
 | O-CAPIL | top (near-horizontal up-facing area) | <= 10 % | - | HP56 p28, HP17 |
-| O-LAST | last (planar up faces in the top 3 mm) | <= 8 % | - | HP56 p7, p10, p18, p28, p33, HP17 |
-| O-FIRST | first (planar down faces in the bottom 3 mm) | <= 8 % | K3 when no candidate has both a small start and no overhang | HP56 p28-29 Fig 27, HP17 |
+| O-LAST | last (planar up faces in the top 3 mm, H/4 for parts below 12 mm) | <= 8 % | - | HP56 p7, p10, p18, p28, p33, HP17 |
+| O-FIRST | first (planar down faces in the bottom 3 mm, H/4 below 12 mm) | <= 8 % | K3 when no candidate has both a small start and no overhang | HP56 p28-29 Fig 27, HP17 |
 | O-XSEC | xsec (part's own area profile) | <= 0.05 | - | HP56 p6 Fig 2, p13, PB |
 | O-BLEED | bleed (flat overhang above the base) | <= 5 % | (K3, see O-FIRST) | HP56 p26 Fig 23 |
 | O-HEIGHT | height / length | <= lowest candidate + 0.05 | - | HP56 p18-20 |

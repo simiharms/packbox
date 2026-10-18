@@ -2,27 +2,30 @@
 
 Notes for the owner: what the viewer leaves out because it costs too much, decisions knapsack had to take where
 the guides or the brief leave room, known limits, and open questions. The day-to-day details of each part of the
-program are in `docs/notes_engine.md`, `docs/notes_ui.md`, `docs/notes_report.md` and `docs/notes_audit.md`; the
-review of v3 with every finding and fix is `docs/REVIEW_v3.md`; the contract is `docs/DESIGN_v3.md` (v4 changes: the
-section "What v4 changed" below).
+program are in `docs/notes_ui.md`, `docs/notes_report.md` and `docs/notes_audit.md`. v3 history, kept for reference
+and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding and fix `docs/REVIEW_v3.md` and
+the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
+changed" below).
 
 ## What v4 changed
 
-* **Sources:** the shop handbook is no longer used. The rules come from HP56 (the 5600 guide, quoted from the PDF)
+* **Sources:** the shop-handbook rules of v3 are gone. The rules come from HP56 (the 5600 guide, quoted from the PDF)
   and from HP / HP-partner documents (HP tips & tricks 2017 hosted by Cimquest, HP's design guide, SmartStream,
-  Forward AM for TPU). Those partner documents could not be opened from here, only search excerpts: RULES.md marks
-  them "(excerpt)" - please check their wording before you rely on them. Where HP gives no number (fused-area
+  Forward AM for TPU). Those partner documents could not be opened from here, only search excerpts: RULES.md, the app's rule
+  table and the report mark them "excerpt" - please check their wording before you rely on them. Where HP gives no number (fused-area
   limits, floor and top clearance) knapsack uses a labelled default that you can change.
 * **Orientation:** from quality 0.5 up every copy keeps the rule-book best orientation that the Parts step shows
   (only rotations about Z vary). Only if copies do not fit, a second search relaxes the orientation of those parts
-  (then of all parts); a relaxed orientation costs extra per copy, so only the copies that need it change. The
-  summary key `relaxed_orientation` and the report list them.
+  (then of all parts). In it a copy takes a relaxed orientation only as a fallback, when it fits in none of the
+  locked orientations (with their Z spins) anywhere, and the optimizer's orientation genes choose among the locked
+  ones only - so the copies that fit locked keep their orientation. The summary keys `relaxed_orientation` and
+  `relaxed_search` (the copies the locked search left over per part) record it; the report lists the relaxed parts.
 * **Thermal quality:** the placement itself now avoids peaks, a heavy start and interior jumps of the fused area,
   measured against the job's reference area (part volume / compact height); the build score also wants a small
-  finish (HP56 p6, HP17). The thermal strength is a search gene, so fitting every part still comes first.
+  finish (HP56 p6; HP17, excerpt). The thermal strength is a search gene, so fitting every part still comes first.
 * **Grouping:** per part only. Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a second
   level only when the first is full, with a similar number of copies; later passes move a family only as a whole.
-  The handbook's Z-stagger is gone.
+  v3's Z-stagger is gone.
 * **Run time:** preset Normal (about twice v3's search, up to ~5 min) or Quick (v3's budgets).
 
 ## Rendering cost (build view, part popup)
@@ -46,14 +49,14 @@ section "What v4 changed" below).
 | topic | decision | where |
 |---|---|---|
 | Hierarchy | L0 hard constraints > L1 your part requirements (weight 3, any goal) > L2 HP56 > L3 other HP / partner documents (only where HP56 is silent) > L4 thermal / fused-area smoothness > L5 productivity, binding only when the volume is scarce | `knapsack_rules.LEVELS`, RULES.md |
-| Orientation lock | quality >= 0.5: the best orientation and its near-ties (0.05) only; below 0.5 the tolerance grows to 1.55 at quality 0. Relaxed searches: 0.35, then 0.9 | `orient_delta`, `RELAX_STEPS` |
+| Orientation lock | quality >= 0.5: the best orientation and its near-ties (0.05) only; below 0.5 the tolerance grows to 1.55 at quality 0. Relaxed searches: 0.35, then 0.9, for copies that fit in no locked orientation | `orient_delta`, `RELAX_STEPS` |
 | Floor first | Applies by scarcity (`floor_mode auto`): a compact pre-pack measures how full the box is; few parts need not sit on the plate. `always` = floor first whatever the scarcity, with a final settle pass; `off` = never | DESIGN 3.3 |
 | Fused-area limits | HP56 p6 asks to avoid drastic changes but gives no number; knapsack defaults: 40 % within 1 mm (50 % Fast), 25 % within 5 mm, peaks above 1.5x the reference area, first / last 3 mm below 1x. Settings `jump_1mm`, `jump_5mm`, `peak_x` | P-JUMPS, K24 |
 | Cross-section pass | Its only goal is the thermal profile; it may use extra height only while the volume is free; grouped families move as a whole | DESIGN 3.6 |
 | Thin & long parts | HP56 p18 "vertical (sideways)" read as *on its side*: long axis horizontal along Y; a small strip stands on its edge, a big one lies flat | K2, O-LONG |
 | Holes / threads critical | An L1 requirement: full weight 3 from 10° of tilt, so a critical bore stays vertical in every goal | U-HOLES |
 | Dense part | At least half of the material lies inside walls thicker than `dense_wall` (default 10 mm; HP56 itself names 10, 15 and 15-20 mm in different places) | O-DENSE, UNDEFINED_TERMS |
-| Gaps | Default 5 mm (HP56 p5), never below 3 mm (L0; HP's design guide allows 3 mm); dense parts 10 mm; no TPU special case (HP gives none) | C-GAP, K13 |
+| Gaps | Default 5 mm (HP56 p5), never below 3 mm (L0; HP's design guide allows 3 mm - excerpt); dense parts 10 mm; no TPU special case (HP gives none) | C-GAP, K13 |
 | Wall clearances | Side walls 10 mm (HP56 p39: avoid the 10-15 mm edge); floor 5 mm and top 10 mm are knapsack defaults | C-BOX, K15 |
 | Build score J | One function judges every layout. Fitting every part (1000 each) comes first; then height (scaled by scarcity), orientation quality, the thermal profile (20), homogeneity, centre, low, grouping | DESIGN 3.4, `docs/rule_weights.html` |
 
@@ -77,7 +80,8 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   exact checks per part.
 * Compaction can overrun its time budget by up to ~40 % (one ruin & recreate move re-places several parts).
 * Short optimizer budgets (30 s) give only a few rounds on big jobs; most of the gain then comes from compaction
-  and the cross-section pass. The automatic budget is the greedy time, clipped to 20-180 s.
+  and the cross-section pass. The automatic optimizer budget is twice the greedy time, clipped to 60-240 s (run time
+  Normal), or the greedy time clipped to 20-180 s (Quick); see README, Performance.
 * The print-risk views of the PDF report show the orientation of a part's first copy.
 * The testbench's standard profile takes about an hour on one worker, the full one longer: run them on demand,
   not on every change.

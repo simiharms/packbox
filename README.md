@@ -24,22 +24,24 @@ costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weig
 ## New in 4.0
 
 * **HP sources only.** The rules come from HP56 and from HP / HP-partner documents (HP tips & tricks hosted by
-  Cimquest, HP's design guide, SmartStream, Forward AM for TPU); the shop handbook is no longer used. Numbers HP
+  Cimquest, HP's design guide, SmartStream, Forward AM for TPU); the shop-handbook rules of v3 are gone. Numbers HP
   does not give (fused-area limits, floor and top clearance) are labelled knapsack defaults you can change.
 * **Orientation as shown in Parts.** From quality 0.5 up every copy keeps the rule-book best orientation of the part
-  popup; the packer only turns it about Z. Only copies that fit in no allowed orientation get a relaxed search, and
-  a relaxed orientation costs extra per copy, so only the copies that need it change.
+  popup; the packer only turns it about Z. If copies do not fit, a relaxed search runs; in it a copy takes a relaxed
+  orientation only when it fits in none of the locked ones, so the copies that fit locked keep their orientation.
+  The report lists the relaxed parts; the summary also counts the copies the locked search left over.
 * **Thermal quality while placing.** The placement avoids peaks of the fused area, a heavy start and jumps between
   layers, measured against the job's reference area (part volume / compact height); the build score also wants a
-  small finish (HP56 p6, HP tips & tricks). On the example job the largest fused-area peak halves and the first
+  small finish (HP56 p6; HP tips & tricks, excerpt). On the example job the largest fused-area peak halves and the first
   layers carry a quarter of v3's area.
 * **Grouping per part only.** Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a further
   level only when the plane is full, with a similar number of copies per level; later passes move a level only as a
   whole. Print-risk colours appear only in the Parts step.
 * **Run time** Normal (up to ~5 min) or Quick.
 * **Learning** (menu ▸ Learning, apart from the packing flow): every job is logged as learning data; you can label
-  orientations and record print results; a trained model adjusts the rule-book weights within 0.5-2x, only when you
-  switch it on.
+  orientations and record print results; a trained model adjusts the weights of the HP orientation rules and of five
+  build-score terms (height, thermal profile, homogeneity, centre, low) within 0.5-2x, only when you activate it -
+  never your part requirements or grouping. The Parts step shows the orientation the packer will lock.
 
 <details><summary>Earlier versions</summary>
 
@@ -157,7 +159,9 @@ python knapsack.py --job example_job.json -o out/build --report-pdf out/build.pd
 }
 ```
 
-**Windows drag & drop**: edit the settings at the top of `pack_dropped_files.bat`, then drop files onto it.
+**Windows drag & drop**: edit the settings at the top of `pack_dropped_files.bat` (the rule book's clearances 10 / 5 / 10 mm
+by default), then drop files onto it; it uses the Python environment that `start_knapsack_app.bat` sets up, so start the
+app once first.
 
 `python knapsack.py --help` lists every option with its default. The most used:
 
@@ -265,15 +269,19 @@ testbench contains trap jobs built so that greedy placement fails: two critical 
 
 ### Performance
 
-Measured on a 4-core machine, nothing else running:
+Measured for v4 (engine 7d2a8e3 and later) on a shared 4-core machine with other jobs running, so the times are
+upper bounds:
 
 | job | result | time |
 |---|---|---|
-| `example_job.json` (16 parts, 380 × 380 × 284 mm, default settings, PDF report included) | 16 / 16 placed, build height 265 mm, min gap 8.6 mm | **131 s** (v2.5: ~300 s, v2.4: 390 s) |
-| testbench `--profile quick --random 4 --api` | 1289 checks, 0 FAIL, 0 ERROR | 131 s |
+| `example_job.json` (16 parts, 380 × 284 × 380 mm) with short budgets: optimizer 8 s, compaction / cross-section 4 s, Quick, 1 worker (`docs/sample_report.pdf`) | 16 / 16 placed only after the relaxed search (the locked orientations leave 2 copies out: the job is over-full), build height 278 mm | 150 s, the PDF report ~8 s of it |
+| testbench `--profile quick --random 4 --no-files --box 300 220 220` | 2360 checks, 0 FAIL, 0 ERROR, 51 of 51 rule ids judged | 247 s |
+| testbench `--profile quick --jobs parts,issue,region` (no packing) | 74 checks, all PASS | 32 s |
 
-The automatic optimizer budget is the greedy packing time, clipped to 20-180 s; on the example job that is 20 s
-(3 rounds), and the gain there comes from the cross-section pass. For crowded or awkward builds give the optimizer
+With the default run time Normal the automatic budgets give the optimizer twice the greedy packing time, clipped
+to 60-240 s, and the compaction half of it (20-90 s); Quick gives 1x (20-180 s, v3's budget) and 0.3x (10-60 s).
+Relaxed orientation searches run only while the job stays below ~300 s (Normal) or ~150 s (Quick), each with 0.4x
+the optimizer budget, so a job with default settings takes up to about 5 minutes. For crowded or awkward builds give the optimizer
 more time (`--optimizer-time 120`, or the Run step in the app). Analysis takes 0.2-3 s per part type (a solid
 60 mm block is the slowest case, because of the wall-thickness measurement).
 
@@ -283,7 +291,7 @@ more time (`--optimizer-time 120`, or the Run step in the app). Analysis takes 0
 measured independently of the engine (gaps with FCL, orientations re-scored, fused area from the meshes):
 
 ```
-python testbench.py --profile quick --random 4 --api        # ~2 min: parts, issue map, regions, single and mixed jobs, traps, app
+python testbench.py --profile quick --random 4 --api        # ~5 min: parts, issue map, regions, single and mixed jobs, traps, app
 python testbench.py --profile standard --random 8           # ~1 h: every part class x goal x quality x material
 python knapsack_testparts.py -o testparts_out                 # generate the parametric test parts and check the analysis
 ```

@@ -128,8 +128,9 @@ RULES = [
               "axes (all cylinder axes if no hole is found) tilted from Z, full from 10 deg on.", terms=["holes"],
          conflicts=["K18"]),
     dict(id="U-LOAD", level=1, scope="orientation", title="Main load axis in the XY plane",
-         sources=["USER (set on the part)", "HP56 p19-20 (mechanical properties depend on the build direction)"],
-         rule="The direction of highest service stress lies in the XY plane, where the properties are best.",
+         sources=["USER (set on the part)"],
+         rule="The direction of highest service stress set on the part lies in the XY plane (the owner's requirement; "
+              "HP56 states no build-direction dependence of the mechanical properties).",
          impl="Optional per part load axis (in part coordinates); penalty |load axis . z|, weight 3.",
          terms=["load"], conflicts=["K20"]),
     dict(id="U-CRIT", level=1, scope="placement", title="Critical part: centre and low",
@@ -152,7 +153,8 @@ RULES = [
          sources=["HP56 p7", "HP56 p24 (25 deg up / 15 deg down in Balanced / Standard profiles)", "HP17 (> 20 deg)"],
          rule="Avoid up-facing surfaces below ~20 deg (25 deg in Balanced/Standard) and down-facing below ~10 deg "
               "(15 deg); down-facing surfaces are smoother. A part 'flat' but really tilted 0-1 deg shows clear lines.",
-         impl="Area share of up-facing faces in (0, theta_up), down-facing x0.3 in (0, theta_down), faces tilted 0-1 deg x2.",
+         impl="Area share of up-facing faces in (0, theta_up) x1 and of down-facing faces in (0, theta_down) x0.3, plus "
+              "x2 for any face tilted 0-1 deg (such a face counts x3 facing up, x2.3 facing down).",
          terms=["stair"], conflicts=["K1"]),
     dict(id="O-CAPIL", level=2, scope="orientation", title="Capillarity: small horizontal top areas",
          sources=["HP56 p28", "HP17 (tilt against capillarity on top faces)"],
@@ -163,13 +165,14 @@ RULES = [
                   "HP56 p28 (abraded tops, 45 deg)", "HP56 p33 (sinks)", "HP17 (finish with a small area to fuse)"],
          rule="If the part finishes with a big area to fuse, rotate it > 20 deg (accuracy: only if the last-layer "
               "surface matters).",
-         impl="Near-horizontal up-facing planar faces reaching into the top 3 mm of the part, whole face counted.",
+         impl="Near-horizontal up-facing planar faces reaching into the top band of the part (3 mm; a quarter of its height for a part lower than 12 mm), whole face "
+              "counted.",
          terms=["last"], conflicts=[]),
     dict(id="O-FIRST", level=2, scope="orientation", title="Start small",
          sources=["HP56 p28-29 Fig 27 (start and finish with small areas: capillarity)", "HP17 (start with a small area "
                   "to fuse)"],
          rule="The first cross-section of a part should be small, like the last one.",
-         impl="Near-horizontal down-facing planar faces reaching into the bottom 3 mm of the part.",
+         impl="Near-horizontal down-facing planar faces reaching into the bottom band of the part (3 mm; a quarter of its height for a part lower than 12 mm).",
          terms=["first"], conflicts=["K3"]),
     dict(id="O-XSEC", level=2, scope="orientation", title="The part's own cross-section changes gradually",
          sources=["HP56 p6 Fig 2 (avoid drastic changes of the printed area per layer)", "HP56 p13 (abrupt cross-section "
@@ -182,7 +185,8 @@ RULES = [
     dict(id="O-BLEED", level=2, scope="orientation", title="No big mass above a narrow base (thermal bleed)",
          sources=["HP56 p26 Fig 23"],
          rule="A large section printed above a narrow base bleeds onto its underside: put the bulk at the bottom.",
-         impl="Near-horizontal down-facing area that starts above the bottom 3 mm of the part (an overhang over powder).",
+         impl="Near-horizontal down-facing area that starts above the bottom band of the part (O-FIRST's band: an overhang "
+              "over powder).",
          terms=["bleed"], conflicts=["K3"]),
     dict(id="O-HEIGHT", level=2, scope="orientation", title="Minimise the part's Z dimension",
          sources=["HP56 p18 accuracy flowchart (start: minimize Z dimension)", "HP56 p19-20 (short jobs)"],
@@ -201,7 +205,7 @@ RULES = [
          rule="Minimize Z, long parts along Y; big -> horizontal (flat), small -> 'vertical (sideways)', i.e. on its "
               "side; natural cooling +50 %, bottom of the bucket.",
          impl="Long axis horizontal. A strip (mid >= 1.5 x thin dimension) stands on its edge when small and lies flat "
-              "when big. 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17; HP56 does not define it).",
+              "when big. 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17 - excerpt; HP56 does not define it).",
          terms=["long"], conflicts=["K2", "K20"]),
     dict(id="O-LONGY", level=2, scope="orientation", title="Long parts along Y",
          sources=["HP56 p14"],
@@ -238,7 +242,7 @@ RULES = [
     dict(id="O-MATSURF", level=2, scope="orientation", title="Material-specific horizontal faces",
          sources=["HP56 p30", "FAM-TPU (TPU: avoid large horizontal cross-sections)"],
          rule="PA12W: avoid down-facing surfaces parallel to the bed. PA12FR: avoid horizontal top surfaces. TPU "
-              "(not covered by HP56; Forward AM): avoid large horizontal cross-sections.",
+              "(not covered by HP56; Forward AM, excerpt): avoid large horizontal cross-sections.",
          impl="PA12W: horizontal down-facing area; PA12FR: capillarity term x1.4; TPU: horizontal area (up and down).",
          terms=["matsurf", "top"], conflicts=["K23", "K31"]),
     # ---- placement / holistic
@@ -300,9 +304,12 @@ RULES = [
               "parts that are not warpage-prone; Extract profile when the job goes to the natural cooling unit.",
          impl="Advice; CONFLICT when mechanical parts share a job with warpage-prone ones.", terms=[], conflicts=["K27"]),
     dict(id="B-PROFILE", level=2, scope="process", title="Print profile",
-         sources=["HP56 p14-15 (Balanced vs Standard for tall parts)", "HP56 p16 (Fast for dense PA12)",
+         sources=["HP56 p14-15 (Balanced vs Standard for tall parts)", "HP56 p16 (Fast for dense PA12: less time at high "
+                  "temperature)", "HP56 p33 (sinks: Balanced is more prone; Inner Lid depletion, Standard or PA12S)",
                   "HP56 p33-34 (porosity / bubbles)"],
-         rule="Profile per job; Fast helps dense parts and sinks, Standard reduces PA12 porosity, Balanced tall parts centred.",
+         rule="Profile per job; Fast shortens the time dense PA12 parts spend at high temperature, Balanced is more prone "
+              "to sinks (Inner Lid depletion, or Standard / PA12S), Standard reduces PA12 porosity, Balanced tall parts "
+              "centred.",
          impl="Advice.", terms=[], conflicts=["K27"]),
     dict(id="B-CAGE", level=2, scope="process", title="Small fragile parts in a protection cage",
          sources=["HP56 p37", "PB (volume threshold)"],
@@ -312,12 +319,26 @@ RULES = [
          rule="20-30 deg C, 50-70 % RH for PA12; powder quality; fresh ratio as specified (porosity).",
          impl="Checklist in the report.", terms=[], conflicts=[]),
 ]
+# The partner documents were read as search excerpts only (see the module docstring): every rule source taken from
+# one of them carries the mark, so RULES.md, the app's rule table, the audit rows and the report say so wherever
+# they print the source.
+EXCERPT_SOURCES = ("HP17", "HPDG", "HPSS", "HP1200", "FAM-TPU")
+
+
+def _mark_excerpt(src: str) -> str:
+    if src.split(" ")[0].rstrip(":") not in EXCERPT_SOURCES or "excerpt" in src:
+        return src
+    return src[:-1] + "; excerpt)" if src.endswith(")") else src + " (excerpt)"
+
+
+for _r in RULES:
+    _r["sources"] = [_mark_excerpt(s) for s in _r["sources"]]
 RULE_BY_ID = {r["id"]: r for r in RULES}
 
 # =========================================================================== conflicts and their resolution
 CONFLICTS = [
     # hp: what HP56 says; other: what other HP or HP-partner documents say ('-': nothing); resolution["hp"]: what
-    # knapsack does. "USER" = the owner's decision. Ids of v3 conflicts that came from the shop handbook are retired.
+    # knapsack does. "USER" = the owner's decision. Ids of v3 conflicts with a shop-handbook source are retired.
     dict(id="K1", title="Big thin flat parts: flat, or tilted against capillarity and stepping",
          hp="HP56 p14: big thin parts flat where warpage is the main concern; p17: angle a flat part slightly against "
             "capillarity if that matters more than its accuracy; p24: a real tilt of 0-1 deg gives clear lines.",
@@ -340,8 +361,8 @@ CONFLICTS = [
             "(probably a typo; p7 and Fig 4 agree with each other).", other="-",
          resolution={"hp": "Embossed text faces down (p7, Fig 4)."}),
     dict(id="K5", title="Packing density target and how to measure it",
-         hp="HP56 p5: 8-12 %; dense and mechanical jobs 8-10 %; > 20 % strongly discouraged. No definition of the "
-            "volume.",
+         hp="HP56 p5: 8-12 %; p16 / p19: dense and mechanical jobs 8-10 %; p16: > 20 % strongly discouraged. No "
+            "definition of the volume.",
          other="HPSS: density = occupied share of the build volume up to the highest part. HP1200: 'up to 20 % "
                "volumetric' is a material supply figure, not a quality target (excerpts).",
          resolution={"hp": "Advice against 8-12 % (dense / mechanical 8-10 %), measured up to the highest part."}),
@@ -393,8 +414,8 @@ CONFLICTS = [
             "walls (porosity, bubbles; PA12W colour).", other="-",
          resolution={"hp": "Accuracy weights favour flat or sideways; look & feel and PA12W push away from vertical."}),
     dict(id="K18", title="Holes / features in XY vs. tilting",
-         hp="HP56 p11: critical features in XY, pins and holes vertical; p8 / p15 / p28: tilt > 20 deg for look, dense "
-            "parts and abraded tops; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.",
+         hp="HP56 p11: critical features in XY, pins and holes vertical; p8 / p28: tilt > 20 deg for look and abraded "
+            "tops; p15: dense parts at an angle; p9: an explicit trade-off; p40: rotation about Z keeps XY accuracy.",
          other="HP17: cylinders vertical; rotate > 20 deg against stair-stepping (excerpts).",
          resolution={"hp": "The goal mix decides (accuracy: holes vertical; look: tilt); 'holes critical' x3."}),
     dict(id="K19", title="Grouped copies: one orientation or varied Z rotation",
@@ -414,8 +435,8 @@ CONFLICTS = [
          resolution={"hp": "PA12W: cosmetic faces down and tilted >= 10-15 deg."}),
     dict(id="K24", title="Fused-area thresholds",
          hp="HP56 p6: avoid drastic changes of the printed area per layer (no number).",
-         other="HP17: start and finish with a small area to fuse (no number). No HP or partner document gives a "
-               "limit per layer.",
+         other="HP17: start and finish with a small area to fuse (no number; excerpt). No HP or partner document gives "
+               "a limit per layer.",
          resolution={"hp": "knapsack defaults, adjustable: > 40 % within 1 mm (50 % Fast) and > 25 % within 5 mm are "
                            "jumps; layers above 1.5x the reference area are peaks; the first and last 3 mm should "
                            "stay below the reference area."}),
@@ -440,20 +461,38 @@ CONFLICTS = [
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
+END_MM = 3.0         # "last / first area" (O-LAST, O-FIRST, O-BLEED): top / bottom band of a part, see end_band
+TALL_MM = 100.0      # PB: "tall in Z" for the Balanced profile (P-CENTER); HP56 p14-15 names no height
+
+
+def end_band(h: float) -> float:
+    """height of the top / bottom band of a part of height h: END_MM, a quarter of h for a part lower than 12 mm"""
+    return min(END_MM, 0.25 * h)
+
+
+def tall_in_z(ext) -> bool:
+    """'tall in Z (Balanced)' of UNDEFINED_TERMS for the (x, y, z) extent of a part in its orientation: higher than
+    TALL_MM and higher than its XY size. The engine's centre pull and process_advice use this one test."""
+    return bool(ext[2] > TALL_MM and ext[2] > max(ext[0], ext[1]))
+
+
 UNDEFINED_TERMS = {
     "dense part": "HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). knapsack: at least half of the "
                   "material lies inside walls thicker than dense_wall (default 10 mm): the part of the solid that balls "
                   "of that diameter fill (voxel distance transform, near-limit voxels by their distance to the "
                   "surface). Half, because the dense rules are about thermal mass: a part with a few thick bosses but "
                   "4 mm walls elsewhere is not dense.",
-    "big part": "HP56 p18 does not define it. knapsack: longest dimension > big_part_mm (default 200 mm, HP17's threshold).",
+    "big part": "HP56 p18 does not define it. knapsack: longest dimension > big_part_mm (default 200 mm, HP17's threshold - "
+                "excerpt).",
     "thin & long": "Longest / middle dimension >= 10 (HP56 p13).",
     "flat & thin": "Middle / smallest dimension >= 10 (HP56 p11).",
     "flat panel": "Flat & thin with span >= 100 mm or a planar face >= 80 cm2 (knapsack class, no rule of its own).",
     "small feature / thin wall": "Opposite faces closer than thin_wall_mm (default 2 mm, HP56 p33).",
-    "last / first area": "Near-horizontal planar faces reaching into the top / bottom 3 mm of the part.",
+    "last / first area": "Near-horizontal planar faces reaching into the top / bottom 3 mm of the part (a quarter of "
+                         "its height for a part lower than 12 mm).",
     "scarce volume": "Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed).",
-    "tall in Z (Balanced)": "Height in the chosen orientation > 100 mm and larger than its XY size.",
+    "tall in Z (Balanced)": f"Height in the chosen orientation > {TALL_MM:g} mm (knapsack default, PB: HP56 p14-15 "
+                            "gives no number) and larger than its XY size.",
     "level (similar number of parts per level)": "Copies of one family whose bottoms lie within 1 mm (one plane).",
     "neighbour": "Copies of one family whose XY footprints are closer than their own size.",
     "not detectable": "Gears, O-ring grooves, snap fits, threads without cylinders, cups and text are not recognised "
@@ -1059,7 +1098,7 @@ def issue_map(t, R=None, settings=None, prio=None):
     z = m.vertices @ R[2]
     zf = z[m.faces]
     zmin, zmax = float(z.min()), float(z.max())
-    band = min(3.0, 0.25 * max(zmax - zmin, 1e-9))
+    band = end_band(max(zmax - zmin, 1e-9))
     tilted, flat = ang >= 0.05, ang < 2.0
     sin15 = math.sin(math.radians(15.0))
     hit = {}
@@ -1354,7 +1393,8 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     ang = np.degrees(np.arccos(np.clip(np.abs(nz), 0, 1)))           # surface angle to the XY plane
     up, down = nz > 1e-9, nz < -1e-9
     th_up, th_dn = prio.get("_stair", (25.0, 15.0))
-    # O-STAIR: shallow up-facing x1, shallow down-facing x0.3, any face tilted 0-1 deg x2 (HP56 p24)
+    # O-STAIR: shallow up-facing x1, shallow down-facing x0.3, plus x2 for any face tilted 0-1 deg - such a face is
+    # also shallow, so it counts x3 facing up and x2.3 facing down (HP56 p24)
     tilted = ang >= 0.05
     near0 = tilted & (ang < 1.0)
     stair = (a[up & tilted & (ang < th_up)].sum() + 0.3 * a[down & tilted & (ang < th_dn)].sum() + 2.0 * a[near0].sum()) / A
@@ -1364,7 +1404,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     z = m.vertices @ R[2]
     zmin, zmax = float(z.min()), float(z.max())
     H = max(zmax - zmin, 1e-9)
-    band = min(3.0, 0.25 * H)                                         # "the last / first area": top / bottom 3 mm
+    band = end_band(H)                                                # "the last / first area" (UNDEFINED_TERMS)
     # O-LAST / O-FIRST / O-BLEED: a planar face counts completely once any point of it is in the band (a tilt of
     # ~1 deg must not push half of a flat top out of the band)
     order, starts, grp = _planar_groups(t)
@@ -1503,6 +1543,7 @@ def process_advice(templates, placed, settings, density=None):
     if not used:
         return adv
     material = str(_sget(settings, "material", "PA12")).upper()
+    profile = str(_sget(settings, "print_profile", "balanced")).lower()
     sh = {t.name: part_shares(t, settings) for t in used}
     acc = [t.name for t in used if sh[t.name]["accuracy"] >= 0.5 or t.rules.get("critical") or t.rules.get("holes_critical")]
     mech = [t.name for t in used if sh[t.name]["mechanical"] >= 0.5]
@@ -1526,16 +1567,21 @@ def process_advice(templates, placed, settings, density=None):
     # print profile (HP56 p14-16, p33-34)
     fast = bool(dense and material == "PA12" and not acc)
     if fast and thin:
-        adv.append(f"CONFLICT print profile: Fast helps dense parts ({short(dense)}), but thin walls ({short(thin)}) need "
-                   f"Standard / not Fast against porosity. Choose by the more critical parts or split the job. "
-                   f"[HP56 p16, p33-34]")
+        adv.append(f"CONFLICT print profile: Fast helps dense parts ({short(dense)}) - less time at high temperature - "
+                   f"but thin walls ({short(thin)}) need Standard against porosity. Choose by the more critical parts "
+                   f"or split the job. [HP56 p16, p33-34]")
     elif fast:
-        adv.append(f"Print profile: Fast helps dense parts ({short(dense)}) against sinks and heat; short bucket. [HP56 p16]")
+        adv.append(f"Print profile: Fast helps dense parts ({short(dense)}): it shortens the time they spend at high "
+                   f"temperature; short bucket. [HP56 p16]")
+    if dense and material == "PA12" and profile == "balanced":
+        adv.append(f"Sinks on dense parts ({short(dense)}): the Balanced profile is more prone to them - enable 'Inner Lid "
+                   f"depletion - Fusing Agent' (lateral), lower the build platform temperature, or use the Standard "
+                   f"profile or PA12S. [HP56 p33]")
     tall = sorted({p.template.name for p in placed if p.R is not None
-                   and float(np.ptp(p.template.mesh.vertices @ np.asarray(p.R)[2])) > 100.0})
-    if tall and str(_sget(settings, "print_profile", "balanced")) == "balanced":
-        adv.append(f"Balanced profile: parts taller than 100 mm in Z ({short(tall)}) belong in the centre; Standard "
-                   f"reduces lateral warpage. [HP56 p14-15]")
+                   and tall_in_z(np.ptp(p.template.mesh.vertices @ np.asarray(p.R).T, axis=0))})
+    if tall and profile == "balanced":
+        adv.append(f"Balanced profile: parts taller in Z than {TALL_MM:g} mm (knapsack default) and than their XY size "
+                   f"({short(tall)}) belong in the centre; Standard reduces lateral warpage. [HP56 p14-15]")
     if thin and material in ("PA12", "PA12W") and not fast:
         adv.append(f"Porosity on thin walls ({short(thin)}): keep RH well above 50 %, small features in the centre, "
                    f"Standard profile for PA12, recoater delay in Balanced. [HP56 p33-34]")
@@ -1543,7 +1589,7 @@ def process_advice(templates, placed, settings, density=None):
     if density is not None:
         lo, hi = (0.08, 0.10) if (dense or mech) else (0.08, 0.12)
         d = float(density)
-        src = "HP56 p5, p15, p19"
+        src = "HP56 p5, p16, p19"
         if d > 0.20 and dense:
             adv.append(f"Packing density {100 * d:.1f} % - above 20 % is strongly discouraged for dense parts. [HP56 p16]")
         elif d < lo:
