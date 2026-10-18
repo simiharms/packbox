@@ -994,7 +994,8 @@ class Packer:
         s = self.s
         # quality filter: from quality 0.5 up a part keeps the rule-book best orientation (the one the Parts step
         # shows) and its near-ties; the packer then varies only its Z spins. Below 0.5 worse orientations may help
-        # the packing. t.reserve: the best rejected ones (a relaxed search is worth trying only if there are any).
+        # the packing. t.reserve: the best rejected ones that fit the empty box (a relaxed search is worth trying only
+        # if there are any; when no candidate fits, rulebook_candidates keeps them all).
         d0 = orient_delta(part_quality(t, s))
         delta = d0 if delta is None else max(d0, float(delta))
         Rs, pen, terms, prio, mode = self.rulebook_candidates(t, delta)
@@ -1002,7 +1003,8 @@ class Packer:
         t.reserve = []
         if mode == "auto" and len(Rs) > 1:
             keep_i = [i for i in range(len(Rs)) if pen[i] <= pen.min() + delta]
-            t.reserve = [(Rs[i], float(pen[i]), terms[i]) for i in np.argsort(pen, kind="stable") if i not in keep_i][:8]
+            t.reserve = [(Rs[i], float(pen[i]), terms[i]) for i in np.argsort(pen, kind="stable")
+                         if i not in keep_i and self._fits(t, Rs[i])][:8]
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
         t.orients, t.penalty, t.terms, t.n_free = list(Rs), np.asarray(pen, float), list(terms), len(Rs)
         t.spins, t.spin_base, t.ext, t.profiles = {}, {}, {}, {}
@@ -3275,10 +3277,16 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     # gets RELAX_STEPS[1]. Each step runs the search again with 0.4 x the optimizer budget, only while the job stays
     # within RUN_TARGET; J keeps the better layout. The later stages keep the budgets of the first search (t_pack).
     relaxed = []
+    # a part that fits the empty box in no candidate orientation is never placed by a relaxed search
+    no_fit = {id(t) for t in work if t.orients and not any(pk._fits(t, R) for R in t.orients)}
     for step, delta in enumerate(RELAX_STEPS if settings.relax_orientation else ()):
         if not unplaced:
             break
-        pool = [t for t, _ in unplaced] if step == 0 else work
+        if all(id(t) in no_fit for t, _ in unplaced):
+            log(f"  {len(unplaced)} copies did not fit: {', '.join(sorted({t.name for t, _ in unplaced}))} fit the empty box "
+                f"in no candidate orientation - no relaxed search")
+            break
+        pool = [t for t, _ in unplaced if id(t) not in no_fit] if step == 0 else work
         tight = [t for t in {id(t): t for t in pool}.values() if t.reserve]
         if not tight:
             continue
