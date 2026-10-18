@@ -35,9 +35,9 @@
     the retired ids are gone); hierarchy: HP56 first, L2 highlighted; no rule-priority text anywhere
   * density measured as SmartStream does (up to the highest part), HP56 bands only; one gap for every material
   * holistic layout: the relaxed search and the settle pass in the intro, reference area in the scarcity block
-  * docs/sample_report.pdf (+ docs/report_page1-N.png, 80 dpi) from a short pack of example_job.json (see below):
-    `python knapsack.py --job example_job.json --optimizer-time 8 --compact-time 4 --cs-time 4 --run-time quick
-    --workers 1 --seed 0 -o OUT/sample_report --report-pdf OUT/sample_report.pdf`, then
+  * docs/sample_report.pdf (+ docs/report_page1-N.png, 80 dpi) from a Quick pack of example_job.json (see below):
+    `python knapsack.py --job example_job.json --run-time quick --seed 0 -o OUT/sample_report
+    --report-pdf OUT/sample_report.pdf`, then
     `pdftoppm -r 80 -png OUT/sample_report.pdf` (one docs/report_pageN.png per page)
 * v3 runs: write_report_pdf with cover, build views (numpy z-buffer rasteriser), fused-area profile, parts, groups,
   print-risk areas (issue_map colours), rule audit, hierarchy / conflicts, optimizer / scarcity, advice and checklist;
@@ -69,7 +69,7 @@
 ## Measured (4 shared cores, 2026-10-17, v4 engine 7d2a8e3; the sample report again on 2026-10-18)
 | job | pages | time |
 |---|---|---|
-| example_job.json, 16 parts, short pack (docs/sample_report.pdf; optimizer 8 s, compaction / cross-section 4 s, quick budgets, 1 worker; strict orientation lock: 13 / 16 placed, height 258 mm; v4f-docs 2026-10-18) | 15 | report ~28 s of a 110 s run (another job on the machine) |
+| example_job.json, 16 parts, Quick (docs/sample_report.pdf; automatic budgets, 4 workers, seed 0; strict orientation lock: 15 / 16 placed, height 276 mm; 2026-10-18) | 16 | 149 s run, report included |
 | the same short pack at 7d2a8e3 (before the strict lock: 16 / 16 after the relaxed search, height 278 mm) | 16 | report ~8 s of a 150 s run |
 | 6 grouped plates, 2 brackets, debossed relief, cone in 300 x 220 x 220 | 14 | 6.7 s (build views 2.1 s) |
 | summary only (the same job as JSON) | 8 | 1.7 s |

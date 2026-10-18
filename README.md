@@ -303,14 +303,34 @@ testbench contains trap jobs built so that greedy placement fails: two critical 
 
 ### Performance
 
-Measured for v4 on a shared 4-core machine with other jobs running, so the times are upper bounds (the example row
-with the engine of the strict orientation lock and the tiered J, the testbench rows with engine 7d2a8e3):
+Measured for v4 (the engine with the strict orientation lock, the tiered J, the room gene and the level merge) on a
+shared 4-core machine, 2026-10-18, so the times are upper bounds:
 
 | job | result | time |
 |---|---|---|
-| `example_job.json` (16 parts, 380 × 380 × 284 mm) with short budgets: optimizer 8 s, compaction / cross-section 4 s, Quick, 1 worker (`docs/sample_report.pdf`) | 13 / 16 placed (F_upper 1 of 4: the job is over-full, and with these short budgets the relaxed steps get 3 s each and fit no further copy), build height 258 mm, 15 pages | 110 s, the PDF report ~28 s of it |
-| testbench `--profile quick --random 4 --no-files --box 300 220 220` | 2360 checks, 0 FAIL, 0 ERROR, 51 of 51 rule ids judged | 247 s |
+| `example_job.json` (16 parts, 380 × 380 × 284 mm), run time Quick, seed 0 (`docs/sample_report.pdf`) | 15 / 16 placed (F_lower_leg_4 left out: the job is over-full), build height 276 mm, mean HP penalty 1.07, no copy relaxed, 16 pages | 149 s |
+| testbench `--profile quick --random 4 --no-files --box 300 220 220 --api` | 2760 checks, 0 FAIL, 0 ERROR, 51 of 51 rule ids judged, app API 11 of 11 | 265 s |
 | testbench `--profile quick --jobs parts,issue,region` (no packing) | 74 checks, all PASS | 32 s |
+
+**v3 against v4** on three jobs, run time Normal, 4 workers, every build measured with the same code
+(`area_ref` = the job's reference area, part volume over the compact height; "worse than best" = copies whose
+orientation scores worse than the part's rule-book best; thermal cost = `jump_terms` of the fused-area profile):
+
+| job | version | placed | height | stair-stepping (best possible) | copies worse than best | peak / ref | start / ref | thermal cost | grouped families: levels (needed) | run |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `example_job.json`, 16 parts, scattered | v3 | 16 / 16 | 265 mm | 6.4 % (3.3) | 6 | 4.18 | 4.13 | 16.3 | - | 86 s |
+| | v4 | 15 / 16 | 261 mm | 3.4 % (3.4) | 0 | 1.48 | 1.07 | 2.5 | - | 288 s |
+| job3 (380 × 284 × 380 mm): 2 legs, 6 clamp rings, 3 lid stems grouped; 1 upper | v3 | 12 / 12 | 253 mm | 3.7 % (1.8) | 3 | 3.69 | 3.66 | 18.4 | not grouped by level | 55 s |
+| | v4 | 12 / 12 | 276 mm | 1.9 % (1.8) | 0 | 3.70 | 3.62 | 25.2 | rings 3 (3), stems 2 (2), legs 2 (2) | 94 s |
+| job2 (380 × 284 × 380 mm): 4 legs, 6 clamp rings grouped; 3 lid stems, 2 uppers | v3 | 14 / 15 | 317 mm | 4.3 % (2.3) | 5 | 2.74 | 1.70 | 11.7 | not grouped by level | 90 s |
+| | v4 | 15 / 15 | 354 mm | 2.4 % (2.3) | 0 | 3.61 | 3.32 | 21.8 | rings 3 (3), legs 4 (4) | 109 s |
+
+v4 keeps every copy in its rule-book best orientation (v3 turned 3-6 copies per job), so stair-stepping falls to the
+best the parts allow. Without grouped parts the fused-area profile is far smoother (example: peak 4.2 → 1.5 x the
+reference area, thermal cost 16.3 → 2.5). With grouped flat rings it is rougher than v3's: grouping is your part
+requirement (L1) and ranks above the fused-area profile (L4), so the rings lie two per level side by side in one
+plane (each ring carries 1.7-1.8 x the reference area, so a pair makes a peak), where v3 spread them over the
+height. The example job is over-full; v3 placed the 16th part by turning copies out of their best orientation.
 
 **The example job under the strict orientation lock.** From quality 0.5 every copy keeps its part's locked
 orientation and takes a relaxed one only when it fits in no locked orientation at its turn. The example job is

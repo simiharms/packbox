@@ -85,8 +85,8 @@ jobs.
   * an earlier run of the same command (before the quick profile got pa12w, flat_parallel, orient_lock): FAIL 1 -
     FLOOR orient_relax, the unplaced plate that fits flat on top (table above); never judged then: C-PARALLEL,
     U-LOAD, O-TIGER (now covered)
-* `knapsack.py --job example_job.json` with short budgets (docs/sample_report.pdf): at 7d2a8e3, before the strict
-  orientation lock, 16 / 16 placed only after the relaxed search at 0.9 for all four parts, build height 278 mm.
-  Regenerated with the strict lock and the tiered J (v4f-docs, 2026-10-18): 13 / 16 placed (F_upper 1 of 4; the
-  relaxed steps get 3 s each at these budgets and fit no further copy), build height 258 mm, J 3075.8 (J0 3000,
-  J1 0, Js 75.8). With the default run time Normal the strict lock places 15 / 16 (seeds 0 / 1 / 2).
+* `knapsack.py --job example_job.json --run-time quick --seed 0` (docs/sample_report.pdf, 2026-10-18): with the
+  strict orientation lock and the tiered J 15 / 16 placed (F_lower_leg_4 left out: the job is over-full), build
+  height 276 mm, J 1074.1 (J0 1000, J1 0, Js 74.1), no copy relaxed, 149 s. Normal places 15 / 16 as well
+  (seeds 0 / 1 / 2). Before the strict lock (7d2a8e3) a short pack placed 16 / 16 after the relaxed search at
+  0.9 for all four parts, by turning copies that also fitted locked.
