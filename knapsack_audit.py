@@ -1744,9 +1744,27 @@ class _Audit:
         if len(cand) < 1:
             return self.add("FLOOR", "-", "INFO", "nothing placed", "", "")
         tops = sorted(cand, key=lambda k: -self.geo[k]["hi"][2])[:3]
-        found = []
+        found, seen = [], set()
+        dmin = max(2.0, 2 * self.pitch)
         for k in tops:
             g = self.geo[k]
+            lvl = self._family_level(k)
+            if lvl is not None:
+                # a copy of a grouped family keeps its bottom in its level's plane (U-GROUP, L1, before P-FLOOR): the
+                # whole level drops as one rigid move at the same XY, or the copy stays (as the engine's level snap)
+                if frozenset(lvl) in seen:
+                    continue
+                seen.add(frozenset(lvl))
+                d = self._vertical_drop(lvl, [j for j in range(len(self.placed)) if j not in lvl])
+                if d is not None and d >= dmin:
+                    found.append((k, "level", d, f"its family level ({len(lvl)} copies) {d:.1f} mm lower at the same XY "
+                                                 f"passes the exact gap check"))
+                    continue
+                d = self._vertical_drop([k], [j for j in range(len(self.placed)) if j != k]) if len(lvl) > 1 else None
+                if d is not None and d >= dmin:
+                    found.append((k, "alone", d, f"same XY, {d:.1f} mm lower alone; its family level ({len(lvl)} "
+                                                 f"copies) cannot drop as a whole"))
+                continue
             others = [j for j in range(len(self.placed)) if j != k]
             need = [self.pair_need(k, j) for j in others]
             # 1) anywhere: an empty region the size of the part's box, clearly lower
@@ -1756,38 +1774,65 @@ class _Audit:
                 found.append((k, "definite", g["lo"][2] - p[2], f"its bounding box fits at z {p[2]:.0f} mm"))
                 continue
             # 2) straight down at the same XY: exact gap check with FCL
-            d = self._vertical_drop(k, others, need)
-            if d is not None and d >= max(2.0, 2 * self.pitch):
+            d = self._vertical_drop([k], others)
+            if d is not None and d >= dmin:
                 found.append((k, "exact", d, f"same XY, {d:.1f} mm lower passes the exact gap check"))
         if not found:
             self.add("FLOOR", ", ".join(self.geo[k]["name"] for k in tops), "PASS", "top parts cannot drop",
                      "no part can sit >= 2 voxels lower", why)
             return
         for k, kind, d, how in found:
+            if kind == "alone":
+                self.add("FLOOR", self.geo[k]["name"], "INFO", f"could drop {d:.1f} mm ({how})", "no droppable part when scarce",
+                         "grouped copy: dropping it alone would break its level's plane (U-GROUP, L1, outranks P-FLOOR)")
+                continue
             if not scarce:
                 st = "INFO"
             else:
                 st = "FAIL" if kind == "definite" else "WARN"
-            self.add("FLOOR", self.geo[k]["name"], st, f"could drop {d:.1f} mm ({how})", "no droppable part when scarce",
-                     f"{'scarce' if scarce else 'relaxed: allowed'} ({why})" + ("; the packer missed free space" if st == "FAIL" else ""))
+            name = (f"{self.placed[k].template.name}: level at {self.geo[k]['lo'][2]:.1f} mm" if kind == "level" else
+                    self.geo[k]["name"])
+            self.add("FLOOR", name, st, f"could drop {d:.1f} mm ({how})", "no droppable part when scarce",
+                     f"{'scarce' if scarce else 'relaxed: allowed'} ({why})" + ("; the packer missed free space" if st == "FAIL" else "")
+                     + ("; U-GROUP: a level moves as a whole" if kind == "level" else ""))
 
-    def _vertical_drop(self, k, others, need):
-        g = self.geo[k]
-        z0 = g["lo"][2]
-        objs = {j: self.obj(j) for j in others}
+    def _family_level(self, k):
+        """the placements on placement k's level of its grouped family (bottoms within LEVEL_TOL, levels), or None if
+        k is no copy of a grouped family with two or more placed copies outside the cage"""
+        t = self.placed[k].template
+        if self.in_cage[k] or pr.part_grouping(t, self.s) != "grouped":
+            return None
+        ks = [j for j in self.parts if self.placed[j].template is t and not self.in_cage[j]]
+        if len(ks) < 2:
+            return None
+        lab, _ = self.levels([self.geo[j]["lo"][2] for j in ks])
+        return [j for j, l in zip(ks, lab) if l == lab[ks.index(k)]]
+
+    def _vertical_drop(self, ks, others):
+        """largest drop (mm, in 2 mm steps) of the placements ks as one rigid move straight down at the same XY that
+        keeps every gap requirement to the others (exact FCL distances), None if there is none"""
+        G = {k: self.geo[k] for k in ks}
+        z0 = min(float(g["lo"][2]) for g in G.values())
+        need = {(k, j): self.pair_need(k, j) for k in ks for j in others}
+        objs = {}
         for z in np.arange(self.lim_lo[2], z0 - 2.0, 2.0):
             dz = z0 - z
-            lo, hi = g["lo"] - [0, 0, dz], g["hi"] - [0, 0, dz]
             ok = True
-            o = None
-            for j, nd in zip(others, need):
-                bd = _box_dist(lo, hi, self.geo[j]["lo"], self.geo[j]["hi"])
-                if bd >= nd + 0.01:
-                    continue
-                if o is None:
-                    o = self.obj(k, tr=g["t"] - [0, 0, dz])
-                if self.dist(o, objs[j]) < nd + 0.01:
-                    ok = False
+            for k, g in G.items():
+                lo, hi = g["lo"] - [0, 0, dz], g["hi"] - [0, 0, dz]
+                o = None
+                for j in others:
+                    nd = need[(k, j)]
+                    if _box_dist(lo, hi, self.geo[j]["lo"], self.geo[j]["hi"]) >= nd + 0.01:
+                        continue
+                    if o is None:
+                        o = self.obj(k, tr=g["t"] - [0, 0, dz])
+                    if j not in objs:
+                        objs[j] = self.obj(j)
+                    if self.dist(o, objs[j]) < nd + 0.01:
+                        ok = False
+                        break
+                if not ok:
                     break
             if ok:
                 return float(dz)
