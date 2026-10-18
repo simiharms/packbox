@@ -1525,9 +1525,10 @@ def page_groups(doc, job):
     doc.need(52)
     doc.cur.h2("Families of identical parts", "U-GROUP, P-NOARRAY" + ("" if src == "engine" else "  ·  measured by the report"))
     doc.cur.intro("Grouped copies lie side by side with their bottoms in one plane (within 1 mm) and share the orientation "
-                  "up to a rotation about Z; a further level only when the copies fit on no lower level, with a similar number of "
-                  "copies per level, and no two copies on a common x or y line (aligned: pairs x axes with centres within "
-                  "3 mm; HP56 p17, USER 2026-10-17). Scattered copies fill gaps anywhere and are listed for information.",
+                  "up to a rotation about Z; a further level only when the copies fit on no lower level (the rule audit's "
+                  "U-GROUP row), with a similar number of copies per level, and no two copies on a common x or y line "
+                  "(aligned: pairs x axes with centres within 3 mm; HP56 p17, USER 2026-10-17). Scattered copies fill gaps "
+                  "anywhere and are listed for information.",
                   size=6.8)
     cols = [_Col("t", "Part", 42), _Col("g", "Grouping", 19), _Col("m", "Copies", 12, "right"),
             _Col("o", "Same orientation", 19), _Col("l", "Base levels [mm]", 36, "right"),
@@ -2266,9 +2267,9 @@ def _checklist(job, terms):
     else:
         bad = [f"{f.get('template')} ({', '.join(why)})" for f in fams for ok, why in [_family_check(job, f)] if not ok]
         st, cnt = audit_status(("U-GROUP", "P-NOARRAY"))
+        fam_n = f"{len(fams)} grouped famil{'y' if len(fams) == 1 else 'ies'}"
         out.append(("WARN" if bad or st in ("WARN", "FAIL") else "PASS",
-                    (f"check {_short_list(bad, 3)}" if bad else f"{len(fams)} grouped famil{'y' if len(fams) == 1 else 'ies'}: levels as needed, "
-                                                    f"shuffled")
+                    (f"check {_short_list(bad, 3)}" if bad else f"{fam_n}: levels as needed, shuffled")
                     + (f"; audit: {cnt}" if cnt else "")))
     # 13 centre and low
     st, cnt = audit_status(("U-CRIT", "P-CENTER", "P-LOW"))
