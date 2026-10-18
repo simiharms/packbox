@@ -29,6 +29,10 @@ Output (folder -o): report.html (rule x status matrix with sources, issues by se
 results.json (one row per check), jobs.csv. Statuses as in knapsack_audit: FAIL = hard rule broken or a bug, ERROR =
 a check or a job raised, WARN = rule not met but allowed by the settings, AMBIG = the guides do not decide (K*),
 PASS, INFO = measurement / not applicable. Exit code 1 when any row is FAIL or ERROR.
+
+Learning (knapsack_learn) stays out: no job writes learning data or packs with a learned model (learn_log off,
+use_learned off), so the results depend on the code alone and your learning folder gets no test jobs; the app smoke
+test keeps its learning folder in OUT/api_work/learning.
 """
 from __future__ import annotations
 
@@ -138,10 +142,11 @@ def row(job, part, rule, status, value="", expected="", note=""):
 
 
 def settings_for(a, prof, **kw):
-    """engine settings of a job: deterministic (1 attempt), short budgets of the profile, few workers"""
+    """engine settings of a job: deterministic (1 attempt), short budgets of the profile, few workers; no learning
+    (no learning data written, no learned model used: the user's learning folder and its activated model stay out)"""
     b = float(prof["budget"])
     d = dict(box=tuple(a.box), orient_level=prof["orient"], attempts=1, workers=a.workers, optimizer_time=b,
-             cs_time=max(1.0, b / 2), compact_time=max(1.0, b / 2))
+             cs_time=max(1.0, b / 2), compact_time=max(1.0, b / 2), learn_log=False, use_learned="off")
     d.update(kw)
     return pc.Settings.from_dict(d)
 
@@ -325,6 +330,7 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
     rows = []
     work = out / "api_work"
     app.STATE = app.State(work)
+    app.LEARN_DIR = str(work / "learning")               # the app's learning folder: inside the output, not the user's
     srv, port = app.bind("127.0.0.1", _free_port())
     app.SERVER = srv
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -378,7 +384,7 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
               ok=lambda d, h: (len(js(d).get("face_ids", [])) > 0, f"{len(js(d).get('face_ids', []))} faces"))
         check("rules", "POST", f"/api/part/{uid}/rules", dict(grouping="grouped", quality=0.6))
         settings = dict(box=[200, 160, 120], attempts=1, workers=1, orient_level="fast", optimizer_time=3, cs_time=2,
-                        compact_time=2)
+                        compact_time=2, learn_log=False, use_learned="off")
         jb = check("pack", "POST", "/api/pack", dict(settings=settings, parts=[dict(uid=uid, qty=2, rules={})], name="api"),
                    ok=lambda d, h: ("id" in js(d), ""))
         if not jb:
