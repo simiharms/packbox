@@ -549,10 +549,12 @@ def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
     A / A_ref (the 'never raise' guards of the cross-section pass); worst_end is kept for the taper windows."""
     A = np.asarray(A, float)
     nzs = np.flatnonzero(A > 1e-6)
-    if not len(nzs):
+    if not len(nzs):                                  # no fused area (zero-volume parts): every key, all zero
         e = np.zeros(0)
-        return dict(cost=0.0, rss=0.0, worst=0.0, worst_in=0.0, worst_end=0.0, max1=0.0, max5=0.0, max1_in=0.0,
-                    max5_in=0.0, r1=e, r5=e, in1=e.astype(bool), in5=e.astype(bool), gaps=[], z0=0, n=0, L1=L1)
+        return dict(cost=0.0, rss=0.0, jumps=0.0, peak=0.0, onset=0.0, finish=0.0, peak_max=0.0, onset_max=0.0,
+                    finish_max=0.0, L5=L5, PX=PX, worst=0.0, worst_in=0.0, worst_end=0.0, max1=0.0, max5=0.0, max1_in=0.0,
+                    max5_in=0.0, r1=e, r5=e, in1=e.astype(bool), in5=e.astype(bool), gaps=[], z0=0, n=0, L1=L1,
+                    A_ref=float(A_ref) if A_ref else 0.0)
     z0, z1 = int(nzs[0]), int(nzs[-1]) + 1
     a = A[z0:z1]
     m = float(A_ref) if A_ref else float(a.mean())
