@@ -936,6 +936,8 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
 PLACE_GROUP_W = dict(near=1.5, level=3.0, align=0.04, stack=0.1)   # grouped copies while placing
 HOMOG_PLACE_W = 0.1                 # P-HOMOG while placing: crowding of the XY cell
 TH_PLACE_W = 0.3                    # P-JUMPS while placing: weight of the peak / onset increase (thermal())
+TH_CAP = 2.5                        # ... saturated below TH_CAP (after every coefficient): the thermal pull (L4) can
+                                    # never outweigh a grouped copy's level step (3 x PLACE_GROUP_W level, U-GROUP L1)
 ORIENT_TIE = 0.05                   # orientations within this penalty of the best count as equally good
 ORIENT_RELAX = 1.5                  # quality 0: tolerance above the best orientation (falls to 0 at quality 0.5)
 RELAX_STEPS = (0.35, 0.9)           # tolerances of the relaxed searches (copies that fit in no allowed orientation)
@@ -1438,7 +1440,8 @@ class Packer:
                         sc = sc + q_t * prio["homog"] * HOMOG_PLACE_W * np.minimum(cells[ix, iy] / (cells.mean() + 1e-9), 3.0)
                     if T_vox > 0:                            # P-JUMPS / P-HOMOG in Z: no peaks, start small
                         g = thermal(self.layer_area(t, i))
-                        sc = sc + q_t * prio["layer"] * TH_PLACE_W * tmul * g[np.clip(feas[:, 2], 0, len(g) - 1)]
+                        th = q_t * prio["layer"] * TH_PLACE_W * tmul * g[np.clip(feas[:, 2], 0, len(g) - 1)]
+                        sc = sc + TH_CAP * th / (TH_CAP + np.abs(th))       # |thermal| < TH_CAP
                 if fam is not None:                          # grouped family: neighbourhood, one level, no array
                     sc = sc + self._group_score(t, i, fam, feas, cx, cy)
                 return sc
@@ -1520,8 +1523,10 @@ class Packer:
 
     def _group_score(self, t, i, fam, feas, cx, cy):
         """placement cost of a grouped copy (U-GROUP, P-NOARRAY; HP56 p17): attraction to the family centre, its
-        bottom on a family level that is not full (level_quota); a full level or a new level while one still has
-        room costs as much as 3 x LEVEL_TOL off; no common x / y lines, stacked copies offset"""
+        bottom on a family level that is not full (level_quota): a full level, or any position off the levels (a new
+        level) while one still has room, costs the full step 3 x W level (9 points, not graded by the distance: more
+        than the thermal term's 2 x TH_CAP swing and the other placement terms between two positions); a new level
+        once every level is full costs 0.5 x W level; no common x / y lines, stacked copies offset"""
         W, p = PLACE_GROUP_W, self.pitch
         elo, ehi = orient_ext(t, i)
         K, o = self.kernel(t, i)[:2]
@@ -1535,7 +1540,7 @@ class Packer:
         D = np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :])
         j, dl = np.argmin(D, axis=1), np.min(D, axis=1)
         full = fam["counts"] >= fam["quota"]
-        lv_cost = np.where(dl < tol, np.where(full[j], 3.0, 0.0), 0.5 if full.all() else np.clip(dl / tol, 0, 3))
+        lv_cost = np.where(dl < tol, np.where(full[j], 3.0, 0.0), 0.5 if full.all() else 3.0)
         sc = sc + W["level"] * lv_cost
         own = min(size[0], size[1])
         st_off = max(5.0, 0.1 * min(own, float(fam["size"].min())))
