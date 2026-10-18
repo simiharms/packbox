@@ -15,7 +15,9 @@ A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
                    (knapsack_rules.issue_map / ISSUES), area shares and fixes, plus the part-level terms
   rule audit       the given audit rows, else knapsack_audit.audit(...) when importable, else a note
   rules            hierarchy (knapsack_rules.LEVELS) and the conflicts that apply, with the rule book's resolution
-  holistic layout  objective terms, optimizer convergence, scarcity, stage results
+  holistic layout  the tiered objective (J0 fit, J1 your requirements, Js soft block; the terms as contributions
+                   to J, raw values from terms_raw), optimizer convergence, scarcity, stage results (relaxed search,
+                   compaction, level merge)
   pre-slice        process advice and a pre-slice checklist built on the HP guide (HP56 pages), auto-filled where
                    knapsack knows the answer
 
@@ -729,6 +731,18 @@ def _palette():
                 (0.75, 0.35, 0.40), (0.55, 0.40, 0.70), (0.90, 0.80, 0.30), (0.35, 0.70, 0.70), (0.60, 0.50, 0.40)]
 
 
+def _jconst():
+    """the tier constants of J (knapsack_core: OBJ_W unplaced, L1_UNIT, RELAX_J, SOFT_CAP) for the report's texts"""
+    c = dict(unplaced=1000.0, level=500.0, orient=200.0, relaxed=200.0, relax_j=10.0, soft_cap=150.0)
+    try:
+        import knapsack_core as pc                       # lazy: knapsack_core may import this module
+        c.update(unplaced=float(pc.OBJ_W["unplaced"]), relax_j=float(pc.RELAX_J), soft_cap=float(pc.SOFT_CAP),
+                 **{k: float(v) for k, v in pc.L1_UNIT.items() if k in c})
+    except Exception:
+        pass
+    return c
+
+
 # =========================================================================== build views (z-buffer rasteriser)
 class _Camera:
     """orthographic camera; elevation / azimuth in degrees as in mplot3d (azimuth -55: seen from the front right)"""
@@ -1089,6 +1103,7 @@ def page_cover(doc, job, views):
             f"; cage {gs['min_cage']:.1f} mm" if gs["min_cage"] is not None and gs["min_out"] is not None else "")
     opt = job.s.get("optimizer") if isinstance(job.s.get("optimizer"), dict) else {}
     jg = _num(opt.get("J_greedy"))
+    tr = _tiers(job)                                    # J = J0 (fit) + J1 (your requirements) + Js (soft block)
     tiles = [
         ("Parts placed", f"{job.n_placed} / {job.n_req}", None if job.n_req == 0 else ("PASS" if all_in else "FAIL"),
          None if job.n_req == 0 else ("all placed" if all_in else f"{len(job.unplaced)} not placed"), None),
@@ -1099,7 +1114,8 @@ def page_cover(doc, job, views):
          f"target {100 * lo:.0f}-{100 * hi:.0f} % ({src})"),
         ("Min gap", _f(gval, 2, "mm") if gval is not None and np.isfinite(gval) else "-", gstat,
          None if gstat is None else ("ok" if gstat == "PASS" else "too small"), gsub),
-        ("Objective J", _f(job.J, 1), None, None, (f"greedy {jg:.1f}" if jg is not None else "lower is better")
+        ("Objective J", _f(job.J, 1), None, None, (f"J0 {tr['J0']:.0f} · J1 {tr['J1']:.0f} · Js {tr['Js']:.1f}" if tr else
+                                                   f"greedy {jg:.1f}" if jg is not None else "lower is better")
          if job.J is not None else "not reported by the engine"),
     ]
     for i, (lab, val, st, stt, sub_) in enumerate(tiles):
@@ -1117,6 +1133,8 @@ def page_cover(doc, job, views):
             sh = None
     prof = str(job.cfg.get("print_profile", "balanced")).lower()
     sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else {}
+    rx = job.s.get("relaxed_search") if isinstance(job.s.get("relaxed_search"), dict) else {}
+    searched = isinstance(rx.get("steps"), list) and len(rx["steps"]) > 0      # the relaxed search ran
     wt = job.cfg.get("wall_top", job.cfg.get("wall_z"))
     q = _num(job.cfg.get("quality"))
     relax = job.cfg.get("relax_orientation", True)
@@ -1128,7 +1146,8 @@ def page_cover(doc, job, views):
         ("Rule book", f"{rb.RULEBOOK_VERSION}, HP documents only (HP56 first)"),
         ("Goal mix", job.s.get("priority_text") or rb.PRIORITY_LABELS.get(job.cfg.get("priority", "balanced"), "-")),
         ("Quality", _f(q, 2) + ("  (orientation locked to the rule-book best)" if q is not None and q >= 0.5 else "")),
-        ("Relaxed orientation", ("on" if relax else "off") + (f": {_short_list(rel, 3)}" if rel else ", none needed" if relax else "")),
+        ("Relaxed orientation", ("on" if relax else "off") + (f": {_short_list(rel, 3)}" if rel else (
+            ", searched, no copy fitted in a relaxed orientation" if searched else ", none needed") if relax else "")),
         ("Grouping (default)", str(job.cfg.get("grouping", "scattered"))),
         ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + (f"  (scarcity {_f(sc.get('s'), 2)})" if sc.get("s") is not None else "")),
         ("Gaps", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
@@ -1459,8 +1478,10 @@ def page_parts(doc, job, terms):
                        f"{0.05 + 1.5 * (1 - 2 * q) ** 2:.2f} worse than the rule-book best for a denser packing. ")
                       + (f"Relaxed orientation for {_short_list(rel, 6)}: some of its copies fit in no locked orientation, "
                          f"so the packer searched again with a wider tolerance (the box and the gaps come before the "
-                         f"orientation rules); every copy above the lock costs extra in the objective."
-                         if rel else "No part needed a relaxed orientation."), size=6.6)
+                         f"orientation rules); each relaxed copy costs a requirement unit in the objective (J1)."
+                         if rel else "The relaxed search ran for the copies left over; none of them fitted in a "
+                         "relaxed orientation either." if _d(job.s, "relaxed_search", "steps") else
+                         "No part needed a relaxed orientation."), size=6.6)
     page_groups(doc, job)
 
 
@@ -1499,7 +1520,8 @@ def _family_check(job, f):
     only when the copies fit on no lower one), else against the engine's levels_needed (level_quota), else one level;
     no aligned pairs; one orientation up to Z spins"""
     name = str(f.get("template", "?"))
-    lv = [x for x in (_num(z) for z in (f.get("levels_mm") or [])) if x is not None]
+    lv = [x for x in (_num(z) for z in (f.get("levels_mm") if isinstance(f.get("levels_mm"), (list, tuple)) else []))
+          if x is not None]
     row = next((r for r in getattr(job, "audit_rows", None) or [] if r.get("rule") == "U-GROUP"
                 and str(r.get("part")) == f"{name}: level"), None)
     need = _num(f.get("levels_needed"))
@@ -1537,7 +1559,8 @@ def page_groups(doc, job):
     for f in fams:
         if not isinstance(f, dict):
             continue
-        lv = [x for x in (_num(z) for z in (f.get("levels_mm") or [])) if x is not None]
+        lv = [x for x in (_num(z) for z in (f.get("levels_mm") if isinstance(f.get("levels_mm"), (list, tuple)) else []))
+              if x is not None]
         per = f.get("per_level") if isinstance(f.get("per_level"), (list, tuple)) else None
         al = _num(f.get("aligned"))
         osame = f.get("orientation_same")
@@ -1953,19 +1976,115 @@ def _step_xy(x, y):
     return xs, ys
 
 
+def _tiers(job):
+    """the tiered J of the summary (knapsack_core.objective: J = J0 + J1 + Js), or None for an engine before the
+    tiers. objective.terms are contributions to J (they add up to J: 'unplaced' = J0, 'quality' and 'group' hold their
+    J1 units, the continuous terms their share of Js); objective.terms_raw the same terms uncompressed and without
+    learned multipliers. Returns dict(J0, J1, Js, r, cap, J1q, J1g, soft {term: its share of Js}, raw {term: as it
+    enters r}, items [what makes up J1])."""
+    obj = job.s.get("objective") if isinstance(job.s.get("objective"), dict) else {}
+    tr = obj.get("tiers")
+    if not isinstance(tr, dict):
+        return None
+    J0, J1, Js = (_num(tr.get(k)) for k in ("J0", "J1", "Js"))
+    if J0 is None or J1 is None or Js is None:
+        return None
+    c = _jconst()
+    jt = tr.get("J1_terms") if isinstance(tr.get("J1_terms"), dict) else {}
+    j1 = {k: _num(jt.get(k)) or 0.0 for k in ("quality", "group")}
+    num = lambda d: {str(k): _num(v) for k, v in d.items() if _num(v) is not None} if isinstance(d, dict) else {}
+    soft = {k: max(0.0, v - j1.get(k, 0.0)) for k, v in num(obj.get("terms")).items() if k != "unplaced"}
+    raw = {k: max(0.0, v - j1.get(k, 0.0)) for k, v in num(obj.get("terms_raw")).items() if k != "unplaced"}
+    items, lv_units = [], 0.0
+    for f in [f for f in job.s.get("groups") or [] if isinstance(f, dict)] if isinstance(job.s.get("groups"), list) else []:
+        need, lv = _num(f.get("levels_needed")), f.get("levels_mm")
+        if str(f.get("grouping")) != "grouped" or need is None or not isinstance(lv, (list, tuple)) or len(lv) <= need:
+            continue
+        u = c["level"] * (len(lv) - need)
+        lv_units += u
+        items.append(f"{f.get('template', '?')}: {len(lv)} levels where {need:.0f} are needed (+{u:.0f})")
+    if j1["group"] - lv_units > 0.5:
+        items.append(f"grouped copies outside their family's up axis (+{j1['group'] - lv_units:.0f})")
+    if j1["quality"] > 0.5:
+        rel = job.relaxed()
+        items.append("copies in a relaxed orientation" + (f" of {_short_list(rel, 4)}" if rel else "")
+                     + f" (+{j1['quality']:.1f})")
+    return dict(J0=J0, J1=J1, Js=Js, r=_num(tr.get("r")), cap=_num(tr.get("soft_cap")) or c["soft_cap"],
+                J1q=j1["quality"], J1g=j1["group"], soft=soft, raw=raw, items=items, c=c)
+
+
+def _term_bars(doc, p, ks, vals, notes, h):
+    """horizontal bars of J terms from p.y (labels left, value and a muted note right of each bar)"""
+    ax = p.axes(MX + 26.0, p.y, CW - 30.0, h)
+    y = np.arange(len(ks))[::-1]
+    ax.barh(y, vals, height=0.55, color=ACCENT, lw=0)
+    ax.set_yticks(y); ax.set_yticklabels(ks, fontsize=6.8, color=INK, fontfamily=doc.ty.family)
+    top = max(float(vals.max()) if len(vals) else 0.0, 1e-6)
+    for yy, v, n in zip(y, vals, notes):
+        ax.text(v + top * 0.015, yy, f"{v:.2f}" + (f"   {n}" if n else ""), va="center", fontsize=6.2, color=MUTED,
+                fontfamily=doc.ty.family)
+    _style_axes(ax); ax.grid(axis="y", visible=False)
+    ax.set_xlim(0, top * (1.32 if any(notes) else 1.15))
+    ax.spines["left"].set_visible(False); ax.tick_params(axis="y", length=0)
+
+
 def page_optimizer(doc, job):
-    p = doc.page("Holistic layout", "Build", section="Holistic layout", flow=90.0)
+    tiers = _tiers(job)                                 # the tiles, the text and the bars stay on one page
+    p = doc.page("Holistic layout", "Build", section="Holistic layout", flow=150.0 if tiers else 90.0)
     p.intro("How the layout was judged and searched: the holistic objective J (DESIGN 3.4, lower is better), the global "
             "optimizer (parallel tempering over part order and orientations, a relaxed search for copies that fit in no "
-            "locked orientation, then compaction, the cross-section optimizer and, in floor mode 'always', the settle "
-            "pass) and the scarcity of the build volume that scales the floor rule (P-FLOOR, K7).")
+            "locked orientation, then compaction, the level merge of grouped families, the cross-section optimizer and, "
+            "in floor mode 'always', the settle pass) and the scarcity of the build volume that scales the floor rule "
+            "(P-FLOOR, K7).")
     obj = job.s.get("objective") if isinstance(job.s.get("objective"), dict) else None
     opt = job.s.get("optimizer") if isinstance(job.s.get("optimizer"), dict) else None
     sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else None
     # ---- objective
-    p.h2("Objective", None if obj else "not reported by the engine")
-    terms = {k: _num(v) for k, v in ((obj or {}).get("terms") or {}).items() if _num(v) is not None} if obj else {}
-    if terms:
+    p.h2("Objective", ("J = J0 + J1 + Js" if tiers else None) if obj else "not reported by the engine")
+    terms = {k: _num(v) for k, v in obj["terms"].items() if _num(v) is not None} \
+        if obj and isinstance(obj.get("terms"), dict) else {}
+    if tiers:
+        c, T = tiers["c"], tiers
+        jg = _num(opt.get("J_greedy")) if opt else None
+        jf = (_num(opt.get("J_final")) if opt else None) or _num(obj.get("J"))
+        n_un = int(round(T["J0"] / c["unplaced"])) if c["unplaced"] else 0
+        j1_sub = (f"grouped families {T['J1g']:.0f} · relaxed copies {T['J1q']:.0f}" if T["J1"] > 0
+                  else "every grouping and orientation requirement met")
+        tiles = [("Objective J", _f(obj.get("J"), 2),
+                  (f"greedy {jg:.2f} → final {jf:.2f}" if jg is not None and jf is not None else "lower is better")),
+                 ("J0 · fit (L0)", _f(T["J0"], 0),
+                  f"{n_un} part{'' if n_un == 1 else 's'} not placed × {c['unplaced']:g}" if n_un else "every part placed"),
+                 ("J1 · your requirements (L1)", _f(T["J1"], 0), j1_sub),
+                 ("Js · soft block (L2-L5)", _f(T["Js"], 2),
+                  f"r = {_f(T['r'], 1)}, always below {T['cap']:g}")]
+        tw, gx, th = (CW - 3 * 3.0) / 4, 3.0, 27.0
+        for i, (lab, val, sub_) in enumerate(tiles):
+            tile(p, MX + i * (tw + gx), p.y, tw, th, lab, val, sub_)
+        p.y += th + 3.0
+        p.intro(f"J ranks layouts by the rule hierarchy. J0: {c['unplaced']:g} per part that did not fit. J1: your part "
+                f"requirements in whole units - {c['level']:g} per base level of a grouped family beyond the levels it "
+                f"needs, {c['orient']:g} per grouped copy outside the family's up axis, {c['relaxed']:g} + "
+                f"{c['relax_j']:g} per unit of penalty above the lock for each copy in a relaxed orientation. Js: the "
+                f"continuous terms add up to r and are compressed to {T['cap']:g} r / ({T['cap']:g} + r), always below "
+                f"{T['cap']:g}: no soft term can pay for a J1 unit or a part, and the soft terms still trade among "
+                f"themselves as in their plain sum. Every stage compares layouts by (copies not placed, J), so fitting "
+                f"every part comes first.", size=6.6)
+        if T["items"]:
+            p.intro(f"J1 of this layout ({T['J1']:.0f}): " + "; ".join(T["items"]) + ".", size=6.6, color=INK)
+        ks = sorted(T["soft"], key=lambda k: -T["soft"][k])
+        if ks and T["Js"] > 0:
+            doc.need(12.0 + 5.2 * len(ks))
+            p = doc.cur
+            p.text(MX, p.y + 3.0, "Soft block Js by term: each term's contribution to J (they add up to Js); raw = the "
+                   "term as it enters r (terms_raw: before the soft cap, without learned multipliers)", 6.6, "normal", MUTED)
+            p.y += 5.0
+            h = 6.0 + 5.2 * len(ks)
+            _term_bars(doc, p, ks, np.array([T["soft"][k] for k in ks]),
+                       [f"raw {T['raw'][k]:.1f}" if k in T["raw"] else "" for k in ks], h)
+            p.y += h + 6.0                              # room for the axis labels
+    elif terms:                                         # an engine before the tiered J: the terms add up to J
+        p.text(MX, p.y + 3.0, "Terms of J (they add up to J)", 6.6, "normal", MUTED)
+        p.y += 5.0
         ks = sorted(terms, key=lambda k: -terms[k])
         h = 6.0 + 5.2 * len(ks)
         ax = p.axes(MX + 26.0, p.y, 110.0, h)
@@ -2065,15 +2184,38 @@ def page_optimizer(doc, job):
     # ---- stage results
     comp = job.s.get("compaction") if isinstance(job.s.get("compaction"), dict) else None
     tm = job.s.get("timing") if isinstance(job.s.get("timing"), dict) else None
-    if comp or tm:
+    mg = job.s.get("merge") if isinstance(job.s.get("merge"), dict) else None
+    rx = job.s.get("relaxed_search") if isinstance(job.s.get("relaxed_search"), dict) else None
+    stg = [x for x in (obj or {}).get("stages") or [] if isinstance(x, dict) and _num(x.get("J")) is not None] \
+        if isinstance((obj or {}).get("stages"), list) else []
+    if comp or tm or mg or rx or stg:
         doc.need(30)
         doc.cur.h2("Stages")
         rows = []
+        if stg:
+            rows.append(dict(k="J after each stage", v=" → ".join(f"{x.get('stage', '?')} {_num(x['J']):.1f}" for x in stg),
+                             _span="v"))
+        if rx:
+            steps = [x for x in rx.get("steps") or [] if isinstance(x, dict)] if isinstance(rx.get("steps"), list) else []
+            lu = rx.get("locked_unplaced") if isinstance(rx.get("locked_unplaced"), dict) else {}
+            rows.append(dict(k="relaxed search", v="; ".join(
+                f"tolerance {_f(x.get('delta'), 2)} from the {x.get('start') or 'greedy'}: "
+                f"{x.get('unplaced_before', '-')} → {x.get('unplaced_after', '-')} copies left over, "
+                + ("kept" if x.get("kept") else "not kept") for x in steps) or "-",
+                n=("locked orientations left over: " + ", ".join(f"{k} {v}" for k, v in lu.items() if _num(v)))
+                if any(_num(v) for v in lu.values()) else ""))
         if comp:
             rows.append(dict(k="compaction", v=f"height {_f(comp.get('height_before_mm'), 1)} → {_f(comp.get('height_after_mm'), 1)} mm, "
                                                f"placed {comp.get('placed_before', '-')} → {comp.get('placed_after', '-')}, "
                                                f"{_f(comp.get('runtime_s'), 1)} s",
                              n=", ".join(f"{k} {v}" for k, v in (comp.get("moves") or {}).items()) if isinstance(comp.get("moves"), dict) else ""))
+        if mg:
+            rows.append(dict(k="level merge", v=(f"{_f(mg.get('merges'), 0)} merges, {_f(mg.get('moves'), 0)} grouped copies "
+                                                 f"re-placed, {_f(mg.get('tried'), 0)} joint placements tried, "
+                                                 f"{_f(mg.get('runtime_s'), 1)} s") if _num(mg.get("families"))
+                             else "no grouped family had more levels than it needs",
+                             n=f"families with more levels than needed: {_f(mg.get('families'), 0)}"
+                             if _num(mg.get("families")) else ""))
         if tm:
             rows.append(dict(k="run time per stage", v=", ".join(f"{k} {v}" + ("" if str(k).endswith("_n") else " s")
                                                                  for k, v in tm.items()), n=""))
