@@ -2145,7 +2145,8 @@ class CrossSectionOptimizer:
 class FloorCompactor:
     """Large neighbourhood search after the global optimizer (netfabb-style ruin & recreate), judged by the holistic
     objective J (objective()).
-    Moves, each kept only if J goes down and the exact gap / wall check passes:
+    Moves, each kept only if J goes down by more than 0.05 raw units of the continuous terms (J_tol: 0.05 x the slope
+    of Js; a J1 or J0 gain always counts) and the exact gap / wall check passes; no move takes a part out:
       * drop:  a part at the top of the build is re-placed as low as possible (its orientation or an equally
                good one within +0.05 HP penalty)
       * shake: 1-3 random parts low in the box are pushed towards a random corner ("move the parts by a bit"),
@@ -2199,6 +2200,12 @@ class FloorCompactor:
 
     def J(self):
         return objective(self.placed, self.unplaced, self.ctx)[0]
+
+    def J_tol(self, eps=0.05):
+        """(J, the margin a move must gain): eps raw units of the continuous terms as a J difference - Js compresses
+        them by its slope (SOFT_CAP / (SOFT_CAP + r))^2, so a height or thermal gain of eps keeps counting"""
+        J, _, d = objective(self.placed, self.unplaced, self.ctx, detail=True)
+        return J, eps * d["slope"]
 
     def height(self):
         return max((float(p.hi[2]) for p in self.placed), default=0.0)
@@ -2417,7 +2424,7 @@ class FloorCompactor:
         while self.placed and time.time() - t0 < budget and fails < limit:
             if self.cancel():
                 raise Cancelled()
-            cur = self.J(); H = self.height()
+            cur, tol = self.J_tol(); H = self.height()
             self.progress(dict(stage="compaction", index=int(time.time() - t0), total=int(max(1, budget)),
                                part=f"build height {H:.0f} mm", height_mm=round(H, 1), height0_mm=round(H0, 1),
                                elapsed_s=round(time.time() - t0, 1), budget_s=round(budget, 1)))
@@ -2433,7 +2440,7 @@ class FloorCompactor:
             if kind == "rr":
                 saved, ok = self.ruin_recreate(k)
                 new = self.J(); tried += 1
-                if ok and new < cur - 0.05:
+                if ok and new < cur - tol:
                     moves["rr"] += 1; fails = 0
                     self.log(f"    compaction: ruin & recreate around {self.placed[k].name:20s}  {len(saved)} parts"
                              f"   build height {H:.1f} -> {self.height():.1f} mm")
@@ -2465,7 +2472,7 @@ class FloorCompactor:
             self.stamp(self.placed[k], +1)
             new = self.J()
             tried += 1
-            if (moved or shaken) and new < cur - 0.05:
+            if (moved or shaken) and new < cur - tol:
                 moves[kind] += 1; fails = 0
                 self.log(f"    compaction: {kind:5s} {self.placed[k].name:28s} -> bottom {self.placed[k].lo[2]:6.1f} mm"
                          f"   build height {H:.1f} -> {self.height():.1f} mm")
@@ -3406,9 +3413,10 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             top = max((float(p.hi[2]) for p in placed), default=0.0)
             pen = float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else 0.0
             log(f"  attempt {a+1}: {len(placed)}/{len(orders[a])} placed, used height {top:.1f} mm, mean HP penalty {pen:.2f}, J {J:.2f}")
-            if best is None or J < best[0]:
-                best = (J, placed, unplaced, a)
-        J_greedy, placed, unplaced, _ = best
+            nu = sum(ctx.part(t)["count"] for t, _ in unplaced)      # fitting first (L0), then J
+            if best is None or (nu, J) < (best[4], best[0]):
+                best = (J, placed, unplaced, a, nu)
+        J_greedy, placed, unplaced, _, _ = best
         stages.append(dict(stage="greedy" + tag, J=round(J_greedy, 3)))
         t_pack = time.time() - t_run
         if fr:
@@ -3456,7 +3464,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     # ---- relaxed orientations (L0 before O-*): copies that fit in no orientation the quality filter allows. Step 1:
     # the parts with unplaced copies get the tolerance RELAX_STEPS[0]; step 2 (copies still left over): every part
     # gets RELAX_STEPS[1]. Each step runs the search again with 0.4 x the optimizer budget, only while the job stays
-    # within RUN_TARGET; J keeps the better layout. The later stages keep the budgets of the first search (t_pack).
+    # within RUN_TARGET; its layout is kept when it places more copies. The later stages keep the budgets of the first
+    # search (t_pack).
     # With an evaluation budget (optimizer_evals) the wall clock decides nothing here: every step runs, with 0.4 x
     # the evaluations and no time-derived cap, so the same seed gives the same searches on any machine and load.
     relaxed = []
@@ -3499,8 +3508,9 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         relax_now.clear()
         J_b = objective(res_b[0], res_b[1], ctx)[0]
         n_un = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
-        # the relaxed search exists to fit copies: its layout is kept only if it places more of them
-        keep = n_un(res_b[1]) < n_un(unplaced) and J_b < J_a - 1e-6
+        # the relaxed search exists to fit copies: its layout is kept if it places more of them (fitting every part
+        # comes first, L0 - J1 charges each relaxed copy, so J may rise by its units)
+        keep = n_un(res_b[1]) < n_un(unplaced)
         relax_steps.append(dict(step=step + 1, delta=delta, parts=[t.name for t in tight], kept=bool(keep),
                                 unplaced_before=len(unplaced), unplaced_after=len(res_b[1]),
                                 relaxed_copies={t.name: sum(1 for p in res_b[0] if p.template is t

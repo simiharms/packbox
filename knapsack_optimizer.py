@@ -17,9 +17,9 @@ orientations with a fast placement decoder. knapsack does the same:
             block of copies earlier or later, change an orientation gene, swap two genes, change a placement policy,
             change the strategy gene (a move that gives the same solution is not decoded);
             the chains exchange temperatures between rounds (replica exchange). Anytime: the best K distinct solutions
-            are kept.
-  finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the lowest J
-            wins, the greedy layout is kept if none is better. Compaction (LNS), the cross-section optimizer and the
+            are kept, by (copies placed, J): fitting every part comes first (L0).
+  finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the one with
+            the fewest unplaced copies, then the lowest J, wins; the greedy layout is kept if none is better. Compaction (LNS), the cross-section optimizer and the
             settle pass follow in knapsack_core.pack.
 For a seed and an evaluation budget (Settings.optimizer_evals) the result is deterministic on any machine, under any
 load and for any number of worker processes. With the time budget (the default) the machine's speed and load decide
@@ -165,6 +165,7 @@ class Chain:
         self.evals, self.acc = 0, dict((m, 0) for m, _ in MOVES)
         self.t_eval = 0.0                                   # s spent decoding (time mode: the first round's length)
         self.best = []                                      # [(J, key, sol, height, placed, layout)] best K, sorted
+                                                            # by (more placed, J)
         self.new_best = False
         self.snaps = None
         self.J, self.layout = self._decode(sol, 0, accept=True)
@@ -199,12 +200,13 @@ class Chain:
         key = sol.key(self.prob)
         if any(b[1] == key for b in self.best):
             return
-        if len(self.best) < BEST_K or J < self.best[-1][0] - 1e-9:
+        n = sum(self.pk.ctx.part(p.template)["count"] for p in placed)
+        # fitting first (L0): more copies placed, then J
+        if len(self.best) < BEST_K or (-n, J) < (-self.best[-1][4], self.best[-1][0] - 1e-9):
             H = max((float(p.hi[2]) for p in placed), default=0.0)
-            n = sum(self.pk.ctx.part(p.template)["count"] for p in placed)
             lay = [(self.templates.index(p.template), p.copy, p.R, p.t) for p in placed]
             self.best = sorted(self.best + [(J, key, Solution(sol.seq, sol.genes, sol.strat, sol.pol), H, n, lay)],
-                               key=lambda b: b[0])[:BEST_K]
+                               key=lambda b: (-b[4], b[0]))[:BEST_K]
             self.new_best = True
 
     def propose(self):
@@ -445,7 +447,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
              finish is decoded in the replay) unless its first round was shortened (info['first_round_steps']: in time
              mode the first round, too, has to end within the search time, judged by the start-up decodes).
     info['trace'] holds full-resolution J only (the greedy layout, then every better candidate of the finish): it is
-    the best-so-far J and never rises. info['trace_coarse'] is the best J of the coarse decoder per round, starting with
+    the best so far by (copies placed, J) - J never rises at the same number of copies placed. info['trace_coarse'] is the best J of the coarse decoder per round, starting with
     the greedy solution decoded on the coarse grid (another scale: 2x the pitch, expected gaps)."""
     log = log or (lambda *a: None)
     t0 = time.time()
@@ -490,13 +492,14 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         for c in sorted(reps):                           # chain order: the same for any number of processes
             for b in reps[c]["best"] or []:
                 key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), b[3], tuple(b[7][x] for x in b[1]))
-                # distinct: another key with the very same J is almost always the same layout (genes or order
-                # changes that the decoder maps to identical placements) - not worth a full-resolution decode
-                if all(e[1] != key and abs(e[0] - b[0]) > J_SAME for e in best_k):
+                # distinct: another key with the very same J (and as many copies placed) is almost always the same
+                # layout (genes or order changes that the decoder maps to identical placements) - not worth a
+                # full-resolution decode
+                if all(e[1] != key and (abs(e[0] - b[0]) > J_SAME or e[2][5] != b[5]) for e in best_k):
                     best_k.append((b[0], key, b))
-            best_k.sort(key=lambda e: e[0])
+            best_k.sort(key=lambda e: (-e[2][5], e[0]))            # fitting first (L0): more placed, then J
             del best_k[BEST_K + 1:]
-        if best_k and best_k[0][0] < best[0] - 1e-9:
+        if best_k and (best[1] is None or (-best_k[0][2][5], best_k[0][0]) < (-best[1][5], best[0] - 1e-9)):
             best = (best_k[0][0], best_k[0][2])
             return True
         return False
@@ -656,6 +659,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     log(f"  optimizer: {info['evaluations']} evaluations in {rnd_n} rounds, coarse J {c0:.2f} -> {best[0]:.2f}; "
         f"decoding the best {len(cands)} at full resolution")
     out = (J_greedy, placed, unplaced)
+    nu = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
     t_dec = 0.0
     for k, b in enumerate(cands):
         # time mode: a candidate only while it ends within the budget (the last decode's time); the first one has the
@@ -676,11 +680,12 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         H = max((float(p.hi[2]) for p in pl), default=0.0)
         log(f"    candidate {k + 1}: coarse J {b[0]:.2f} -> full resolution J {J:.2f} ({len(pl)} placed, height {H:.1f} mm, "
             f"{t_dec:.1f} s)")
-        if J < out[0] - 1e-9:
+        if (nu(un), J) < (nu(out[2]), out[0] - 1e-9):          # fitting first (L0): fewer unplaced, then J
             out = (J, pl, un)
             info["trace"].append([round(time.time() - t0, 2), round(J, 3), round(H, 1), sum(ctx.part(p.template)["count"] for p in pl)])
-    J_opt, placed, unplaced = out
-    info.update(J_optimizer=round(J_opt, 3), improved=J_opt < J_greedy - 1e-9, runtime_s=round(time.time() - t0, 1))
+    J_opt, placed_o, unplaced = out
+    info.update(J_optimizer=round(J_opt, 3), improved=placed_o is not placed, runtime_s=round(time.time() - t0, 1))
+    placed = placed_o
     log(f"  optimizer: J {J_greedy:.2f} (greedy) -> {J_opt:.2f}{'' if info['improved'] else ' (greedy layout kept)'} in "
         f"{info['runtime_s']} s (stopped by {info['stopped_by'] or '-'})")
     if frames is not None:
