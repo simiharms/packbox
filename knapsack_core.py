@@ -3346,9 +3346,11 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             t_full = max(0.0, t_pack - pk.timing.get("coarse", 0.0))
             try:
                 import knapsack_optimizer as po
+                # evaluation mode: the budget scales the evaluations as well (a relaxed search: 0.4 x)
+                evals = max(1, int(round(scale * settings.optimizer_evals))) if settings.optimizer_evals else 0
                 placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
                                                         progress=progress, cancel=cancel, frames=fr, seed=settings.seed,
-                                                        evals=settings.optimizer_evals, t_full=t_full)
+                                                        evals=evals, t_full=t_full)
             except Cancelled:
                 raise
             except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
@@ -3378,6 +3380,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     # the parts with unplaced copies get the tolerance RELAX_STEPS[0]; step 2 (copies still left over): every part
     # gets RELAX_STEPS[1]. Each step runs the search again with 0.4 x the optimizer budget, only while the job stays
     # within RUN_TARGET; J keeps the better layout. The later stages keep the budgets of the first search (t_pack).
+    # With an evaluation budget (optimizer_evals) the wall clock decides nothing here: every step runs, with 0.4 x
+    # the evaluations and no time-derived cap, so the same seed gives the same searches on any machine and load.
     relaxed = []
     # a part that fits the empty box in no candidate orientation is never placed by a relaxed search
     no_fit = {id(t) for t in work if t.orients and not any(pk._fits(t, R) for R in t.orients)}
@@ -3395,7 +3399,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         # run-time target: the later stages keep their budgets; a relaxed greedy run takes up to ~2.5x the first one
         tail = auto_budget("compaction", t_pack, settings) + float(np.clip(0.5 * t_pack, 15, 120))
         left = RUN_TARGET[settings.run_time] - (time.time() - t0) - tail
-        if settings.optimizer_time <= 0 and left < 2.5 * t_pack + 10:
+        timed = settings.optimizer_time <= 0 and not settings.optimizer_evals     # auto budget, time mode
+        if timed and left < 2.5 * t_pack + 10:
             log(f"  {len(unplaced)} copies did not fit - no time left for a relaxed search (run time {settings.run_time})")
             break
         J_a = objective(placed, unplaced, ctx)[0]
@@ -3413,8 +3418,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             f"{', '.join(t.name for t in tight)}")
         relax_now.update(step=step + 1, steps=len(RELAX_STEPS), delta=delta, copies=len(unplaced),
                          parts=[t.name for t in tight])
-        res_b = search(0.4, f" (relaxed {delta:g})", cap=max(10.0, left - 2.5 * t_pack) if settings.optimizer_time <= 0
-                       else float("inf"))
+        res_b = search(0.4, f" (relaxed {delta:g})", cap=max(10.0, left - 2.5 * t_pack) if timed else float("inf"))
         relax_now.clear()
         J_b = objective(res_b[0], res_b[1], ctx)[0]
         n_un = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
