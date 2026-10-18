@@ -280,8 +280,8 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Conflicts:* K27
 
 **B-PROFILE — Print profile** (L2)  
-*Sources:* HP56 p14-15 (Balanced vs Standard for tall parts); HP56 p16 (Fast for dense PA12); HP56 p33-34 (porosity / bubbles)  
-*Rule:* Profile per job; Fast helps dense parts and sinks, Standard reduces PA12 porosity, Balanced tall parts centred.  
+*Sources:* HP56 p14-15 (Balanced vs Standard for tall parts); HP56 p16 (Fast for dense PA12: less time at high temperature); HP56 p33 (sinks: Balanced is more prone; Inner Lid depletion, Standard or PA12S); HP56 p33-34 (porosity / bubbles)  
+*Rule:* Profile per job; Fast shortens the time dense PA12 parts spend at high temperature, Balanced is more prone to sinks (Inner Lid depletion, or Standard / PA12S), Standard reduces PA12 porosity, Balanced tall parts centred.  
 *knapsack:* Advice.  
 *Conflicts:* K27
 
@@ -468,7 +468,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 | small feature / thin wall | Opposite faces closer than thin_wall_mm (default 2 mm, HP56 p33). |
 | last / first area | Near-horizontal planar faces reaching into the top / bottom 3 mm of the part. |
 | scarce volume | Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed). |
-| tall in Z (Balanced) | Height in the chosen orientation > 100 mm and larger than its XY size. |
+| tall in Z (Balanced) | Height in the chosen orientation > 100 mm (knapsack default, PB: HP56 p14-15 gives no number) and larger than its XY size. |
 | level (similar number of parts per level) | Copies of one family whose bottoms lie within 1 mm (one plane). |
 | neighbour | Copies of one family whose XY footprints are closer than their own size. |
 | not detectable | Gears, O-ring grooves, snap fits, threads without cylinders, cups and text are not recognised automatically: mark them with face roles, a load axis or 'holes critical'. |

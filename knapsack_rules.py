@@ -301,9 +301,12 @@ RULES = [
               "parts that are not warpage-prone; Extract profile when the job goes to the natural cooling unit.",
          impl="Advice; CONFLICT when mechanical parts share a job with warpage-prone ones.", terms=[], conflicts=["K27"]),
     dict(id="B-PROFILE", level=2, scope="process", title="Print profile",
-         sources=["HP56 p14-15 (Balanced vs Standard for tall parts)", "HP56 p16 (Fast for dense PA12)",
+         sources=["HP56 p14-15 (Balanced vs Standard for tall parts)", "HP56 p16 (Fast for dense PA12: less time at high "
+                  "temperature)", "HP56 p33 (sinks: Balanced is more prone; Inner Lid depletion, Standard or PA12S)",
                   "HP56 p33-34 (porosity / bubbles)"],
-         rule="Profile per job; Fast helps dense parts and sinks, Standard reduces PA12 porosity, Balanced tall parts centred.",
+         rule="Profile per job; Fast shortens the time dense PA12 parts spend at high temperature, Balanced is more prone "
+              "to sinks (Inner Lid depletion, or Standard / PA12S), Standard reduces PA12 porosity, Balanced tall parts "
+              "centred.",
          impl="Advice.", terms=[], conflicts=["K27"]),
     dict(id="B-CAGE", level=2, scope="process", title="Small fragile parts in a protection cage",
          sources=["HP56 p37", "PB (volume threshold)"],
@@ -441,6 +444,15 @@ CONFLICTS = [
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
+TALL_MM = 100.0      # PB: "tall in Z" for the Balanced profile (P-CENTER); HP56 p14-15 names no height
+
+
+def tall_in_z(ext) -> bool:
+    """'tall in Z (Balanced)' of UNDEFINED_TERMS for the (x, y, z) extent of a part in its orientation: higher than
+    TALL_MM and higher than its XY size. The engine's centre pull and process_advice use this one test."""
+    return bool(ext[2] > TALL_MM and ext[2] > max(ext[0], ext[1]))
+
+
 UNDEFINED_TERMS = {
     "dense part": "HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). knapsack: at least half of the "
                   "material lies inside walls thicker than dense_wall (default 10 mm): the part of the solid that balls "
@@ -454,7 +466,8 @@ UNDEFINED_TERMS = {
     "small feature / thin wall": "Opposite faces closer than thin_wall_mm (default 2 mm, HP56 p33).",
     "last / first area": "Near-horizontal planar faces reaching into the top / bottom 3 mm of the part.",
     "scarce volume": "Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed).",
-    "tall in Z (Balanced)": "Height in the chosen orientation > 100 mm and larger than its XY size.",
+    "tall in Z (Balanced)": f"Height in the chosen orientation > {TALL_MM:g} mm (knapsack default, PB: HP56 p14-15 "
+                            "gives no number) and larger than its XY size.",
     "level (similar number of parts per level)": "Copies of one family whose bottoms lie within 1 mm (one plane).",
     "neighbour": "Copies of one family whose XY footprints are closer than their own size.",
     "not detectable": "Gears, O-ring grooves, snap fits, threads without cylinders, cups and text are not recognised "
@@ -1504,6 +1517,7 @@ def process_advice(templates, placed, settings, density=None):
     if not used:
         return adv
     material = str(_sget(settings, "material", "PA12")).upper()
+    profile = str(_sget(settings, "print_profile", "balanced")).lower()
     sh = {t.name: part_shares(t, settings) for t in used}
     acc = [t.name for t in used if sh[t.name]["accuracy"] >= 0.5 or t.rules.get("critical") or t.rules.get("holes_critical")]
     mech = [t.name for t in used if sh[t.name]["mechanical"] >= 0.5]
@@ -1527,16 +1541,21 @@ def process_advice(templates, placed, settings, density=None):
     # print profile (HP56 p14-16, p33-34)
     fast = bool(dense and material == "PA12" and not acc)
     if fast and thin:
-        adv.append(f"CONFLICT print profile: Fast helps dense parts ({short(dense)}), but thin walls ({short(thin)}) need "
-                   f"Standard / not Fast against porosity. Choose by the more critical parts or split the job. "
-                   f"[HP56 p16, p33-34]")
+        adv.append(f"CONFLICT print profile: Fast helps dense parts ({short(dense)}) - less time at high temperature - "
+                   f"but thin walls ({short(thin)}) need Standard against porosity. Choose by the more critical parts "
+                   f"or split the job. [HP56 p16, p33-34]")
     elif fast:
-        adv.append(f"Print profile: Fast helps dense parts ({short(dense)}) against sinks and heat; short bucket. [HP56 p16]")
+        adv.append(f"Print profile: Fast helps dense parts ({short(dense)}): it shortens the time they spend at high "
+                   f"temperature; short bucket. [HP56 p16]")
+    if dense and material == "PA12" and profile == "balanced":
+        adv.append(f"Sinks on dense parts ({short(dense)}): the Balanced profile is more prone to them - enable 'Inner Lid "
+                   f"depletion - Fusing Agent' (lateral), lower the build platform temperature, or use the Standard "
+                   f"profile or PA12S. [HP56 p33]")
     tall = sorted({p.template.name for p in placed if p.R is not None
-                   and float(np.ptp(p.template.mesh.vertices @ np.asarray(p.R)[2])) > 100.0})
-    if tall and str(_sget(settings, "print_profile", "balanced")) == "balanced":
-        adv.append(f"Balanced profile: parts taller than 100 mm in Z ({short(tall)}) belong in the centre; Standard "
-                   f"reduces lateral warpage. [HP56 p14-15]")
+                   and tall_in_z(np.ptp(p.template.mesh.vertices @ np.asarray(p.R).T, axis=0))})
+    if tall and profile == "balanced":
+        adv.append(f"Balanced profile: parts taller in Z than {TALL_MM:g} mm (knapsack default) and than their XY size "
+                   f"({short(tall)}) belong in the centre; Standard reduces lateral warpage. [HP56 p14-15]")
     if thin and material in ("PA12", "PA12W") and not fast:
         adv.append(f"Porosity on thin walls ({short(thin)}): keep RH well above 50 %, small features in the centre, "
                    f"Standard profile for PA12, recoater delay in Balanced. [HP56 p33-34]")
