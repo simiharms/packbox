@@ -204,3 +204,18 @@ depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only),
   labels and the hover list, as required.
 * Depth shading (GTAO, 16 samples) is drawn once the camera has rested 180 ms and not in X-ray; result files over
   2.5 M triangles are drawn flat-shaded without feature edges (creased normals and edges cost too much there).
+
+## v4 design (Medium style)
+
+The owner asked for Medium's look. Spec (summary): content first and quiet chrome; near-monochrome with one green
+accent (#1a8917; #167a13 for green text, for contrast); serif headings (Charter stack, ships with macOS) over the
+system sans; hairlines instead of grey cards and shadows; black pill buttons; text tabs with an underline for the
+steps, the viewer toolbar and the Rules / Learning tabs; app-drawn sliders (2px track, fill, 14px thumb); a light 3D
+viewer in light mode (viewer.js reads the --viewer* tokens and re-colours on a theme change). System fonts only, so
+the app stays offline. Contrast of every text / background token pair passes WCAG AA in both themes; chart, goal,
+face-role and part colours were checked with the dataviz palette validator (CVD separation; the remaining WARNs are
+labelled everywhere). The glyph icons became thin-stroke inline SVGs.
+
+Screenshots (1440 x 900): docs/ui_1_parts, ui_2_popup (+ _2b dark, _2c face pick), ui_3_build_goals, ui_4_run,
+ui_5_build_room (+ _5b dark), ui_6_result (+ _6b dark), ui_issues_6_result_hover_dark, ui_7_rules_weights,
+ui_7b_rules_conflicts, ui_8_menu, ui_learn_1_label, ui_learn_2_feedback, ui_learn_3_model (+ _3b dark).
