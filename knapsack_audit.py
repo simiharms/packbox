@@ -22,7 +22,7 @@ decide (the conflict id K* is cited); PASS; INFO = measurement or not applicable
 """
 from __future__ import annotations
 
-import math, traceback
+import math, re, traceback
 from types import SimpleNamespace
 
 import numpy as np
@@ -126,9 +126,11 @@ INVARIANTS = {
     "INV-summary": ("Summary keys consistent with the layout: counts, objective J, optimizer, templates, v4 settings "
                     "(HP rule book only, no Z-stagger)", ["PB", "DESIGN 3.4-3.8"]),
     "ORI-optimal": ("Final orientation within the quality tolerance of the rule-book optimum (two-stage, O-XSEC incl.; "
-                    "relaxed parts within the relaxed search's tolerance)", ["PB", "DESIGN 2 (orientation_penalties)"]),
+                    "relaxed parts within the relaxed search's tolerance, leftover copies in a rejected orientation "
+                    "WARN)", ["PB", "DESIGN 2 (orientation_penalties)"]),
     "ORI-lock": ("Orientation lock: every copy within its part's best orientation + the quality tolerance unless the "
-                 "part is listed in relaxed_orientation; stair-stepping share of the chosen vs. the best orientation",
+                 "part is listed in relaxed_orientation, and then no more copies above the lock than the locked search "
+                 "left over; stair-stepping share of the chosen vs. the best orientation",
                  ["HP56 p7", "HP56 p24", "HP56 p11 (keep the orientation constant)", "PB (tolerance)"]),
     "AMB": ("Orientation ties between physically different orientations (AMBIG when a guide conflict spans the rules "
             "pulling apart, INFO for a tie of the rule book's weights); conflicts that applied", ["CONFLICTS K1-K31"]),
@@ -136,7 +138,8 @@ INVARIANTS = {
               "start and finish; the cross-section optimizer's guarantee", RULE_BY_ID["P-JUMPS"]["sources"]),
     "GROUP": ("Grouped families: engine report (orientation, levels, copies per level, aligned pairs) vs. the layout; "
               "long warpage-prone parts keep Y", RULE_BY_ID["U-GROUP"]["sources"]),
-    "FLOOR": ("Scarcity: relaxed builds may be taller; scarce builds leave no droppable or fitting unplaced part",
+    "FLOOR": ("Scarcity: relaxed builds may be taller; scarce builds leave no droppable (grouped copies: with their "
+              "level) or fitting unplaced part",
               RULE_BY_ID["P-FLOOR"]["sources"]),
     "ISSUES": ("Face-level problems of every placed part (knapsack_rules.issue_map) and their consistency with the "
                "penalty terms (hp_penalty)", ["PB", "knapsack_rules.ISSUES"]),
@@ -315,6 +318,8 @@ class _Audit:
         self.H_used = max((g["hi"][2] for g in self.geo), default=0.0)
         rel = self.summ.get("relaxed_orientation")
         self.relaxed = set(rel) if isinstance(rel, (list, tuple, set)) else set()
+        stg = (self.summ.get("objective") or {}).get("stages") if isinstance(self.summ.get("objective"), dict) else None
+        self.stages = [str(x.get("stage", "")) for x in stg if isinstance(x, dict)] if isinstance(stg, list) else []
 
     # ---- rows
     def add(self, rule, part, status, value="", expected="", note=""):
@@ -604,6 +609,19 @@ class _Audit:
         """(total, terms) of an orientation with the exact O-XSEC term"""
         return pr.hp_penalty(t, R, prio, with_xsec=True)
 
+    def leftover(self, k):
+        """copy k was placed by the engine's leftover refill (knapsack_core.pack, stage 'leftover'): copies left over
+        at the end try the part's best rejected orientations (t.reserve), appended after the others in that order -
+        no tolerance bounds them, so ORI-optimal judges such a copy by its listing in relaxed_orientation"""
+        if "leftover" not in self.stages:
+            return False
+        t = self.placed[k].template
+        res, ors = list(getattr(t, "reserve", None) or []), list(getattr(t, "orients", None) or [])
+        n0, oi = len(ors) - len(res), int(getattr(self.placed[k], "orient_index", -1))
+        if not res or n0 < 0 or not n0 <= oi < len(ors):
+            return False
+        return all(np.abs(np.asarray(ors[n0 + j], float) - np.asarray(r[0], float)).max() <= 1e-9 for j, r in enumerate(res))
+
     def c_orientation(self):
         by_t = {}
         for k in self.parts:
@@ -616,14 +634,15 @@ class _Audit:
             t = self.placed[ks[0]].template
             groups = {}
             for k in ks:                                          # copies with the same up direction: one evaluation
-                groups.setdefault(tuple(np.round(self.geo[k]["R"][2], 3)), []).append(k)
+                groups.setdefault((tuple(np.round(self.geo[k]["R"][2], 3)), self.leftover(k)), []).append(k)
             for gk in groups.values():
                 self.guarded(("ORI-optimal", "INV-spin", "ISSUES") + ORIENT_IDS, t.name, self._orient_part, t, gk)
 
     def _orient_part(self, t, ks):
         s, info = self.s, t.info
         R = self.geo[ks[0]]["R"]
-        label = t.name if len(ks) == 1 else f"{t.name} ({len(ks)} copies)"
+        left = self.leftover(ks[0])                               # c_orientation: leftover copies are a group of their own
+        label = (t.name if len(ks) == 1 else f"{t.name} ({len(ks)} copies)") + (" leftover" if left else "")
         prio = pr.part_weights(t, s)
         q = pr.part_quality(t, s)
         sh = pr.part_shares(t, s)
@@ -641,7 +660,14 @@ class _Audit:
             regret = tot - best
             st = "PASS" if regret <= tol + 0.03 else "FAIL"
             note = ""
-            if st == "FAIL" and t.name in self.relaxed and regret <= max(tol, RELAX_TOL[1]) + 0.03:
+            if st == "FAIL" and left:
+                # the leftover refill: copies still left over at the end take one of the best rejected orientations
+                st, note = ("WARN", "leftover copy (stage 'leftover'): it fit in none of the searched orientations, the "
+                            "refill placed it in one of the part's best rejected orientations (no tolerance bound); "
+                            f"top terms: {self._top(terms, prio)}") if t.name in self.relaxed else \
+                           ("FAIL", "engine bookkeeping: a copy in a leftover orientation, but the part is not listed in "
+                            "relaxed_orientation")
+            elif st == "FAIL" and t.name in self.relaxed and regret <= max(tol, RELAX_TOL[1]) + 0.03:
                 # L0 before O-*: copies that fit in no locked orientation may take a relaxed one (relax_orientation)
                 st, note = "WARN", (f"relaxed orientation (summary relaxed_orientation): the copies did not fit in the "
                                     f"orientations within {tol:.2f} of the best; the relaxed search allows up to "
@@ -1034,7 +1060,9 @@ class _Audit:
     def c_lock(self):
         """the orientation lock of v4: every copy keeps its part's rule-book best orientation within the quality
         filter's tolerance (orient_tol: 0.05 from quality 0.5 up) and its Z spins, unless the engine lists the part in
-        summary relaxed_orientation (copies that fit in no locked orientation, L0 before O-*). Engine bookkeeping:
+        summary relaxed_orientation (copies that fit in no locked orientation, L0 before O-*) - and then, when the engine
+        reports relaxed_search, no more of its copies above the lock than the locked search left over (a relaxed
+        orientation is only the fallback of a copy that fits in no locked one). Engine bookkeeping:
         every copy's penalty <= t.pen_lock, pen_lock >= the best penalty + orient_tol(q). Then the owner's question
         'did you really avoid stair-stepping?': the O-STAIR share of the chosen orientation vs. the best one, per part
         and over the build (rule-book terms recomputed on the final R)."""
@@ -1044,6 +1072,10 @@ class _Audit:
         if not by_t:
             return self.na("ORI-lock", "nothing placed")
         relax_on = bool(getattr(self.s, "relax_orientation", True))
+        # summary relaxed_search: the copies the locked search (every copy within its lock) left over per part; a relaxed
+        # orientation is the fallback of a copy that fits in no locked one, so only that many copies may change
+        rs = self.summ.get("relaxed_search")
+        left_n = rs.get("locked_unplaced") if isinstance(rs, dict) and isinstance(rs.get("locked_unplaced"), dict) else None
         n_all = a_chosen = a_best = 0.0
         for ks in by_t.values():
             t = self.placed[ks[0]].template
@@ -1092,8 +1124,20 @@ class _Audit:
                                  "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
                                  ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5 else
                                   f"quality {q:.2f} < 0.5: the filter allows worse orientations for the packing"))
+                    elif relaxed and relax_on and left_n is not None and len(above) > int(left_n.get(t.name) or 0):
+                        # more copies changed than needed: a locked copy took a relaxed orientation. A relaxed copy of
+                        # another part may have taken the room of a locked one (it then fits in no locked orientation)
+                        nl, oth = int(left_n.get(t.name) or 0), sorted(self.relaxed - {t.name})
+                        self.add("ORI-lock", label, "WARN" if oth else "FAIL",
+                                 val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}; the locked search "
+                                 f"left {nl} over", f"copies above the lock <= the {nl} the locked search left over",
+                                 (f"relaxed copies of {', '.join(oth[:3])}{' ...' if len(oth) > 3 else ''} may have "
+                                  "taken the room of locked ones" if oth else
+                                  "relaxed orientations beyond the copies that need one: only copies that fit in no locked "
+                                  "orientation may change") + ": " + ", ".join(n for n, _ in above[:4]))
                     elif relaxed and relax_on:
-                        self.add("ORI-lock", label, "WARN", val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}",
+                        self.add("ORI-lock", label, "WARN", val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}"
+                                 + (f"; the locked search left {int(left_n.get(t.name) or 0)} over" if left_n is not None else ""),
                                  "every copy <= pen_lock unless the part is relaxed",
                                  "relaxed_orientation: copies that fit in no locked orientation (L0 before O-*), each "
                                  "charged per unit above the lock: " + ", ".join(n for n, _ in above[:4]))
@@ -1516,7 +1560,7 @@ class _Audit:
             self.add("U-GROUP", f"{t.name}: neighbourhood", "PASS" if comp == 1 else "WARN",
                      f"{comp} cluster(s) of neighbouring copies", "1 (side by side in one neighbourhood)",
                      "neighbour = XY footprints closer than their own size (UNDEFINED_TERMS)")
-            # one base plane (LEVEL_TOL); a further level only when the base level is full, similar counts (HP56 p17)
+            # one base plane (LEVEL_TOL); a further level only when the levels below are full, similar counts (HP56 p17)
             bot = np.array([g["lo"][2] for g in G])
             lab, lv = self.levels(bot)
             cnt = np.bincount(lab).tolist()
@@ -1528,21 +1572,26 @@ class _Audit:
                 self.add("U-GROUP", f"{t.name}: level", st, val, f"one plane: bottoms within {LEVEL_TOL:g} mm",
                          "K6 (USER 2026-10-17, HP56 p17)" + ("" if st == "PASS" else "; the bottoms drift along a chain"))
             else:
-                up = [ks[i] for i in range(n) if lab[i] > 0]
-                fits = [self.geo[k]["name"] for k in up[:6] if self._fits_level(k, lv[0])]
+                # copies of the highest levels first: each one tried at the height of every level below its own
+                up = sorted((i for i in range(n) if lab[i] > 0), key=lambda i: -lab[i])
+                fits = []
+                for i in up[:6]:
+                    z = next((lv[j] for j in range(lab[i]) if self._fits_level(ks[i], lv[j])), None)
+                    if z is not None:
+                        fits.append(f"{self.geo[ks[i]]['name']} (at {z:.1f} mm)")
                 diff = max(cnt) - min(cnt)
                 similar = diff <= max(1, round(0.25 * max(cnt)))
                 st = "PASS" if not fits and similar and span <= LEVEL_TOL + 1e-6 else "WARN"
                 why = []
                 if fits:
-                    why.append(f"a further level although {', '.join(fits[:3])} fit(s) on the base level")
+                    why.append(f"a further level although {', '.join(fits[:3])} fit(s) on a lower level")
                 if not similar:
                     why.append(f"copies per level {cnt}: not a similar number")
                 if span > LEVEL_TOL + 1e-6:
                     why.append(f"bottoms within a level span {span:.2f} mm")
-                self.add("U-GROUP", f"{t.name}: level", st, val, "a further level only when the base level is full, a similar "
-                         "number per level", ("; ".join(why) or "further level needed: no room for those copies on the base "
-                                              "level") + "; K6 (HP56 p17)")
+                self.add("U-GROUP", f"{t.name}: level", st, val, "a further level only when the levels below are full, a "
+                         "similar number per level", ("; ".join(why) or "further level needed: no room for those copies on a "
+                                                      "lower level") + "; K6 (HP56 p17)")
             # the engine's report of the family
             if r is not None:
                 bad = []
@@ -1555,8 +1604,10 @@ class _Audit:
                 note = "; ".join(bad) or "engine 'groups' report"
                 if r.get("aligned") is not None and int(r["aligned"]) != al:
                     note += f"; aligned {r['aligned']} vs {al} (pair x axis)"
+                quota = (f", levels needed {r['levels_needed']} ({r.get('per_level_quota')} per level)"
+                         if r.get("levels_needed") is not None else "")
                 self.add("GROUP", t.name, "FAIL" if bad else "PASS", f"engine levels {r.get('levels_mm')}, per level "
-                         f"{r.get('per_level')}, aligned {r.get('aligned')}, spread {r.get('spread')}",
+                         f"{r.get('per_level')}{quota}, aligned {r.get('aligned')}, spread {r.get('spread')}",
                          "= the layout (levels, copies per level)", ("engine bookkeeping: " + note) if bad else note)
             elif self.summ.get("groups") is None:
                 self.add("GROUP", t.name, "INFO", "-", "-", "engine does not report groups")
@@ -1701,9 +1752,27 @@ class _Audit:
         if len(cand) < 1:
             return self.add("FLOOR", "-", "INFO", "nothing placed", "", "")
         tops = sorted(cand, key=lambda k: -self.geo[k]["hi"][2])[:3]
-        found = []
+        found, seen = [], set()
+        dmin = max(2.0, 2 * self.pitch)
         for k in tops:
             g = self.geo[k]
+            lvl = self._family_level(k)
+            if lvl is not None:
+                # a copy of a grouped family keeps its bottom in its level's plane (U-GROUP, L1, before P-FLOOR): the
+                # whole level drops as one rigid move at the same XY, or the copy stays (as the engine's level snap)
+                if frozenset(lvl) in seen:
+                    continue
+                seen.add(frozenset(lvl))
+                d = self._vertical_drop(lvl, [j for j in range(len(self.placed)) if j not in lvl])
+                if d is not None and d >= dmin:
+                    found.append((k, "level", d, f"its family level ({len(lvl)} copies) {d:.1f} mm lower at the same XY "
+                                                 f"passes the exact gap check"))
+                    continue
+                d = self._vertical_drop([k], [j for j in range(len(self.placed)) if j != k]) if len(lvl) > 1 else None
+                if d is not None and d >= dmin:
+                    found.append((k, "alone", d, f"same XY, {d:.1f} mm lower alone; its family level ({len(lvl)} "
+                                                 f"copies) cannot drop as a whole"))
+                continue
             others = [j for j in range(len(self.placed)) if j != k]
             need = [self.pair_need(k, j) for j in others]
             # 1) anywhere: an empty region the size of the part's box, clearly lower
@@ -1713,46 +1782,95 @@ class _Audit:
                 found.append((k, "definite", g["lo"][2] - p[2], f"its bounding box fits at z {p[2]:.0f} mm"))
                 continue
             # 2) straight down at the same XY: exact gap check with FCL
-            d = self._vertical_drop(k, others, need)
-            if d is not None and d >= max(2.0, 2 * self.pitch):
+            d = self._vertical_drop([k], others)
+            if d is not None and d >= dmin:
                 found.append((k, "exact", d, f"same XY, {d:.1f} mm lower passes the exact gap check"))
         if not found:
             self.add("FLOOR", ", ".join(self.geo[k]["name"] for k in tops), "PASS", "top parts cannot drop",
                      "no part can sit >= 2 voxels lower", why)
             return
         for k, kind, d, how in found:
+            if kind == "alone":
+                self.add("FLOOR", self.geo[k]["name"], "INFO", f"could drop {d:.1f} mm ({how})", "no droppable part when scarce",
+                         "grouped copy: dropping it alone would break its level's plane (U-GROUP, L1, outranks P-FLOOR)")
+                continue
             if not scarce:
                 st = "INFO"
             else:
                 st = "FAIL" if kind == "definite" else "WARN"
-            self.add("FLOOR", self.geo[k]["name"], st, f"could drop {d:.1f} mm ({how})", "no droppable part when scarce",
-                     f"{'scarce' if scarce else 'relaxed: allowed'} ({why})" + ("; the packer missed free space" if st == "FAIL" else ""))
+            name = (f"{self.placed[k].template.name}: level at {self.geo[k]['lo'][2]:.1f} mm" if kind == "level" else
+                    self.geo[k]["name"])
+            self.add("FLOOR", name, st, f"could drop {d:.1f} mm ({how})", "no droppable part when scarce",
+                     f"{'scarce' if scarce else 'relaxed: allowed'} ({why})" + ("; the packer missed free space" if st == "FAIL" else "")
+                     + ("; U-GROUP: a level moves as a whole" if kind == "level" else ""))
 
-    def _vertical_drop(self, k, others, need):
-        g = self.geo[k]
-        z0 = g["lo"][2]
-        objs = {j: self.obj(j) for j in others}
+    def _family_level(self, k):
+        """the placements on placement k's level of its grouped family (bottoms within LEVEL_TOL, levels), or None if
+        k is no copy of a grouped family with two or more placed copies outside the cage"""
+        t = self.placed[k].template
+        if self.in_cage[k] or pr.part_grouping(t, self.s) != "grouped":
+            return None
+        ks = [j for j in self.parts if self.placed[j].template is t and not self.in_cage[j]]
+        if len(ks) < 2:
+            return None
+        lab, _ = self.levels([self.geo[j]["lo"][2] for j in ks])
+        return [j for j, l in zip(ks, lab) if l == lab[ks.index(k)]]
+
+    def _vertical_drop(self, ks, others):
+        """largest drop (mm, in 2 mm steps) of the placements ks as one rigid move straight down at the same XY that
+        keeps every gap requirement to the others (exact FCL distances), None if there is none"""
+        G = {k: self.geo[k] for k in ks}
+        z0 = min(float(g["lo"][2]) for g in G.values())
+        need = {(k, j): self.pair_need(k, j) for k in ks for j in others}
+        objs = {}
         for z in np.arange(self.lim_lo[2], z0 - 2.0, 2.0):
             dz = z0 - z
-            lo, hi = g["lo"] - [0, 0, dz], g["hi"] - [0, 0, dz]
             ok = True
-            o = None
-            for j, nd in zip(others, need):
-                bd = _box_dist(lo, hi, self.geo[j]["lo"], self.geo[j]["hi"])
-                if bd >= nd + 0.01:
-                    continue
-                if o is None:
-                    o = self.obj(k, tr=g["t"] - [0, 0, dz])
-                if self.dist(o, objs[j]) < nd + 0.01:
-                    ok = False
+            for k, g in G.items():
+                lo, hi = g["lo"] - [0, 0, dz], g["hi"] - [0, 0, dz]
+                o = None
+                for j in others:
+                    nd = need[(k, j)]
+                    if _box_dist(lo, hi, self.geo[j]["lo"], self.geo[j]["hi"]) >= nd + 0.01:
+                        continue
+                    if o is None:
+                        o = self.obj(k, tr=g["t"] - [0, 0, dz])
+                    if j not in objs:
+                        objs[j] = self.obj(j)
+                    if self.dist(o, objs[j]) < nd + 0.01:
+                        ok = False
+                        break
+                if not ok:
                     break
             if ok:
                 return float(dz)
         return None
 
+    def relax_tol(self, t):
+        """the widest orientation tolerance a relaxed search of the engine used for part t: the steps of summary
+        relaxed_search (with the parts each step searched), else the stages 'greedy (relaxed d)' / 'optimizer (relaxed
+        d)' of objective.stages; None when no relaxed search ran (relax_orientation off, the run-time target used up,
+        or no part had a rejected orientation)"""
+        rs = self.summ.get("relaxed_search")
+        steps = rs.get("steps") if isinstance(rs, dict) else None
+        if isinstance(steps, list):
+            d = [float(x["delta"]) for x in steps if isinstance(x, dict) and x.get("delta") is not None
+                 and t.name in (x.get("parts") or [])]
+            return max(d) if d else None
+        d = []
+        for st in self.stages:
+            m = re.search(r"\(relaxed ([0-9.]+)\)", st)
+            if m:
+                d.append(float(m.group(1)))
+        return max(d) if d else None
+
     def _unplaced_test(self):
         if not self.unplaced:
             return
+        if self.s.relax_orientation and not any("relaxed" in st for st in self.stages):
+            self.add("FLOOR", "relaxed searches", "INFO", "no relaxed search ran", "-",
+                     "the engine skips them when the run-time target is used up or no part has a rejected orientation; "
+                     "unplaced copies are judged with the orientations the engine searched (the locked ones)")
         seen = set()
         for t, c in self.unplaced:
             if id(t) in seen:
@@ -1764,9 +1882,12 @@ class _Audit:
             except Exception:
                 Rs, tot = [np.eye(3)], np.zeros(1)
             mode = (t.rules or {}).get("orientation", "auto")
-            # allowed: the locked orientations, or with relax_orientation every one the relaxed searches may take
+            # allowed: the locked orientations, and every one a relaxed search that ran for the part could take
             q = pr.part_quality(t, self.s)
-            tol = max(orient_tol(q), RELAX_TOL[1]) if self.s.relax_orientation else orient_tol(q)
+            rt = self.relax_tol(t) if self.s.relax_orientation else None
+            tol = max(orient_tol(q), rt) if rt is not None else orient_tol(q)
+            how = ("relaxed searches included" if rt is not None else
+                   "relax_orientation off" if not self.s.relax_orientation else "no relaxed search ran for it")
             keep = [R for R, v in sorted(zip(Rs, tot), key=lambda x: x[1]) if mode != "auto" or v <= tot.min() + tol]
             req = self.base_gap(t)
             if t.info.get("dense") and self.s.dense_gap:
@@ -1782,12 +1903,11 @@ class _Audit:
             n = sum(1 for tt, _ in self.unplaced if tt is t)
             if hit is None:
                 self.add("FLOOR", f"{t.name} (x{n} unplaced)", "PASS", "no free region for its box in any allowed orientation",
-                         "unplaced parts do not fit", f"orientations within {tol:.2f} of the best"
-                         + (" (relaxed searches included)" if self.s.relax_orientation else " (relax_orientation off)"))
+                         "unplaced parts do not fit", f"orientations within {tol:.2f} of the best ({how})")
             else:
                 self.add("FLOOR", f"{t.name} (x{n} unplaced)", "FAIL", f"its bounding box fits at {np.round(hit[1], 0).tolist()} mm",
                          "unplaced parts do not fit", f"the packer left out a part that fits into free space (an orientation "
-                         f"within {tol:.2f} of the best" + (", the relaxed searches included)" if self.s.relax_orientation else ")"))
+                         f"within {tol:.2f} of the best; {how})")
 
     # =========================================================================== process
     def c_density(self):
@@ -1959,7 +2079,7 @@ class _Audit:
         if ca is None:
             self.add("AMB", "conflicts", "INFO", "-", "-", "engine does not report conflicts_applied")
         else:
-            # rule book 4: resolution {"hp": ...} only; the ids of retired (shop-handbook) conflicts are unknown
+            # rule book 4: resolution {"hp": ...} only; the ids of conflicts retired with rule book 3 are unknown
             unk = [c.get("id") for c in ca if isinstance(c, dict) and c.get("id") not in CONFLICT_BY_ID]
             off = [c.get("id") for c in ca if isinstance(c, dict) and c.get("id") in CONFLICT_BY_ID
                    and (c.get("mode", "hp") != "hp" or (c.get("resolution") is not None

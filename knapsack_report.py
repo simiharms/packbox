@@ -1494,6 +1494,28 @@ def _families(job):
     return out, "report"
 
 
+def _family_check(job, f):
+    """(ok, problems) of a grouped family: the levels as the rule audit's U-GROUP level row judges them (a further level
+    only when the copies fit on no lower one), else against the engine's levels_needed (level_quota), else one level;
+    no aligned pairs; one orientation up to Z spins"""
+    name = str(f.get("template", "?"))
+    lv = [x for x in (_num(z) for z in (f.get("levels_mm") or [])) if x is not None]
+    row = next((r for r in getattr(job, "audit_rows", None) or [] if r.get("rule") == "U-GROUP"
+                and str(r.get("part")) == f"{name}: level"), None)
+    need = _num(f.get("levels_needed"))
+    bad = []
+    if row is not None and str(row.get("status", "")).upper() in ("PASS", "WARN", "FAIL"):
+        if str(row["status"]).upper() != "PASS":
+            bad.append(f"{len(lv)} levels" if len(lv) > 1 else "level")
+    elif len(lv) > (int(need) if need is not None else 1):
+        bad.append(f"{len(lv)} levels" + (f", {int(need)} needed" if need is not None else ""))
+    if _num(f.get("aligned")):
+        bad.append(f"{_f(f.get('aligned'), 0)} aligned")
+    if f.get("orientation_same") is False:
+        bad.append("orientations differ")
+    return not bad, bad
+
+
 def page_groups(doc, job):
     fams, src = _families(job)
     count = lambda f: len(f["members"]) if isinstance(f.get("members"), list) else (_num(f.get("members")) or 0)
@@ -1503,9 +1525,10 @@ def page_groups(doc, job):
     doc.need(52)
     doc.cur.h2("Families of identical parts", "U-GROUP, P-NOARRAY" + ("" if src == "engine" else "  ·  measured by the report"))
     doc.cur.intro("Grouped copies lie side by side with their bottoms in one plane (within 1 mm) and share the orientation "
-                  "up to a rotation about Z; a further level only when the base level is full, with a similar number of "
-                  "copies per level, and no two copies on a common x or y line (aligned: pairs x axes with centres within "
-                  "3 mm; HP56 p17, USER 2026-10-17). Scattered copies fill gaps anywhere and are listed for information.",
+                  "up to a rotation about Z; a further level only when the copies fit on no lower level (the rule audit's "
+                  "U-GROUP row), with a similar number of copies per level, and no two copies on a common x or y line "
+                  "(aligned: pairs x axes with centres within 3 mm; HP56 p17, USER 2026-10-17). Scattered copies fill gaps "
+                  "anywhere and are listed for information.",
                   size=6.8)
     cols = [_Col("t", "Part", 42), _Col("g", "Grouping", 19), _Col("m", "Copies", 12, "right"),
             _Col("o", "Same orientation", 19), _Col("l", "Base levels [mm]", 36, "right"),
@@ -1522,8 +1545,7 @@ def page_groups(doc, job):
         if not grouped:
             st = {"text": "-", "color": MUTED}
         else:
-            ok = len(lv) <= 1 and not al and osame is not False
-            st = {"text": "", "status": "PASS" if ok else "WARN"}
+            st = {"text": "", "status": "PASS" if _family_check(job, f)[0] else "WARN"}
         name = str(f.get("template", "?"))
         rows.append(dict(t={"text": name + ("  (relaxed)" if name in rel else ""), "swatch": job.color_by_name.get(name)},
                          g=str(f.get("grouping", "-")), m=str(f.get("members", "-")) if not isinstance(f.get("members"), list)
@@ -2243,11 +2265,11 @@ def _checklist(job, terms):
     if not fams:
         out.append((None, "no grouped family of identical parts"))
     else:
-        bad = [f"{f.get('template')} ({len(f.get('levels_mm') or [])} levels)" for f in fams
-               if len(f.get("levels_mm") or []) > 1 or _num(f.get("aligned")) or f.get("orientation_same") is False]
+        bad = [f"{f.get('template')} ({', '.join(why)})" for f in fams for ok, why in [_family_check(job, f)] if not ok]
         st, cnt = audit_status(("U-GROUP", "P-NOARRAY"))
+        fam_n = f"{len(fams)} grouped famil{'y' if len(fams) == 1 else 'ies'}"
         out.append(("WARN" if bad or st in ("WARN", "FAIL") else "PASS",
-                    (f"check {_short_list(bad, 3)}" if bad else f"{len(fams)} grouped families on one plane, shuffled")
+                    (f"check {_short_list(bad, 3)}" if bad else f"{fam_n}: levels as needed, shuffled")
                     + (f"; audit: {cnt}" if cnt else "")))
     # 13 centre and low
     st, cnt = audit_status(("U-CRIT", "P-CENTER", "P-LOW"))
