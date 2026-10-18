@@ -118,8 +118,9 @@ HOLISTIC = {
                      ("cone", 1, {})], dict(box=(300.0, 220.0, 220.0), quality=0.8),
                     "ORI-lock: quality 0.8, roomy box - every copy in its best orientation (+ Z spins); U-LOAD"),
     "orient_relax": ([("plate", 9, {})], dict(box=(90.0, 110.0, 87.0), quality=0.8),
-                     "ORI-lock: eight standing plates fill the floor; a ninth fits only lying flat on top - the relaxed "
-                     "search (relax_orientation)"),
+                     "ORI-lock: standing plates (the locked orientation) fill the floor, the copies left over fit only "
+                     "lying flat on top - the relaxed search (relax_orientation) may change those copies only (no more "
+                     "copies above the lock than the locked search left over: summary relaxed_search)"),
     "orient_norelax": ([("plate", 9, {})], dict(box=(90.0, 110.0, 87.0), quality=0.8, relax_orientation=False),
                        "ORI-lock: as orient_relax with relax_orientation off - the copies stay locked, the rest unplaced"),
 }
