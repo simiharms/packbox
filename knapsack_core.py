@@ -84,10 +84,10 @@ class Settings:
     workers: int = 0                  # parallel processes for attempts (0 = automatic)
     material: str = "PA12"            # PA12 | PA12S | PA12W | PA12GB | PA12FR | TPU
     print_profile: str = "balanced"   # balanced | standard | fast (stair-stepping limits, advice)
-    rule_priority: str = "hp"         # v3 only (shop handbook first): ignored since v4 - HP documents only
+    rule_priority: str = "hp"         # v3 only: ignored since v4 - HP documents only
     big_part_mm: float = 200.0        # "big part" (HP56 p18 flowchart does not define it; HP17 used 200 mm)
     thin_wall_mm: float = 2.0         # thin walls / small features (HP56 p33: ~2 mm or less)
-    zstagger_mm: float = 0.0          # v3 only (Z-stagger of grouped copies, a shop-handbook rule): ignored since v4
+    zstagger_mm: float = 0.0          # v3 only (Z-stagger of grouped copies): ignored since v4
     floor_mode: str = "auto"          # auto: floor first only when the volume is scarce (USER) | always | off
     run_time: str = "normal"          # automatic budgets: normal (about 2x the greedy time, up to ~5 min) | quick
     relax_orientation: bool = True    # copies that fit in no allowed orientation: search again (RELAX_STEPS)
@@ -3513,7 +3513,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         else:
             log(f"  cross-section: largest jump {ma['max_jump_cm2']:.1f} cm² at {ma['critical_height_mm']:.0f} mm, "
                 f"peak {ma['peak_cm2']:.1f} cm² (optimizer off)")
-    stag = None                                   # v3's Z-stagger pass (shop handbook) is gone in v4
+    stag = None                                   # v3's Z-stagger pass is gone in v4
     # ---- floor mode 'always': settle every free part onto what is below it
     settle = None
     if placed and settings.floor_mode == "always":
