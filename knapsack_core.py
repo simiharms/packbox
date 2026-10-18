@@ -1413,9 +1413,10 @@ class Packer:
                 return lb + W_CAP * max(0, wz + K.shape[2] - max(top_cur, H_cap)) / N[2] if W_CAP else lb
             # a relaxed search (orientations above the lock, pen_lock): a copy takes a relaxed orientation only as a
             # fallback, when none of the locked ones (with their Z spins) fits anywhere - so only the copies that
-            # need it change. The locked ones are looked at first, so the kernel dedupe keeps them.
+            # need it change. The locked ones are looked at first, so the kernel dedupe keeps them. The relaxed ones
+            # (lazy) are ids only until every locked one has failed for this copy: their kernels and entries are
+            # built then (a relaxed step has hundreds of them, and most copies fit locked).
             cands = sorted(range(t.n_free), key=lambda i: not in_lock(t, i))
-            fallback = []
             if primary is not None:
                 for i in primary:
                     if i < len(t.orients) and entry(i) is not None:
@@ -1424,12 +1425,11 @@ class Packer:
                 if forced is not None:                       # decoder: only the best few as a fallback
                     best_few = lambda c: sorted(c, key=lambda i: float(t.penalty[i]))[:max(6, s.fine_k)]
                     cand = best_few([i for i in cand if in_lock(t, i)]) + best_few([i for i in cand if not in_lock(t, i)])
-                rest = sorted((not in_lock(t, i), lb, i) for i in cand for lb in [entry(i)] if lb is not None)
-                todo += [(float("inf"), i) for _, _, i in rest]
+                rest = sorted((lb, i) for i in cand if in_lock(t, i) for lb in [entry(i)] if lb is not None)
+                todo += [(float("inf"), i) for _, i in rest]
             else:
-                ent = [(lb, i) for i in cands for lb in [entry(i)] if lb is not None]
-                todo = sorted(e for e in ent if in_lock(t, e[1]))
-                fallback = [(float("inf"), i) for _, i in sorted(e for e in ent if not in_lock(t, e[1]))]
+                todo = sorted((lb, i) for i in cands if in_lock(t, i) for lb in [entry(i)] if lb is not None)
+            lazy = [i for i in (cand if primary is not None else cands) if not in_lock(t, i)]
 
             pos_cache, lay_cache = {}, {}                     # this copy's free space per orientation / layer
 
@@ -1500,25 +1500,32 @@ class Packer:
                 return sc
 
             # an earlier copy of this part found no place with the same orientations, and the box only fills up
-            # during one run: no search again (keeps the run time bounded when copies do not fit)
-            fkey = (id(t), frozenset(i for _, i in todo))
+            # during one run: no search again (keeps the run time bounded when copies do not fit). With a family /
+            # gene orientation (primary) one key covers all of the copy's orientations, its relaxed fallback ids
+            # included; otherwise the locked ones (fkey) and the relaxed fallback (rkey) fail separately. The lazy
+            # ids are not deduped by kernel like the entries, so an equal key still means the same orientations.
+            fkey = (id(t), frozenset(i for _, i in todo) | (frozenset(lazy) if primary is not None else frozenset()))
+            rkey = (id(t), frozenset(lazy)) if lazy and primary is None else None
             if fkey in failed:
                 todo = []
+                if primary is not None:
+                    lazy = []
             if s.search == "fast" and primary is None and len(todo) > max(1, s.fine_k) and placed:
                 # (the coarse grid ranks orientations only; the room look-ahead needs the full grid's positions)
                 todo = self._coarse_rank(t, todo, occ, lambda f, i, c: score(f, i, c, ahead=False), max(1, s.fine_k),
                                          top_occ)
-            rkey = (id(t), frozenset(i for _, i in fallback))  # the relaxed ones after every locked one
-            if fallback and rkey not in failed:
-                todo = todo + fallback
-            space = None
-            if todo:
+            if rkey is not None and rkey in failed:
+                lazy = []
+
+            def free_space(ent):
                 big_gap = g_t > base_gap + 1e-9 and placed          # this part needs a larger gap than its neighbours
-                space = FreeSpace(occ, self.in_lo, self.in_hi, np.max([self.kernel(t, i)[0].shape for _, i in todo], axis=0),
-                                  raw if big_gap else None, r_t, n_above=2, timing=self.timing,
-                                  zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)))
-            heap, verified = [], 0
-            for oi in range(len(todo) + 1):
+                return FreeSpace(occ, self.in_lo, self.in_hi, np.max([self.kernel(t, i)[0].shape for _, i in ent], axis=0),
+                                 raw if big_gap else None, r_t, n_above=2, timing=self.timing,
+                                 zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)))
+            space = free_space(todo) if todo else None
+            heap, verified, oi = [], 0, -1
+            while True:                                      # over todo, which the relaxed fallback may extend
+                oi += 1
                 if self.cancel():
                     raise Cancelled()
                 lb_next = todo[oi][0] if oi < len(todo) else float("inf")
@@ -1543,7 +1550,7 @@ class Packer:
                         self.log(f"    {t.name}_{copies[ti]}: no room in the group orientation - placed in another orientation")
                     if not in_lock(t, i) and (primary is None or i not in primary):
                         self.log(f"    {t.name}_{copies[ti]}: fits in no locked orientation - placed in a relaxed one")
-                        if fallback:                         # the box only fills up: later copies skip the locked ones
+                        if primary is None:                  # the box only fills up: later copies skip the locked ones
                             failed.add(fkey)
                     pl = Placement(t, copies[ti], R, tr, d, obj, i, vlo, vhi, g_t, tuple(int(x) for x in abc), r_t)
                     placed.append(pl); ok = True
@@ -1554,6 +1561,15 @@ class Packer:
                     if on_place is not None:
                         on_place(pl)
                     break
+                if not ok and oi == len(todo) and lazy and verified < max_verify:
+                    # every locked orientation failed: the relaxed fallback after them, its kernels only now (a new
+                    # FreeSpace only when one of them is larger than the FFT size of the current one)
+                    fb = [(float("inf"), i) for _, i in sorted((lb, i) for i in lazy for lb in [entry(i)] if lb is not None)]
+                    lazy = []
+                    if fb:
+                        todo = todo + fb
+                        if space is None or np.any(np.max([self.kernel(t, i)[0].shape for _, i in fb], axis=0) > space.kmax):
+                            space = free_space(todo)
                 if ok or oi == len(todo) or verified >= max_verify:
                     break
                 _, i = todo[oi]
@@ -1568,7 +1584,7 @@ class Packer:
             if not ok:
                 unplaced.append((t, copies[ti]))
                 failed.add(fkey)
-                if fallback:
+                if rkey is not None:
                     failed.add(rkey)
                 self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {t.name}_{copies[ti]:<3d} DOES NOT FIT")
             if snapshots is not None:
