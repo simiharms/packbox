@@ -3,7 +3,7 @@
    server grows the smooth region around it up to sharp edges (knapsack_rules.segment_region) -> choose its role.
    Issues (I): the issue map of the part as imported and in the rule-book orientation, live with settings and faces. */
 import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
-import { $, esc, api, store, GOALS, fmt, penaltyWord, goalPercents, rebalanceGoals, goalFactor } from './util.js';
+import { $, esc, api, store, GOALS, fmt, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag } from './util.js';
 import { IssueLegend, issueGeometry, paint, decodeMask, faceTip, rotation4 } from './issues.js';
 
 let CFG = null, ctx = null, view = null, cur = null, legend = null;
@@ -235,7 +235,7 @@ async function showRuleIssues(keepView) {
   view.drawPlate(view.frameBox3());
   drawAxisArrow(d.R);
   if (!keepView) view.setView(view.curView || 'iso', false);
-  label(`Issue map in the rule-book orientation · penalty ${fmt(d.penalty, 2)} · hover a face for its problems`);
+  label(`Issue map in the rule-book orientation${learnedTag(d.learned)} · penalty ${fmt(d.penalty, 2)} · hover a face for its problems`);
 }
 
 /* the legend of the shown orientation */
@@ -244,7 +244,7 @@ function syncLegend() {
   if (!issueOn(c, orient)) { legend.hide(); $('pd-tip').classList.add('hidden'); return; }
   const d = c.iss[orient];
   legend.render(Object.fromEntries(d.issues.map((r) => [r.key, r.share])), d.part,
-    { title: 'Printing issues', sub: `${orient === 'best' ? 'rule-book orientation' : 'as imported'} · penalty ${fmt(d.penalty, 2)}` });
+    { title: 'Printing issues', sub: `${orient === 'best' ? `rule-book orientation${learnedTag(d.learned)}` : 'as imported'} · penalty ${fmt(d.penalty, 2)}` });
 }
 
 /* issue maps of both orientations for the popup's current settings and faces (GET /api/part/<uid>/issues) */
@@ -297,7 +297,8 @@ async function refreshRule() {
     const buf = await r.arrayBuffer();
     if (cur !== c || seq !== c.seq) return;
     const hj = (k, d) => { try { return JSON.parse(r.headers.get(k) || '') ?? d; } catch { return d; } };
-    c.rule = { buf, pen: +r.headers.get('X-HP-Penalty'), explain: hj('X-Explain', []), R: hj('X-Rotation', null), ext: hj('X-Extents', []) };
+    c.rule = { buf, pen: +r.headers.get('X-HP-Penalty'), explain: hj('X-Explain', []), R: hj('X-Rotation', null), ext: hj('X-Extents', []),
+      learned: r.headers.get('X-Learned') || '' };
     renderExplain();
     if (c.tab === 'rule' && !issueOn(c, 'best')) await showRule(view.content.userData.kind === 'rule');
   } catch (e) {
@@ -313,7 +314,7 @@ function renderExplain() {
   const mode = c.rules.orientation || 'auto';
   $('pd-explain').innerHTML = `<div class="pen"><b class="${c.rule.pen < 0.3 ? 'good' : c.rule.pen < 1 ? '' : 'bad'}">${fmt(c.rule.pen, 2)}</b>
       <span>penalty of the ${mode === 'auto' || mode === 'upright' ? 'rule-book' : 'imported'} orientation · ${penaltyWord(c.rule.pen)}<br>
-      <span class="muted">0 = ideal · weighted sum of the rule terms for this part's goal</span></span>
+      <span class="muted">0 = ideal · weighted sum of the rule terms for this part's goal${learnedTag(c.rule.learned)}</span></span>
       <button class="ghost small" id="pd-seerule">show ▸</button></div>
     ${ex.length ? `<div class="bars">${ex.map(([k, rid, v, w, cn]) => `<div class="brow" title="${esc(k)} = ${v} × weight ${w}">
         <span class="bl"><a href="#" data-rule="${esc(rid)}">${esc(rid || k)}</a> <span class="muted">${esc(k)}</span></span>

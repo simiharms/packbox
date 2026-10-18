@@ -1,7 +1,15 @@
 /* small helpers shared by the modules of the knapsack app */
 export const $ = (id) => document.getElementById(id);
+/* localStorage under 'knapsack.<key>'; a key the app saved before the rename (v3: 'packbox.<key>', same key names) is
+   taken over on its first read, so an update keeps the saved settings */
 export const store = {
-  get(k, d) { try { const v = localStorage.getItem('knapsack.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  get(k, d) {
+    try {
+      let v = localStorage.getItem('knapsack.' + k);
+      if (v === null && (v = localStorage.getItem('packbox.' + k)) !== null) localStorage.setItem('knapsack.' + k, v);
+      return v === null ? d : JSON.parse(v);
+    } catch { return d; }
+  },
   set(k, v) { try { localStorage.setItem('knapsack.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -58,3 +66,6 @@ export const goalFactor = (pct) => `${pct} % · ×${(pct / 100).toFixed(2)}`;
 
 /* a penalty in words, the scale used in the part popup and the hover tips */
 export const penaltyWord = (p) => (p < 0.3 ? 'very good' : p < 1 ? 'compromise' : 'rules clearly violated');
+/* the Parts step scores with the learned multipliers the packer uses (X-Learned of the preview, 'learned' of the
+   issue map: the model version, empty = the rule book's weights): the labels say so */
+export const learnedTag = (v) => (v ? ` · learned weights v${esc(v)}` : '');
