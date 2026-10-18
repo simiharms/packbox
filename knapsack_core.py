@@ -324,6 +324,7 @@ class FreeSpace:
         N = self.N = np.array(occ.shape)
         self.lo, self.hi = np.asarray(lo, int), np.asarray(hi, int)
         self.r, self.n_above, self.timing = r, n_above, timing
+        self.kmax, self.raw = np.asarray(kmax, int), raw          # positions() is exact for kernels up to kmax
         lo, hi = self.lo, self.hi
         if zcut is None:                                     # else: given by the caller (it tracks the build top)
             zs = np.flatnonzero((occ[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] > 0.5).any(axis=(0, 1)))
@@ -937,6 +938,12 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
 
 # =========================================================================== packer
 PLACE_GROUP_W = dict(near=1.5, level=3.0, align=0.04, stack=0.1)   # grouped copies while placing
+# U-GROUP look-ahead while placing (Packer._room_score): a grouped copy whose level still needs further copies (its
+# quota, level_quota) costs ROOM_W at a position that leaves that level's layer no room for the next copy in any Z spin
+# of the family - the level step it forces (3 x 'level'): a centred first ring blocks its level, one beside the middle
+# does not. Checked on at most ROOM_LAYERS layers per copy and orientation; scaled by the strategy gene's 'room' field.
+ROOM_W = 3.0 * PLACE_GROUP_W["level"]
+ROOM_LAYERS = 8
 HOMOG_PLACE_W = 0.1                 # P-HOMOG while placing: crowding of the XY cell
 TH_PLACE_W = 0.3                    # P-JUMPS while placing: weight of the peak / onset increase (thermal())
 TH_CAP = 2.5                        # ... saturated below TH_CAP (after every coefficient): the thermal pull (L4) can
@@ -996,6 +1003,16 @@ def orient_delta(q):
 # critical copy in the middle, and a second one that only fits beside a corner copy is never found (DESIGN 3.5).
 PLACE_POLICIES = ((1.0, None), (0.0, None), (0.0, (-1, -1)), (0.0, (1, -1)), (0.0, (-1, 1)), (0.0, (1, 1)), (0.4, None))
 ANCHOR_W = 0.5                      # weight of the distance to the anchor corner (mean of x and y, per the free span)
+
+
+def strategy_fields(strategy):
+    """(floor-weight multiplier, corner bias x, corner bias y, thermal multiplier, room) of a strategy gene
+    (knapsack_optimizer.STRATEGIES; Packer.run): a tuple of 3 to 5 fields, the missing ones padded - thermal None (the
+    greedy default), room 1.0 (the look-ahead of grouped copies on, x ROOM_W)"""
+    sv = tuple(strategy)
+    tmul = sv[3] if len(sv) > 3 else None
+    room = 1.0 if len(sv) < 5 or sv[4] is None else float(sv[4])
+    return float(sv[0]), float(sv[1]), float(sv[2]), tmul, room
 
 
 class Packer:
@@ -1290,8 +1307,9 @@ class Packer:
           state      PackState to resume from (the first state.n positions are taken from it)
           snapshots  dict that receives the PackState after every position (prefix cache)
           exact      False: voxel check only (coarse decoder); every final layout is decoded with the exact check
-          strategy   (floor-weight multiplier, corner bias x, corner bias y[, thermal multiplier]) instead of the
-                     seed's
+          strategy   (floor-weight multiplier, corner bias x, corner bias y[, thermal multiplier[, room]]) instead
+                     of the seed's (strategy_fields; room scales the look-ahead of grouped copies, ROOM_W; 1 without a
+                     strategy)
           policy     index into PLACE_POLICIES per position (an optimizer gene); None = the full pull, no anchor
           on_place   callback(placement) after each placed copy (live frames)"""
         s, N, q, ctx = self.s, self.N, self.q, self.ctx
@@ -1301,10 +1319,12 @@ class Packer:
             wmul = rnd.choice([0.4, 0.7, 1.0, 1.5]) if seed >= 2 and ctx.floor_weight else 1.0
             # thermal strength: weaker while the volume is scarce (fitting every part comes first, L0 / J)
             tmul = (1.0 - 0.7 * ctx.sc, 0.3, 0.0)[seed] if seed < 3 else rnd.choice([0.0, 0.3, 1.0, 2.0])
+            room = 1.0
         else:
-            wmul, wx, wy, tmul = (tuple(strategy) + (None,))[:4]
+            wmul, wx, wy, tmul, room = strategy_fields(strategy)
             if tmul is None:
                 tmul = 1.0 - 0.7 * ctx.sc
+        room_w = ROOM_W * room                                    # U-GROUP look-ahead (_room_score)
         wx, wy = wx * (1 - q), wy * (1 - q)                       # quality: less corner bias
         W_RAISE = float(ctx.floor_weight) * wmul                 # growing the build costs W x gravity (P-FLOOR)
         # a relaxed build may grow up to H_cap; above it growing costs the full floor weight, as in a scarce build
@@ -1411,7 +1431,35 @@ class Packer:
                 todo = sorted(e for e in ent if in_lock(t, e[1]))
                 fallback = [(float("inf"), i) for _, i in sorted(e for e in ent if not in_lock(t, e[1]))]
 
-            def score(feas, i, cen):
+            pos_cache, lay_cache = {}, {}                     # this copy's free space per orientation / layer
+
+            def positions(i):
+                """feasible voxel positions of orientation i for this copy (the main search and the room look-ahead
+                share them); a kernel larger than the FFT size of space (a Z spin of the first copy's candidate)
+                gets its own FreeSpace"""
+                if i not in pos_cache:
+                    K = self.kernel(t, i)[0]
+                    sp = space
+                    if np.any(np.array(K.shape) > self.in_hi - self.in_lo):
+                        pos_cache[i] = np.zeros((0, 3), int)
+                        return pos_cache[i]
+                    if np.any(np.array(K.shape) > space.kmax):
+                        sp = FreeSpace(occ, self.in_lo, self.in_hi, K.shape, space.raw, r_t, n_above=2,
+                                       timing=self.timing, zcut=space.zcut)
+                    pos_cache[i] = sp.positions(K, self.dilated(t, i, r_t) if sp.Fraw is not None else None)
+                return pos_cache[i]
+
+            def layer_map(i, z):
+                """XY grid of the anchors of orientation i that are feasible on voxel layer z"""
+                if (i, z) not in lay_cache:
+                    f = positions(i)
+                    f = f[f[:, 2] == z]
+                    M = np.zeros((int(N[0]), int(N[1])), bool)
+                    M[f[:, 0], f[:, 1]] = True
+                    lay_cache[(i, z)] = M
+                return lay_cache[(i, z)]
+
+            def score(feas, i, cen, room=True):
                 K = self.kernel(t, i)[0]
                 cx, cy, cz = (feas[:, 0] + cen[0]), (feas[:, 1] + cen[1]), (feas[:, 2] + cen[2])
                 sc = gw * (cz + wx * cx + wy * cy) / N[2] + orient_cost(t, i, q_t)
@@ -1447,6 +1495,8 @@ class Packer:
                         sc = sc + TH_CAP * th / (TH_CAP + np.abs(th))       # |thermal| < TH_CAP
                 if fam is not None:                          # grouped family: neighbourhood, one level, no array
                     sc = sc + self._group_score(t, i, fam, feas, cx, cy)
+                if room and room_w and pc_["grouped"] and t.qty > copies[ti]:   # leave the level room for the next
+                    sc = sc + self._room_score(t, i, fam, feas, sc, r_t, t.qty - copies[ti], room_w, layer_map)
                 return sc
 
             # an earlier copy of this part found no place with the same orientations, and the box only fills up
@@ -1455,7 +1505,9 @@ class Packer:
             if fkey in failed:
                 todo = []
             if s.search == "fast" and primary is None and len(todo) > max(1, s.fine_k) and placed:
-                todo = self._coarse_rank(t, todo, occ, score, max(1, s.fine_k), top_occ)
+                # (the coarse grid ranks orientations only; the room look-ahead needs the full grid's positions)
+                todo = self._coarse_rank(t, todo, occ, lambda f, i, c: score(f, i, c, room=False), max(1, s.fine_k),
+                                         top_occ)
             rkey = (id(t), frozenset(i for _, i in fallback))  # the relaxed ones after every locked one
             if fallback and rkey not in failed:
                 todo = todo + fallback
@@ -1506,7 +1558,7 @@ class Packer:
                     break
                 _, i = todo[oi]
                 K, o, cen, h, prof = self.kernel(t, i)
-                feas = space.positions(K, self.dilated(t, i, r_t) if space.Fraw is not None else None)
+                feas = positions(i)
                 if len(feas) == 0:
                     continue
                 sc = score(feas, i, cen)
@@ -1523,6 +1575,84 @@ class Packer:
                 snapshots[n + 1] = PackState(n + 1, occ.copy(), raw.copy(), layer.copy(), cells.copy(), list(placed),
                                              list(unplaced), dict(copies), top_cur, top_occ)
         return placed, unplaced
+
+    def _pair_mask(self, t, i, j, r):
+        """(D, u0): a copy in orientation j on the same voxel layer as a copy in orientation i comes closer than the
+        gap (r voxels) to it where D[v - u + u0] (u, v: the two anchors) - the per-layer correlations of i's dilated
+        kernel with j's kernel over j's layers, summed (cached per template)"""
+        key = ("pair", i, j, r)
+        if key not in t.kernels:
+            Kd, Kj = self.dilated(t, i, r), self.kernel(t, j)[0]
+            kz = Kj.shape[2]
+            A = Kd[:, :, r:r + kz]                                 # i's dilated kernel over the layers of j
+            if A.shape[2] < kz:
+                A = np.concatenate([A, np.zeros(A.shape[:2] + (kz - A.shape[2],), A.dtype)], axis=2)
+            C = scipy.signal.fftconvolve(A.astype(np.float32), Kj[::-1, ::-1, :].astype(np.float32), mode="full",
+                                         axes=(0, 1))
+            t.kernels[key] = (C.sum(axis=2) > 0.5, (Kj.shape[0] - 1 + r, Kj.shape[1] - 1 + r))
+        return t.kernels[key]
+
+    def _room_layer(self, t, i, js, r, Mi, maps):
+        """the anchors of Mi (XY grid of orientation i's feasible anchors on one voxel layer) after which a second
+        copy still fits on that layer in one of the orientations js (maps(j): j's feasible anchors on the layer)"""
+        R = np.zeros_like(Mi)
+        if not Mi.any():
+            return R
+        for j in js:
+            Mj = maps(j)
+            nj = float(Mj.sum())
+            if nj < 0.5:
+                continue
+            D, u0 = self._pair_mask(t, i, j, r)
+            # C[u] = the anchors of Mj a copy at u blocks
+            C = scipy.signal.fftconvolve(Mj.astype(np.float32), D[::-1, ::-1].astype(np.float32), mode="full")
+            ox, oy = D.shape[0] - 1 - u0[0], D.shape[1] - 1 - u0[1]
+            R |= Mi & (nj - C[ox:ox + Mi.shape[0], oy:oy + Mi.shape[1]] > 0.5)
+            if np.array_equal(R, Mi):
+                break
+        return R
+
+    def _room_score(self, t, i, fam, feas, sc, r, remaining, w, layer_map):
+        """U-GROUP look-ahead (ROOM_W): w at a position after which the copy's level - a new one, or one below its
+        quota (level_quota over the family's locked Z spins, also for the first copy) that the remaining copies would
+        fill further - has no XY room left for the next copy in any Z spin of the family (family_set), on a layer that
+        can hold two side by side. So the copy that opens a level does not take its middle. Only the layers of the
+        best positions are checked (the layer of the current best, until the best lies on a checked layer, at most
+        ROOM_LAYERS); a layer where no position leaves room gets no penalty, so neither the height choice nor fitting
+        changes."""
+        out = np.zeros(len(feas))
+        if not len(feas):
+            return out
+        quota = fam["quota"] if fam is not None else level_quota(t, i, self.ctx, t.qty)[0]
+        if quota <= 1:
+            return out
+        if fam is not None:
+            elo = orient_ext(t, i)[0]
+            o = self.kernel(t, i)[1]
+            zb = feas[:, 2] * self.pitch + (elo - o)[2]
+            tol = max(LEVEL_TOL, 0.5 * self.pitch)
+            Dz = np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :])
+            j, dl = np.argmin(Dz, axis=1), np.min(Dz, axis=1)
+            after = np.where(dl < tol, fam["counts"][j] + 1, 1)    # copies on the level with this one
+        else:
+            after = np.ones(len(feas), int)
+        need = np.minimum(quota, after + remaining) > after
+        if not need.any():
+            return out
+        js = self.family_set(t, fam["ref"] if fam is not None else i)    # the next copy's orientations
+        checked = set()
+        for _ in range(ROOM_LAYERS):
+            b = int(np.argmin(sc + out))
+            z = int(feas[b, 2])
+            if z in checked or not need[b]:
+                break
+            checked.add(z)
+            R = self._room_layer(t, i, js, r, layer_map(i, z), lambda j: layer_map(j, z))
+            if not R.any():
+                continue                                     # the layer holds no two copies: no penalty there
+            sel = np.flatnonzero((feas[:, 2] == z) & need)
+            out[sel[~R[feas[sel, 0], feas[sel, 1]]]] = w
+        return out
 
     def _group_score(self, t, i, fam, feas, cx, cy):
         """placement cost of a grouped copy (U-GROUP, P-NOARRAY; HP56 p17): attraction to the family centre, its
