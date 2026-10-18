@@ -233,15 +233,17 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    cross-section pass may use.
 4. **Greedy placement.** Parts are placed one after the other at the best free position of a voxel search (FFT
    correlation), with the placement rules of each class: sensitive parts towards the centre, away from the border,
-   warpage-prone and accurate parts low, grouped copies side by side on one level, and a thermal term against
-   peaks, a heavy start and jumps of the fused area. Every position is confirmed with an exact distance check (FCL).
+   warpage-prone and accurate parts low, grouped copies side by side on one level (a copy that opens a level leaves
+   room there for the next one), and a thermal term against peaks, a heavy start and jumps of the fused area. Every
+   position is confirmed with an exact distance check (FCL).
 5. **Global optimizer** (`knapsack_optimizer.py`). Parallel tempering: several chains change the order of the copies,
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
-   gene (floor weight, corner bias, thermal strength), decode each candidate with the greedy placer on a coarse
-   grid, accept by the build score J at their
-   temperature, and exchange states between rounds. The best layouts are decoded again at full resolution with
-   the exact check.
-6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J.
+   gene (floor weight, corner bias, thermal strength, room look-ahead), decode each candidate with the greedy
+   placer on a coarse grid, accept by the build score J at their temperature, and exchange states between rounds.
+   The best layouts are decoded again at full resolution with the exact check.
+6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J. Then the **level merge**: a grouped family
+   with more levels than it needs gets two of its levels re-placed together on one layer when there is room (flat
+   parts no higher than before unless they stay in the lowest quarter of the build).
 7. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
    never accepts a move that raises the largest jump or peak, and stays within the current height plus the
    scarcity allowance.

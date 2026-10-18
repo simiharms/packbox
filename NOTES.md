@@ -65,8 +65,9 @@ changed" below).
 Packing is NP-hard, so no practical program can promise the global optimum. What knapsack 3 does about it:
 
 * **Search:** parallel tempering over the order of the copies, one orientation gene and one placement-policy gene
-  per copy, and a strategy gene (floor weight, corner bias, thermal strength); replica exchange between chains; the best layouts are decoded again at full
-  resolution with the exact gap check, then compacted (ruin & recreate) and smoothed by the cross-section pass.
+  per copy, and a strategy gene (floor weight, corner bias, thermal strength, room look-ahead of grouped copies);
+  replica exchange between chains; the best layouts are decoded again at full resolution with the exact gap check,
+  then compacted (ruin & recreate), split grouped levels merged, and smoothed by the cross-section pass.
 * **Evidence** (testbench trap jobs, built so that greedy placement fails): two critical 60 x 60 x 30 mm blocks in a
   narrow box — greedy 1 of 2 placed, v3 2 of 2 (J 1205 -> 195); two 150 x 100 x 3 mm plates and ten brackets in a
   low box — greedy 9 of 12, v3 12 of 12 with the plates stacked (J 3250 -> 261).
