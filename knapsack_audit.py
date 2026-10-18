@@ -126,9 +126,11 @@ INVARIANTS = {
     "INV-summary": ("Summary keys consistent with the layout: counts, objective J, optimizer, templates, v4 settings "
                     "(HP rule book only, no Z-stagger)", ["PB", "DESIGN 3.4-3.8"]),
     "ORI-optimal": ("Final orientation within the quality tolerance of the rule-book optimum (two-stage, O-XSEC incl.; "
-                    "relaxed parts within the relaxed search's tolerance)", ["PB", "DESIGN 2 (orientation_penalties)"]),
+                    "relaxed parts within the relaxed search's tolerance, leftover copies in a rejected orientation "
+                    "WARN)", ["PB", "DESIGN 2 (orientation_penalties)"]),
     "ORI-lock": ("Orientation lock: every copy within its part's best orientation + the quality tolerance unless the "
-                 "part is listed in relaxed_orientation; stair-stepping share of the chosen vs. the best orientation",
+                 "part is listed in relaxed_orientation, and then no more copies above the lock than the locked search "
+                 "left over; stair-stepping share of the chosen vs. the best orientation",
                  ["HP56 p7", "HP56 p24", "HP56 p11 (keep the orientation constant)", "PB (tolerance)"]),
     "AMB": ("Orientation ties between physically different orientations (AMBIG when a guide conflict spans the rules "
             "pulling apart, INFO for a tie of the rule book's weights); conflicts that applied", ["CONFLICTS K1-K31"]),
@@ -315,6 +317,8 @@ class _Audit:
         self.H_used = max((g["hi"][2] for g in self.geo), default=0.0)
         rel = self.summ.get("relaxed_orientation")
         self.relaxed = set(rel) if isinstance(rel, (list, tuple, set)) else set()
+        stg = (self.summ.get("objective") or {}).get("stages") if isinstance(self.summ.get("objective"), dict) else None
+        self.stages = [str(x.get("stage", "")) for x in stg if isinstance(x, dict)] if isinstance(stg, list) else []
 
     # ---- rows
     def add(self, rule, part, status, value="", expected="", note=""):
@@ -604,6 +608,19 @@ class _Audit:
         """(total, terms) of an orientation with the exact O-XSEC term"""
         return pr.hp_penalty(t, R, prio, with_xsec=True)
 
+    def leftover(self, k):
+        """copy k was placed by the engine's leftover refill (knapsack_core.pack, stage 'leftover'): copies left over
+        at the end try the part's best rejected orientations (t.reserve), appended after the others in that order -
+        no tolerance bounds them, so ORI-optimal judges such a copy by its listing in relaxed_orientation"""
+        if "leftover" not in self.stages:
+            return False
+        t = self.placed[k].template
+        res, ors = list(getattr(t, "reserve", None) or []), list(getattr(t, "orients", None) or [])
+        n0, oi = len(ors) - len(res), int(getattr(self.placed[k], "orient_index", -1))
+        if not res or n0 < 0 or not n0 <= oi < len(ors):
+            return False
+        return all(np.abs(np.asarray(ors[n0 + j], float) - np.asarray(r[0], float)).max() <= 1e-9 for j, r in enumerate(res))
+
     def c_orientation(self):
         by_t = {}
         for k in self.parts:
@@ -616,14 +633,15 @@ class _Audit:
             t = self.placed[ks[0]].template
             groups = {}
             for k in ks:                                          # copies with the same up direction: one evaluation
-                groups.setdefault(tuple(np.round(self.geo[k]["R"][2], 3)), []).append(k)
+                groups.setdefault((tuple(np.round(self.geo[k]["R"][2], 3)), self.leftover(k)), []).append(k)
             for gk in groups.values():
                 self.guarded(("ORI-optimal", "INV-spin", "ISSUES") + ORIENT_IDS, t.name, self._orient_part, t, gk)
 
     def _orient_part(self, t, ks):
         s, info = self.s, t.info
         R = self.geo[ks[0]]["R"]
-        label = t.name if len(ks) == 1 else f"{t.name} ({len(ks)} copies)"
+        left = self.leftover(ks[0])                               # c_orientation: leftover copies are a group of their own
+        label = (t.name if len(ks) == 1 else f"{t.name} ({len(ks)} copies)") + (" leftover" if left else "")
         prio = pr.part_weights(t, s)
         q = pr.part_quality(t, s)
         sh = pr.part_shares(t, s)
@@ -641,7 +659,14 @@ class _Audit:
             regret = tot - best
             st = "PASS" if regret <= tol + 0.03 else "FAIL"
             note = ""
-            if st == "FAIL" and t.name in self.relaxed and regret <= max(tol, RELAX_TOL[1]) + 0.03:
+            if st == "FAIL" and left:
+                # the leftover refill: copies still left over at the end take one of the best rejected orientations
+                st, note = ("WARN", "leftover copy (stage 'leftover'): it fit in none of the searched orientations, the "
+                            "refill placed it in one of the part's best rejected orientations (no tolerance bound); "
+                            f"top terms: {self._top(terms, prio)}") if t.name in self.relaxed else \
+                           ("FAIL", "engine bookkeeping: a copy in a leftover orientation, but the part is not listed in "
+                            "relaxed_orientation")
+            elif st == "FAIL" and t.name in self.relaxed and regret <= max(tol, RELAX_TOL[1]) + 0.03:
                 # L0 before O-*: copies that fit in no locked orientation may take a relaxed one (relax_orientation)
                 st, note = "WARN", (f"relaxed orientation (summary relaxed_orientation): the copies did not fit in the "
                                     f"orientations within {tol:.2f} of the best; the relaxed search allows up to "
@@ -1034,7 +1059,9 @@ class _Audit:
     def c_lock(self):
         """the orientation lock of v4: every copy keeps its part's rule-book best orientation within the quality
         filter's tolerance (orient_tol: 0.05 from quality 0.5 up) and its Z spins, unless the engine lists the part in
-        summary relaxed_orientation (copies that fit in no locked orientation, L0 before O-*). Engine bookkeeping:
+        summary relaxed_orientation (copies that fit in no locked orientation, L0 before O-*) - and then, when the engine
+        reports relaxed_search, no more of its copies above the lock than the locked search left over (a relaxed
+        orientation is only the fallback of a copy that fits in no locked one). Engine bookkeeping:
         every copy's penalty <= t.pen_lock, pen_lock >= the best penalty + orient_tol(q). Then the owner's question
         'did you really avoid stair-stepping?': the O-STAIR share of the chosen orientation vs. the best one, per part
         and over the build (rule-book terms recomputed on the final R)."""
@@ -1044,6 +1071,10 @@ class _Audit:
         if not by_t:
             return self.na("ORI-lock", "nothing placed")
         relax_on = bool(getattr(self.s, "relax_orientation", True))
+        # summary relaxed_search: the copies the locked search (every copy within its lock) left over per part; a relaxed
+        # orientation is the fallback of a copy that fits in no locked one, so only that many copies may change
+        rs = self.summ.get("relaxed_search")
+        left_n = rs.get("locked_unplaced") if isinstance(rs, dict) and isinstance(rs.get("locked_unplaced"), dict) else None
         n_all = a_chosen = a_best = 0.0
         for ks in by_t.values():
             t = self.placed[ks[0]].template
@@ -1092,8 +1123,20 @@ class _Audit:
                                  "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
                                  ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5 else
                                   f"quality {q:.2f} < 0.5: the filter allows worse orientations for the packing"))
+                    elif relaxed and relax_on and left_n is not None and len(above) > int(left_n.get(t.name) or 0):
+                        # more copies changed than needed: a locked copy took a relaxed orientation. A relaxed copy of
+                        # another part may have taken the room of a locked one (it then fits in no locked orientation)
+                        nl, oth = int(left_n.get(t.name) or 0), sorted(self.relaxed - {t.name})
+                        self.add("ORI-lock", label, "WARN" if oth else "FAIL",
+                                 val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}; the locked search "
+                                 f"left {nl} over", f"copies above the lock <= the {nl} the locked search left over",
+                                 (f"relaxed copies of {', '.join(oth[:3])}{' ...' if len(oth) > 3 else ''} may have "
+                                  "taken the room of locked ones" if oth else
+                                  "relaxed orientations beyond the copies that need one: only copies that fit in no locked "
+                                  "orientation may change") + ": " + ", ".join(n for n, _ in above[:4]))
                     elif relaxed and relax_on:
-                        self.add("ORI-lock", label, "WARN", val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}",
+                        self.add("ORI-lock", label, "WARN", val + f"; {len(above)} relaxed, up to +{max(d for _, d in above):.2f}"
+                                 + (f"; the locked search left {int(left_n.get(t.name) or 0)} over" if left_n is not None else ""),
                                  "every copy <= pen_lock unless the part is relaxed",
                                  "relaxed_orientation: copies that fit in no locked orientation (L0 before O-*), each "
                                  "charged per unit above the lock: " + ", ".join(n for n, _ in above[:4]))
