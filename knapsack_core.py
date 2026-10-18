@@ -2465,14 +2465,17 @@ def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
     """P-FLOOR with floor mode 'always' (floor first, whatever the scarcity): every part that is not a copy of a
     grouped family (a family keeps its common levels, U-GROUP) is lowered straight down as far as the exact check
     allows, bottom parts first. The objective has no gravity term, so the optimizer may leave a small part floating
-    where it smooths the fused-area profile; with 'always' the floor wins - but a move that makes the start of the
-    build or a peak of the fused area worse than before (and above its limit) is undone (P-JUMPS, L4 before L5)."""
+    where it smooths the fused-area profile; with 'always' the floor wins - but a move that makes the start or the
+    finish of the build or a peak of the fused area worse than before (and above its limit) is undone (P-JUMPS, L4
+    before L5): lowering a part the cross-section pass lifted to cover a large top cross-section must not leave that
+    cross-section as the finish again."""
     log = log or (lambda *a: None)
     res = dict(moves=0, lowered_mm=0.0, refused=0)
     floor = float(pk.lim_lo[2])
     PX = float(ctx.settings.peak_x)
-    th = lambda: (lambda j: (j["peak_max"], j["onset_max"]))(jump_terms(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw))
-    pk0, on0 = th()
+    th = lambda: (lambda j: (j["peak_max"], j["onset_max"], j["finish_max"]))(
+        jump_terms(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw))
+    pk0, on0, fi0 = th()
     for p in sorted(placed, key=lambda q: float(q.lo[2])):
         if cancel and cancel():
             raise Cancelled()
@@ -2502,12 +2505,12 @@ def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
         saved = (p.t, p.lo, p.hi, p.gap, p.obj, p.abc)
         p.t, p.lo, p.hi, p.gap, p.obj = p.t + off, p.lo + off, p.hi + off, chk[0], chk[1]
         p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(dz / pk.pitch))) if p.abc else p.abc
-        pk1, on1 = th()
-        if (pk1 > max(pk0, PX) + 1e-6) or (on1 > max(on0, ONSET_X) + 1e-6):
+        pk1, on1, fi1 = th()
+        if pk1 > max(pk0, PX) + 1e-6 or on1 > max(on0, ONSET_X) + 1e-6 or fi1 > max(fi0, ONSET_X) + 1e-6:
             p.t, p.lo, p.hi, p.gap, p.obj, p.abc = saved
             res["refused"] += 1
             continue
-        pk0, on0 = max(pk0, pk1), max(on0, on1)
+        pk0, on0, fi0 = max(pk0, pk1), max(on0, on1), max(fi0, fi1)
         res["moves"] += 1; res["lowered_mm"] = round(res["lowered_mm"] - dz, 1)
         log(f"    settle: {p.name:28s} {dz:+6.1f} mm -> bottom {p.lo[2]:6.1f} mm")
         if on_move is not None:
