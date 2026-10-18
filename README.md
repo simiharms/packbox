@@ -31,7 +31,7 @@ costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weig
   a relaxed orientation costs extra per copy, so only the copies that need it change.
 * **Thermal quality while placing.** The placement avoids peaks of the fused area, a heavy start and jumps between
   layers, measured against the job's reference area (part volume / compact height); the build score also wants a
-  small finish (HP56 p6, HP tips & tricks). On the example job the largest fused-area peak halves and the first
+  small finish (HP56 p6; HP tips & tricks, excerpt). On the example job the largest fused-area peak halves and the first
   layers carry a quarter of v3's area.
 * **Grouping per part only.** Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a further
   level only when the plane is full, with a similar number of copies per level; later passes move a level only as a

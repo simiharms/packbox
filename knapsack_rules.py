@@ -205,7 +205,7 @@ RULES = [
          rule="Minimize Z, long parts along Y; big -> horizontal (flat), small -> 'vertical (sideways)', i.e. on its "
               "side; natural cooling +50 %, bottom of the bucket.",
          impl="Long axis horizontal. A strip (mid >= 1.5 x thin dimension) stands on its edge when small and lies flat "
-              "when big. 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17; HP56 does not define it).",
+              "when big. 'Big' = longest dimension > big_part_mm (default 200 mm, from HP17 - excerpt; HP56 does not define it).",
          terms=["long"], conflicts=["K2", "K20"]),
     dict(id="O-LONGY", level=2, scope="orientation", title="Long parts along Y",
          sources=["HP56 p14"],
@@ -242,7 +242,7 @@ RULES = [
     dict(id="O-MATSURF", level=2, scope="orientation", title="Material-specific horizontal faces",
          sources=["HP56 p30", "FAM-TPU (TPU: avoid large horizontal cross-sections)"],
          rule="PA12W: avoid down-facing surfaces parallel to the bed. PA12FR: avoid horizontal top surfaces. TPU "
-              "(not covered by HP56; Forward AM): avoid large horizontal cross-sections.",
+              "(not covered by HP56; Forward AM, excerpt): avoid large horizontal cross-sections.",
          impl="PA12W: horizontal down-facing area; PA12FR: capillarity term x1.4; TPU: horizontal area (up and down).",
          terms=["matsurf", "top"], conflicts=["K23", "K31"]),
     # ---- placement / holistic
@@ -319,6 +319,20 @@ RULES = [
          rule="20-30 deg C, 50-70 % RH for PA12; powder quality; fresh ratio as specified (porosity).",
          impl="Checklist in the report.", terms=[], conflicts=[]),
 ]
+# The partner documents were read as search excerpts only (see the module docstring): every rule source taken from
+# one of them carries the mark, so RULES.md, the app's rule table, the audit rows and the report say so wherever
+# they print the source.
+EXCERPT_SOURCES = ("HP17", "HPDG", "HPSS", "HP1200", "FAM-TPU")
+
+
+def _mark_excerpt(src: str) -> str:
+    if src.split(" ")[0].rstrip(":") not in EXCERPT_SOURCES or "excerpt" in src:
+        return src
+    return src[:-1] + "; excerpt)" if src.endswith(")") else src + " (excerpt)"
+
+
+for _r in RULES:
+    _r["sources"] = [_mark_excerpt(s) for s in _r["sources"]]
 RULE_BY_ID = {r["id"]: r for r in RULES}
 
 # =========================================================================== conflicts and their resolution
@@ -421,8 +435,8 @@ CONFLICTS = [
          resolution={"hp": "PA12W: cosmetic faces down and tilted >= 10-15 deg."}),
     dict(id="K24", title="Fused-area thresholds",
          hp="HP56 p6: avoid drastic changes of the printed area per layer (no number).",
-         other="HP17: start and finish with a small area to fuse (no number). No HP or partner document gives a "
-               "limit per layer.",
+         other="HP17: start and finish with a small area to fuse (no number; excerpt). No HP or partner document gives "
+               "a limit per layer.",
          resolution={"hp": "knapsack defaults, adjustable: > 40 % within 1 mm (50 % Fast) and > 25 % within 5 mm are "
                            "jumps; layers above 1.5x the reference area are peaks; the first and last 3 mm should "
                            "stay below the reference area."}),
@@ -468,7 +482,8 @@ UNDEFINED_TERMS = {
                   "of that diameter fill (voxel distance transform, near-limit voxels by their distance to the "
                   "surface). Half, because the dense rules are about thermal mass: a part with a few thick bosses but "
                   "4 mm walls elsewhere is not dense.",
-    "big part": "HP56 p18 does not define it. knapsack: longest dimension > big_part_mm (default 200 mm, HP17's threshold).",
+    "big part": "HP56 p18 does not define it. knapsack: longest dimension > big_part_mm (default 200 mm, HP17's threshold - "
+                "excerpt).",
     "thin & long": "Longest / middle dimension >= 10 (HP56 p13).",
     "flat & thin": "Middle / smallest dimension >= 10 (HP56 p11).",
     "flat panel": "Flat & thin with span >= 100 mm or a planar face >= 80 cm2 (knapsack class, no rule of its own).",

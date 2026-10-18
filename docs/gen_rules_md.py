@@ -25,8 +25,9 @@ def main():
     L.append("## Sources\n")
     L.append(table([(k, v) for k, v in pr.SOURCES.items()], ["key", "document"]))
     L.append("\nHP56 page numbers are the PDF pages of the HP document; HP56 is quoted from the document itself. The "
-             "other HP and HP-partner documents could only be read as search excerpts so far: those statements are "
-             "marked '(excerpt)' and their wording and page are to be checked. PB marks knapsack defaults for numbers "
+             "other HP and HP-partner documents could only be read as search excerpts so far: the table above calls them "
+             "excerpts, every statement taken from them is marked 'excerpt' (rule sources, conflicts, definitions), "
+             "and their wording and page are to be checked. PB marks knapsack defaults for numbers "
              "HP does not give - they are settings.\n")
     L.append("## Hierarchy: which rule wins\n")
     L.append("When two rules pull a part in different directions, the higher level wins. Inside levels 2 and 3 the "

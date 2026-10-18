@@ -101,7 +101,8 @@ Thresholds below are the audit's (`knapsack_audit.py`); "weight" is the part's g
 (`knapsack_rules.part_weights`). An orientation rule that is not met gives WARN when its weight is >= 0.5 for the
 part's goals (the note says whether the rule-book best candidate misses it too or which heavier terms it was traded
 against), INFO when the weight is lower. Orientation rules are judged once per template and up direction. Sources
-are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = knapsack default, USER = the owner's decision).
+are the rule book's (HP56 pages; HP17, HPDG, HPSS, HP1200, FAM-TPU = HP and partner documents known from search
+excerpts only; PB = knapsack default; USER = the owner's decision).
 
 ### L0 hard constraints and invariants
 
@@ -137,8 +138,8 @@ are the rule book's (HP56 pages, HP17, HPDG, HPSS, HP1200, FAM-TPU, PB = knapsac
 | AMB | candidates within 0.03 (2 %) of the best with up axes > 25 deg apart and different terms | one clear optimum | AMBIG: tie, the terms pulling apart and a conflict listed by two of their rules; INFO 'rule-book tie' otherwise | CONFLICTS |
 | O-STAIR | stair (shallow up x1, down x0.3, plus x2 for 0-1 deg: x3 up / x2.3 down) | <= 5 % | - (K1 noted for flat parts) | HP56 p7, p24, HP17 |
 | O-CAPIL | top (near-horizontal up-facing area) | <= 10 % | - | HP56 p28, HP17 |
-| O-LAST | last (planar up faces in the top 3 mm) | <= 8 % | - | HP56 p7, p10, p18, p28, p33, HP17 |
-| O-FIRST | first (planar down faces in the bottom 3 mm) | <= 8 % | K3 when no candidate has both a small start and no overhang | HP56 p28-29 Fig 27, HP17 |
+| O-LAST | last (planar up faces in the top 3 mm, H/4 for parts below 12 mm) | <= 8 % | - | HP56 p7, p10, p18, p28, p33, HP17 |
+| O-FIRST | first (planar down faces in the bottom 3 mm, H/4 below 12 mm) | <= 8 % | K3 when no candidate has both a small start and no overhang | HP56 p28-29 Fig 27, HP17 |
 | O-XSEC | xsec (part's own area profile) | <= 0.05 | - | HP56 p6 Fig 2, p13, PB |
 | O-BLEED | bleed (flat overhang above the base) | <= 5 % | (K3, see O-FIRST) | HP56 p26 Fig 23 |
 | O-HEIGHT | height / length | <= lowest candidate + 0.05 | - | HP56 p18-20 |

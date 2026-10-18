@@ -11,8 +11,8 @@ changed" below).
 
 * **Sources:** the shop-handbook rules of v3 are gone. The rules come from HP56 (the 5600 guide, quoted from the PDF)
   and from HP / HP-partner documents (HP tips & tricks 2017 hosted by Cimquest, HP's design guide, SmartStream,
-  Forward AM for TPU). Those partner documents could not be opened from here, only search excerpts: RULES.md marks
-  them "(excerpt)" - please check their wording before you rely on them. Where HP gives no number (fused-area
+  Forward AM for TPU). Those partner documents could not be opened from here, only search excerpts: RULES.md, the app's rule
+  table and the report mark them "excerpt" - please check their wording before you rely on them. Where HP gives no number (fused-area
   limits, floor and top clearance) knapsack uses a labelled default that you can change.
 * **Orientation:** from quality 0.5 up every copy keeps the rule-book best orientation that the Parts step shows
   (only rotations about Z vary). Only if copies do not fit, a second search relaxes the orientation of those parts
@@ -20,7 +20,7 @@ changed" below).
   summary key `relaxed_orientation` and the report list them.
 * **Thermal quality:** the placement itself now avoids peaks, a heavy start and interior jumps of the fused area,
   measured against the job's reference area (part volume / compact height); the build score also wants a small
-  finish (HP56 p6, HP17). The thermal strength is a search gene, so fitting every part still comes first.
+  finish (HP56 p6; HP17, excerpt). The thermal strength is a search gene, so fitting every part still comes first.
 * **Grouping:** per part only. Grouped copies lie side by side with their bottoms in one plane (HP56 p17); a second
   level only when the first is full, with a similar number of copies; later passes move a family only as a whole.
   v3's Z-stagger is gone.
@@ -54,7 +54,7 @@ changed" below).
 | Thin & long parts | HP56 p18 "vertical (sideways)" read as *on its side*: long axis horizontal along Y; a small strip stands on its edge, a big one lies flat | K2, O-LONG |
 | Holes / threads critical | An L1 requirement: full weight 3 from 10° of tilt, so a critical bore stays vertical in every goal | U-HOLES |
 | Dense part | At least half of the material lies inside walls thicker than `dense_wall` (default 10 mm; HP56 itself names 10, 15 and 15-20 mm in different places) | O-DENSE, UNDEFINED_TERMS |
-| Gaps | Default 5 mm (HP56 p5), never below 3 mm (L0; HP's design guide allows 3 mm); dense parts 10 mm; no TPU special case (HP gives none) | C-GAP, K13 |
+| Gaps | Default 5 mm (HP56 p5), never below 3 mm (L0; HP's design guide allows 3 mm - excerpt); dense parts 10 mm; no TPU special case (HP gives none) | C-GAP, K13 |
 | Wall clearances | Side walls 10 mm (HP56 p39: avoid the 10-15 mm edge); floor 5 mm and top 10 mm are knapsack defaults | C-BOX, K15 |
 | Build score J | One function judges every layout. Fitting every part (1000 each) comes first; then height (scaled by scarcity), orientation quality, the thermal profile (20), homogeneity, centre, low, grouping | DESIGN 3.4, `docs/rule_weights.html` |
 
