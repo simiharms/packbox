@@ -717,17 +717,40 @@ def family_levels(zb, tol=LEVEL_TOL):
     return lab, [float(np.median(zb[lab == k])) for k in range(int(lab.max()) + 1 if len(zb) else 0)]
 
 
+def grid_pitch(s):
+    """voxel pitch of the exact packer (mm): Settings.pitch, else the box's longest side / 150 (0.5 .. 5 mm)"""
+    return float(s.pitch) if s.pitch else float(np.clip(max(float(b) for b in s.box) / 150.0, 0.5, 5.0))
+
+
+def part_parallel(t, s):
+    """C-PARALLEL (HP56 p19): many identical flat parts with parallel main faces are treated as dense"""
+    return bool((t.info or {}).get("plate")) and t.qty >= 4 and part_shares(t, s)["mechanical"] >= 0.5
+
+
+def part_gap(t, s):
+    """the gap a part keeps to its neighbours (mm): its own or the job's gap, never below GAP_MIN (L0 C-GAP, K13), at
+    least dense_gap for dense parts and C-PARALLEL plates (HP56 p5, p7, p15: massive parts >= 10 mm apart)"""
+    g = max(float((t.rules or {}).get("gap") or s.gap), GAP_MIN)
+    if ((t.info or {}).get("dense") or part_parallel(t, s)) and s.dense_gap:
+        g = max(g, float(s.dense_gap))
+    return g
+
+
 def level_quota(t, i, ctx, n):
     """(copies per level, levels) of a grouped family of n copies in orientation i: as many side by side in one plane
-    as the usable floor holds in a grid (footprint + gap, either way round), with GROUP_SPLIT also no more than the
-    level's fused area allows (LEVEL_FILL x peak_x x reference area over the copy's largest cross-section); the
-    levels are then filled evenly (HP56 p17: a similar number at each level) - 7 copies at 3 per level: 3 / 2 / 2"""
+    as the usable floor holds in a grid (footprint + the spacing the voxel packer keeps, either way round), with
+    GROUP_SPLIT also no more than the level's fused area allows (LEVEL_FILL x peak_x x reference area over the copy's
+    largest cross-section); the levels are then filled evenly (HP56 p17: a similar number at each level) - 7 copies
+    at 3 per level: 3 / 2 / 2. The spacing is the part's gap (part_gap: dense parts 10 mm) as the exact packer keeps
+    it - r = Packer.dil_of(gap) empty voxels, (r + 1) x pitch between the parts - not the bare gap: a quota the packer
+    cannot reach charges J for levels no layout avoids."""
     if n <= 1:
         return max(n, 1), 1
     s = ctx.settings
     lo, hi = orient_ext(t, i)
     f = hi[:2] - lo[:2]
-    g = max(float((t.rules or {}).get("gap") or s.gap), GAP_MIN)
+    pf = grid_pitch(s)
+    g = (math.ceil((part_gap(t, s) + 0.75 * pf) / pf) + 1) * pf
     W = np.array(s.box[:2], float) - 2 * s.wall_xy + g
     q = max(1, max(int(W[0] // (a + g)) * int(W[1] // (b + g)) for a, b in ((f[0], f[1]), (f[1], f[0]))))
     if GROUP_SPLIT and ctx.A_ref:
@@ -902,7 +925,7 @@ class Packer:
     def __init__(self, settings: Settings, log=print, progress=None, cancel=None, ctx=None):
         s = self.s = settings
         self.box = np.array(s.box, float)
-        self.pitch = float(s.pitch) if s.pitch else float(np.clip(self.box.max() / 150.0, 0.5, 5.0))
+        self.pitch = grid_pitch(s)
         self.N = np.floor(self.box / self.pitch).astype(int)
         wxy = math.ceil(s.wall_xy / self.pitch)
         self.w_lo = np.array([wxy, wxy, math.ceil(s.wall_z / self.pitch)])          # floor clearance
@@ -937,14 +960,10 @@ class Packer:
 
     # ---- per template
     def part_gap(self, t: Template):
-        g = max(float(t.rules.get("gap") or self.s.gap), GAP_MIN)   # L0 C-GAP (K13): the floor holds per part too
-        if (t.info.get("dense") or self.parallel(t)) and self.s.dense_gap:
-            g = max(g, float(self.s.dense_gap))              # HP56 p5, p7, p15: massive parts >= 10 mm apart
-        return g
+        return part_gap(t, self.s)
 
     def parallel(self, t: Template):
-        """C-PARALLEL (HP56 p19): many identical flat parts with parallel main faces are treated as dense"""
-        return bool(t.info.get("plate")) and t.qty >= 4 and part_shares(t, self.s)["mechanical"] >= 0.5
+        return part_parallel(t, self.s)
 
     def dil_of(self, gap):
         """voxels of dilation for a gap: conservative, the exact check confirms it. A decoder grid (approx = pitch of
@@ -2380,47 +2399,61 @@ SNAP_MM = 15.0                      # a grouped copy this close to another level
 
 
 def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
-    """U-GROUP: a copy of a grouped family whose bottom lies within SNAP_MM of a fuller level of its family moves
-    straight up or down onto that level when the exact check allows and J does not rise - so the copies of a level
-    share one plane (bottoms within LEVEL_TOL), not a few mm apart."""
+    """U-GROUP: a level of a grouped family whose copies' bottoms all lie within SNAP_MM of a level with at least as
+    many copies moves straight up or down onto that level - as one move: every copy of the level is shifted and exact
+    checked, then J is compared once, and the move is undone unless every copy fits and J does not rise (moving one
+    copy of a level of several only makes the levels uneven, so copy by copy a level of 2+ would never merge). So the
+    copies of a level share one plane (bottoms within LEVEL_TOL), not a few mm apart."""
     log = log or (lambda *a: None)
     res = dict(moves=0)
     fams = {}
     for p in placed:
         if ctx.part(p.template)["grouped"]:
             fams.setdefault(id(p.template), []).append(p)
+
+    def shift(p, dz):
+        """move copy p by dz (mm) if the exact check allows; returns the saved state or None"""
+        off = np.array([0.0, 0.0, dz])
+        if p.lo[2] + dz < pk.lim_lo[2] - 1e-6 or p.hi[2] + dz > pk.lim_hi[2] + 1e-6:
+            return None
+        chk = pk.check(p.template, p.R, p.t + off, p.lo + off, p.hi + off, [q for q in placed if q is not p], p.gap_req)
+        if chk is None:
+            return None
+        saved = (p.t, p.lo, p.hi, p.gap, p.obj, p.abc)
+        p.t, p.lo, p.hi, p.gap, p.obj = p.t + off, p.lo + off, p.hi + off, chk[0], chk[1]
+        p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(dz / pk.pitch))) if p.abc else p.abc
+        return saved
+
     for ps in fams.values():
         if len(ps) < 2:
             continue
-        for _ in range(3):
+        for _ in range(len(ps)):                    # every move merges a level: at most one per copy
             moved = False
             lab, lv = family_levels([float(p.lo[2]) for p in ps])
             cnt = np.bincount(lab, minlength=len(lv))
-            for k, p in enumerate(ps):
-                if cancel and cancel():
-                    raise Cancelled()
-                own = lab[k]
+            for own in sorted(range(len(lv)), key=lambda j: (cnt[j], j)):          # the smallest level first
+                mem = [p for k, p in enumerate(ps) if lab[k] == own]
                 targets = sorted((j for j in range(len(lv)) if j != own and cnt[j] >= cnt[own]
-                                  and abs(lv[j] - float(p.lo[2])) <= SNAP_MM), key=lambda j: (-cnt[j], abs(lv[j] - float(p.lo[2]))))
+                                  and all(abs(lv[j] - float(p.lo[2])) <= SNAP_MM for p in mem)),
+                                 key=lambda j: (-cnt[j], abs(lv[j] - lv[own])))
                 for j in targets:
-                    dz = lv[j] - float(p.lo[2])
-                    off = np.array([0.0, 0.0, dz])
-                    if p.lo[2] + dz < pk.lim_lo[2] - 1e-6 or p.hi[2] + dz > pk.lim_hi[2] + 1e-6:
-                        continue
-                    others = [q for q in placed if q is not p]
-                    chk = pk.check(p.template, p.R, p.t + off, p.lo + off, p.hi + off, others, p.gap_req)
-                    if chk is None:
-                        continue
+                    if cancel and cancel():
+                        raise Cancelled()
                     J0 = objective(placed, unplaced, ctx)[0]
-                    saved = (p.t, p.lo, p.hi, p.gap, p.obj, p.abc)
-                    p.t, p.lo, p.hi, p.gap, p.obj = p.t + off, p.lo + off, p.hi + off, chk[0], chk[1]
-                    p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(dz / pk.pitch))) if p.abc else p.abc
-                    if objective(placed, unplaced, ctx)[0] > J0 + 1e-6:
+                    done = []
+                    for p in mem:
+                        dz = lv[j] - float(p.lo[2])
+                        saved = shift(p, dz)
+                        if saved is None:
+                            break
+                        done.append((p, dz, saved))
+                    if len(done) == len(mem) and objective(placed, unplaced, ctx)[0] <= J0 + 1e-6:
+                        res["moves"] += len(done); moved = True
+                        for p, dz, _ in done:
+                            log(f"    level snap: {p.name:28s} {dz:+6.1f} mm -> bottom {p.lo[2]:6.1f} mm")
+                        break
+                    for p, _, saved in reversed(done):
                         p.t, p.lo, p.hi, p.gap, p.obj, p.abc = saved
-                        continue
-                    res["moves"] += 1; moved = True
-                    log(f"    level snap: {p.name:28s} {dz:+6.1f} mm -> bottom {p.lo[2]:6.1f} mm")
-                    break
                 if moved:
                     break
             if not moved:
