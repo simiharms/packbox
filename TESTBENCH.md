@@ -49,8 +49,8 @@ code 1 when any row is FAIL or ERROR.
 
 | profile | single-part jobs (isolated) | holistic jobs and scenarios | traps | formats | budget per stage |
 |---|---|---|---|---|---|
-| quick | plate, bracket, rod_short, thinwall_box, mushroom, relief_emboss x balanced x q 0.5 | mix, tpu, pa12w, flat_parallel, group_plane, group_levels, thermal_ends, orient_lock, orient_relax | centre, hier_fit, hier_group, group_ring, nest_box, nest_closed, nest_lip, nest_ring | STL | 4 s, orientation search fast |
-| standard | all 16 classes x look / accuracy / mechanical x q 0.5 | mix, floor_always, floor_off, pa12w, tpu, scarce, flat_parallel, group_plane, group_levels, thermal_ends, jump_limits, orient_lock, orient_relax, orient_norelax | centre, plates, hier_fit, hier_group, group_ring, nest_box, nest_closed, nest_lip, nest_ring | STEP, STL, 3MF | 15 s |
+| quick | plate, bracket, rod_short, thinwall_box, mushroom, relief_emboss x balanced x q 0.5 | mix, tpu, pa12w, flat_parallel, group_plane, group_levels, thermal_ends, orient_lock, orient_relax | centre, hier_fit, hier_group, group_ring, nest_box, nest_tube, nest_closed, nest_lip, nest_ring | STL | 4 s, orientation search fast |
+| standard | all 16 classes x look / accuracy / mechanical x q 0.5 | mix, floor_always, floor_off, pa12w, tpu, scarce, flat_parallel, group_plane, group_levels, thermal_ends, jump_limits, orient_lock, orient_relax, orient_norelax | centre, plates, hier_fit, hier_group, group_ring, nest_box, nest_tube, nest_closed, nest_lip, nest_ring | STEP, STL, 3MF | 15 s |
 | full | all 16 classes x balanced / look / accuracy / mechanical x q 0.2 / 0.8 | all (+ dense_fr, critical) | all | STEP, STL, 3MF | 40 s |
 
 Every job runs with 1 attempt, `--workers` processes and the profile's time budget for the optimizer, the
@@ -97,14 +97,17 @@ judges every rule id at least once.
   | hier_group (HIER-GROUP) | 4 grouped plates 100 x 80 x 3 (upright) and 4 tubes D50 x 200; 380 x 284 x 380 | the plates on one level (U-GROUP, L1, before P-JUMPS, L4); the greedy placement alone too at `STRATEGIES[4]` (floor weight x2.5) and `STRATEGIES[10]` (thermal pull x2) |
   | group_ring (GROUP-RING) | 6 grouped annuli OD 146 / ID 126 / 3 mm with 2 F_lid_stem and 1 F_lower_leg (`test/*.stl`); 380 x 284 x 380 | as many base levels as the audit's needed count (2 rings side by side per level: 3), in the packing job and in the seed-0 greedy placement alone - a centred first ring (centre pull of warpage-prone parts) leaves 107 mm per side and blocks its level unless the placement looks ahead (v4 at 5ed1823: greedy [1, 1, 1, 1, 2]) |
   | nest_box (NEST-BOX) | an open box 120 x 120 x 70 (walls 4 mm, upright) and 4 cups 46 x 46 x 30; 150 x 150 x 100 | all 5 placed, every cup nested in the box (`knapsack_core.nest_share` >= 0.5) and listed in summary `nesting` with a direction (+Z); the same job with `nest_cavities` off places fewer copies or builds higher (a second row: the gain of nesting) |
+  | nest_tube (NEST-TUBE) | an open tube D50 / 42 x 200 (upright) and 2 solid pins D16 x 80 (dense: 10 mm gap); 75 x 75 x 225 | all 3 placed, both pins nested in the tube and listed with +-Z: the only room is inside, 13 mm around a pin, which the packer's conservative spacing (12 mm + a voxel) closes and the tight cavity search finds; with `nest_cavities` off the tube is left out (second row; v4: 2 / 3 as well) |
   | nest_closed (NEST-CLOSED) | a closed hollow box 120 x 120 x 70 (walls 4 mm) and 4 cups; 150 x 150 x 130 | all 5 placed, no cup in the closed void (it would be the lowest room) |
   | nest_lip (NEST-LIP) | a box 120 x 120 x 70 whose top has a 40 x 40 opening and 2 cups 46 x 46 x 30; 150 x 150 x 130 | all 3 placed, no pair that cannot come apart (the audit's P-NEST); the lowest room for a cup is inside, behind the lip (v4: a cup inside) |
   | nest_ring (NEST-RING) | a spool (two discs D60 on a tube shaft D20 / 14, 120 mm long) and a ring OD 50 / ID 40 / 20 (orientation free); 144 x 84 x 100 | both placed, the ring not threaded on the shaft (the audit's P-NEST; v4: around the shaft) |
 
   Three checks without packing run with the traps: NEST-AUDIT (hand-made layouts of the nest fixtures: the audit's
   P-NEST must FAIL a cup behind the lip of the box and pass it in the open box, where the engine's `nesting_check`
-  lists it with +Z; `knapsack_core.detangle_ok` on world meshes: a direction for the open box, None for the lip box and
-  for a ring around the spool's shaft), QUOTA-SPIN (8 grouped flat 100 x 80 plates: a 45 deg Z spin has a
+  lists it with +Z; `knapsack_core.detangle_ok` on world meshes, with and without the placements' frames: a direction
+  for the open box, None for the lip box and for a ring around the spool's shaft; a rod D16 x 180 in the tube D50 / 42,
+  both tilted 30 deg about Y, comes out only along the tube's own axis - detangle_ok, nesting_check and the audit must
+  all find that axis), QUOTA-SPIN (8 grouped flat 100 x 80 plates: a 45 deg Z spin has a
   127 mm square bounding box, 2 per level in the grid against 9 - the engine's `level_quota` at the 45 deg
   orientation and the audit's count for copies placed at 45 deg must equal the 0 deg one, the best of the family's
   locked Z spins) and TIER-BOUNDS (`knapsack_audit.tier_bounds()` of the engine's constants).
@@ -210,8 +213,8 @@ excerpts only; PB = knapsack default; USER = the owner's decision).
 | HIER-GROUP | trap hier_group: the grouped plates' base levels (`knapsack_audit.family_levels`) in the packing job and in a greedy placement at STRATEGIES[4] and STRATEGIES[10] | one level each time, all placed | FAIL a further level (the thermal pull outweighed the level step) | knapsack_rules.LEVELS, USER, HP56 p17 |
 | GROUP-RING | trap group_ring: the rings' base levels vs. the audit's needed count, in the packing job and in the seed-0 greedy placement | levels <= needed (3), all placed | FAIL more levels | USER, HP56 p17 |
 | GROUP-LEVELS | holistic group_levels and group_plane: every grouped family's base levels vs. the audit's needed count | levels <= needed | group_plane: WARN (known gap); group_levels: FAIL; FAIL whenever the audit's joint test found room | USER, HP56 p17 |
-| NEST-BOX / NEST-CLOSED / NEST-LIP / NEST-RING | the P-NEST traps (see trap) | as expected, no L0 row failing (P-NEST included) | FAIL; NEST-BOX's comparison with `nest_cavities` off: WARN when nesting shows no gain | USER 2026-10-19, P-NEST |
-| NEST-AUDIT | hand-made layouts of the nest fixtures, `detangle_ok` | the audit FAILs the trapped cup, passes the nested one; `detangle_ok` gives a direction / None as expected | FAIL | USER 2026-10-19, P-NEST |
+| NEST-BOX / NEST-TUBE / NEST-CLOSED / NEST-LIP / NEST-RING | the P-NEST traps (see trap) | as expected, no L0 row failing (P-NEST included) | FAIL; the comparison of NEST-BOX and NEST-TUBE with `nest_cavities` off: WARN when nesting shows no gain | USER 2026-10-19, P-NEST |
+| NEST-AUDIT | hand-made layouts of the nest fixtures, `detangle_ok` (with and without frames) | the audit FAILs the trapped cup, passes the nested one and the rod in the tilted tube; `detangle_ok` gives a direction / None as expected | FAIL | USER 2026-10-19, P-NEST |
 | QUOTA-SPIN | the level quota of 8 grouped flat 100 x 80 plates at 0 deg and at a 45 deg Z spin (engine `level_quota`; audit `level_need` through `family_levels`) | equal (8 per level), the 45 deg box alone giving fewer (2) | FAIL lower at 45 deg (the Z-spin loophole); WARN when the case does not test the spin | PB, HP56 p17 |
 | TIER-BOUNDS | `knapsack_audit.tier_bounds()` of the engine's SOFT_CAP, L1_UNIT, OBJ_W unplaced, TH_CAP, PLACE_GROUP_W level | Js < SOFT_CAP < min L1 unit; max L1 unit < unplaced; 2 TH_CAP < 3 PLACE_GROUP_W level | FAIL a bound broken | knapsack_rules.LEVELS, PB |
 | ROBUST | load of each robustness file (templates, watertight); oversize part unplaced | as expected | FAIL wrong result; WARN load refused with a message | PB |
@@ -229,7 +232,7 @@ excerpts only; PB = knapsack default; USER = the owner's decision).
 * `knapsack_testparts.py` - parametric test parts (`make`, `all_parts`, `random_parts`, `robust_parts`,
   `region_parts`, `issue_parts`), their expected analysis and `verify`.
 * `testbench.py` - jobs, profiles, scenarios (HOLISTIC), traps (TRAPS, JOB_TRAPS), coverage and the report.
-* `test/traps/` - the trap jobs hier_fit.json, hier_group.json, nest_box.json, nest_closed.json, nest_lip.json and
-  nest_ring.json (knapsack.py `--job` format) and their STL fixtures (plates 300 x 240 x 3 and 100 x 80 x 3, tubes D50 x
-  260 and D50 x 200; open, closed and lipped boxes 120 x 120 x 70, a cup 46 x 46 x 30, a spool D60 x 120 and a ring
-  OD 50 / ID 40 / 20, made with cadquery).
+* `test/traps/` - the trap jobs hier_fit.json, hier_group.json, nest_box.json, nest_tube.json, nest_closed.json,
+  nest_lip.json and nest_ring.json (knapsack.py `--job` format) and their STL fixtures (plates 300 x 240 x 3 and 100 x 80
+  x 3, tubes D50 x 260 and D50 x 200; open, closed and lipped boxes 120 x 120 x 70, a cup 46 x 46 x 30, a spool D60 x
+  120, a ring OD 50 / ID 40 / 20, a pin D16 x 80 and a rod D16 x 180, made with cadquery).
