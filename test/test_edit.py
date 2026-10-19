@@ -313,6 +313,20 @@ class EditTest(unittest.TestCase):
             else:
                 self.assertTrue(res["ok"], [p["reasons"] for p in res["parts"]])
                 self.assertEqual(res["nested"][0]["copy"], "cube_1")
+                # the row as the engine's summary.nesting has it: host, way out, the distance kept on the way
+                row = res["nested"][0]
+                self.assertEqual(row["host"], "host_1")
+                self.assertGreater(row["direction"][2], 0.5, row)
+                self.assertEqual(row["required_mm"], 5.0)
+                self.assertGreaterEqual(row["clearance_mm"], 5.0)
+                self.assertTrue(any(n.startswith("lies in host_1") for n in self.part(res, "cube_1")["notes"]))
+                self.assertTrue(any("holds cube_1" in n for n in self.part(res, "host_1")["notes"]))
+                # moved out of the box's hull: no longer nested (and still valid)
+                res = lay.validate([dict(op="move", part="cube_1", d=[60.0, 0.0, 0.0])], summary=False)
+                self.assertEqual(res["nested"], [], res["nested"])
+                # the final check of a save lists the same nested copy
+                S = lay.build([], final=True)[0]
+                self.assertEqual([(r["copy"], r["host"]) for r in S["nesting"]], [("cube_1", "host_1")])
 
     # ------------------------------------------------------------------ input
     def test_bad_moves(self):

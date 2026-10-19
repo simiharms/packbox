@@ -90,6 +90,20 @@ def _detangle(inner_world, host_world, clearance, frames):
         return f(inner_world, host_world, clearance)
 
 
+def dir_text(d):
+    """an extraction direction as text: +Z, -X+Y, or the unit vector when it is not a lattice direction (as the PDF
+    report writes it)"""
+    try:
+        v = [float(x) for x in d]
+    except Exception:
+        return "-"
+    n = max(abs(x) for x in v) or 1.0
+    u = [x / n for x in v]
+    if all(abs(abs(x) - round(abs(x))) < 1e-3 for x in u):
+        return "".join(("+" if x > 0 else "-") + a for a, x in zip("XYZ", u) if abs(x) > 0.5) or "-"
+    return "(" + ", ".join(f"{x:.2f}" for x in v) + ")"
+
+
 def _rot_deg(v):
     try:
         d = int(round(float(v))) % 360
@@ -416,7 +430,8 @@ class EditLayout:
             plane keeps the parts that far apart along its whole path (the parts lie in their hulls, and the plane
             separates them more the further they move), so the engine's sweep finds a way out - no sweep needed;
         the rest is swept with the engine's pair_way on the parts' own BVH models (what detangle_ok runs on world
-        meshes), else detangle_ok itself."""
+        meshes), else detangle_ok itself. The 4th item: (lower bound of the distance along the path, path length) when
+        a sweep measured them, else None."""
         vi, vj = self._unit_volume(self.units[ui]), self._unit_volume(self.units[uj])
         g, h = (ui, uj) if (vi, ui) <= (vj, uj) else (uj, ui)
         jg, jh = self.units[g]["members"][0], self.units[h]["members"][0]
@@ -424,25 +439,64 @@ class EditLayout:
         if self.trust_base:
             bg, bh = self.base[jg], self.base[jh]
             if rel == _pose_key(bg["R"], bg["tr"] - bh["tr"]) + _pose_key(bh["R"], np.zeros(3)):
-                return True, None, g
+                return True, None, g, None
         key = (g, h) + rel + (round(need, 4),)
         hit = self.ncache.get(key)
         if hit is None:
             single = len(bodies[g]) == 1 and len(bodies[h]) == 1
             if single and self._hull_dist(bodies[g][0], bodies[h][0]) >= need + HULL_MARGIN:
-                hit = (True, None, g)
+                hit = (True, None, g, None)
             elif single and hasattr(pc, "pair_way"):
                 (tg, Rg, Tg), (th, Rh, Th) = bodies[g][0], bodies[h][0]
                 obj_h = fcl.CollisionObject(self._bvh(th), fcl.Transform(np.asarray(Rh, float), np.asarray(Th, float)))
                 w = pc.pair_way(self._bvh(tg), np.asarray(Rg, float), np.asarray(Tg, float), boxes[g][0], boxes[g][1], obj_h,
                                 boxes[h][0], boxes[h][1], float(need), [np.asarray(Rh, float), np.asarray(Rg, float)])
-                hit = (w is not None, None if w is None else [float(x) for x in w[0]], g)
+                hit = (w is not None, None if w is None else [float(x) for x in w[0]], g,
+                       None if w is None else (float(w[1]), float(w[2])))
             else:
                 frames = [np.asarray(bodies[h][0][1], float), np.asarray(bodies[g][0][1], float)]
                 d = _detangle(self._world(bodies[g]), self._world(bodies[h]), float(need), frames)
-                hit = (None, None, g) if isinstance(d, str) else ((d is not None), d, g)
+                hit = (None, None, g, None) if isinstance(d, str) else ((d is not None), d, g, None)
             self._cache_put(self.ncache, key, hit)
         return hit
+
+    def _nested_rows(self, cand, R, T):
+        """summary.nesting of the layout after the moves, as the engine's final check lists it (nesting_check): a unit
+        is nested when at least NEST_SHARE of its surface lies in the convex hull of a larger unit whose box overlaps
+        its own (nest_share), with the smallest such host, the direction it comes out, the distance kept on the way
+        and the requirement. cand: [(inner unit, host unit, direction, (lower bound, path) or None, need)] of the pairs
+        that come apart. A pair still in its packed relative pose keeps the engine's own row (direction, distance)."""
+        share = getattr(pc, "nest_share", None)
+        if share is None or not cand:
+            return []
+        lim = float(getattr(pc, "NEST_SHARE", 0.5))
+        packed = {(r.get("copy"), r.get("host")): r for r in (self.summary0.get("nesting") or []) if isinstance(r, dict)}
+        hosts = {}
+        for g, h, dirn, meas, need in cand:
+            ug, uh = self.units[g], self.units[h]
+            if self._unit_volume(uh) <= self._unit_volume(ug):
+                continue
+            if ug["block"] is None and len(ug["members"]) != 1 or uh["block"] is None and len(uh["members"]) != 1:
+                continue                                  # a cage without its block: judged by its parts' gaps only
+            tg = ug["block"][0] if ug["block"] is not None else self.base[ug["members"][0]]["t"]
+            th = uh["block"][0] if uh["block"] is not None else self.base[uh["members"][0]]["t"]
+            jg, jh = ug["members"][0], uh["members"][0]
+            if share(tg, R[jg], T[jg], th, R[jh], T[jh]) >= lim:
+                hosts.setdefault(g, []).append((self._unit_volume(uh), h, dirn, meas, need))
+        rows = []
+        for g in sorted(hosts):
+            _, h, dirn, meas, need = min(hosts[g], key=lambda x: (x[0], x[1]))
+            cn, hn = self.units[g]["name"], self.units[h]["name"]
+            row = dict(copy=cn, host=hn, direction=dirn, clearance_mm=None, required_mm=round(float(need), 2), path_mm=None)
+            if meas is not None:
+                lb, s = meas
+                row.update(clearance_mm=round(lb, 2) if math.isfinite(lb) else None, path_mm=round(s, 1))
+            old = packed.get((cn, hn))
+            if dirn is None and old is not None:              # unmoved against each other: the engine's own row
+                row.update(direction=old.get("direction"), clearance_mm=old.get("clearance_mm"),
+                           path_mm=old.get("path_mm"), required_mm=old.get("required_mm", row["required_mm"]))
+            rows.append(row)
+        return rows
 
     # ------------------------------------------------------------------ validation
     def validate(self, moves, summary=True):
@@ -515,16 +569,21 @@ class EditLayout:
             for i, j, need in nest_todo:
                 if reasons[i] or reasons[j]:
                     continue
-                ok, dirn, g = self._extract(i, j, bodies, boxes, need, R, T)
+                ok, dirn, g, meas = self._extract(i, j, bodies, boxes, need, R, T)
                 n_nest += 1
                 h = j if g == i else i
                 if ok is False:
                     reasons[g].append(f"cannot be taken out of {self.units[h]['name']}: no straight way out "
                                       f"keeping {need:g} mm (P-NEST)")
                     reasons[h].append(f"traps {self.units[g]['name']} (P-NEST)")
-                elif ok and dirn is not None:
-                    nest_rows.append(dict(copy=self.units[g]["name"], host=self.units[h]["name"],
-                                          direction=[round(float(x), 4) for x in dirn]))
+                elif ok:
+                    nest_rows.append((g, h, None if dirn is None else [round(float(x), 4) for x in dirn], meas, need))
+            # the nested parts (summary.nesting): the engine's definition, among the pairs that come apart
+            nest_rows = self._nested_rows(nest_rows, R, T)
+            for r in nest_rows:                           # the selected part's panel says where it lies / what it holds
+                notes[self.unit_of[r["copy"]]].append(f"lies in {r['host']}" + (
+                    f": comes out towards {dir_text(r['direction'])}" if r.get("direction") is not None else ""))
+                notes[self.unit_of[r["host"]]].append(f"holds {r['copy']} in a cavity (P-NEST)")
             # orientation: a Z turn out of the lock is allowed but marked
             out_lock = [False] * n
             for i, u in enumerate(self.units):
@@ -725,13 +784,24 @@ class EditLayout:
                         tr = dict(tr, unmoved=bool(same(nm, pt["lo"]) and all(same(n_, l_) for n_, l_ in pt.get("before") or [])))
                     turns[nm] = tr
                 out["relaxed_search"] = dict(rs, turns=turns)
+            nc0 = S0.get("nest_check") if isinstance(S0.get("nest_check"), dict) else None
             if vres.get("nested") is not None and self.nest_on:
                 out["nesting"] = vres["nested"]
+                if nc0 is not None:                           # the draft: the editor's own pair checks
+                    out["nest_check"] = dict(nc0, nested=len(vres["nested"]), trapped=[], edited=True,
+                                             pairs=int(vres["timing"].get("extraction_pairs", 0)),
+                                             method="layout editor: the engine's per-pair test (pair_way) on the pairs "
+                                                    "whose boxes overlap; saving runs the engine's final check")
             if final and hasattr(pc, "nesting_check") and view:
                 try:
                     nest = pc.nesting_check(view)
                     out["nesting"] = list(nest["nested"])
                     out["_trapped"] = [list(x) for x in nest.get("trapped") or []]
+                    if nc0 is not None:                       # the saved layout: the engine's final check
+                        out["nest_check"] = dict(nc0, pairs=nest["pairs"], nested=len(nest["nested"]), edited=True,
+                                                 trapped=[list(x) for x in nest["trapped"]], order_ok=bool(nest["order_ok"]),
+                                                 stuck=list(nest["stuck"]), sweeps=nest["sweeps"],
+                                                 runtime_s=nest["runtime_s"], method=nc0.get("method"))
                 except Exception as ex:                       # never break a save; the validation above judged it
                     out["nesting_error"] = f"{type(ex).__name__}: {ex}"
             out["manual_edits"] = self.edits_record(mv, shift, turn, vres)
