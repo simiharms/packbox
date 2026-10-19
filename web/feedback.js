@@ -53,7 +53,7 @@ function build() {
         <label class="check top"><input type="checkbox" id="flag-consent"><span><b>Yes, send this run to the knapsack team</b><br>
           <span class="muted" id="flag-server"></span></span></label>
       </section>
-      <p id="flag-local" class="muted small">Saved on this computer as learning data. Nothing is sent.</p>
+      <p id="flag-local" class="muted small">Save stores it on this computer as learning data. Nothing is sent.</p>
       <div class="row end flag-btns"><button type="button" class="ghost" id="flag-cancel">Cancel</button>
         <button type="button" class="primary" id="flag-save">Save</button></div>
     </div>
@@ -72,6 +72,7 @@ function build() {
     paint();
   });
   $('flag-consent').onchange = paint;
+  $('flag-comment').addEventListener('input', () => { if ($('flag-comment').value.trim()) $('flag-err').textContent = ''; });
   $('flag-save').onclick = save;
   dlg.addEventListener('keydown', (e) => {               // 1-5 rate, outside the comment field
     if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -93,8 +94,9 @@ function paint() {
     b.setAttribute('aria-pressed', String(form.reasons.has(b.dataset.r)));
   });
   const send = !!(SH?.configured && $('flag-consent').checked);
-  $('flag-local').textContent = send ? 'Saved on this computer as learning data and sent to the knapsack team.'
-    : 'Saved on this computer as learning data. Nothing is sent.';
+  $('flag-local').textContent = send ? 'Save stores it on this computer as learning data and sends it to the knapsack team.'
+    : 'Save stores it on this computer as learning data. Nothing is sent.';
+  if (form.rating || form.reasons.size || $('flag-comment').value.trim()) $('flag-err').textContent = '';
   $('flag-save').textContent = send ? 'Save and send' : 'Save';
 }
 
