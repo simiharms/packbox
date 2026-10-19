@@ -3071,7 +3071,10 @@ def scarcity(work, settings, log=None, cancel=None):
     info = dict(s=round(ratio, 3), sc=round(sc, 3), mode=s.floor_mode, H_min_mm=round(H_min, 1), H_usable_mm=round(Hu, 1),
                 floor_weight=round(fw, 3), allowance_mm=round(allow, 1), pre_unplaced=len(unplaced),
                 area_ref_cm2=round(A_ref / 100.0, 2),
-                runtime_s=round(time.time() - t0, 1))
+                runtime_s=round(time.time() - t0, 1),
+                # the job context unrounded: the layout editor (knapsack_edit) recomputes J of an edited layout with it
+                exact=dict(s=float(ratio), sc=sc, H_min=float(H_min), floor_weight=float(fw), allowance=float(allow),
+                           A_ref=float(A_ref), pre_unplaced=len(unplaced)))
     if log:
         log(f"  scarcity: a compact pre-pack needs {H_min:.0f} of {Hu:.0f} mm{f', {len(unplaced)} parts left out' if unplaced else ''}"
             f" (s = {ratio:.2f}) -> sc = {sc:.2f} ({'scarce' if sc >= 0.999 else 'relaxed' if sc <= 0.001 else 'partly scarce'}), "
