@@ -11,8 +11,8 @@ A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
                    / last 3 mm <= 1 x), near-zero gaps; violations marked
   parts            one block per part: classes, settings, relaxed orientation, every copy with orientation, Z range, HP
                    penalty and the largest rule terms (paginated), families with their base levels, nested parts
-                   (P-NEST: the copies in the cavity of a larger part, their host, the direction they come out and the
-                   distance kept on the way)
+                   (P-NEST: the copies in a cavity or recess of a larger part, their host, the direction they come out
+                   and the distance kept on the way)
   print risks      every part type with problems in its build orientation, faces coloured per problem
                    (knapsack_rules.issue_map / ISSUES), area shares and fixes, plus the part-level terms
   rule audit       the given audit rows, else knapsack_audit.audit(...) when importable, else a note
@@ -1607,13 +1607,13 @@ def page_nesting(doc, job):
         return
     doc.need(40)
     doc.cur.h2("Nested parts", "P-NEST  ·  USER 2026-10-19, L0")
-    doc.cur.intro("These copies lie in the open cavity of a larger part. Each one can be taken out of its host after "
-                  "unpacking along a straight path that keeps the part gap (checked exactly with the meshes, every "
-                  "sample of the path at least the gap + 0.1 mm); take the nested parts out before you blast or rinse "
-                  "the host. Closed cavities and cavities behind openings narrower than "
-                  f"{_f(chk.get('min_cavity_mm'), 0)} mm are never used." if chk else
-                  "These copies lie in the open cavity of a larger part and can be taken out along the given direction.",
-                  size=6.8)
+    doc.cur.intro("These copies lie in an open cavity or recess of a larger part (at least half of their surface inside "
+                  "its convex hull). Each one can be taken out of its host after unpacking along a straight path that "
+                  "keeps the part gap (checked exactly with the meshes, every sample of the path at least the gap + "
+                  "0.1 mm); take the nested parts out before you blast or rinse the host. Closed cavities and cavities "
+                  f"behind openings narrower than {_f(chk.get('min_cavity_mm'), 0)} mm are never used." if chk else
+                  "These copies lie in an open cavity or recess of a larger part and can be taken out along the given "
+                  "direction.", size=6.8)
     cols = [_Col("c", "Copy", 48), _Col("h", "Lies in", 48), _Col("d", "Take out towards", 28),
             _Col("k", "Distance on the way [mm]", 34, "right"), _Col("p", "Path [mm]", 20, "right")]
     rows = []

@@ -113,24 +113,30 @@ RULES = [
          impl="Flat & thin parts with qty >= 4 and a mechanical share >= 50 % get the dense gap.",
          terms=[], conflicts=[]),
     dict(id="P-NEST", level=0, scope="constraint", title="Nested parts can be taken out after unpacking (detangling)",
-         sources=["USER 2026-10-19 (smaller parts inside the large cavities of other parts, provided they can be "
-                  "detangled after unpacking)",
-                  "PB (straight extraction along the 26 lattice directions or the host's own axes, the part gap as "
-                  "clearance; cavities behind openings below 15 mm closed: knapsack defaults, HP gives no rule)"],
+         sources=["USER 2026-10-19 (smaller parts in the large cavities of other parts, provided they can be detangled "
+                  "after unpacking)",
+                  "HP56 p11 (unfused powder accumulates in small cavities and has to be removed by bead-blasting: why a "
+                  "cavity behind a narrow opening counts as closed; HP gives no rule for parts inside other parts)",
+                  "PB (straight extraction along the 26 lattice directions or the parts' own axes, the part gap as "
+                  "clearance; cavities behind openings below 15 mm closed: knapsack defaults)"],
          rule="Smaller parts may lie in the open cavities of larger parts (bowls, boxes, tubes, frames) when, and only "
               "when, each of them can be taken out of its host after unpacking: a straight path along which it leaves "
               "the host's bounding box without touching the host, keeping the part gap. Closed cavities and "
               "interlocking positions (behind a lip, a ring around a peg) are never used. A layout with a part that "
               "cannot be taken out is invalid.",
-         impl="Voxel model: closed voids are solid, a cavity behind an opening narrower than nest_min_cavity_mm "
+         impl="Every pair of parts whose bounding boxes overlap must come apart along one straight path that keeps "
+              "the pair's gap (the relation is symmetric: the inner part leaving the host is the host leaving it). "
+              "Voxel model: closed voids are solid, a cavity behind an opening narrower than nest_min_cavity_mm "
               "(default 15 mm) is closed, the other open cavities stay free (nest_cavities on, the default; off: "
-              "everything a part encloses along a straight line is closed). Every placement and every move: one of "
-              "the 26 lattice directions along which the copy, moved voxel by voxel, meets none of the parts around "
-              "it dilated by the gap, so it can come out before them (an exact FCL sweep where the voxel path keeps "
-              "less than 4 voxels of margin). Final check: every pair with overlapping bounding boxes is swept with "
-              "FCL (every sample at least the gap + 0.1 mm, the steps short enough that the path in between keeps the "
-              "gap) and the layout is taken apart part by part; summary 'nesting' lists every nested copy with its "
-              "host and direction. Nesting only adds room: it changes no orientation, grouping or term of J.",
+              "everything a part encloses along a straight line is closed). Every placement and every move (greedy, "
+              "optimizer decodes, compaction, level merge, cross-section pass, settle): one of the 26 lattice "
+              "directions along which the copy, moved voxel by voxel, never meets the neighbour dilated by the gap - "
+              "with a 4-voxel margin no further test, else an exact FCL sweep; when every lattice direction is "
+              "blocked, the axes of the two parts (a turned host) are swept. Final check: every such pair is swept "
+              "with FCL (every sample at least the gap + 0.1 mm, steps short enough that the path in between keeps "
+              "the gap); summary 'nesting' lists every copy with at least half of its surface in the convex hull of a "
+              "larger part, with its host and the direction it comes out. Nesting only adds room: it changes no "
+              "orientation, grouping or term of J.",
          terms=[], conflicts=[]),
     # ---- L1 explicit part requirements
     dict(id="U-FACE", level=1, scope="orientation", title="Face roles picked on the part",
@@ -506,6 +512,16 @@ def tall_in_z(ext) -> bool:
 
 
 UNDEFINED_TERMS = {
+    "nested part": "Not defined by HP. knapsack (P-NEST): a copy with at least half of its surface (triangle areas) "
+                   "inside the convex hull of a larger part (by hull volume) lies in a cavity or recess of that part, "
+                   "its host (the smallest such part).",
+    "can be taken out (detangled)": "Not defined by HP. knapsack (P-NEST, USER 2026-10-19): a straight path along one "
+                                    "of the 26 lattice directions or an axis of either part, along which the copy "
+                                    "leaves the other part's bounding box without coming closer to it than the pair's "
+                                    "gap (exact FCL sweep); asked of every pair of parts whose bounding boxes overlap.",
+    "closed cavity": "HP56 p11 asks to bead-blast the powder out of small cavities but gives no size. knapsack: an "
+                     "enclosed void, or a cavity behind an opening narrower than nest_min_cavity_mm (default 15 mm: "
+                     "the cavity that walls thickened by half of it enclose), is closed for other parts.",
     "dense part": "HP56 says walls > 10 mm (flowcharts), > 15 mm (p5), 15-20 mm (p15). knapsack: at least half of the "
                   "material lies inside walls thicker than dense_wall (default 10 mm): the part of the solid that balls "
                   "of that diameter fill (voxel distance transform, near-limit voxels by their distance to the "
