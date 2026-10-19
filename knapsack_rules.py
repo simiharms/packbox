@@ -130,7 +130,7 @@ RULES = [
               "(default 15 mm) is closed, the other open cavities stay free (nest_cavities on, the default; off: "
               "everything a part encloses along a straight line is closed). Precise cavities: a copy that fits nowhere "
               "at the packer's conservative voxel spacing (about 1.5-2 x the gap) searches the cavities of the placed "
-              "parts (its voxel box inside a part's box) at a tight spacing (one voxel below the gap), every position "
+              "parts (its voxel box inside a part's box) at a tight spacing (the voxel dilation about one voxel smaller), every position "
               "confirmed by the exact gap check. Every placement and every move (greedy, "
               "optimizer decodes, compaction, level merge, cross-section pass, settle): one of the 26 lattice "
               "directions along which the copy, moved voxel by voxel, never meets the neighbour dilated by the gap - "

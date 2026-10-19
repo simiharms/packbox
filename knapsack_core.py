@@ -437,8 +437,10 @@ NEST_STEP = 2 * TESS_TOL # mm: sampled sweep - every sample >= gap + NEST_STEP, 
 NEST_SAMPLES = 1500      # most samples per swept direction (more: treated as blocked)
 NEST_SWEEPS = 12         # most FCL sweeps per pair while placing (more: treated as trapped)
 NEST_FACES = 4000        # nest_share: most triangles of a part that are tested (a fixed stride over the faces)
-NEST_TIGHT = True        # precise cavities: a copy that fits nowhere at the packer's spacing tries the cavities and
-                         # recesses of the placed parts at the tight spacing (Packer.tight_r; exact-checked decodes only)
+NEST_TIGHT = True        # precise cavities: a copy that fits nowhere at the packer's spacing tries the cavities of the
+                         # placed parts at the tight spacing (Packer.tight_r; exact-checked decodes, locked orientations)
+NEST_TIGHT_VERIFY = 24   # ... its best positions there (all orientations together) that are checked exactly
+NEST_TIGHT_SLACK = 0.5   # ... the tight radius: ceil(gap / pitch - NEST_TIGHT_SLACK) voxels (the packer's: + 0.75)
 
 
 _LFAM = {d: line_family(d)[0] for d in LATTICE_DIRS}                   # lattice direction -> its line family
@@ -1425,11 +1427,12 @@ class Packer:
         return int(math.ceil((gap + 0.75 * self.pitch) / self.pitch))
 
     def tight_r(self, gap):
-        """P-NEST, precise cavities: the dilation (voxels) of the tight search in the cavities of placed parts - one
-        voxel less than the gap instead of dil_of's (gap + 0.75 pitch) rounded up: two voxel sets r empty voxels apart
-        hold surfaces between r and r + 2 pitches apart, so a pose the exact check accepts is rarely cut off, while the
-        conservative radius keeps about 1.5 - 2 x the gap and closes a tube or a box for a part that fits in it"""
-        return max(0, int(math.ceil(gap / self.pitch - 1.0)))
+        """P-NEST, precise cavities: the dilation (voxels) of the tight search in the cavities of placed parts -
+        ceil(gap / pitch - NEST_TIGHT_SLACK) instead of dil_of's ceil(gap / pitch + 0.75), mostly one voxel less: two
+        voxel sets r empty voxels apart along an axis hold surfaces between r and r + 2 pitches apart, so the exact
+        check accepts most of these poses, while the conservative radius keeps about 1.5 - 2 x the gap and closes a
+        tube or a box for a part that would fit in it (a pin D16 with 13 mm of room in a tube, 10 mm gap)"""
+        return max(0, int(math.ceil(gap / self.pitch - NEST_TIGHT_SLACK)))
 
     def nest_room(self, t, i, th, ih, r):
         """P-NEST precise cavities: the anchors, relative to the host kernel's anchor, where kernel i of t lies inside
@@ -2091,8 +2094,11 @@ class Packer:
                     # P-NEST, precise cavities: every orientation searched so far failed at the packer's conservative
                     # spacing - its positions in the cavities and recesses of the placed parts at the tight spacing
                     # (exact gap and detangling confirmed by _try), before the relaxed fallback; once per orientation
-                    new = [i for _, i in todo if i in pos_cache and i not in tight["done"]]
+                    # (locked orientations only: a relaxed one is the fallback after them; the NEST_TIGHT_VERIFY best
+                    # positions over all of them, so a copy that fits in no cavity costs a bounded number of checks)
+                    new = [i for _, i in todo if i in pos_cache and i not in tight["done"] and in_lock(t, i)]
                     tt = time.time()
+                    best = []
                     for i in new:
                         tight["done"].add(i)
                         feas = tight_positions(i)
@@ -2100,11 +2106,11 @@ class Packer:
                             continue
                         tight["feas"][i] = feas
                         sc = score(feas, i, self.kernel(t, i)[2], ahead=False)
-                        k = min(topk, len(sc))
-                        top = np.argpartition(sc, k - 1)[:k]
-                        for b in top:
-                            heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
-                        pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used={int(b) for b in top}, left=NEST_EXTRA)
+                        k = min(NEST_TIGHT_VERIFY, len(sc))
+                        best += [(float(sc[b]), i, tuple(int(x) for x in feas[b])) for b in np.argpartition(sc, k - 1)[:k]]
+                        pages.pop(i, None)                       # no further positions of i after a trapped one
+                    for e in sorted(best)[:NEST_TIGHT_VERIFY]:
+                        heapq.heappush(heap, e)
                     if new:
                         self.timing["nest_tight"] = self.timing.get("nest_tight", 0.0) + time.time() - tt
                         self.timing["nest_tight_n"] = self.timing.get("nest_tight_n", 0) + len(new)

@@ -278,7 +278,7 @@ which it leaves the host's bounding box without touching it, with the part gap a
 open cavities free, fills closed voids and closes a cavity behind an opening narrower than `nest_min_cavity_mm`
 (default 15 mm). The packer's voxel spacing is conservative (about 1.5-2 x the gap), which closed every cavity with
 less room than that in v4; so a copy that fits nowhere at that spacing also searches the cavities of the placed parts
-at a tight spacing (one voxel below the gap), each position confirmed by the exact gap check (two solid pins D16 in a
+at a tight spacing (the voxel dilation about one voxel smaller), each position confirmed by the exact gap check (two solid pins D16 in a
 tube D50 / 42: 13 mm around them, 10 mm needed - placed inside, where v4 left the tube out). Every placement and move
 tests the way out on the voxel grid (26 directions; with a margin of 4 voxels no further test, otherwise an exact FCL
 sweep), so a part behind a lip or a ring around a peg is never placed; the final check repeats it exactly for every
