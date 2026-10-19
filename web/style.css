@@ -876,6 +876,7 @@ a.lbtn:hover { color: var(--ink); }
 #train-label:empty { display: none; }
 .tview .edit-pad { bottom: 14px; }
 .tside { overflow: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; scrollbar-width: thin; }
+.tside > * { flex-shrink: 0; }                     /* the column scrolls; its rows keep their height */
 .tside .hint { margin: 0; }
 .tside #train-note { margin: 0; }
 .tfig td:nth-child(n+2), .tfig th:nth-child(n+2) { text-align: right; }
