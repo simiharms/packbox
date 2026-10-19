@@ -3345,6 +3345,9 @@ def expand_cage(placed, comp, cage_t, sub):
         Tm = _T(p)
         cage_t.orients, cage_t.penalty, cage_t.terms, cage_t.n_free = [np.eye(3)], np.zeros(1), [None], 1
         cage_t.bvh = make_bvh(cage_t.mesh)
+        # the block the stages packed (cage + contents, same pose as the cage): the layout editor (knapsack_edit) moves
+        # the cage as one part and recomputes J with it, as the engine did
+        cage_t.block, cage_t.block_index = comp, int(p.orient_index)
         R, t = Tm[:3, :3], Tm[:3, 3]
         V = cage_t.mesh.vertices @ R.T + t
         cg = Placement(cage_t, 1, R, t, p.gap, fcl.CollisionObject(cage_t.bvh, fcl.Transform(R, t)), 0, V.min(0), V.max(0),
