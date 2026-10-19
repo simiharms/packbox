@@ -207,6 +207,7 @@ app once first.
 | `--compact on/off`, `--compact-time` | on, auto | compaction (ruin & recreate) |
 | `--orient fast/normal/thorough` | normal | orientations tried per part |
 | `--cage on/off` | on | small parts (< `--cage-volume` cm³) go into a printed cage |
+| `--nest on/off`, `--nest-min-cavity MM` | on, 15 | smaller parts in the open cavities of larger ones, only where each can be taken out after unpacking (P-NEST); a cavity behind an opening narrower than MM counts as closed; off = nothing in another part's cavity or recess |
 | `--report-pdf PATH` | — | write the PDF report |
 | `--formats` | step,3mf,png | files to write besides GLB / CSV / JSON |
 
@@ -226,7 +227,7 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 |---|---|
 | `build.step` | packed assembly: one named, colour-coded instance per part copy, in box coordinates (0…X, 0…Y, 0…Z) |
 | `build.3mf` | the same layout as meshes, ready for the print software. Each part is stored once, and every copy is a build item with its transform, so the file stays small. Written as zip64, so large builds work |
-| `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, HP penalty, part classes. The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective` (J, its tiers J0 / J1 / Js, the terms as contributions to J and uncompressed), `optimizer`, `relaxed_search`, `merge` (level merge), `groups`, `conflicts_applied` and `templates` |
+| `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, HP penalty, part classes. The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective` (J, its tiers J0 / J1 / Js, the terms as contributions to J and uncompressed), `optimizer`, `relaxed_search`, `merge` (level merge), `groups`, `nesting` (every copy that lies in a cavity or recess of a larger part: its host, the direction it comes out, the distance kept on the way), `nest_check` (the final detangling check: pairs tested, pairs that could not come apart, settings), `conflicts_applied` and `templates`; the CSV and JSON rows carry `nested_in` |
 | `build_preview.png` | isometric, top and front view, plus the fused-area chart |
 | `build_view.glb` | the layout for the app's 3D viewer |
 | `build.pdf` (`--report-pdf`, or the PDF button in the app) | the print report: cover with the key numbers, build views, fused area per mm of height against the limits, parts table, print-risk views per part type, rule audit, hierarchy and the conflicts applied, build score and optimizer convergence, scarcity, process advice and the HP-based pre-print checklist. Example: [docs/sample_report.pdf](docs/sample_report.pdf) |
@@ -279,12 +280,31 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 6. **Compaction** (ruin & recreate, drop, shake, refill), judged by J; it never leaves a copy out that was placed.
    Then the **level merge**: a grouped family with more levels than it needs gets two of its levels re-placed
    together on one layer when there is room (a plate or long thin part no higher than the higher of the two levels
-   unless it stays in the lowest quarter of the build). Its budget is half the packing time, 3-15 s.
+   unless it stays in the lowest quarter of the build). Its budget is half the packing time, 3-15 s (at least 10 s for a
+   family of 3 or more copies).
 7. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
    never accepts a move that raises the largest jump or peak, and stays within the current height plus the
    scarcity allowance.
 8. With floor mode *always* a final **settle** pass.
-9. **Final check** of every distance and limit, then the outputs and the advice.
+9. **Final check** of every distance and limit and the **detangling check** (P-NEST): every pair of parts whose
+   bounding boxes overlap must come apart along a straight path that keeps the pair's gap (exact FCL sweep along the
+   26 lattice directions and the parts' own axes); then the outputs and the advice.
+
+**Cavity nesting (P-NEST, the owner's requirement 2026-10-19).** A smaller part may lie in the open cavity of a
+larger one (a bowl, a box, a tube, a frame) only where it can be taken out after unpacking: a straight path along
+which it leaves the host's bounding box without touching it, with the part gap as clearance. The voxel model keeps
+open cavities free, fills closed voids and closes a cavity behind an opening narrower than `nest_min_cavity_mm`
+(default 15 mm). The packer's voxel spacing is conservative (about 1.5-2 x the gap), which closed every cavity with
+less room than that in v4; so a copy that fits nowhere at that spacing also searches the cavities of the placed parts
+at a tight spacing (the voxel dilation about one voxel smaller), each position confirmed by the exact gap check (two solid pins D16 in a
+tube D50 / 42: 13 mm around them, 10 mm needed - placed inside, where v4 left the tube out). Every placement and move
+tests the way out on the voxel grid (26 directions; with a margin of 4 voxels no further test, otherwise an exact FCL
+sweep), so a part behind a lip or a ring around a peg is never placed; the final check repeats it exactly for every
+pair. The report lists the nested copies with the direction to take them out.
+`knapsack_core.detangle_ok(inner_mesh, host_mesh, clearance, frames=None)` is the same exact test for two meshes in
+world coordinates (a direction or None; pass the two placements' rotations `[R_host, R_inner]` as `frames` to try
+exactly the directions of the final check, else the meshes' principal axes stand in for the part axes);
+`knapsack_core.nesting_check(placed)` checks a whole layout.
 
 **The build score J** (lower is better; one function for every stage) is tiered by the rule hierarchy:
 **J = J0 + J1 + Js**.

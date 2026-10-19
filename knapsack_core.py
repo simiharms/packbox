@@ -12,6 +12,8 @@ Pipeline of pack() (docs/DESIGN_v3.md section 3):
   5. relaxed searches, only for copies that fit in no orientation the quality filter allows (RELAX_STEPS): each one
      continues from the best solution so far (decoded again with the wider orientation lists, then optimized further)
   6. large neighbourhood search (ruin & recreate compaction), level merge of grouped families, cross-section optimizer
+  7. final check: distances, limits and detangling (P-NEST: every pair of parts whose boxes overlap comes apart along a
+     straight path keeping its gap; every placement and move above was already tested, section "P-NEST")
 The learning data (knapsack_learn) is written at the end; learned multipliers are used only when activated.
 Every layout is judged by one holistic objective J (objective(), section "holistic objective"), tiered by the rule
 hierarchy: J = J0 (unplaced parts) + J1 (L1 units) + Js (the continuous terms, capped below one L1 unit); every
@@ -42,7 +44,8 @@ from knapsack_rules import (                                          # the rule
     goal_shares, mix_weights, part_shares, part_weights, part_quality, part_grouping, analyze, reclassify,
     candidate_orientations, allowed_orientation, orientation_penalties, hp_penalty, xsec_term, best_orientation, process_advice,
     dst_axis_name, rulebook_json, explain_terms, segment_region, seed_face, region_info, face_role_regions)
-from knapsack_geom import pool2, ball, dilate, fill_holes, surface_points, surface_samples, area_profile
+from knapsack_geom import (pool2, ball, dilate, fill_holes, surface_points, surface_samples, area_profile, LATTICE_DIRS,
+                           line_family, line_maps, dilate_line_maps, ray_blocked, seal_cavities, line_fill)
 
 HP_RULES = RULES                                                     # v2 name
 GAP_MIN = 3.0                       # mm, L0 C-GAP floor of every gap: build, part and cage gaps (K13; HPDG 3 mm)
@@ -103,6 +106,9 @@ class Settings:
                                       # on any machine and load; the time budget is then only a safety cap)
     optimize: bool = True             # global optimizer (knapsack_optimizer); off = v2 restarts ('attempts')
     seed: int = 0                     # random seed of the optimizers (same seed and rounds = same layout)
+    nest_cavities: bool = True        # P-NEST (USER 2026-10-19): smaller parts may lie in the open cavities of larger
+                                      # ones when they can be taken out after unpacking; off = every cavity closed
+    nest_min_cavity_mm: float = 15.0  # a cavity behind an opening narrower than this counts as closed (0 = any opening)
 
     @staticmethod
     def from_dict(d):
@@ -142,6 +148,9 @@ class Settings:
         s.learn_log = bool(s.learn_log)
         s.optimizer_evals = max(0, int(s.optimizer_evals or 0))
         s.optimize, s.seed = bool(s.optimize), int(s.seed or 0)
+        nc = s.nest_cavities
+        s.nest_cavities = str(nc).lower() not in ("false", "off", "0", "no", "none") if isinstance(nc, str) else bool(nc)
+        s.nest_min_cavity_mm = float(np.clip(float(s.nest_min_cavity_mm or 0.0), 0.0, 500.0))
         s.clamped = []                                              # L0 C-GAP: no gap below GAP_MIN (pack() logs it)
         for k in ("gap", "cage_gap"):
             v = float(getattr(s, k))
@@ -308,6 +317,16 @@ def _irfftn(a, s):
     return scipy.fft.irfftn(a, s, workers=FFT_WORKERS)
 
 
+def corr_valid(A, K):
+    """C[a] = sum_k A[a + k] K[k] for every anchor a with K inside A (shape A.shape - K.shape + 1), by a circular FFT
+    correlation of A's own size: no index wraps for these anchors, so it needs no padding to A + K (several times
+    cheaper than scipy.signal.fftconvolve's 'valid' mode for a kernel almost as large as A)"""
+    fs = [scipy.fft.next_fast_len(int(n), real=True) for n in A.shape]
+    C = _irfftn(_rfftn(np.asarray(A, np.float32), fs) * np.conj(_rfftn(np.asarray(K, np.float32), fs)), fs)
+    v = np.array(A.shape) - np.array(K.shape) + 1
+    return C[:v[0], :v[1], :v[2]]
+
+
 class FreeSpace:
     """Feasible kernel positions (a, b, c) by FFT correlation against an occupancy grid.
 
@@ -385,6 +404,333 @@ def dist(a, b):
 
 class Cancelled(Exception):
     pass
+
+
+# =========================================================================== P-NEST: cavities and detangling
+# Smaller parts may lie in the open cavities of larger ones (bowls, boxes, tubes, frames) only when each of them can be
+# taken out of its host after unpacking (USER 2026-10-19, L0): a straight path along which it leaves the host's
+# bounding box without coming closer to the host than the pair's gap. The relation is symmetric (the inner part moving
+# along d past the host is the host moving along -d past it), so it is a test of every PAIR of parts whose bounding
+# boxes overlap (two boxes apart along an axis separate along it). Pairs whose boxes do not overlap separate along
+# the axis between them.
+#   cavity model (Packer.kernel): closed voids are solid (fill_holes); a cavity behind an opening narrower than
+#     Settings.nest_min_cavity_mm counts as closed (seal_cavities); every other open cavity stays free. With
+#     nest_cavities off, every region a part encloses along a straight line is closed (line_fill): no part in
+#     another's cavity or recess.
+#   while placing (Packer._try, _extraction): for every neighbour whose kernel box overlaps the new copy's, the 26
+#     lattice directions on the voxel grid (ray_blocked: the copy moved voxel by voxel never meets the neighbour
+#     dilated by the pair's gap radius). Free with NEST_MARGIN more voxels: the path keeps the gap exactly too, no
+#     further test; free at the gap radius: swept with FCL (sweep_clear) in check(); blocked everywhere: the copy
+#     would be trapped (with a small pitch the voxel overlap itself proves that), unless an axis of a turned part
+#     frees it in the FCL sweep. Every stage that moves parts (compaction, level merge and snap, cross-section pass,
+#     settle) goes through _try / check.
+#   final check (nesting_check, also the audit's test): every pair with overlapping boxes is swept exactly with FCL;
+#     a pair that cannot come apart is a broken L0 rule. detangle_ok() is the same test for two meshes (the layout
+#     editor, the audit). summary.nesting lists every copy that lies in a larger part (nest_share).
+NEST_MARGIN = 4          # voxels beyond the gap radius after which a voxel path keeps the gap exactly: surface point to
+                         # cell centre <= 1.5 pitch on each body (samples p/3 apart, deduped at p/6), path between two
+                         # lattice steps >= sqrt(R^2 - 0.75); valid while the meshes sit within 1 voxel of their kernels
+NEST_SHARE = 0.5         # a copy is 'nested' in a larger part when this share of its surface lies in the host's convex hull
+NEST_EXTRA = 48          # placement: further positions tried per orientation after positions rejected as trapped
+NEST_BAN = 3             # ... after this many trapped positions in one neighbour, positions overlapping it are skipped
+NEST_STEP = 2 * TESS_TOL # mm: sampled sweep - every sample >= gap + NEST_STEP, so the path in between keeps >= gap
+NEST_SAMPLES = 1500      # most samples per swept direction (more: treated as blocked)
+NEST_SWEEPS = 12         # most FCL sweeps per pair while placing (more: treated as trapped)
+NEST_FACES = 4000        # nest_share: most triangles of a part that are tested (a fixed stride over the faces)
+NEST_TIGHT = True        # precise cavities: a copy that fits nowhere at the packer's spacing tries the cavities of the
+                         # placed parts at the tight spacing (Packer.tight_r; exact-checked decodes, locked orientations)
+NEST_TIGHT_VERIFY = 24   # ... its best positions there (all orientations together) that are checked exactly
+NEST_TIGHT_SLACK = 0.5   # ... the tight radius: ceil(gap / pitch - NEST_TIGHT_SLACK) voxels (the packer's: + 0.75)
+
+
+_LFAM = {d: line_family(d)[0] for d in LATTICE_DIRS}                   # lattice direction -> its line family
+_LNORM = {d: math.sqrt(abs(d[0]) + abs(d[1]) + abs(d[2])) for d in LATTICE_DIRS}
+_LUNIT = {d: np.asarray(d, float) / _LNORM[d] for d in LATTICE_DIRS}
+
+
+def _exit_length(lo, hi, lo_h, hi_h, d, c):
+    """distance along the unit direction d after which the box (lo, hi) is at least c away from the box (lo_h, hi_h)
+    along one axis: 0 when it already is, inf when it never gets there"""
+    lo, hi, lo_h, hi_h = (np.asarray(x, float) for x in (lo, hi, lo_h, hi_h))
+    if float(np.max(np.maximum(lo_h - hi, lo - hi_h))) >= c:
+        return 0.0
+    s = float("inf")
+    for a in range(3):
+        if d[a] > 1e-12:
+            s = min(s, (hi_h[a] + c - lo[a]) / d[a])
+        elif d[a] < -1e-12:
+            s = min(s, (hi[a] - lo_h[a] + c) / -d[a])
+    return max(0.0, s)
+
+
+def sweep_clear(bvh, R, tr, lo, hi, obj_h, lo_h, hi_h, d, c):
+    """P-NEST, the exact sampled sweep: a body (FCL BVH, rotation R, translation tr, bounds lo / hi) moved along the
+    direction d past another one (FCL object obj_h, bounds lo_h / hi_h). Conservative advancement: every sample keeps
+    at least c + NEST_STEP (FCL distance) and the next one lies distance - c + NEST_STEP further, so the distance along
+    the whole path stays >= c (the distance changes by at most the step); the sweep ends where the body's box is c away
+    from the other box along one axis (from there it only grows). Returns (ok, lower bound of the distance along the
+    path, path length mm, samples)."""
+    d = np.asarray(d, float)
+    d = d / max(float(np.linalg.norm(d)), 1e-12)
+    tr = np.asarray(tr, float)
+    s_end = _exit_length(lo, hi, lo_h, hi_h, d, c)
+    if s_end <= 0:
+        return True, float("inf"), 0.0, 0
+    if not math.isfinite(s_end):
+        return False, 0.0, 0.0, 0
+    o = fcl.CollisionObject(bvh, fcl.Transform(np.asarray(R, float), tr))
+    s, lb, prev, n = 0.0, float("inf"), None, 0
+    while True:
+        o.setTranslation(tr + s * d)
+        dk = float(dist(o, obj_h))
+        n += 1
+        if dk < c + NEST_STEP - 1e-9:
+            return False, dk, s, n
+        lb = min(lb, dk if prev is None else 0.5 * (prev[0] + dk - prev[1]))
+        if s >= s_end - 1e-9:
+            return True, lb, s, n
+        if n >= NEST_SAMPLES:
+            return False, lb, s, n
+        step = min(dk - c + NEST_STEP, s_end - s)
+        prev = (dk, step)
+        s += step
+
+
+def _is_lattice(R):
+    """a rotation that maps the axes onto axes (its own axes are lattice directions already)"""
+    R = np.asarray(R, float)
+    return float(np.abs(np.abs(R) - np.round(np.abs(R))).max()) < 1e-6
+
+
+def frame_dirs(frames):
+    """the six axis directions (both signs of every column) of each rotation in frames that is not a lattice rotation:
+    a turned part's own axes, along which its openings usually run"""
+    out = []
+    for F in frames:
+        if F is None or _is_lattice(F):
+            continue
+        F = np.asarray(F, float)
+        for k in range(3):
+            for s in (1.0, -1.0):
+                out.append(s * F[:, k] / max(float(np.linalg.norm(F[:, k])), 1e-12))
+    return out
+
+
+def extraction_dirs(c_mover, c_other, frames=()):
+    """unit directions to try for taking a part out of another: the 26 lattice directions and the six axis directions
+    of each turned frame (3 x 3 rotation, the columns are the axes: the parts' own axes), those pointing away from the
+    other's centre c_other first"""
+    L = np.asarray(LATTICE_DIRS, float)
+    D = [L / np.linalg.norm(L, axis=1)[:, None]]
+    fd = frame_dirs(frames)
+    if fd:
+        D.append(np.asarray(fd, float))
+    D = np.vstack(D)
+    keep = [0]
+    for k in range(1, len(D)):
+        if np.min(np.linalg.norm(D[keep] - D[k], axis=1)) > 1e-6:
+            keep.append(k)
+    D = D[keep]
+    v = np.asarray(c_mover, float) - np.asarray(c_other, float)
+    nv = float(np.linalg.norm(v))
+    if nv > 1e-9:
+        D = D[np.argsort(-(D @ (v / nv)), kind="stable")]
+    return D
+
+
+def _box_overlap(lo1, hi1, lo2, hi2, tol=1e-6):
+    return bool(np.all(np.minimum(hi1, hi2) - np.maximum(lo1, lo2) > tol))
+
+
+def pair_way(bvh_a, R_a, t_a, lo_a, hi_a, obj_b, lo_b, hi_b, c, frames=(), cache=None, limit=None):
+    """P-NEST, exact: the first direction (unit vector) along which body a (moving) comes away from body b keeping the
+    clearance c (sweep_clear over extraction_dirs, away from b first), as (direction, lower bound of the distance along
+    the path, path length) - or None. Boxes that do not overlap: the axis between them. limit: most sweeps."""
+    lo_a, hi_a, lo_b, hi_b = (np.asarray(x, float) for x in (lo_a, hi_a, lo_b, hi_b))
+    if not _box_overlap(lo_a, hi_a, lo_b, hi_b):
+        sep = np.maximum(lo_b - hi_a, lo_a - hi_b)
+        a = int(np.argmax(sep))
+        d = np.zeros(3)
+        d[a] = 1.0 if lo_a[a] >= hi_b[a] else -1.0
+        return d, float("inf"), 0.0
+    for n, d in enumerate(extraction_dirs((lo_a + hi_a) / 2.0, (lo_b + hi_b) / 2.0, frames)):
+        if limit is not None and n >= limit:
+            break
+        ok, lb, s, _ = sweep_clear(bvh_a, R_a, t_a, lo_a, hi_a, obj_b, lo_b, hi_b, d, c)
+        if cache is not None:
+            cache[0] += 1
+        if ok:
+            return d, lb, s
+    return None
+
+
+def detangle_ok(inner_mesh_world, host_mesh_world, clearance, frames=None):
+    """P-NEST, the exact test of the final check (contract of knapsack 5): a unit direction [dx, dy, dz] along which
+    the inner part, moved in a straight line, leaves the host's bounding box without coming closer than clearance (mm)
+    to the host (sweep_clear: every sample at least clearance + NEST_STEP, steps short enough that the path in between
+    keeps the clearance), or None when no direction frees it. Meshes in world coordinates (trimesh). Directions: the 26
+    lattice directions and the axes of both parts' own frames, away from the host first. frames: the two placements'
+    rotations [R_host, R_inner] (3 x 3, the columns are the part axes) - then the directions are exactly those of the
+    final check (nesting_check) and of the audit; without them the principal axes of the two meshes stand in for the
+    part axes. Bounding boxes that do not overlap: the axis that separates them."""
+    lo, hi = np.asarray(inner_mesh_world.bounds, float)
+    lo_h, hi_h = np.asarray(host_mesh_world.bounds, float)
+    if frames is not None:
+        frames = [np.asarray(F, float) for F in frames if F is not None]
+    else:
+        frames = []
+        for m in (host_mesh_world, inner_mesh_world):
+            try:
+                frames.append(np.asarray(m.principal_inertia_vectors, float).T)
+            except Exception:
+                pass
+    if not _box_overlap(lo, hi, lo_h, hi_h):
+        d = pair_way(None, None, None, lo, hi, None, lo_h, hi_h, float(clearance))[0]
+        return [float(x) for x in d]
+    b_in, b_h = make_bvh(inner_mesh_world), make_bvh(host_mesh_world)
+    obj_h = fcl.CollisionObject(b_h, fcl.Transform(np.eye(3), np.zeros(3)))
+    w = pair_way(b_in, np.eye(3), np.zeros(3), lo, hi, obj_h, lo_h, hi_h, float(clearance), frames)
+    return None if w is None else [round(float(x), 6) for x in w[0]]
+
+
+def _nest_geom(t):
+    """per template (cached on it): the convex hull's planes (A x <= b, part coordinates), its volume, and the
+    centres and areas of up to NEST_FACES triangles (a fixed stride over the faces) for nest_share"""
+    g = getattr(t, "_nest_geom", None)
+    if g is None:
+        m = t.mesh
+        try:
+            h = m.convex_hull
+            A = np.asarray(h.face_normals, float)
+            b = np.einsum("ij,ij->i", A, np.asarray(h.triangles[:, 0], float))
+            hv = float(abs(h.volume))
+        except Exception:                                  # degenerate hull: the bounding box
+            lo, hi = np.asarray(m.bounds, float)
+            A = np.vstack([np.eye(3), -np.eye(3)]); b = np.r_[hi, -lo]
+            hv = float(np.prod(np.maximum(hi - lo, 1e-9)))
+        F = np.asarray(m.faces)
+        idx = np.arange(len(F)) if len(F) <= NEST_FACES else np.linspace(0, len(F) - 1, NEST_FACES).astype(int)
+        C = np.asarray(m.triangles_center, float)[idx]
+        W = np.asarray(m.area_faces, float)[idx]
+        g = t._nest_geom = (A, b, hv, C, W / max(float(W.sum()), 1e-12))
+    return g
+
+
+def nest_share(t_in, R_in, t_tr, t_host, R_host, h_tr, tol=0.5):
+    """P-NEST: the share of a copy's surface (area of the triangles whose centres lie inside, NEST_FACES at most) that
+    lies inside the convex hull of another part (tol mm inside the planes): >= NEST_SHARE means the copy lies in a
+    cavity or recess of that part ('nested')"""
+    _, _, _, C, W = _nest_geom(t_in)
+    A, b, _, _, _ = _nest_geom(t_host)
+    P = (C @ np.asarray(R_in, float).T + np.asarray(t_tr, float) - np.asarray(h_tr, float)) @ np.asarray(R_host, float)
+    inside = np.all(P @ A.T <= b + tol, axis=1)
+    return float(W[inside].sum())
+
+
+def hull_volume(t):
+    return _nest_geom(t)[2]
+
+
+def nesting_check(placed, log=None, order=True):
+    """P-NEST, the exact final check of a layout (L0): every pair of parts whose bounding boxes overlap must come apart
+    along a straight path that keeps the pair's gap requirement (pair_way: sweep_clear, the 26 lattice directions and
+    the axes of both parts; the smaller part moves). Returns dict(nested = the rows of summary.nesting: every copy with
+    NEST_SHARE of its surface inside the convex hull of a larger part, with its host (the smallest such part), the
+    direction it comes out of the host, the lower bound of the distance along the path, the requirement and the path
+    length; pairs (boxes that overlap), trapped ([(copy, host)] pairs that cannot come apart: L0 broken), order_ok
+    (the whole layout also comes apart part by part, one straight move each - a stronger property than the rule, a
+    diagnostic), stuck (the parts left when that order stops), sweeps, runtime_s)."""
+    t0 = time.time()
+    n = len(placed)
+    lo = [np.asarray(p.lo, float) for p in placed]
+    hi = [np.asarray(p.hi, float) for p in placed]
+    vol = [hull_volume(p.template) for p in placed]
+    for p in placed:
+        if p.template.bvh is None:
+            p.template.bvh = make_bvh(p.template.mesh)
+        if p.obj is None:
+            p.obj = fcl.CollisionObject(p.template.bvh, fcl.Transform(np.asarray(p.R, float), np.asarray(p.t, float)))
+    gap = [float(getattr(p, "gap_req", 0.0) or 0.0) for p in placed]
+    nb = [[] for _ in range(n)]
+    pairs = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _box_overlap(lo[i], hi[i], lo[j], hi[j]):
+                nb[i].append(j); nb[j].append(i); pairs.append((i, j))
+    cnt = [0]
+    memo = {}
+
+    def sweep(i, j, d):
+        key = (i, j, tuple(np.round(d, 6)))
+        if key not in memo:
+            p, q = placed[i], placed[j]
+            memo[key] = sweep_clear(p.template.bvh, p.R, p.t, lo[i], hi[i], q.obj, lo[j], hi[j], d, max(gap[i], gap[j]))
+            cnt[0] += 1
+        return memo[key]
+
+    def way(g, h):
+        for d in extraction_dirs((lo[g] + hi[g]) / 2.0, (lo[h] + hi[h]) / 2.0, [placed[h].R, placed[g].R]):
+            ok, lb, s, _ = sweep(g, h, d)
+            if ok:
+                return d, lb, s
+        return None
+
+    ways, trapped = {}, []
+    for i, j in pairs:
+        g, h = (i, j) if (vol[i], i) <= (vol[j], j) else (j, i)
+        w = way(g, h)
+        if w is None:
+            trapped.append((g, h))
+        else:
+            ways[(g, h)] = w
+    stuck = []
+    if order:                                           # diagnostic: the layout taken apart part by part
+        remaining = {i for i in range(n) if nb[i]}
+        while remaining:
+            moved = False
+            for i in sorted(remaining, key=lambda k: (vol[k], k)):
+                js = [j for j in nb[i] if j in remaining]
+                if not js:
+                    remaining.discard(i); moved = True
+                    continue
+                big = max(js, key=lambda j: vol[j])
+                c_o = np.mean([(lo[j] + hi[j]) / 2.0 for j in js], axis=0)
+                for d in extraction_dirs((lo[i] + hi[i]) / 2.0, c_o, [placed[big].R, placed[i].R]):
+                    if all(sweep(i, j, d)[0] for j in js):
+                        remaining.discard(i); moved = True
+                        break
+            if not moved:
+                break
+        stuck = sorted(remaining, key=lambda k: (vol[k], k))
+    nested = []
+    for g in range(n):
+        hosts = []
+        for h in nb[g]:
+            if vol[h] <= vol[g]:
+                continue
+            p, q = placed[g], placed[h]
+            if nest_share(p.template, p.R, p.t, q.template, q.R, q.t) >= NEST_SHARE:
+                hosts.append(h)
+        if not hosts:
+            continue
+        h = min(hosts, key=lambda k: (vol[k], k))
+        w = ways.get((g, h))
+        row = dict(copy=placed[g].name, host=placed[h].name, direction=None, clearance_mm=None,
+                   required_mm=round(max(gap[g], gap[h]), 2), path_mm=None)
+        if w is not None:
+            d, lb, s = w
+            row.update(direction=[round(float(x), 4) for x in d],
+                       clearance_mm=round(float(lb), 2) if math.isfinite(lb) else None, path_mm=round(float(s), 1))
+        nested.append(row)
+    res = dict(nested=nested, pairs=len(pairs), trapped=[(placed[g].name, placed[h].name) for g, h in trapped],
+               order_ok=not stuck, stuck=[placed[i].name for i in stuck], sweeps=cnt[0],
+               runtime_s=round(time.time() - t0, 2))
+    if log:
+        log(f"  detangling: {len(pairs)} pairs of overlapping boxes, {len(nested)} nested copies, {cnt[0]} sweeps in "
+            f"{res['runtime_s']} s" + (" - cannot come apart: " + ", ".join(f"{a} / {b}" for a, b in res["trapped"])
+                                       if trapped else "")
+            + ("" if not stuck else f" - not one straight move each: {', '.join(res['stuck'])}"))
+    return res
 
 
 # =========================================================================== job context and holistic objective
@@ -1040,6 +1386,11 @@ class Packer:
         self.timing = {}
         self.done_offset, self.total_all, self.estimate_s = 0, 0, None
         self.approx = 0.0                 # decoder grids (optimizer, scarcity pre-pack): pitch of the packer they imitate
+        # P-NEST: a cavity whose opening is closed by walls thickened by seal_r voxels counts as closed (an opening up
+        # to 2 seal_r voxels wide, at least nest_min_cavity_mm)
+        m = float(getattr(s, "nest_min_cavity_mm", 0.0) or 0.0)
+        self.seal_r = int(math.ceil(m / (2.0 * self.pitch) - 1e-9)) if m > 0 else 0
+        self.fail = self.fail_by = None   # why the last _try / check refused a position (box, gap, trap) and the part
 
     def walls(self, arr, v=True):
         """mark the clearances to the side walls, the floor and the ceiling in a grid"""
@@ -1074,6 +1425,30 @@ class Packer:
             rf = math.ceil((gap + 0.75 * pf) / pf)
             return max(0, int(round((rf + 1) * pf / self.pitch - 1.0)))
         return int(math.ceil((gap + 0.75 * self.pitch) / self.pitch))
+
+    def tight_r(self, gap):
+        """P-NEST, precise cavities: the dilation (voxels) of the tight search in the cavities of placed parts -
+        ceil(gap / pitch - NEST_TIGHT_SLACK) instead of dil_of's ceil(gap / pitch + 0.75), mostly one voxel less: two
+        voxel sets r empty voxels apart along an axis hold surfaces between r and r + 2 pitches apart, so the exact
+        check accepts most of these poses, while the conservative radius keeps about 1.5 - 2 x the gap and closes a
+        tube or a box for a part that would fit in it (a pin D16 with 13 mm of room in a tube, 10 mm gap)"""
+        return max(0, int(math.ceil(gap / self.pitch - NEST_TIGHT_SLACK)))
+
+    def nest_room(self, t, i, th, ih, r):
+        """P-NEST precise cavities: the anchors, relative to the host kernel's anchor, where kernel i of t lies inside
+        the kernel box of the host (template th, orientation ih) without touching the host dilated by r - the room in
+        the host's cavities alone, whatever else is placed. Cached on t per host kernel (its content hash), so a part
+        that never fits in a host costs one small correlation per pack, not one per decode."""
+        Kh, _, _, hh, _ = self.kernel(th, ih)
+        key = ("room", hh, int(r), i)
+        if key not in t.kernels:
+            K = self.kernel(t, i)[0]
+            if np.any(np.array(K.shape) > np.array(Kh.shape)):
+                t.kernels[key] = np.zeros((0, 3), int)
+            else:
+                D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
+                t.kernels[key] = np.argwhere(corr_valid(D, K) < 0.5)
+        return t.kernels[key]
 
     def prepare(self, t: Template):
         """surface samples at this pitch, FCL model and orientation candidates of a template (each only once)"""
@@ -1254,19 +1629,73 @@ class Packer:
         return Rs, pen, terms
 
     def kernel(self, t: Template, i: int):
+        """(voxel kernel, origin, centre, hash, voxels per layer) of orientation i. The kernel is the part as other
+        parts see it (P-NEST cavity model): its surface voxels with the closed voids filled, and the cavities behind an
+        opening narrower than nest_min_cavity_mm (seal_cavities) or, with nest_cavities off, everything it encloses
+        along a straight line (line_fill) closed; the other open cavities stay free. Centre, layer counts and the XY
+        columns of P-HOMOG are those of the part itself (closed voids filled)."""
         if i not in t.kernels:
             R = t.orients[i]
             q = t.pts @ R.T
             o = q.min(0)
             idx = np.floor((q - o) / self.pitch).astype(int)
-            K = np.zeros(idx.max(0) + 1, bool)
-            K[idx[:, 0], idx[:, 1], idx[:, 2]] = True
-            K = fill_holes(K)
+            K0 = np.zeros(idx.max(0) + 1, bool)
+            K0[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+            K = fill_holes(K0)
+            Ke = K
+            tc = time.time()
+            if not getattr(self.s, "nest_cavities", True):
+                Ke = line_fill(K)
+            elif self.seal_r:
+                sp = self.seal_points(t)
+                if len(sp):                                       # the plugs of t's narrow openings, in this orientation
+                    j = np.floor((sp @ R.T - o) / self.pitch).astype(int)
+                    j = j[np.all((j >= 0) & (j < np.array(K0.shape)), axis=1)]
+                    K1 = K0.copy()
+                    K1[j[:, 0], j[:, 1], j[:, 2]] = True
+                    Ke = fill_holes(K1) | K
+            self.timing["cavities"] = self.timing.get("cavities", 0.0) + time.time() - tc
+            self.timing["cavities_n"] = self.timing.get("cavities_n", 0) + 1
             prof = K.sum(axis=(0, 1)).astype(np.float32)          # voxels per layer (the thermal term: layer_area)
-            t.kernels[i] = (K, o, np.argwhere(K).mean(0), hash((K.shape, np.packbits(K).tobytes())), prof)
+            t.kernels[i] = (Ke, o, np.argwhere(K).mean(0), hash((Ke.shape, np.packbits(Ke).tobytes())), prof)
             W = K.sum(axis=2).astype(np.float32)                   # XY columns (P-HOMOG of the objective)
             t.kernels[("col", i)] = (W / max(float(W.sum()), 1.0), o[:2].copy(), self.pitch)
         return t.kernels[i]
+
+    def seal_points(self, t: Template):
+        """P-NEST minimum cavity: points (part coordinates) that plug the openings of t's cavities narrower than
+        nest_min_cavity_mm - found once per part on a grid in its own frame (seal_cavities: the holes that walls
+        thickened by seal_r voxels enclose, grown back to the walls), the plug being the part of that region next to
+        the outside, sampled 8 times per voxel. Every orientation's kernel adds them and fill_holes closes the cavity
+        behind. Empty for a part without such a cavity (a look on the 2x coarser grid decides that first)."""
+        key = ("seal", self.pitch, self.seal_r)
+        if key not in t.kernels:
+            out = np.zeros((0, 3))
+            o = t.pts.min(0)
+            idx = np.floor((t.pts - o) / self.pitch).astype(int)
+            K = np.zeros(idx.max(0) + 1, bool)
+            K[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+            K = fill_holes(K)
+            Dc = dilate(pool2(K), -(-self.seal_r // 2) + 1)
+            if (fill_holes(Dc) & ~Dc).any():
+                S = seal_cavities(K, self.seal_r)
+                if S.any():
+                    lab, _ = label(np.pad(~(K | S), 1, constant_values=True))
+                    outside = (lab == lab[0, 0, 0])[1:-1, 1:-1, 1:-1]
+                    plug = S & binary_dilation(outside, iterations=2)
+                    c = np.argwhere(plug).astype(float)
+                    sub = np.array([(x, y, z) for x in (0.25, 0.75) for y in (0.25, 0.75) for z in (0.25, 0.75)])
+                    out = ((c[:, None, :] + sub[None]).reshape(-1, 3)) * self.pitch + o
+            t.kernels[key] = out
+        return t.kernels[key]
+
+    def lines(self, t: Template, i: int, r: int, f):
+        """line_maps of kernel i dilated by r (r = 0: the kernel itself; anchored r voxels lower) for the line family f
+        (P-NEST extraction; dilate_line_maps: the extremes over the ball, no 3-d dilation)"""
+        key = ("lm", i, r, f)
+        if key not in t.kernels:
+            t.kernels[key] = line_maps(self.kernel(t, i)[0], f) if r <= 0 else dilate_line_maps(self.lines(t, i, 0, f), f, r)
+        return t.kernels[key]
 
     def layer_area(self, t: Template, i: int):
         """fused area of orientation i per layer of its voxel kernel, in voxel cells (mm² / pitch²), for the
@@ -1441,6 +1870,48 @@ class Packer:
             lazy = [i for i in (cand if primary is not None else cands) if not in_lock(t, i)]
 
             pos_cache, lay_cache = {}, {}                     # this copy's free space per orientation / layer
+            tight = dict(occ=None, done=set(), feas={})       # P-NEST precise cavities (tight_positions)
+
+            def tight_positions(i):
+                """P-NEST, precise cavities: the anchors of orientation i whose kernel box lies inside the kernel box of
+                a placed part (in a cavity of it: a host at least as large on every axis) and that are free when every
+                placed part is dilated by the pair's tight radius (tight_r: about the gap, instead of the packer's
+                conservative radius) but were not free at the packer's own spacing (searched already). One small
+                correlation per host box; _try confirms the exact gap and P-NEST."""
+                K = self.kernel(t, i)[0]
+                ks = np.array(K.shape)
+                boxes = []
+                for p in placed:
+                    if p.abc is None:
+                        continue
+                    b = np.asarray(p.abc, int)
+                    lo_ = np.maximum(b, self.in_lo)
+                    hi_ = np.minimum(b + np.array(self.kernel(p.template, p.orient_index)[0].shape), self.in_hi)
+                    if np.all(hi_ - lo_ >= ks) and len(self.nest_room(t, i, p.template, p.orient_index,
+                                                                      self.tight_r(max(g_t, float(p.gap_req))))):
+                        boxes.append((lo_, hi_))
+                if not boxes:
+                    return np.zeros((0, 3), int)
+                if tight["occ"] is None:
+                    occ_t = self.walls(np.zeros(self.N, bool))
+                    for p in placed:
+                        if p.abc is not None:
+                            rp = self.tight_r(max(g_t, float(p.gap_req)))
+                            self._stamp(occ_t, self.dilated(p.template, p.orient_index, rp), np.array(p.abc) - rp)
+                    tight["occ"] = occ_t
+                out = []
+                for lo_, hi_ in boxes:
+                    sub = tight["occ"][lo_[0]:hi_[0], lo_[1]:hi_[1], lo_[2]:hi_[2]]
+                    if sub.all():
+                        continue
+                    out.append(np.argwhere(corr_valid(sub, K) < 0.5) + lo_)
+                f = np.unique(np.vstack(out), axis=0) if out else np.zeros((0, 3), int)
+                old = pos_cache.get(i)
+                if len(f) and old is not None and len(old):
+                    M = np.zeros(self.N, bool)
+                    M[old[:, 0], old[:, 1], old[:, 2]] = True
+                    f = f[~M[f[:, 0], f[:, 1], f[:, 2]]]
+                return f
 
             def positions(i):
                 """feasible voxel positions of orientation i for this copy (the main search and the room look-ahead
@@ -1535,17 +2006,59 @@ class Packer:
                                  zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)))
             space = free_space(todo) if todo else None
             heap, verified, oi = [], 0, -1
+            pages = {}                                        # orientation -> its scored positions beyond the top k
+            bans, n_trap = {}, {}                             # P-NEST: orientation -> kernel boxes of trapping parts
+
+            def banned(i, abc):
+                """a position of orientation i whose kernel box overlaps a part that trapped this copy NEST_BAN times
+                (the positions in such a cavity score alike: the search moves on instead of trying them all)"""
+                ks = self.kernel(t, i)[0].shape
+                return any(all(abc[j] < hi_[j] and lo_[j] < abc[j] + ks[j] for j in range(3)) for lo_, hi_ in bans[i])
+
+            def more(i):
+                """P-NEST: a position of orientation i rejected as trapped (or skipped, banned) is replaced by the next
+                best one, NEST_EXTRA at most per orientation"""
+                pg = pages.get(i)
+                if pg is None or pg["left"] <= 0:
+                    return
+                if pg["order"] is None:
+                    pg["order"] = np.argsort(pg["sc"], kind="stable")
+                o_ = pg["order"]
+                while pg["ptr"] < len(o_):
+                    b = int(o_[pg["ptr"]]); pg["ptr"] += 1
+                    if b in pg["used"]:
+                        continue
+                    pos = tuple(int(x) for x in pg["feas"][b])
+                    if i in bans and banned(i, pos):
+                        continue
+                    pg["used"].add(b); pg["left"] -= 1
+                    heapq.heappush(heap, (float(pg["sc"][b]), i, pos))
+                    return
             while True:                                      # over todo, which the relaxed fallback may extend
                 oi += 1
                 if self.cancel():
                     raise Cancelled()
                 lb_next = todo[oi][0] if oi < len(todo) else float("inf")
                 while heap and heap[0][0] <= lb_next and verified < max_verify:
-                    sc_, i, abc = heapq.heappop(heap); verified += 1
+                    sc_, i, abc = heapq.heappop(heap)
+                    if i in bans and banned(i, abc):
+                        more(i)
+                        continue
+                    verified += 1
                     tv = time.time()
                     res = self._try(t, i, abc, placed, lim_lo, lim_hi, g_t, exact)
                     self.timing["verify"] = self.timing.get("verify", 0.0) + time.time() - tv
                     if res is None:
+                        if self.fail == "trap":
+                            fb = self.fail_by
+                            if fb is not None and fb.abc is not None:
+                                kq = (i, id(fb))
+                                n_trap[kq] = n_trap.get(kq, 0) + 1
+                                if n_trap[kq] == NEST_BAN:
+                                    qa = np.asarray(fb.abc, int)
+                                    bans.setdefault(i, []).append((qa, qa + np.array(self.kernel(fb.template, fb.orient_index)[0].shape)))
+                            self.timing["nest_trapped_n"] = self.timing.get("nest_trapped_n", 0) + 1
+                            more(i)
                         continue
                     R, tr, d, obj, vlo, vhi, K = res
                     self._stamp(occ, self.dilated(t, i, r_t), np.array(abc) - r_t)
@@ -1567,6 +2080,8 @@ class Packer:
                     if exact and not in_lock(t, i):
                         pl.turn = self._turn(t, searched, placed, "decode", vlo)
                     placed.append(pl); ok = True
+                    if i in tight["feas"] and bool((tight["feas"][i] == np.asarray(abc)).all(axis=1).any()):
+                        self.timing["nest_tight_placed_n"] = self.timing.get("nest_tight_placed_n", 0) + 1
                     top_cur = max(top_cur, int(abc[2]) + K.shape[2])
                     top_occ = max(top_occ, int(abc[2]) + K.shape[2] + r_t)
                     self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {pl.name:28s} gap {min(d, 9999):6.1f} mm"
@@ -1574,6 +2089,34 @@ class Packer:
                     if on_place is not None:
                         on_place(pl)
                     break
+                if (not ok and oi == len(todo) and verified < max_verify and exact and not self.approx and placed
+                        and NEST_TIGHT and getattr(s, "nest_cavities", True)):
+                    # P-NEST, precise cavities: every orientation searched so far failed at the packer's conservative
+                    # spacing - its positions in the cavities and recesses of the placed parts at the tight spacing
+                    # (exact gap and detangling confirmed by _try), before the relaxed fallback; once per orientation
+                    # (locked orientations only: a relaxed one is the fallback after them; the NEST_TIGHT_VERIFY best
+                    # positions over all of them, so a copy that fits in no cavity costs a bounded number of checks)
+                    new = [i for _, i in todo if i in pos_cache and i not in tight["done"] and in_lock(t, i)]
+                    tt = time.time()
+                    best = []
+                    for i in new:
+                        tight["done"].add(i)
+                        feas = tight_positions(i)
+                        if not len(feas):
+                            continue
+                        tight["feas"][i] = feas
+                        sc = score(feas, i, self.kernel(t, i)[2], ahead=False)
+                        k = min(NEST_TIGHT_VERIFY, len(sc))
+                        best += [(float(sc[b]), i, tuple(int(x) for x in feas[b])) for b in np.argpartition(sc, k - 1)[:k]]
+                        pages.pop(i, None)                       # no further positions of i after a trapped one
+                    for e in sorted(best)[:NEST_TIGHT_VERIFY]:
+                        heapq.heappush(heap, e)
+                    if new:
+                        self.timing["nest_tight"] = self.timing.get("nest_tight", 0.0) + time.time() - tt
+                        self.timing["nest_tight_n"] = self.timing.get("nest_tight_n", 0) + len(new)
+                    if heap:
+                        oi -= 1                                  # verify them in this same turn (lb_next = inf)
+                        continue
                 if not ok and oi == len(todo) and lazy and verified < max_verify:
                     # every locked orientation failed: the relaxed fallback after them, its kernels only now (a new
                     # FreeSpace only when one of them is larger than the FFT size of the current one)
@@ -1593,8 +2136,11 @@ class Packer:
                     continue
                 sc = score(feas, i, cen)
                 k = min(topk, len(sc))
-                for b in np.argpartition(sc, k - 1)[:k]:
+                top = np.argpartition(sc, k - 1)[:k]
+                for b in top:
                     heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
+                if len(sc) > k:
+                    pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used={int(b) for b in top}, left=NEST_EXTRA)
             if not ok:
                 unplaced.append((t, copies[ti]))
                 failed.add(fkey)
@@ -1781,25 +2327,44 @@ class Packer:
 
     def _try(self, t, i, abc, placed, lim_lo, lim_hi, g_t, exact=True):
         """placement of orientation i at voxel position abc: (R, t, nearest distance, FCL object, lo, hi, kernel), or
-        None if it breaks a limit or a gap. exact=False (coarse decoder): limits only, the voxels did the rest."""
+        None if it breaks a limit or a gap, or a part around it would trap it (P-NEST; self.fail says which: box, gap,
+        trap, and self.fail_by names the trapping part). exact=False (coarse decoder): limits and the voxel extraction
+        test only, the voxels did the rest."""
+        self.fail = self.fail_by = None
         K, o, cen, _h, _p = self.kernel(t, i)
         R = t.orients[i]
         elo, ehi = orient_ext(t, i)
-        tr = np.array(abc) * self.pitch - o
-        tr = tr + np.maximum(lim_lo - (elo + tr), 0) - np.maximum((ehi + tr) - lim_hi, 0)
+        tr0 = np.array(abc) * self.pitch - o
+        tr = tr0 + np.maximum(lim_lo - (elo + tr0), 0) - np.maximum((ehi + tr0) - lim_hi, 0)
         vlo, vhi = elo + tr, ehi + tr
         if np.any(vlo < lim_lo - 1e-9) or np.any(vhi > lim_hi + 1e-9):
+            self.fail = "box"
             return None
+        nest = None
+        nb = self._neighbours(t, i, abc, placed)
+        if nb:
+            tv = time.time()
+            nest, by = self._extraction(t, i, abc, nb, g_t, exact, float(np.abs(tr - tr0).max()))
+            self.timing["nest_voxel"] = self.timing.get("nest_voxel", 0.0) + time.time() - tv
+            self.timing["nest_voxel_n"] = self.timing.get("nest_voxel_n", 0) + 1
+            if by is not None:
+                self.fail, self.fail_by = "trap", by
+                return None
         if not exact:
             return R, tr, float("inf"), None, vlo, vhi, K
-        res = self.check(t, R, tr, vlo, vhi, placed, g_t)
+        res = self.check(t, R, tr, vlo, vhi, placed, g_t, nest=nest)
         if res is None:
             return None
         d, obj = res
         return R, tr, d, obj, vlo, vhi, K
 
-    def check(self, t, R, tr, vlo, vhi, placed, g_t):
-        """exact gap check of a pose against placed parts (FCL): (nearest distance, FCL object) or None"""
+    def check(self, t, R, tr, vlo, vhi, placed, g_t, nest=None):
+        """exact check of a pose against placed parts (FCL): (nearest distance, FCL object) or None (self.fail: gap or
+        trap, self.fail_by: the part). Gaps: every pair keeps max(g_t, its gap) + the tessellation tolerance. P-NEST:
+        every part whose bounding box overlaps the pose's must come apart from it along a straight path that keeps the
+        pair's gap - nest (from _try, per part id): None = the voxel path keeps it with a margin (no sweep), else the
+        directions to sweep with FCL (sweep_clear); a part without voxel test: extraction_dirs."""
+        self.fail = self.fail_by = None
         if t.bvh is None:
             t.bvh = make_bvh(t.mesh)
         obj = fcl.CollisionObject(t.bvh, fcl.Transform(R, tr))
@@ -1809,11 +2374,126 @@ class Packer:
             agap = max(np.max(p.lo - vhi), np.max(vlo - p.hi))
             if agap >= need:
                 d = min(d, agap); continue
-            dd = dist(obj, p.obj)
+            dd = dist(obj, self._obj(p))
             d = min(d, dd)
             if dd < need:
+                self.fail, self.fail_by = "gap", p
                 return None
+        ts, nsw = time.time(), 0
+        try:
+            for p in placed:
+                if not _box_overlap(vlo, vhi, p.lo, p.hi):
+                    continue
+                if nest is not None and id(p) in nest:
+                    dirs = nest[id(p)]
+                    if dirs is None:                            # the voxel path keeps the gap with a margin
+                        continue
+                else:
+                    dirs = extraction_dirs((np.asarray(vlo) + np.asarray(vhi)) / 2.0,
+                                           (np.asarray(p.lo) + np.asarray(p.hi)) / 2.0, [p.R, R])
+                c = max(g_t, p.gap_req)
+                free = False
+                for u in dirs:
+                    nsw += 1
+                    if sweep_clear(t.bvh, R, tr, vlo, vhi, self._obj(p), p.lo, p.hi, u, c)[0]:
+                        free = True
+                        break
+                if not free:
+                    self.fail, self.fail_by = "trap", p
+                    return None
+        finally:
+            if nsw:
+                self.timing["nest_sweep"] = self.timing.get("nest_sweep", 0.0) + time.time() - ts
+                self.timing["nest_sweep_n"] = self.timing.get("nest_sweep_n", 0) + nsw
         return d, obj
+
+    @staticmethod
+    def _obj(p):
+        """the FCL object of a placement (made when a decoder placed it without one)"""
+        if p.obj is None:
+            if p.template.bvh is None:
+                p.template.bvh = make_bvh(p.template.mesh)
+            p.obj = fcl.CollisionObject(p.template.bvh, fcl.Transform(np.asarray(p.R, float), np.asarray(p.t, float)))
+        return p.obj
+
+    def _neighbours(self, t, i, abc, placed):
+        """P-NEST: the placed parts with a voxel position whose kernel boxes overlap the kernel box of orientation i at
+        abc - only a part whose box overlaps can trap it (two boxes apart along an axis separate along it). A part
+        without voxel position is left to check()'s sweeps."""
+        ks = np.array(self.kernel(t, i)[0].shape)
+        a = np.asarray(abc, int)
+        out = []
+        for p in placed:
+            if p.abc is None:
+                continue
+            b = np.asarray(p.abc, int)
+            kq = np.array(self.kernel(p.template, p.orient_index)[0].shape)
+            if np.all(a < b + kq) and np.all(b < a + ks):
+                out.append(p)
+        return out
+
+    def _extraction(self, t, i, abc, nb, g_t, exact=True, d_p=0.0):
+        """P-NEST while placing, per neighbour q of nb (pairwise: q comes out of the copy or the copy out of q along the
+        same path, reversed): the 26 lattice directions, away from q first, on the voxel grid - the copy (kernel i at
+        abc) moved voxel by voxel against q dilated by the pair's gap radius (ray_blocked). Returns (nest, trapping
+        part or None); nest[id(q)] = None when a direction is free with NEST_MARGIN more voxels as well (the path keeps
+        the gap exactly: no sweep; only while the meshes sit within one voxel of their kernels, d_p + q's offset), else
+        the unit directions for check()'s FCL sweep: the free ones; if none is free, those whose voxels do not meet q
+        at all (a voxel overlap proves a blocked path when sqrt(3) pitch + the offsets < the gap) and the axes of a
+        turned copy or q (frame_dirs). exact=False (decoder grids): a direction free at the gap radius suffices."""
+        r0 = self.dil_of(g_t)
+        a = tuple(int(x) for x in abc)
+        ks = np.array(self.kernel(t, i)[0].shape)
+        c_p = np.asarray(abc, float) + ks / 2.0
+        pitch = self.pitch
+        out = {}
+        for q in nb:
+            tq, iq = q.template, q.orient_index
+            Kq, oq = self.kernel(tq, iq)[:2]
+            rq = max(r0, int(q.r))
+            v = c_p - (np.asarray(q.abc, float) + np.array(Kq.shape) / 2.0)
+            order = sorted(LATTICE_DIRS, key=lambda d: -float(np.dot(d, v)) / _LNORM[d])
+            d_q = float(np.abs(np.asarray(q.t, float) - (np.asarray(q.abc, float) * pitch - oq)).max())
+            margin_ok = d_p + d_q <= pitch + 1e-9
+            B = tuple(int(x) - rq for x in q.abc)
+            Bm = tuple(int(x) - rq - NEST_MARGIN for x in q.abc)
+            cands, blocked, safe = [], [], False
+            for d in order:
+                f = _LFAM[d]
+                G = self.lines(t, i, 0, f)
+                if ray_blocked(G, a, self.lines(tq, iq, rq, f), B, d):
+                    blocked.append(d)
+                    continue
+                if not exact:
+                    safe = True
+                    break
+                if margin_ok and not ray_blocked(G, a, self.lines(tq, iq, rq + NEST_MARGIN, f), Bm, d):
+                    safe = True
+                    break
+                cands.append(_LUNIT[d])
+            if safe:
+                out[id(q)] = None
+                continue
+            if cands:
+                out[id(q)] = cands[:NEST_SWEEPS]
+                continue
+            if not exact:
+                return out, q
+            if math.sqrt(3.0) * pitch + d_p + d_q < max(g_t, float(q.gap_req)) - NEST_STEP:
+                B0 = tuple(int(x) for x in q.abc)
+                maybe = [_LUNIT[d] for d in blocked
+                         if not ray_blocked(self.lines(t, i, 0, _LFAM[d]), a, self.lines(tq, iq, 0, _LFAM[d]), B0, d)]
+            else:
+                maybe = [_LUNIT[d] for d in blocked]
+            # the axes of the two parts' own frames (all of them: a turned part often comes out only along one) and
+            # the lattice directions that are not proven blocked, away from q first
+            vn = v / max(float(np.linalg.norm(v)), 1e-9)
+            fr = frame_dirs([q.R, t.orients[i]])
+            dirs = sorted(fr + maybe[:max(0, NEST_SWEEPS - len(fr))], key=lambda u: -float(np.dot(u, vn)))
+            if not dirs:
+                return out, q
+            out[id(q)] = dirs
+        return out, None
 
 
 _COUNTER = None
@@ -2756,6 +3436,7 @@ def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
 MERGE_SPAN = 2                      # voxel layers beyond the two levels' own that a level merge tries
 MERGE_LAYERS = 24                   # at most this many near layers per merge (more: the layers around each level)
 MERGE_GLOBAL = 16                   # then up to this many far layers whose room map holds two copies side by side
+MERGE_FLOOR = 10.0                  # s: least budget of the level merge when a grouped family has 3 or more copies
 
 
 def _apply_conflict(M, ab, mask, u0):
@@ -3581,6 +4262,10 @@ def write_outputs(placed, unplaced, templates, settings: Settings, out, summary,
     if placed:
         t0 = time.time(); files["glb"] = write_glb(placed, templates, out.parent / (out.stem + "_view.glb")); tw["glb"] = time.time() - t0
     rows = report_rows(placed, unplaced, settings)
+    hosts = {r.get("copy"): r.get("host") for r in (summary.get("nesting") or []) if isinstance(r, dict)}
+    for r in rows:                                        # P-NEST: the part a copy lies in (summary nesting)
+        if r.get("placed"):
+            r["nested_in"] = hosts.get(r["part"], "") or ""
     import csv
     csvp = out.parent / (out.stem + "_report.csv")
     keys = []
@@ -4036,7 +4721,10 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     merge = None
     if placed and any(ctx.part(t)["grouped"] for t in work):
         tmg = time.time()
-        budget = float(np.clip(0.5 * t_pack, 3.0, 15.0))
+        # half the packing time, 3-15 s; at least MERGE_FLOOR for a family of 3+ copies (a merge re-places more than
+        # two copies jointly: the testbench's 12 grouped pin blocks need 4.3 s on a loaded machine, more than 3 s)
+        big = max((sum(1 for p in placed if p.template is t) for t in work if ctx.part(t)["grouped"]), default=0)
+        budget = float(np.clip(0.5 * t_pack, MERGE_FLOOR if big >= 3 else 3.0, 15.0))
         merge = merge_levels(pk, placed, unplaced, ctx, log, cancel, budget=budget)
         pk.timing["merge"] = time.time() - tmg
         if merge["families"]:
@@ -4119,6 +4807,30 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]],
                           metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_settle=True)
         pk.timing["settle"] = time.time() - tst
+    # ---- P-NEST, the exact final check (L0): every pair of parts whose boxes overlap comes apart along a straight
+    # path that keeps the pair's gap (FCL sweeps). Every placement and move was checked already, so no pair is expected
+    # to be trapped; if one is (a last resort), its smaller part is left out: a part that cannot be taken out makes the
+    # layout invalid, whatever it gains
+    nest = None
+    if placed:
+        tn = time.time()
+        nest = nesting_check(placed, log)
+        removed = []
+        while nest["trapped"]:
+            p = next(q for q in placed if q.name == nest["trapped"][0][0])
+            placed.remove(p)
+            unplaced.append((p.template, p.copy))
+            removed.append(p.name)
+            log(f"knapsack: {p.name} cannot be taken out of {nest['trapped'][0][1]} - left out (P-NEST, L0)")
+            nest = nesting_check(placed, log)
+        nest["removed"] = removed
+        pk.timing["detangle"] = time.time() - tn
+        if removed:
+            stages.append(dict(stage="detangle", J=round(objective(placed, unplaced, ctx)[0], 3)))
+            if cs is not None:
+                A = build_profile(placed, ctx.nz)
+                cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]],
+                          metrics_after=cs_metrics(A, max((float(p.hi[2]) for p in placed), default=0.0)))
     # summary relaxed_orientation: the parts with copies in a relaxed orientation (not in_lock) in the final layout -
     # a relaxed search, a leftover refill; not every part a kept relaxed search looked at
     relaxed = sorted({p.template.name for p in placed if p.template.source != CAGE_SRC
@@ -4196,6 +4908,21 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    groups=groups, scarcity=scar,
                    objective=dict(J=round(J_final, 3), terms=J_terms, terms_raw=J_raw, tiers=J_tiers, stages=stages),
                    optimizer=optimizer, jumps=jumps, stagger=stag, settle=settle,
+                   nesting=list(nest["nested"]) if nest else [],
+                   nest_check=dict(enabled=bool(settings.nest_cavities), min_cavity_mm=float(settings.nest_min_cavity_mm),
+                                   pairs=nest["pairs"] if nest else 0, nested=len(nest["nested"]) if nest else 0,
+                                   trapped=[list(x) for x in nest["trapped"]] if nest else [],
+                                   order_ok=bool(nest["order_ok"]) if nest else True,
+                                   stuck=list(nest["stuck"]) if nest else [],
+                                   removed=list(nest["removed"]) if nest else [],
+                                   sweeps=nest["sweeps"] if nest else 0, runtime_s=nest["runtime_s"] if nest else 0.0,
+                                   placement=dict(voxel_tests=int(pk.timing.get("nest_voxel_n", 0)),
+                                                  sweeps=int(pk.timing.get("nest_sweep_n", 0)),
+                                                  trapped_positions=int(pk.timing.get("nest_trapped_n", 0)),
+                                                  tight_searches=int(pk.timing.get("nest_tight_n", 0)),
+                                                  tight_placements=int(pk.timing.get("nest_tight_placed_n", 0))),
+                                   method="every pair with overlapping boxes: FCL sampled sweep along the 26 lattice "
+                                          "directions and the parts' own axes, clearance = the pair's gap"),
                    conflicts_applied=conflicts_applied(placed, settings, advice),
                    templates=[dict(key=t.uid or t.name, name=t.name,
                                    color="#%02x%02x%02x" % tuple(int(round(255 * c)) for c in colors[id(t)]))

@@ -1,0 +1,10 @@
+{
+ "box": [150, 150, 100],
+ "gap": 5,
+ "quality": 0.5,
+ "priority": "balanced",
+ "items": [
+  {"file": "open_box_120x120x70.stl", "qty": 1, "name": "obox", "rules": {"orientation": "upright"}},
+  {"file": "cup_46x46x30.stl", "qty": 4, "name": "cup", "rules": {"orientation": "upright"}}
+ ]
+}

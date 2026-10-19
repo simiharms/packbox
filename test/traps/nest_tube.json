@@ -1,0 +1,10 @@
+{
+ "box": [75, 75, 225],
+ "gap": 5,
+ "quality": 0.5,
+ "priority": "balanced",
+ "items": [
+  {"file": "tube_D50_H200.stl", "qty": 1, "name": "tube", "rules": {"orientation": "upright"}},
+  {"file": "pin_D16_L80.stl", "qty": 2, "name": "pin", "rules": {"orientation": "upright"}}
+ ]
+}

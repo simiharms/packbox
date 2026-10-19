@@ -37,6 +37,147 @@ def fill_holes(K):
     return (lab != lab[0, 0, 0])[1:-1, 1:-1, 1:-1]
 
 
+# =========================================================================== cavities and straight extraction (P-NEST)
+# A voxel part (filled: fill_holes, closed voids are solid) keeps its open cavities empty. seal_cavities() closes the
+# cavities behind openings narrower than the minimum cavity size; line_fill() closes every region the part encloses
+# along a straight line (no nesting). The extraction test (ray_blocked over line_maps) asks whether a voxel set moved
+# along one of the 26 lattice directions, one voxel per step, ever meets another one: then it cannot be taken out
+# along that direction.
+def _lattice_dirs():
+    """the 26 lattice directions: +z first, then the other axis directions, the face and the corner diagonals"""
+    d = [(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1) if (x, y, z) != (0, 0, 0)]
+    return tuple(sorted(d, key=lambda v: (sum(abs(c) for c in v), -v[2], -v[1], -v[0])))
+
+
+LATTICE_DIRS = _lattice_dirs()
+LINE_NONE = 1 << 24                 # line_maps: no voxel on the line (min map +LINE_NONE, max map -LINE_NONE)
+
+
+def line_family(d):
+    """(f, s, m) of a lattice direction d: the lines along d are those of the family f (d or -d, whose first non-zero
+    component, on axis m, is +1); moving along d runs along f forwards (s = +1) or backwards (s = -1)"""
+    m = next(k for k in range(3) if d[k])
+    s = 1 if d[m] > 0 else -1
+    return tuple(int(c * s) for c in d), s, m
+
+
+LINE_FAMILIES = tuple(sorted({line_family(d)[0] for d in LATTICE_DIRS}, reverse=True))      # 13
+
+
+def line_maps(K, f):
+    """per lattice line of family f (line_family) through the voxel grid K: the smallest and the largest coordinate
+    along the main axis m of K's voxels on the line (int32; +LINE_NONE / -LINE_NONE where the line misses K), and lo,
+    the line id of index (0, 0). A voxel v lies on the line (v_a - v_m f_a, v_b - v_m f_b) over the other axes a < b."""
+    m = next(k for k in range(3) if f[k])
+    a, b = [k for k in range(3) if k != m]
+    S = K.shape
+    lo = np.array([-(S[m] - 1) if f[c] == 1 else 0 for c in (a, b)])
+    size = [S[c] + (S[m] - 1 if f[c] else 0) for c in (a, b)]
+    mn = np.full(size, LINE_NONE, np.int32)
+    mx = np.full(size, -LINE_NONE, np.int32)
+    Km = np.moveaxis(np.asarray(K, bool), m, 0)
+    for x in np.flatnonzero(Km.reshape(S[m], -1).any(axis=1)):
+        sl = Km[x]
+        ia, ib = -int(x) * f[a] - int(lo[0]), -int(x) * f[b] - int(lo[1])
+        wn = mn[ia:ia + S[a], ib:ib + S[b]]
+        wn[sl & (wn == LINE_NONE)] = x
+        mx[ia:ia + S[a], ib:ib + S[b]][sl] = x
+    return mn, mx, lo
+
+
+def dilate_line_maps(maps, f, r):
+    """the line_maps of a voxel set dilated by ball(r) (as dilate(), anchored r voxels lower on every axis), from the
+    set's own maps: a voxel v + D (|D|^2 <= r^2 + 0.5) lies on the line id(v) + id(D) at the coordinate v_m + D_m, so
+    each line's extremes are the extremes over the ball's offsets - exact, and a 2-d filter instead of a 3-d dilation"""
+    if r <= 0:
+        return maps
+    mn, mx, lo = maps
+    m = next(k for k in range(3) if f[k])
+    a, b = [k for k in range(3) if k != m]
+    g = np.mgrid[-r:r + 1, -r:r + 1, -r:r + 1].reshape(3, -1).T
+    g = g[(g ** 2).sum(1) <= r * r + 0.5]
+    da = g[:, a] - g[:, m] * f[a]
+    db = g[:, b] - g[:, m] * f[b]
+    groups = {}
+    for x, y, z in zip(da.tolist(), db.tolist(), g[:, m].tolist()):
+        e = groups.get((x, y))
+        groups[(x, y)] = (z, z) if e is None else (min(e[0], z), max(e[1], z))
+    ra, rb = int(np.abs(da).max()), int(np.abs(db).max())
+    # the set's anchor moves r voxels lower on every axis: its line ids by (r - r f_a, r - r f_b) in local terms
+    sa, sb = r - r * f[a], r - r * f[b]
+    shape = (mn.shape[0] + 2 * ra, mn.shape[1] + 2 * rb)
+    nmn = np.full(shape, 2 * LINE_NONE, np.int32)
+    nmx = np.full(shape, -2 * LINE_NONE, np.int32)
+    bmn, bmx = mn + r, mx + r                     # the sentinels stay far out of range (|offsets| <= 2r << LINE_NONE)
+    for (x, y), (z0, z1) in groups.items():
+        sl = (slice(ra + x, ra + x + mn.shape[0]), slice(rb + y, rb + y + mn.shape[1]))
+        np.minimum(nmn[sl], bmn + z0, out=nmn[sl])
+        np.maximum(nmx[sl], bmx + z1, out=nmx[sl])
+    nmn[nmn > LINE_NONE // 2] = LINE_NONE
+    nmx[nmx < -LINE_NONE // 2] = -LINE_NONE
+    return nmn, nmx, np.asarray(lo) - np.array([ra, rb]) + np.array([sa, sb])
+
+
+def ray_blocked(G, A, H, B, d):
+    """True when the voxel set with the line maps G (of d's family, line_maps) at the voxel anchor A, moved along the
+    lattice direction d by k = 0, 1, 2, ... voxels, meets the voxel set with the line maps H at the anchor B: some
+    line carries a voxel of H at or beyond (in the direction of motion) the first voxel of G. Exact for the lattice
+    shifts; between them the caller keeps a margin."""
+    f, s, m = line_family(d)
+    a, b = [k for k in range(3) if k != m]
+    gmn, gmx, glo = G
+    hmn, hmx, hlo = H
+    ga, gb = int(glo[0]) + A[a] - A[m] * f[a], int(glo[1]) + A[b] - A[m] * f[b]       # global line ids of index (0, 0)
+    ha, hb = int(hlo[0]) + B[a] - B[m] * f[a], int(hlo[1]) + B[b] - B[m] * f[b]
+    a0, a1 = max(ga, ha), min(ga + gmn.shape[0], ha + hmn.shape[0])
+    b0, b1 = max(gb, hb), min(gb + gmn.shape[1], hb + hmn.shape[1])
+    if a1 <= a0 or b1 <= b0:
+        return False
+    gs = (slice(a0 - ga, a1 - ga), slice(b0 - gb, b1 - gb))
+    hs = (slice(a0 - ha, a1 - ha), slice(b0 - hb, b1 - hb))
+    off = int(B[m]) - int(A[m])                         # H's coordinate along m in G's frame
+    if s > 0:                                           # (the sentinels never compare true)
+        return bool(np.any(hmx[hs] + off >= gmn[gs]))
+    return bool(np.any(hmn[hs] + off <= gmx[gs]))
+
+
+def seal_cavities(K, rho, D=None):
+    """the open cavities of the filled voxel part K whose opening is at most about 2 rho voxels wide, with their
+    openings: the holes that appear when the walls of K are thickened by rho (D = dilate(K, rho), then fill_holes),
+    grown back to the walls (the closing of K near those holes). A cavity behind such a narrow opening counts as closed
+    (P-NEST, Settings.nest_min_cavity_mm). Returns a grid of K's shape (empty: no such cavity)."""
+    if rho <= 0 or not K.any():
+        return np.zeros(K.shape, bool)
+    if D is None:
+        D = dilate(K, rho)
+    F = fill_holes(D)
+    H = F & ~D
+    if not H.any():
+        return np.zeros(K.shape, bool)
+    lim = rho * rho + 0.5
+    E = distance_transform_edt(F) ** 2 > lim                 # F eroded by ball(rho): the closing of K with its holes
+    N = distance_transform_edt(~H) <= rho * math.sqrt(3.0) + 1.0     # near the holes (their corners included)
+    S = (E & N) | H
+    return S[rho:-rho, rho:-rho, rho:-rho] & ~K
+
+
+def line_fill(K):
+    """K and every voxel between two voxels of K on one lattice line (13 line families): everything K encloses along
+    a straight line, about its convex hull - a part's cavities closed for other parts (P-NEST off)"""
+    K = np.asarray(K, bool)
+    out = K.copy()
+    S = K.shape
+    for f in LINE_FAMILIES:
+        mn, mx, lo = line_maps(K, f)
+        m = next(k for k in range(3) if f[k])
+        a, b = [k for k in range(3) if k != m]
+        Om = np.moveaxis(out, m, 0)
+        for x in range(S[m]):
+            ia, ib = -x * f[a] - int(lo[0]), -x * f[b] - int(lo[1])
+            Om[x] |= (mn[ia:ia + S[a], ib:ib + S[b]] <= x) & (mx[ia:ia + S[a], ib:ib + S[b]] >= x)
+    return out
+
+
 def _bucket(n):
     """round up to the next value of a ~1.19x geometric series (few distinct grid shapes, <= 19 % oversampling)"""
     n = np.maximum(1, n)

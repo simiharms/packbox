@@ -71,6 +71,10 @@ def main(argv=None):
     ap.add_argument("--floor-weight", type=float, help="cost of growing the build when the volume is scarce, x gravity (default 6)")
     ap.add_argument("--compact", choices=("on", "off"), help="Monte Carlo compaction after packing (default on)")
     ap.add_argument("--compact-time", type=float, help="time budget of the compaction in s (default automatic)")
+    ap.add_argument("--nest", choices=("on", "off"), help="smaller parts in the open cavities of larger ones, only where "
+                    "they can be taken out after unpacking (P-NEST, default on); off = every cavity closed")
+    ap.add_argument("--nest-min-cavity", type=float, metavar="MM", help="a cavity behind an opening narrower than this "
+                    f"counts as closed (default {d.nest_min_cavity_mm:g} mm, 0 = any opening)")
     ap.add_argument("--formats", default="step,3mf,png", help="output files besides GLB/CSV/JSON, e.g. 3mf or step,3mf (default step,3mf,png)")
     ap.add_argument("--step-mode", choices=("solid", "file"), default="solid")
     ap.add_argument("--mesh-in-step", choices=("tessellated", "brep", "none"), default="tessellated")
@@ -105,7 +109,9 @@ def main(argv=None):
         cfg["cage_small"] = a.cage == "on"
     if a.floor:
         cfg["floor_mode"] = "always" if a.floor == "on" else a.floor
-    for flag, key in ((a.compact, "compact"), (a.optimizer, "optimize")):
+    if a.nest_min_cavity is not None:
+        cfg["nest_min_cavity_mm"] = a.nest_min_cavity
+    for flag, key in ((a.compact, "compact"), (a.optimizer, "optimize"), (a.nest, "nest_cavities")):
         if flag:
             cfg[key] = flag == "on"
     if a.jump_limits:

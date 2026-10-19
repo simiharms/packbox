@@ -10,7 +10,9 @@ A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
                    (40 %, +10 % Fast) and 5 mm (25 %), peaks (1.5 x the reference area), start and finish small (first
                    / last 3 mm <= 1 x), near-zero gaps; violations marked
   parts            one block per part: classes, settings, relaxed orientation, every copy with orientation, Z range, HP
-                   penalty and the largest rule terms (paginated), families with their base levels
+                   penalty and the largest rule terms (paginated), families with their base levels, nested parts
+                   (P-NEST: the copies in a cavity or recess of a larger part, their host, the direction they come out
+                   and the distance kept on the way)
   print risks      every part type with problems in its build orientation, faces coloured per problem
                    (knapsack_rules.issue_map / ISSUES), area shares and fixes, plus the part-level terms
   rule audit       the given audit rows, else knapsack_audit.audit(...) when importable, else a note
@@ -1495,6 +1497,7 @@ def page_parts(doc, job, terms):
                          "relaxed orientation either." if _d(job.s, "relaxed_search", "steps") else
                          "No part needed a relaxed orientation."), size=6.6)
     page_groups(doc, job)
+    page_nesting(doc, job)
 
 
 def _families(job):
@@ -1590,6 +1593,61 @@ def page_groups(doc, job):
                          n=" / ".join(str(x) for x in per[:5]) + (" ..." if len(per) > 5 else "") if per and grouped else "-",
                          a=_f(al, 0) if grouped else "-", s=st))
     table(doc, cols, rows)
+    doc.cur.y += 4.0
+
+
+def _dir_text(d):
+    """an extraction direction as text: +Z, -X+Y, or the unit vector when it is not a lattice direction"""
+    try:
+        v = [float(x) for x in d]
+    except Exception:
+        return "-"
+    n = max(abs(x) for x in v) or 1.0
+    u = [x / n for x in v]
+    if all(abs(abs(x) - round(abs(x))) < 1e-3 for x in u):
+        s = "".join(("+" if x > 0 else "-") + a for a, x in zip("XYZ", u) if abs(x) > 0.5)
+        return s or "-"
+    return "(" + ", ".join(f"{x:.2f}" for x in v) + ")"
+
+
+def page_nesting(doc, job):
+    """P-NEST: the copies that lie in the cavity of another part (summary 'nesting'), each with its host, the direction
+    it comes out and the smallest distance to the host along that path"""
+    rows_s = job.s.get("nesting")
+    chk = job.s.get("nest_check") if isinstance(job.s.get("nest_check"), dict) else {}
+    rows_s = rows_s if isinstance(rows_s, list) else []
+    if not rows_s and not chk.get("removed"):
+        return
+    doc.need(40)
+    doc.cur.h2("Nested parts", "P-NEST  ·  USER 2026-10-19, L0")
+    doc.cur.intro("These copies lie in an open cavity or recess of a larger part (at least half of their surface inside "
+                  "its convex hull). Each one can be taken out of its host after unpacking along a straight path that "
+                  "keeps the part gap (checked exactly with the meshes, every sample of the path at least the gap + "
+                  "0.1 mm); take the nested parts out before you blast or rinse the host. Closed cavities and cavities "
+                  f"behind openings narrower than {_f(chk.get('min_cavity_mm'), 0)} mm are never used." if chk else
+                  "These copies lie in an open cavity or recess of a larger part and can be taken out along the given "
+                  "direction.", size=6.8)
+    cols = [_Col("c", "Copy", 48), _Col("h", "Lies in", 48), _Col("d", "Take out towards", 28),
+            _Col("k", "Distance on the way [mm]", 34, "right"), _Col("p", "Path [mm]", 20, "right")]
+    rows = []
+    for r in rows_s:
+        if not isinstance(r, dict):
+            continue
+        copy, host = str(r.get("copy", "?")), str(r.get("host", "?"))
+        cl, rq = _num(r.get("clearance_mm")), _num(r.get("required_mm"))
+        ok = r.get("direction") is not None and (cl is None or rq is None or cl >= rq - 0.01)
+        tname = copy.rsplit("_", 1)[0]
+        rows.append(dict(c={"text": copy, "swatch": job.color_by_name.get(tname)},
+                         h={"text": host, "swatch": job.color_by_name.get(host.rsplit("_", 1)[0])},
+                         d={"text": _dir_text(r.get("direction")) if r.get("direction") is not None else "none",
+                            "color": INK if ok else FAIL},
+                         k=(f"{cl:.1f} (>= {rq:g})" if cl is not None and rq is not None else _f(cl, 1)),
+                         p=_f(r.get("path_mm"), 0)))
+    if rows:
+        table(doc, cols, rows)
+    if chk.get("removed"):
+        doc.cur.note_box("Left out because they could not be taken out of the parts around them: "
+                         + ", ".join(str(x) for x in chk["removed"]), status="FAIL", size=7.0)
     doc.cur.y += 4.0
 
 

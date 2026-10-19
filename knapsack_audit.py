@@ -332,6 +332,11 @@ def _box_dist(lo1, hi1, lo2, hi2):
     return float(np.linalg.norm(np.maximum(np.maximum(lo1 - hi2, lo2 - hi1), 0.0)))
 
 
+def _boxes_overlap(lo1, hi1, lo2, hi2, tol=1e-6):
+    """the two bounding boxes overlap (P-NEST: only such a pair can be locked into each other)"""
+    return bool(np.all(np.minimum(hi1, hi2) - np.maximum(lo1, lo2) > tol))
+
+
 def _f(x, n=2):
     return f"{x:.{n}f}" if isinstance(x, (float, int, np.floating)) and np.isfinite(x) else str(x)
 
@@ -442,7 +447,7 @@ class _Audit:
 
     def run(self):
         checks = [(("INV-count",), self.c_count), (("INV-box", "C-BOX"), self.c_box),
-                  (("INV-gap", "C-GAP", "C-DENSEGAP", "C-PARALLEL"), self.c_gap),
+                  (("INV-gap", "C-GAP", "C-DENSEGAP", "C-PARALLEL"), self.c_gap), (("P-NEST",), self.c_nest),
                   (("ORI-optimal", "AMB", "INV-spin", "ISSUES") + ORIENT_IDS, self.c_orientation),
                   (("ORI-lock",), self.c_lock),
                   (("U-CRIT",), self.c_critical), (("P-CENTER",), self.c_center), (("P-EDGE",), self.c_edge),
@@ -647,6 +652,147 @@ class _Audit:
             self.add("C-DENSEGAP", G[k]["name"], st, f"nearest part {_f(near[k], 1)} mm" if np.isfinite(near[k]) else "alone",
                      f">= {float(s.dense_gap):g} mm", "K30 (HP56 p16: 10-15 mm)")
         self._parallel_rows(near)
+
+    # =========================================================================== L0: nested parts come out (P-NEST)
+    def c_nest(self):
+        """P-NEST (USER 2026-10-19, L0): every pair of parts whose bounding boxes overlap (measured from R, t) must come
+        apart along a straight path that keeps the pair's gap requirement - the exact sampled FCL sweep of the engine
+        (knapsack_core.sweep_clear) on the audit's own BVH models, over the 26 lattice directions and the axes of both
+        parts, the smaller part moving (the relation is symmetric). A pair that cannot is a FAIL (a part behind a lip, a
+        ring around a peg, a closed cavity). The whole layout taken apart part by part, one straight move each, is a
+        stronger property than the rule: WARN when it does not hold. The engine's summary 'nesting' is compared with
+        the layout: every copy with NEST_SHARE of its surface inside the convex hull of a larger part
+        (knapsack_core.nest_share) is listed with its host and a direction that frees it from the host, keeping the
+        gap. Cage contents are enclosed by design (B-CAGE) and left out."""
+        try:
+            from knapsack_core import sweep_clear, extraction_dirs, nest_share, hull_volume, NEST_SHARE
+        except Exception as ex:                            # an engine before 5.0: nothing to measure with
+            self.add("P-NEST", "-", "INFO", "not judged", "every nested part comes out", f"no detangling test in "
+                     f"knapsack_core ({type(ex).__name__}: {ex})")
+            return
+        G, P = self.geo, self.placed
+        idx = [k for k in range(len(P)) if not self.in_cage[k]]
+        vol = {k: hull_volume(P[k].template) for k in idx}
+        nb = {k: [] for k in idx}
+        pairs = []
+        for a, i in enumerate(idx):
+            for j in idx[a + 1:]:
+                if np.all(np.minimum(G[i]["hi"], G[j]["hi"]) - np.maximum(G[i]["lo"], G[j]["lo"]) > 1e-6):
+                    nb[i].append(j); nb[j].append(i); pairs.append((i, j))
+        objs, cache = {}, {}
+
+        def ob(k):
+            if k not in objs:
+                objs[k] = self.obj(k)
+            return objs[k]
+
+        def free(i, j, d):
+            key = (i, j, tuple(np.round(np.asarray(d, float), 6)))
+            if key not in cache:
+                cache[key] = sweep_clear(self.bvh(P[i].template), G[i]["R"], G[i]["t"], G[i]["lo"], G[i]["hi"],
+                                         ob(j), G[j]["lo"], G[j]["hi"], d, self.pair_need(i, j))
+            return cache[key]
+
+        def dirs(i, js):
+            big = max(js, key=lambda j: vol[j])
+            c_o = np.mean([(G[j]["lo"] + G[j]["hi"]) / 2.0 for j in js], axis=0)
+            return extraction_dirs((G[i]["lo"] + G[i]["hi"]) / 2.0, c_o, [G[big]["R"], G[i]["R"]])
+
+        # every pair: the smaller part comes out of the larger one (the same path seen from the other part, reversed)
+        trapped, way = [], {}
+        for i, j in pairs:
+            g, h = (i, j) if (vol[i], i) <= (vol[j], j) else (j, i)
+            d_ok = next((d for d in dirs(g, [h]) if free(g, h, d)[0]), None)
+            if d_ok is None:
+                trapped.append((g, h))
+            else:
+                way[(g, h)] = d_ok
+        for g, h in trapped:
+            self.add("P-NEST", G[g]["name"], "FAIL", f"cannot be taken out of {G[h]['name']}",
+                     f"a straight path keeping {self.pair_need(g, h):g} mm", "no direction of the 26 lattice directions "
+                     "or of the two parts' own axes frees it: closed in, behind a lip, or interlocked")
+        # the whole layout part by part (diagnostic, stronger than the rule)
+        remaining = {k for k in idx if nb[k]}
+        while remaining:
+            moved = False
+            for i in sorted(remaining, key=lambda k: (vol[k], k)):
+                js = [j for j in nb[i] if j in remaining]
+                if not js or any(all(free(i, j, d)[0] for j in js) for d in dirs(i, js)):
+                    remaining.discard(i); moved = True
+            if not moved:
+                break
+        if remaining and not trapped:
+            self.add("P-NEST", ", ".join(G[k]["name"] for k in sorted(remaining)[:4]), "WARN",
+                     f"{len(remaining)} parts not apart with one straight move each", "the layout comes apart part by "
+                     "part (stronger than P-NEST)", "every pair comes apart, but these parts block each other's straight "
+                     "paths: take them out in a combined move")
+        # nested copies: the audit's own list
+        share = {}
+        for g in idx:
+            for h in nb[g]:
+                if vol[h] > vol[g]:
+                    share[(g, h)] = nest_share(P[g].template, G[g]["R"], G[g]["t"], P[h].template, G[h]["R"], G[h]["t"])
+        nested = {}
+        for (g, h), sh in share.items():
+            if sh >= NEST_SHARE and (g not in nested or (vol[h], h) < (vol[nested[g]], nested[g])):
+                nested[g] = h
+        if not trapped:
+            self.add("P-NEST", "-", "PASS", f"{len(pairs)} pairs of overlapping boxes, {len(nested)} nested copies, "
+                     f"{len(cache)} sweeps", "every pair comes apart keeping its gap",
+                     "; ".join(f"{G[g]['name']} out of {G[h]['name']} along {np.round(way[(g, h)], 2).tolist()}"
+                               for g, h in sorted(nested.items())[:6] if (g, h) in way))
+        # the engine's report
+        rows = self.summ.get("nesting")
+        if rows is None:
+            self.add("P-NEST", "summary", "INFO", "no 'nesting' key", "the nested copies", "engine before knapsack 5")
+            return
+        by_name = {G[k]["name"]: k for k in idx}
+        listed, bad = set(), []
+        for r in rows if isinstance(rows, list) else []:
+            g, h = by_name.get(str(r.get("copy"))), by_name.get(str(r.get("host")))
+            if g is None or h is None:
+                bad.append(f"{r.get('copy')} in {r.get('host')}: not in the layout")
+                continue
+            listed.add(g)
+            if share.get((g, h), 0.0) < NEST_SHARE - 0.02:
+                bad.append(f"{G[g]['name']} listed in {G[h]['name']}, but only {100 * share.get((g, h), 0.0):.0f} % of it "
+                           "lies in that part's hull")
+            d = r.get("direction")
+            if d is None or len(d) != 3 or not free(g, h, np.asarray(d, float))[0]:
+                bad.append(f"{G[g]['name']}: direction {d} does not free it from {G[h]['name']}")
+            cl, rq = r.get("clearance_mm"), self.pair_need(g, h)
+            if cl is not None and float(cl) < rq - 0.01:
+                bad.append(f"{G[g]['name']}: clearance {cl} mm < {rq:g} mm")
+        missing = [f"{G[g]['name']} in {G[h]['name']}" for g, h in sorted(nested.items())
+                   if g not in listed and share[(g, h)] >= NEST_SHARE + 0.02]
+        if missing:
+            bad.append("nested but not listed: " + ", ".join(missing[:4]))
+        self.add("P-NEST", "summary", "FAIL" if bad else "PASS", f"{len(rows) if isinstance(rows, list) else 0} copies listed",
+                 f"{len(nested)} nested copies, each with a direction that frees it from its host", "; ".join(bad[:4]))
+        on = bool(getattr(self.s, "nest_cavities", True))
+        self.add("P-NEST", "settings", "INFO", f"nest_cavities {'on' if on else 'off'}, minimum cavity opening "
+                 f"{float(getattr(self.s, 'nest_min_cavity_mm', 0.0) or 0.0):g} mm", "-",
+                 "off: everything a part encloses along a straight line is closed for other parts" if not on else
+                 "cavities behind narrower openings are closed for other parts")
+
+    def _nest_free(self, t, R, tr, lo, hi, others):
+        """P-NEST for a trial pose of the audit's own searches (the joint test of U-GROUP, the drop test of FLOOR): True
+        when a copy of t at (R, tr) with the bounds lo / hi comes apart from every part of others [(fcl object, lo, hi,
+        R, required gap)] whose bounding box overlaps its own, along one straight path (the engine's sweep_clear over
+        extraction_dirs, as c_nest). Room the engine may not use (behind a lip, around a peg) is no room."""
+        try:
+            from knapsack_core import sweep_clear, extraction_dirs
+        except Exception:                                  # an engine before 5.0: no detangling rule to keep
+            return True
+        lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+        for obj, olo, ohi, oR, need in others:
+            olo, ohi = np.asarray(olo, float), np.asarray(ohi, float)
+            if not _boxes_overlap(lo, hi, olo, ohi):
+                continue
+            if not any(sweep_clear(self.bvh(t), R, tr, lo, hi, obj, olo, ohi, d, need)[0]
+                       for d in extraction_dirs((lo + hi) / 2.0, (olo + ohi) / 2.0, [oR, R])):
+                return False
+        return True
 
     def _inside(self, i, j):
         """part i lies completely inside the solid of part j (FCL only measures surfaces)"""
@@ -1941,6 +2087,7 @@ class _Audit:
             return None, 0
         mset = set(mov)
         fixed = [j for j in range(len(self.placed)) if j not in mset]
+        fset = set(fixed)
         reach = lambda nd: math.ceil((nd + 0.75 * c) / c) * c          # the packer's dilation radius (mm)
         req = {(m, j): reach(self.pair_need(m, j)) for m in mov for j in list(fixed) + mov if j != m}
         d = max(req.values()) if req else reach(self.s.gap)
@@ -2009,6 +2156,20 @@ class _Audit:
                         if _inside_solid(np.asarray(tj.mesh.vertices, float), np.asarray(tj.mesh.faces), (v - gj["t"]) @ gj["R"]):
                             return None
                 mg = min(mg, dd - nd)
+            # P-NEST (L0): room the engine may use only where the copy can be taken out of every part around it
+            # (the free map is a projection of a height band: it shows the inside of a part below a lip as free)
+            near = []
+            for j, olo, ohi, po in others:
+                if not _boxes_overlap(lo, hi, olo, ohi):
+                    continue
+                if po is None:
+                    if j not in objs:
+                        objs[j] = self.obj(j)
+                    po = objs[j]
+                Rj = self.geo[j]["R"] if j in fset else next(x[1] for x in put if x[0] == j)
+                near.append((po, olo, ohi, Rj, self.pair_need(m, j)))
+            if near and not self._nest_free(t, sd["R"], tr, lo, hi, near):
+                return None
             return o, mg
 
         base, fmaps = {}, {}
@@ -2268,7 +2429,8 @@ class _Audit:
 
     def _vertical_drop(self, ks, others):
         """largest drop (mm, in 2 mm steps) of the placements ks as one rigid move straight down at the same XY that
-        keeps every gap requirement to the others (exact FCL distances), None if there is none"""
+        keeps every gap requirement to the others (exact FCL distances) and P-NEST (the copies can still be taken out
+        of the parts around them: a drop through a lip is no drop), None if there is none"""
         G = {k: self.geo[k] for k in ks}
         z0 = min(float(g["lo"][2]) for g in G.values())
         need = {(k, j): self.pair_need(k, j) for k in ks for j in others}
@@ -2292,6 +2454,15 @@ class _Audit:
                         break
                 if not ok:
                     break
+            if ok:
+                for k, g in G.items():
+                    lo, hi = g["lo"] - [0, 0, dz], g["hi"] - [0, 0, dz]
+                    near = [(objs[j] if j in objs else objs.setdefault(j, self.obj(j)), self.geo[j]["lo"],
+                             self.geo[j]["hi"], self.geo[j]["R"], need[(k, j)])
+                            for j in others if _boxes_overlap(lo, hi, self.geo[j]["lo"], self.geo[j]["hi"])]
+                    if near and not self._nest_free(self.placed[k].template, g["R"], g["t"] - [0, 0, dz], lo, hi, near):
+                        ok = False
+                        break
             if ok:
                 return float(dz)
         return None
