@@ -795,8 +795,9 @@ def _orient_rows(store, labels=None):
         if jid not in recs:
             recs[jid] = store.job(jid)
         part = _part(recs[jid], r.get("part")) or {}
-        cand = {c.get("i"): c for c in part.get("candidates") or [] if isinstance(c, dict)}
-        if part.get("weights") and r.get("ia") in cand and r.get("ib") in cand and r.get("ia") != r.get("ib"):
+        cand = {c.get("i"): c for c in part.get("candidates") or [] if isinstance(c, dict) and _id_int(c.get("i"))}
+        ia, ib = r.get("ia"), r.get("ib")
+        if part.get("weights") and _id_int(ia) and _id_int(ib) and ia in cand and ib in cand and ia != ib:
             ta, tb, w = cand[r["ia"]].get("terms") or {}, cand[r["ib"]].get("terms") or {}, part["weights"]
         else:
             ta, tb, w = r.get("terms_a") or {}, r.get("terms_b") or {}, _label_weights(store, r, recs)
@@ -848,6 +849,10 @@ def _orient_rows(store, labels=None):
                 rows.append(dict(x=x, y=1.0, kind="print", o=o, group=str(part.get("mesh") or f"{jid}/{key}"),
                                  label=" ".join(ids[g][:3] + ids[b][:3]), job=jid, part=key, d=_diff(ta, tb)))
     return _finite_rows(rows)
+
+
+def _id_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 def _finite_rows(rows):
