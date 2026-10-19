@@ -73,13 +73,17 @@ TB_CHECKS = {
     "GROUP-LEVELS": ("Holistic grouped families: base levels vs. the audit's needed count (U-GROUP 'levels vs needed')",
                      ["USER 2026-10-17", "HP56 p17"]),
     "NEST-BOX": ("Cavity nesting: small parts that fit only inside an open box are placed in it, each one able to come "
-                 "out after unpacking; with nest_cavities off they are left out", ["USER 2026-10-19", "P-NEST"]),
+                 "out after unpacking and listed in summary.nesting; with nest_cavities off they do not fit",
+                 ["USER 2026-10-19", "P-NEST"]),
     "NEST-CLOSED": ("Cavity nesting: the closed void of a hollow part stays empty (the small parts go on top of it)",
                     ["USER 2026-10-19", "P-NEST"]),
-    "NEST-LIP": ("Cavity nesting: no part behind a lip - parts larger than a box's opening never go inside it "
-                 "(v4 put them there)", ["USER 2026-10-19", "P-NEST"]),
-    "NEST-RING": ("Cavity nesting: no ring around a peg - a ring whose only room is around the shaft of a spool stays "
-                  "out (v4 put it there)", ["USER 2026-10-19", "P-NEST"]),
+    "NEST-LIP": ("Cavity nesting: no part behind a lip - cups wider than a box's opening never go inside it, every part "
+                 "placed (v4 put a cup inside)", ["USER 2026-10-19", "P-NEST"]),
+    "NEST-RING": ("Cavity nesting: no ring around a peg - the ring is not threaded onto a spool's shaft, every part "
+                  "placed (v4 put it there)", ["USER 2026-10-19", "P-NEST"]),
+    "NEST-AUDIT": ("Hand-made layouts: the audit's P-NEST FAILs a cup trapped behind a box's lip and passes it in an "
+                   "open box; knapsack_core.detangle_ok gives a direction or None (open box / lip / ring on a shaft)",
+                   ["USER 2026-10-19", "P-NEST"]),
     "QUOTA-SPIN": ("The level quota of a grouped family does not drop when its copies use a 45 deg Z spin (engine "
                    "level_quota, audit level_need)", ["PB", "HP56 p17"]),
     "TIER-BOUNDS": ("Static bounds of the tiered objective: Js < SOFT_CAP < every L1 unit < an unplaced part; the "
@@ -183,11 +187,11 @@ JOB_TRAPS = {
     "nest_closed": ("NEST-CLOSED", "nest_closed.json", "a closed hollow box 120 x 120 x 70 (walls 4 mm) and 4 cups in "
                     "150 x 150 x 130: the void would be the lowest room, but it is closed - all 5 placed, the cups on top"),
     "nest_lip": ("NEST-LIP", "nest_lip.json", "a box 120 x 120 x 70 whose top has a 40 x 40 opening and 2 cups 46 x 46 x 30 "
-                 "in 150 x 150 x 100: the cups fit only inside, behind the lip, where they could never come out - no "
-                 "cup inside the box (v4: both inside)"),
+                 "in 150 x 150 x 130: the lowest room for a cup is inside, behind the lip, where it could never come "
+                 "out - all 3 placed, no pair that cannot come apart (v4: a cup inside the box)"),
     "nest_ring": ("NEST-RING", "nest_ring.json", "a spool (two discs D60 on a tube shaft D20, 120 mm long) and a ring OD 50 / "
-                  "ID 40 / 20 (orientation free) in 144 x 84 x 79: the only room for the ring is around the shaft, "
-                  "between the discs - the ring stays out (v4: around the shaft)"),
+                  "ID 40 / 20 (orientation free) in 144 x 84 x 100: the lowest room for the ring is around the shaft, "
+                  "between the discs - both placed, the ring not threaded on the shaft (v4: around the shaft)"),
 }
 NEST_TRAPS = {"NEST-BOX", "NEST-CLOSED", "NEST-LIP", "NEST-RING"}
 RING = dict(od=146.0, id=126.0, h=3.0, qty=6, box=(380.0, 284.0, 380.0),
@@ -508,41 +512,46 @@ NEST_HOST = {"NEST-BOX": "obox", "NEST-CLOSED": "cbox", "NEST-LIP": "lbox", "NES
 
 
 def nest_inside(placed, host):
-    """names of the copies with at least half of their bounding box inside the box of a copy of the part host"""
-    out = []
+    """{copy name: share} of the copies with at least pc.NEST_SHARE of their surface inside the convex hull of a copy
+    of the part host (knapsack_core.nest_share, the measure of summary.nesting and the audit)"""
+    out = {}
     for h in [p for p in placed if p.template.name == host]:
         for p in placed:
             if p is h:
                 continue
-            ov = np.maximum(np.minimum(np.asarray(p.hi), np.asarray(h.hi)) - np.maximum(np.asarray(p.lo), np.asarray(h.lo)), 0.0)
-            if float(np.prod(ov)) >= 0.5 * float(np.prod(np.asarray(p.hi) - np.asarray(p.lo))):
-                out.append(p.name)
+            sh = pc.nest_share(p.template, p.R, p.t, h.template, h.R, h.t)
+            if sh >= pc.NEST_SHARE:
+                out[p.name] = round(sh, 2)
     return out
 
 
 def nest_trap_rows(rid, job, name, res, jr, ts, st, known, a, prof, out, log):
-    """the row of a P-NEST trap (USER 2026-10-19): the copies measured inside the host's box against the trap's
-    expectation and the engine's summary 'nesting'; no L0 row may fail (P-NEST included). NEST-BOX also packs the job
-    with nest_cavities off: the evidence that nesting fits more (or builds lower)"""
+    """the row of a P-NEST trap (USER 2026-10-19): every part placed, no L0 row failing (P-NEST: no pair that cannot
+    come apart, judged by the audit's exact sweep), and per trap: NEST-BOX every cup inside the open box and listed in
+    summary.nesting; NEST-CLOSED no cup in the closed box's hull. NEST-BOX also packs the job with nest_cavities off:
+    the evidence that nesting fits more copies or builds lower"""
     summ, placed = LAST.get("summary") or {}, LAST.get("placed") or []
     host = NEST_HOST[rid]
-    inside = sorted(nest_inside(placed, host))
+    inside = nest_inside(placed, host)
     listed = sorted(str(r.get("copy")) for r in summ.get("nesting") or []
-                    if isinstance(r, dict) and str(r.get("host", "")).rsplit("_", 1)[0] == host)
+                    if isinstance(r, dict) and str(r.get("host", "")).rsplit("_", 1)[0] == host and r.get("direction"))
     l0 = [r for r in res if r["rule"] in ("INV-box", "INV-gap", "C-BOX", "C-GAP", "P-NEST") and r["status"] in ("FAIL", "ERROR")]
-    got = (f"{jr['placed']}/{jr['parts']} placed, height {jr['height_mm']} mm; inside {host}: {', '.join(inside) or 'none'}; "
-           f"summary nesting: {', '.join(listed) or 'none'}")
+    got = (f"{jr['placed']}/{jr['parts']} placed, height {jr['height_mm']} mm; in the hull of {host}: "
+           f"{', '.join(f'{k} ({v:.0%})' for k, v in sorted(inside.items())) or 'none'}; summary nesting: "
+           f"{', '.join(listed) or 'none'}")
     if rid == "NEST-BOX":
-        ok, why = jr["unplaced"] == 0 and len(inside) == 4 and listed == inside, "the cups are not all nested and listed"
+        cups = sorted(p.name for p in placed if p.template.name == "cup")
+        ok = jr["unplaced"] == 0 and sorted(inside) == cups and len(cups) == 4 and listed == cups
+        why = "the cups are not all placed, nested in the open box and listed with a direction"
     elif rid == "NEST-CLOSED":
         ok, why = jr["unplaced"] == 0 and not inside, "a part in the closed void, or a part left out"
     else:
-        ok, why = not inside, "a part is trapped (it could never come out)"
+        ok, why = jr["unplaced"] == 0, "a part left out: the trap has room for every part outside the host"
     if l0:
-        why = "L0 rows fail: " + "; ".join(f"{r['rule']} {r['part']}" for r in l0[:3])
+        why = "L0 rows fail: " + "; ".join(f"{r['rule']} {r['part']} {r['value']}" for r in l0[:3])
     rows = [row(job, name, rid, "PASS" if ok and not l0 else "FAIL", got, known, "" if ok and not l0 else why)]
     if rid == "NEST-BOX":
-        ts_off, cfg = load_job(TRAP_DIR / JOB_TRAPS[name][1])
+        ts_off, _ = load_job(TRAP_DIR / JOB_TRAPS[name][1])
         s_off = settings_for(a, prof, **dict(st, nest_cavities=False))
         r_off, j_off = run_job(job + "_off", ts_off, s_off, out / "jobs", log, False, "trap")
         rows += r_off
@@ -555,8 +564,66 @@ def nest_trap_rows(rid, job, name, res, jr, ts, st, known, a, prof, out, log):
     return rows
 
 
+def nest_audit(out):
+    """NEST-AUDIT, without packing: hand-made layouts of the trap fixtures, judged by the audit's P-NEST check alone -
+    a cup behind the lip of a box (the audit must FAIL it), the same cup in the open box (PASS, listed with the
+    direction +Z by the engine's nesting_check) - and the contract knapsack_core.detangle_ok on world meshes (the open
+    box: a direction, the lip box: None, a ring around the spool's shaft: None)"""
+    s = pc.Settings.from_dict(dict(box=(150.0, 150.0, 130.0), gap=5.0, orient_level="fast", learn_log=False,
+                                   use_learned="off"))
+    load = lambda f, n: pc.load_file(TRAP_DIR / f, 1, "solid", dict(orientation="upright"), n)[0]
+    cup, lip, obox = load("cup_46x46x30.stl", "cup"), load("lip_box_120x120x70_o40.stl", "lbox"), load("open_box_120x120x70.stl", "obox")
+    spool, ring = load("spool_D60_d20_L120.stl", "spool"), load("ring_OD50_ID40_H20.stl", "ring")
+    I = np.eye(3)
+
+    def place(t, R, tr):
+        V = np.asarray(t.mesh.vertices, float) @ R.T + tr
+        return pc.Placement(t, 1, R, np.asarray(tr, float), 0.0, None, 0, V.min(0), V.max(0), 5.0, None, 0)
+
+    def world(p):
+        m = p.template.mesh.copy()
+        m.apply_transform(np.r_[np.c_[p.R, p.t], [[0, 0, 0, 1]]])
+        return m
+
+    rows = []
+    # the box's centre at (75, 75), floor at z 10; the cup in the corner of the interior, >= 8 mm from every wall,
+    # 6 mm above the floor, 22 mm below the lip (the 40 mm opening is narrower than the 46 mm cup)
+    for host, expect in ((lip, "FAIL"), (obox, "PASS")):
+        P = [place(host, I, (75.0, 75.0, 10.0)), place(cup, I, (50.0, 50.0, 20.0))]
+        nc = pc.nesting_check(P)
+        summ = dict(nesting=nc["nested"])
+        au = pa._Audit(summ, P, [], [host, cup], s)
+        au.c_nest()
+        st = [r for r in au.rows if r["rule"] == "P-NEST"]
+        fails = [r for r in st if r["status"] == "FAIL"]
+        got = "; ".join(f"{r['part']} {r['status']} {r['value']}" for r in st)
+        if expect == "FAIL":
+            ok = any(r["part"] == "cup_1" and "lbox_1" in r["value"] for r in fails) and nc["trapped"]
+            note = "" if ok else "the audit (or the engine's final check) does not find the cup trapped behind the lip"
+        else:
+            ok = not fails and [(r["copy"], r["host"], r["direction"]) for r in nc["nested"]] == [("cup_1", "obox_1", [0.0, 0.0, 1.0])]
+            note = "" if ok else "the cup in the open box is judged trapped, or not listed as nested with +Z"
+        rows.append(row("static", f"cup in {host.name}", "NEST-AUDIT", "PASS" if ok else "FAIL", got,
+                        f"audit P-NEST {expect}", note))
+    # detangle_ok (the contract of the layout editor and the audit): world meshes
+    cases = [("cup in the open box", place(cup, I, (50.0, 50.0, 20.0)), place(obox, I, (75.0, 75.0, 10.0)), True),
+             ("cup behind the lip", place(cup, I, (50.0, 50.0, 20.0)), place(lip, I, (75.0, 75.0, 10.0)), False)]
+    # the ring around the spool's shaft (the shaft along X, the ring's axis along X too: turned 90 deg about Y)
+    sp = place(spool, I, (10.0, 40.0, 40.0))
+    c_shaft = (np.asarray(sp.lo) + np.asarray(sp.hi)) / 2.0
+    Ry = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
+    rc = ring.mesh.bounds.mean(0) @ Ry.T
+    cases.append(("ring around the spool's shaft", place(ring, Ry, c_shaft - rc), sp, False))
+    for lab, inner, host, free in cases:
+        d = pc.detangle_ok(world(inner), world(host), 5.0)
+        ok = (d is not None) == free
+        rows.append(row("static", lab, "NEST-AUDIT", "PASS" if ok else "FAIL", f"detangle_ok -> {d}",
+                        "a direction" if free else "None (trapped)", "" if ok else "knapsack_core.detangle_ok is wrong"))
+    return rows
+
+
 def job_static(out, log):
-    """QUOTA-SPIN and TIER-BOUNDS: checks of the engine and the audit without packing"""
+    """QUOTA-SPIN, TIER-BOUNDS and NEST-AUDIT: checks of the engine and the audit without packing"""
     rows = []
     try:
         for lab, ok, val in pa.tier_bounds() or [("tiers", False, "knapsack_core has no SOFT_CAP / L1_UNIT")]:
@@ -568,6 +635,10 @@ def job_static(out, log):
         rows += quota_spin(out / "static")
     except Exception as ex:
         rows.append(row("static", "-", "QUOTA-SPIN", "ERROR", f"{type(ex).__name__}: {ex}", "runs", traceback.format_exc()[-900:]))
+    try:
+        rows += nest_audit(out / "static")
+    except Exception as ex:
+        rows.append(row("static", "-", "NEST-AUDIT", "ERROR", f"{type(ex).__name__}: {ex}", "runs", traceback.format_exc()[-900:]))
     log(f"  static: {len(rows)} checks, {sum(1 for r in rows if r['status'] != 'PASS')} not PASS")
     return rows
 

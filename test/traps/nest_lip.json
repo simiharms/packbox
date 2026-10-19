@@ -1,5 +1,5 @@
 {
- "box": [150, 150, 100],
+ "box": [150, 150, 130],
  "gap": 5,
  "quality": 0.5,
  "priority": "balanced",
