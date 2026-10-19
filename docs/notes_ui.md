@@ -2,6 +2,39 @@
 
 ## Progress log (newest first)
 
+* **v5 integration (v5-int, 2026-10-19)** — v5-edit (on v5-ui) merged with v5-engine and v5-learn (no textual
+  conflicts) and the packages connected where each had coded against the contract.
+  * **One review card** in the Result step, *Review this run* (`#edit-card`, under the result's figures): *Edit layout*
+    with Save / Discard / Close, and *Rate / flag this run* (`#flag-btn`, moved out of the result card's stats) as the
+    quiet link at the end of the same row - one flag control in the page; every id of both packages kept. The flag
+    dialog's meta line says "layout edited by hand"; after a saved edit `setFlagJob` gets the saved summary.
+  * **Parts inside cavities** (P-NEST) in the browser: a Build-step card after the small-parts cage (`#nest` switch,
+    `#nest-min` smallest opening in mm -> `nest_cavities`, `nest_min_cavity_mm`; stored with the other settings in
+    `settings3`; the Run step's job summary names it on the Rules line). Result: `#nest-card` / `#nesting` - every
+    nested part with its colour, its host, the way out (`wayText` of `util.js`: +Z, -X+Y, as the PDF report writes it)
+    and the distance kept on the way against the requirement, then what the final check tested (pairs, none trapped,
+    parts left out, the smallest opening); "No part lies in the cavity of another" or "off for this run" otherwise. It
+    follows the editor's draft and the saved edit ("Edited by hand: ..."). Editor: a `.nestb` badge "in obox_1" in the
+    part list and, for the selected part, `.ed-nest` lines "lies in obox_1 · comes out towards +Z" / "holds cup_1,
+    cup_2 in its cavity" (knapsack_edit `nested_in` / `holds`); the other nested parts keep their badge while one part
+    is red.
+  * The brand carries the version as its tooltip ("knapsack 5.0 · rule book 5.0").
+  * Self-tests (scratchpad `v5/integrate/flows`, Chromium 1440 x 900, one worker): `flow_v5.py` 41/41 (a NEST-BOX job
+    packed through the app: 5/5, the 4 cups in the box with +Z; navy by default with an OS in light mode; the Build
+    card and the job summary; the result's nesting card; one review card and one flag button; the section at 40 mm
+    with caps in navy and light, the light theme remembered; editor: detangling checked, 4 nested badges, a cup pushed
+    into the box wall red with the reason, the other 3 badges kept, export blocked in the page and by the server (409),
+    undo, a valid move, Save -> a `layout_edit` label (source result), the saved summary's nesting from the engine's
+    final check, the PDF with "Nested parts", +Z, "edited by hand" and "knapsack 5.0"; Rate / flag: 4 stars, a reason,
+    a comment -> one `run_flag` label of the logged job, the button "Rated ★★★★ · flagged"; the training box: the 4
+    cups nested, a valid move, Save -> a second `layout_edit` label (source training); no console errors, no
+    unexpected 4xx / 5xx); `flow_edit.py` 47/47 (validate requests 44-93 ms in the browser); `flow_main5.py` 43/43;
+    `flow_learn5.py` 63/63 (the Learning view, Rate / flag and sharing to a local collection server; navy by default).
+  * Screenshots (navy, 1440 x 900): docs/ui_v5_1_parts, ui_v5_2_popup_face, ui_v5_3_build, ui_v5_4_run,
+    ui_v5_5_build_room, ui_v5_6_result_section, ui_v5_6b_result_nesting, ui_v5_7_editor_invalid, ui_v5_8_flag,
+    ui_v5_9_rules, ui_v5_10_learning, ui_v5_11_training_box. Removed (no document refers to them; v2.4 images):
+    app_section.png, app_v23_result.png, app_v24_result.png, testbench_report.png, viewer_edges.png, viewer_xray.png.
+
 * **v5 layout editor (v5-edit, 2026-10-19)** — the owner's v5 point (iv): "after packing / slicing and before
   exporting, I would like to be able to move parts within the box by x-, y-, z-arrows (also for the training box to
   optimize manually)".
@@ -324,7 +357,8 @@ ui_7b_rules_conflicts, ui_8_menu, ui_learn_1_label, ui_learn_2_feedback, ui_lear
 ## v5 learning package: Rate / flag this run (Result step)
 
 * `web/feedback.js` (own module; the hook is one import and `setFlagJob(id, summary)` in `showResult` of `app.js`,
-  and one quiet text button `#flag-btn` "Rate / flag this run" under the stats of the Result card). The dialog
+  and one quiet text button `#flag-btn` "Rate / flag this run" under the stats of the Result card; the integration
+  moved it into the *Review this run* card next to *Edit layout*). The dialog
   `#flag-dlg` builds its own markup: a 1-5 star rating (`#flag-stars`, keys 1-5), the reasons of
   `knapsack_learn.FLAG_REASONS` as chips (`#flag-reasons [data-r]`), a comment (`#flag-comment`, 1000 characters),
   Save / Cancel. Save posts `POST /api/job/<id>/flag` and stores a `run_flag` label at once (no network); the button
