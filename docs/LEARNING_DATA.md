@@ -170,7 +170,9 @@ kl.TABLE_DOC["copies"]                            # [(column, type, unit, meanin
 Every function takes a `Store` or a folder (`kl.as_store`). A `Dataset` reads the store once; make a new one after new
 jobs or labels. Columns come in the documented order;
 `<term>` columns repeat for every term of the list the meaning names. Types: `str`, `int`, `float`, `bool`; a missing
-value is `None` / NaN. `schema.json` of an export holds the same documentation as the tables below.
+value is `None` / NaN. A Parquet export has exactly these types (string, int64, double, bool), also for a column that is
+missing in every row, so the exports of several installs or dates read as one dataset (`pyarrow.dataset`); an integer
+beyond 64 bits is exported as missing. `schema.json` of an export holds the same documentation as the tables below.
 
 **Merge** (`merge_stores`, `knapsack_collect.merge`): sources are learning folders, exported zips
 (`knapsack_learn.py export`) or submission zips. Parts are deduplicated by content hash (their file name), jobs and

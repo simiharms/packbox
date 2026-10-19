@@ -1893,13 +1893,58 @@ def export_tables(store, out, fmt="csv", names=None):
                     fh.write(json.dumps(r, default=str) + "\n")
         else:
             nr = _normalize(rows)
-            tbl = pa.Table.from_pylist([{c: r.get(c) for c in cols} for r in nr]) if nr else \
-                pa.table({c: pa.array([], pa.string()) for c in cols})
+            types = {c: _doc_type(n, c) or _data_type(nr, c) for c in cols}
+            schema = pa.schema([(c, ARROW_TYPES[types[c]](pa)) for c in cols])
+            tbl = pa.Table.from_pylist([{c: _as_type(r.get(c), types[c]) for c in cols} for r in nr], schema=schema)
             pq.write_table(tbl, f)
         paths[n] = str(f)
     (out / "schema.json").write_text(json.dumps({n: [dict(column=c, type=t, unit=u, meaning=m)
                                                      for c, t, u, m in TABLE_DOC[n]] for n in names}, indent=1))
     return paths
+
+
+ARROW_TYPES = dict(str=lambda pa: pa.string(), int=lambda pa: pa.int64(), float=lambda pa: pa.float64(),
+                   bool=lambda pa: pa.bool_())
+
+
+def _doc_type(name, col):
+    """the documented type of a column (TABLE_DOC; a '<term>' column by its prefix), or None"""
+    doc = TABLE_DOC.get(name, [])
+    for c, t, *_ in doc:
+        if c == col:
+            return t
+    for c, t, *_ in doc:
+        if "<" in c and col.startswith(c.split("<")[0]):
+            return t
+    return None
+
+
+def _data_type(rows, col):
+    """the type of an undocumented column from its values (after _normalize: one type per column), 'str' when every
+    value is None"""
+    for r in rows:
+        v = r.get(col)
+        if v is not None:
+            return "bool" if isinstance(v, bool) else "int" if isinstance(v, int) else "float" if isinstance(v, float) \
+                else "str"
+    return "str"
+
+
+def _as_type(v, t):
+    """v as a value of column type t (Parquet: the documented type, whatever the data): None when it is none - e.g.
+    an integer beyond 64 bits"""
+    if v is None:
+        return None
+    if t == "str":
+        return v if isinstance(v, str) else json.dumps(v, default=str) if isinstance(v, (dict, list)) else str(v)
+    if t == "bool":
+        return bool(v) if isinstance(v, (bool, np.bool_, int)) else None
+    if not _finite(v) and not isinstance(v, bool):
+        return None
+    if t == "float":
+        return float(v)
+    f = float(v)
+    return int(v) if f.is_integer() and -2 ** 63 <= int(v) < 2 ** 63 else None
 
 
 def schema_markdown(names=None):

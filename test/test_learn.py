@@ -379,6 +379,39 @@ class TestTables(Base):
         with self.assertRaises(ValueError):
             kl.export_tables(ds, out, "xlsx")
 
+    @unittest.skipUnless(HAVE_PYARROW, "needs pyarrow")
+    def test_parquet_types_from_the_docs(self):
+        """Parquet column types come from TABLE_DOC, not from the data: a column that is None in every row is still
+        int / float, so the exports of two installs (or two dates) read as one dataset; an integer beyond int64 is
+        exported as missing"""
+        import pyarrow as pa
+        import pyarrow.dataset as pads
+        import pyarrow.parquet as pq
+        a = self.fresh("pq_a")                                           # no job packed with a model: all None
+        b = self.fresh("pq_b")
+        f = b.job_files()[0]
+        rec = json.loads(f.read_text())
+        rec["learned"] = dict(version=3, orient=dict(stair=1.2), build={})
+        f.write_text(json.dumps(rec))
+        b.add_label(dict(kind="print", job=rec["id"], part=rec["parts"][0]["key"], copy=2 ** 63, ok=True))
+        want = dict(str=(pa.string(),), int=(pa.int64(),), float=(pa.float64(),), bool=(pa.bool_(),))
+        for st, name in ((a, "pa"), (b, "pb")):
+            paths = kl.export_tables(st, self.tmp / name, "parquet")
+            for t in kl.TABLES:
+                doc = {c: ty for c, ty, *_ in kl.TABLE_DOC[t]}
+                for fld in pq.read_schema(paths[t]):
+                    ty = doc.get(fld.name) or next((v for c, v in doc.items() if "<" in c and
+                                                    fld.name.startswith(c.split("<")[0])), None)
+                    if ty:
+                        self.assertIn(fld.type, want[ty], (t, fld.name))
+        for t in ("jobs", "labels", "edits", "flags"):
+            tbl = pads.dataset([str(self.tmp / x / f"{t}.parquet") for x in ("pa", "pb")]).to_table()
+            self.assertEqual(tbl.num_rows, len(kl.dataset(a).rows(t)) + len(kl.dataset(b).rows(t)))
+        lv = pads.dataset([str(self.tmp / x / "jobs.parquet") for x in ("pa", "pb")]).to_table().column("learned_version")
+        self.assertIn(3, lv.to_pylist())
+        copies = pq.read_table(self.tmp / "pb" / "labels.parquet").column("copy").to_pylist()
+        self.assertIn(None, copies)
+
 
 class TestMerge(Base):
     def test_merge_dedupe_and_provenance(self):
