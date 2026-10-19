@@ -14,6 +14,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import knapsack_learn as kl  # noqa: E402
 
@@ -172,6 +174,57 @@ class TestEdit(Base):
         r = [x for x in st.labels("layout_edit") if x["id"] == lid][0]
         self.assertEqual([p["template"] for p in r["original"]["parts"]], ["bracket.stl", "cover.step"])
         self.assertEqual(r["edited"]["parts"][0]["template"], "a")
+
+
+class TestHostileLabels(Base):
+    """one label cannot poison or wipe a model: training reads an orientation pair's terms from its job record, drops
+    rows that are not finite, and the default fit limits how much one pair can weigh"""
+
+    def central(self, name):
+        """the two demo installs merged, as on the collection server"""
+        c = self.tmp / name
+        if c.exists():
+            shutil.rmtree(c)
+        kl.merge_stores(c, self.demo, kl.demo_store(self.tmp / f"{name}_b", seed=3, jobs=10), log=None)
+        return kl.Store(c)
+
+    def hostile_job(self, st, w=20.0, t=10.0):
+        """a job record within the collection server's ranges whose candidates differ by t in stair, weight w"""
+        import knapsack_collect as kc
+        rec = dict(id="20261019-130000-hostil", schema=kl.SCHEMA, name="h", rulebook="5.0", install="cc" * 16,
+                   parts=[dict(key="p", name="p", mesh="0123456789abcdef", qty=1, weights=dict(stair=w), candidates=[
+                       dict(i=0, R=[[1, 0, 0], [0, 1, 0], [0, 0, 1]], terms=dict(stair=0.0), pen=0.0),
+                       dict(i=1, R=[[1, 0, 0], [0, -1, 0], [0, 0, -1]], terms=dict(stair=t), pen=w * t)], copies=[])])
+        kc.check_job(rec)
+        st.log_job(rec)
+        return rec["id"]
+
+    def test_one_label_moves_a_multiplier_a_little(self):
+        st = self.central("hl_one")
+        before = kl.train(st, log=lambda s: None)["orient"]["stair"]
+        jid = self.hostile_job(st)
+        lab = dict(kind="orient_pair", job=jid, part="p", mesh="0123456789abcdef", ia=0, ib=1, winner="b",
+                   weights=dict(stair=1.0), terms_a=dict(stair=0.0), terms_b=dict(stair=0.1), install="cc" * 16)
+        st.add_label(lab)
+        x = [r for r in kl._orient_rows(st) if r["job"] == jid][0]["x"]
+        self.assertAlmostEqual(float(x[kl.ORIENT_TERMS.index("stair")]), 200.0)   # the record's terms, not the label's
+        after = kl.train(st, log=lambda s: None)["orient"]["stair"]
+        self.assertLess(abs(after - before), 0.15, (before, after))
+
+    def test_non_finite_rows_are_dropped(self):
+        st = self.central("hl_inf")
+        before = kl.train(st, log=lambda s: None)["build"]
+        jid = self.job_ids(st)[0]
+        lay = lambda raw: dict(parts=[dict(name="a_1", rx_deg=0, ry_deg=0, rz_deg=0, tx=0, ty=0, tz=0)],
+                               objective=dict(J=1.0, terms_raw=raw, tiers=dict(J0=0.0, J1=0.0)))
+        with open(st.root / "labels.jsonl", "a") as fh:                  # as a merge of an older store would add it
+            fh.write(json.dumps(dict(id="inf000000001", kind="layout_edit", job=jid, source="training",
+                                     original=lay(dict(height=-1e308, jumps=1e308)),
+                                     edited=lay(dict(height=1e308, jumps=-1e308)), moves=[], n_moves=0)) + "\n")
+        data = kl.TrainingData.from_store(st)
+        X, y, o = data.arrays("build")
+        self.assertTrue(np.isfinite(X).all() and np.isfinite(o).all())
+        self.assertEqual(kl.train(st, log=lambda s: None)["build"], before)
 
 
 class TestTables(Base):

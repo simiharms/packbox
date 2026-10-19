@@ -128,14 +128,16 @@ each checks its input and returns the label id.
 label can also say b: `y` = 0) as features `x` and a fixed offset `o`. The score difference with multipliers `m`
 (1 = the rule book) is `s = x · m + o`; `s > 0` means the model scores a better.
 
-* orientation pairs, features over `ORIENT_TERMS`: `x_k = w_k (term_b,k − term_a,k)`, `o = 3 Σ_L1 (term_b − term_a)`;
+* orientation pairs, features over `ORIENT_TERMS`: `x_k = w_k (term_b,k − term_a,k)`, `o = 3 Σ_L1 (term_b − term_a)`,
+  with the weights and the two candidates' terms of the label's job record (the copies in the label only when the
+  record is gone);
 * build pairs, features over `BUILD_TERMS`: `x_k = term_b,k − term_a,k` (raw build terms), `o` = the difference of the
   other terms of J (unscaled).
 
 **The tier rule**: two layouts form a build pair only when they have the same J0 and J1. The engine ranks builds by J0
 first, then J1, and only then by the soft block, so between builds that differ in a part or a requirement unit the
 learnable soft terms decide nothing — such a pair would teach them something wrong. Pairs without a learnable
-difference (`d` < 0.05) are left out too.
+difference (`d` < 0.05) are left out too, and so are pairs whose features or offset are not finite numbers.
 
 **What is never learned** (`NEVER_LEARNED`): the L0 hard constraints (box, gaps, detangling) and the cost of a part
 that does not fit (J0); the L1 part requirements (face roles, load axis, holes critical, grouping, the orientation lock,
@@ -389,7 +391,9 @@ or numpy numbers). The framework keeps only learnable terms, finite and within `
 never switch a rule off or touch an L0 / L1 term — and the packer reads nothing but these multipliers; `train` logs a
 warning for a learnable term whose predicted value is no number. `BradleyTerryModel` is the default
 (the Bradley-Terry / logistic fit: first one scale with every multiplier 1, then the log multipliers with an L2 pull
-towards the rule book); `RuleBookModel` (every multiplier 1) is the baseline.
+towards the rule book; a pair whose largest `|x_k|` exceeds twice the 90th percentile of all pairs' is scaled down to
+that, `x` and `o` together - `LEVERAGE` -, so that no single label outweighs the rest: in a logistic fit a pair pulls
+with `|x|`); `RuleBookModel` (every multiplier 1) is the baseline.
 
 ```python
 import numpy as np

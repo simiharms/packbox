@@ -63,7 +63,7 @@ The rule book scores an orientation as a weighted sum of its terms; the weights 
 the part's goal mix. Training fits one **multiplier per HP orientation term** (the L2 / L3 terms,
 `knapsack_rules.ORIENT_TERMS`) with a Bradley-Terry / logistic regression on your pairs: first one common scale with
 every multiplier at 1, then the multipliers with that scale fixed, pulled towards 1 so that the rule book stays the
-starting point (one label moves them only a little), and **bounded to 0.5-2x**: no amount of labels can switch an
+starting point (one label moves them only a little; a label far larger than the others is scaled down to their size), and **bounded to 0.5-2x**: no amount of labels can switch an
 HP rule off or make it dominate everything. The terms of your explicit part requirements (face roles, load axis,
 holes critical) still count in every pair, as a fixed part of the score, but are never scaled. The build-score
 multipliers work the same way on five terms of J: height, thermal profile (jumps), homogeneity, centre and low.

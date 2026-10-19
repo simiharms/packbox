@@ -86,6 +86,8 @@ MIN_PAIRS = 20                   # orientation pairs needed before a model is tr
 MIN_BUILDS = 8                   # rated builds / rated runs / layout-edit pairs needed before build-score multipliers
 CV_MIN, CV_FOLDS = 30, 5         # cross-validation from 30 pairs, 5 folds
 MIN_DIFF = 0.05                  # term difference below which two orientations teach nothing (Z spins, near-duplicates)
+LEVERAGE = (0.9, 2.0)            # the default fit scales a pair down to at most 2 x the 90th percentile of the pairs'
+#                                  largest |x_k|: one label weighs at most about as much as the largest real ones
 N_CAND = 12                      # candidate orientations kept per part in a job record (the best of each up-direction)
 RESERVE_I = 1000                 # candidate index of the k-th orientation the quality filter rejected
 ORIENT_TERMS = tuple(pr.ORIENT_TERMS)                         # L2 / L3 orientation terms: learnable
@@ -776,11 +778,21 @@ def _orient_rows(store, labels=None):
     for r in lab:
         if r.get("kind") != "orient_pair" or r.get("winner") not in ("a", "b"):
             continue
-        ta, tb = r.get("terms_a") or {}, r.get("terms_b") or {}
+        # the terms and weights of the two candidates in the job record (what label_pair copied into the label; a
+        # label from elsewhere could carry any numbers) - the label's own only when its record is gone
+        jid = str(r.get("job"))
+        if jid not in recs:
+            recs[jid] = store.job(jid)
+        part = _part(recs[jid], r.get("part")) or {}
+        cand = {c.get("i"): c for c in part.get("candidates") or [] if isinstance(c, dict)}
+        if part.get("weights") and r.get("ia") in cand and r.get("ib") in cand and r.get("ia") != r.get("ib"):
+            ta, tb, w = cand[r["ia"]].get("terms") or {}, cand[r["ib"]].get("terms") or {}, part["weights"]
+        else:
+            ta, tb, w = r.get("terms_a") or {}, r.get("terms_b") or {}, _label_weights(store, r, recs)
         d = _diff(ta, tb)
         if d < MIN_DIFF:
             continue
-        x, o = _pair_x(_label_weights(store, r, recs), ta, tb)
+        x, o = _pair_x(w, ta, tb)
         rows.append(dict(x=x, y=1.0 if r["winner"] == "a" else 0.0, kind="pair", o=o,
                          group=str(r.get("mesh") or f"{r.get('job')}/{r.get('part')}"), label=str(r.get("id")),
                          job=str(r.get("job")), part=str(r.get("part")), d=d))
@@ -824,7 +836,13 @@ def _orient_rows(store, labels=None):
                 x, o = _pair_x(part["weights"], ta, tb)
                 rows.append(dict(x=x, y=1.0, kind="print", o=o, group=str(part.get("mesh") or f"{jid}/{key}"),
                                  label=" ".join(ids[g][:3] + ids[b][:3]), job=jid, part=key, d=_diff(ta, tb)))
-    return rows
+    return _finite_rows(rows)
+
+
+def _finite_rows(rows):
+    """the rows whose features and offset are finite numbers (a record of extreme values - e.g. terms of +-1e308 -
+    makes x or o infinite or NaN, and one such row turns the whole fit into NaN)"""
+    return [r for r in rows if np.isfinite(r["x"]).all() and math.isfinite(float(r["o"])) and math.isfinite(r["d"])]
 
 
 def _pairs_from_labels(store):
@@ -907,7 +925,8 @@ def _build_rows(store, labels=None):
     r1, n1 = _rated_rows(store, _newest(lab, "build"), "build", recs)
     r2, n2 = _rated_rows(store, _newest(lab, "run_flag", rated=True), "flag", recs)
     edits = [r for r in lab if r.get("kind") == "layout_edit"]
-    r3 = [p for p in map(_edit_pair, edits) if p is not None]
+    r3 = _finite_rows([p for p in map(_edit_pair, edits) if p is not None])
+    r1, r2 = _finite_rows(r1), _finite_rows(r2)
     return r1 + r2 + r3, dict(rated_builds=n1, rated_runs=n2, edits=len(edits), edit_pairs=len(r3),
                               units=n1 + n2 + len(r3))
 
@@ -933,6 +952,21 @@ def _agree(X, y, o, m):
     return float((((X @ m + o) > 0) == (y > 0.5)).mean())
 
 
+def _leverage(X, o, q=LEVERAGE[0], k=LEVERAGE[1]):
+    """(X, o) with every pair whose largest |x_k| exceeds k x the q-quantile of the pairs' largest |x_k| scaled down to
+    that cap - x and the offset together, so the pair still says which side is better and agrees or disagrees with
+    any multipliers as before, but cannot outweigh the rest (in a logistic fit one pair pulls with |x|: a single
+    label with terms 100 times the real ones would set a multiplier to its bound)"""
+    r = np.abs(X).max(1) if X.size else np.zeros(len(o))
+    if not len(r):
+        return X, o
+    cap = k * float(np.quantile(r, q))
+    if not cap > 0:
+        return X, o
+    f = np.minimum(1.0, cap / np.maximum(r, 1e-300))
+    return X * f[:, None], o * f
+
+
 def _bt_fit(X, y, o, l2=L2_PRIOR, bounds=BOUNDS, beta_min=BETA_MIN["orient"]):
     """P(a better) = sigma(beta (x . m + offset)), m = exp(theta): first the scale beta with every multiplier 1 (the
     rule book; at least beta_min), then theta with beta fixed, bounded and pulled towards 0 by l2 |theta|^2. (Fitted
@@ -940,6 +974,7 @@ def _bt_fit(X, y, o, l2=L2_PRIOR, bounds=BOUNDS, beta_min=BETA_MIN["orient"]):
     Returns (theta, beta, used terms)."""
     from scipy.optimize import minimize, minimize_scalar
     from scipy.special import expit
+    X, o = _leverage(X, o)
     used = np.abs(X).sum(0) > 1e-12
     lo, hi = math.log(bounds[0]), math.log(bounds[1])
 
