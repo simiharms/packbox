@@ -247,5 +247,5 @@ ui_7b_rules_conflicts, ui_8_menu, ui_learn_1_label, ui_learn_2_feedback, ui_lear
   pairs, build units, shared submissions); otherwise unchanged.
 * Self-test: the Learning flow plus the dialog (empty Save hint, key rating, reasons, comment, stored label, no outbox
   without a server; with a local collection server: what is sent, unticked box, Save without the tick sends nothing,
-  "Save and send" -> sent, the server has the run and its three labels, Escape), 61/61, light and dark, no console
-  errors; the main flow 37/37.
+  "Save and send" -> sent, the server has the run and its three labels, Escape; the Model tab's counts line), 62/62,
+  light and dark, no console errors, no 4xx / 5xx answers; the main flow 37/37 (both with one worker, 2026-10-19).
