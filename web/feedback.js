@@ -55,12 +55,11 @@ function build() {
           <span class="muted" id="flag-server"></span></span></label>
       </section>
       <p id="flag-local" class="muted small">Save stores it on this computer as learning data. Nothing is sent.</p>
-      <div class="row end flag-btns"><button type="button" class="ghost" id="flag-cancel">Cancel</button>
+      <div class="row end flag-btns flag-foot"><p id="flag-err" class="bad small" role="alert"></p><button type="button" class="ghost" id="flag-cancel">Cancel</button>
         <button type="button" class="primary" id="flag-save">Save</button></div>
     </div>
     <div id="flag-done" class="hidden"><p id="flag-msg"></p><p id="flag-share-msg" class="small"></p>
-      <div class="row end flag-btns"><button type="button" class="primary" id="flag-ok">Close</button></div></div>
-    <p id="flag-err" class="bad small"></p>`;
+      <div class="row end flag-btns"><button type="button" class="primary" id="flag-ok">Close</button></div></div>`;
   document.body.appendChild(dlg);
   const close = () => dlg.close();
   $('flag-close').onclick = close; $('flag-cancel').onclick = close; $('flag-ok').onclick = close;

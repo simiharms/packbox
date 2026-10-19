@@ -925,5 +925,10 @@ a.lbtn:hover { color: var(--ink); }
 .flag-share ul { margin: 6px 0 4px; padding-left: 20px; color: var(--muted); }
 .flag-share ul li { margin: 2px 0; }
 .flag-btns { justify-content: flex-end; margin-top: 18px; gap: 10px; }
+/* the form's buttons (and its error line) stay at the bottom of the dialog when it scrolls (a short window with the
+   sharing section): the dialog's side and bottom padding are taken into the bar */
+.flag-foot { position: sticky; bottom: -20px; z-index: 1; margin: 18px -28px -20px; padding: 12px 28px 20px; background: var(--sheet);
+  border-top: 1px solid var(--line-2); }
+#flag-err { margin: 0 auto 0 0; }
 #flag-local { margin: 14px 0 0; }
 #flag-done p { margin: 14px 0 0; }
