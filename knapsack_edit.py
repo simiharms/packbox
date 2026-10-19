@@ -55,6 +55,8 @@ MAX_MOVES = 5000                    # moves per request
 MAX_SHIFT_MM = 5000.0               # largest translation of one move
 NEAR_MM = 25.0                      # nearest-part distances measured exactly up to this (knapsack_core.final_check)
 CACHE_N = 50000                     # exact distances / extraction tests kept per layout (by pose)
+HULL_MARGIN = 1.0                   # mm: convex hulls this much beyond the gap apart - the engine's sweep (steps of at
+                                    # least this, NEST_SAMPLES of them) surely finds a way out, no sweep needed
 TOL = 1e-6
 ROT_Z = {90: np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
          180: np.array([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]),
@@ -216,6 +218,9 @@ class EditLayout:
         self.vol = {}
         self._intra = None                               # nearest distances inside the cage (rigid, measured once)
         self._last = None
+        # the packed layout of an engine with the detangling check (it reports summary.nesting) passed its final check:
+        # a pair in its packed relative pose needs no new extraction test
+        self.trust_base = kind == "result" and self.nest_on and isinstance(self.summary0.get("nesting"), list)
 
     # ------------------------------------------------------------------ poses
     def _orient_index(self, t, R, oi0):
@@ -385,17 +390,57 @@ class EditLayout:
                 self.vol[key] = sum(float(self.base[j]["t"].mesh.convex_hull.volume) for j in u["members"])
         return self.vol[key]
 
-    def _extract(self, ui, uj, bodies, need):
-        """P-NEST: the pair comes apart along a straight path keeping the gap (detangle_ok, the smaller part moves):
-        (ok, direction, the inner unit's index); ok None when the engine has no extraction test"""
+    def _cvx(self, t):
+        """the convex hull of a template as an FCL convex solid (GJK distance: <= 0 when the hulls overlap or nest)"""
+        c = getattr(t, "_edit_cvx", None)
+        if c is None:
+            h = t.mesh.convex_hull
+            F = np.asarray(h.faces, np.int64)
+            c = t._edit_cvx = fcl.Convex(np.asarray(h.vertices, float), len(F), np.hstack([np.full((len(F), 1), 3), F]).ravel())
+        return c
+
+    def _hull_dist(self, bi, bj):
+        (ti, Ri, Ti), (tj, Rj, Tj) = bi, bj
+        oa = fcl.CollisionObject(self._cvx(ti), fcl.Transform(np.asarray(Ri, float), np.asarray(Ti, float)))
+        ob = fcl.CollisionObject(self._cvx(tj), fcl.Transform(np.asarray(Rj, float), np.asarray(Tj, float)))
+        return float(pc.dist(oa, ob))
+
+    def _extract(self, ui, uj, bodies, boxes, need, R, T):
+        """P-NEST: the pair comes apart along a straight path keeping the gap - the test of the engine's final check
+        (knapsack_core.nesting_check: the smaller part moves, the 26 lattice directions and the parts' own axes, an
+        exact sampled FCL sweep). Returns (ok, direction or None, the inner unit's index); ok None without the engine's
+        test. Shortcuts that never decide differently from it:
+          * a pair whose relative pose is the packed one passed the engine's final check (app jobs of an engine that
+            reports summary.nesting);
+          * convex hulls at least need + HULL_MARGIN apart: every lattice direction pointing away from their separating
+            plane keeps the parts that far apart along its whole path (the parts lie in their hulls, and the plane
+            separates them more the further they move), so the engine's sweep finds a way out - no sweep needed;
+        the rest is swept with the engine's pair_way on the parts' own BVH models (what detangle_ok runs on world
+        meshes), else detangle_ok itself."""
         vi, vj = self._unit_volume(self.units[ui]), self._unit_volume(self.units[uj])
         g, h = (ui, uj) if (vi, ui) <= (vj, uj) else (uj, ui)
-        key = (g, h) + tuple(x for b in bodies[g] + bodies[h] for x in _pose_key(b[1], b[2])) + (round(need, 4),)
+        jg, jh = self.units[g]["members"][0], self.units[h]["members"][0]
+        rel = _pose_key(R[jg], T[jg] - T[jh]) + _pose_key(R[jh], np.zeros(3))
+        if self.trust_base:
+            bg, bh = self.base[jg], self.base[jh]
+            if rel == _pose_key(bg["R"], bg["tr"] - bh["tr"]) + _pose_key(bh["R"], np.zeros(3)):
+                return True, None, g
+        key = (g, h) + rel + (round(need, 4),)
         hit = self.ncache.get(key)
         if hit is None:
-            frames = [np.asarray(bodies[h][0][1], float), np.asarray(bodies[g][0][1], float)]
-            d = _detangle(self._world(bodies[g]), self._world(bodies[h]), float(need), frames)
-            hit = (None, None, g) if isinstance(d, str) else ((d is not None), d, g)
+            single = len(bodies[g]) == 1 and len(bodies[h]) == 1
+            if single and self._hull_dist(bodies[g][0], bodies[h][0]) >= need + HULL_MARGIN:
+                hit = (True, None, g)
+            elif single and hasattr(pc, "pair_way"):
+                (tg, Rg, Tg), (th, Rh, Th) = bodies[g][0], bodies[h][0]
+                obj_h = fcl.CollisionObject(self._bvh(th), fcl.Transform(np.asarray(Rh, float), np.asarray(Th, float)))
+                w = pc.pair_way(self._bvh(tg), np.asarray(Rg, float), np.asarray(Tg, float), boxes[g][0], boxes[g][1], obj_h,
+                                boxes[h][0], boxes[h][1], float(need), [np.asarray(Rh, float), np.asarray(Rg, float)])
+                hit = (w is not None, None if w is None else [float(x) for x in w[0]], g)
+            else:
+                frames = [np.asarray(bodies[h][0][1], float), np.asarray(bodies[g][0][1], float)]
+                d = _detangle(self._world(bodies[g]), self._world(bodies[h]), float(need), frames)
+                hit = (None, None, g) if isinstance(d, str) else ((d is not None), d, g)
             self._cache_put(self.ncache, key, hit)
         return hit
 
@@ -432,7 +477,7 @@ class EditLayout:
             # gaps (Packer.check: max(gap_i, gap_j) + 2 TESS_TOL), nearest parts (final_check: exact up to NEAR_MM)
             near_mm = max(NEAR_MM, max((u["req"] for u in self.units), default=0.0) + 5.0)
             n_exact = n_nest = 0
-            nest_rows = []
+            nest_rows, nest_todo = [], []
             for i in range(n):
                 for j in range(i + 1, n):
                     need = max(self.units[i]["req"], self.units[j]["req"])
@@ -464,16 +509,22 @@ class EditLayout:
                             reasons[i].append(f"{txt} {self.units[j]['name']}{tail if d > 0 else ''}")
                             reasons[j].append(f"{txt} {self.units[i]['name']}{tail if d > 0 else ''}")
                     elif self.nest_on and _box_overlap(boxes[i][0], boxes[i][1], boxes[j][0], boxes[j][1]):
-                        ok, dirn, g = self._extract(i, j, bodies, need)
-                        n_nest += 1
-                        h = j if g == i else i
-                        if ok is False:
-                            reasons[g].append(f"cannot be taken out of {self.units[h]['name']}: no straight way out "
-                                              f"keeping {need:g} mm (P-NEST)")
-                            reasons[h].append(f"traps {self.units[g]['name']} (P-NEST)")
-                        elif ok:
-                            nest_rows.append(dict(copy=self.units[g]["name"], host=self.units[h]["name"],
-                                                  direction=[round(float(x), 4) for x in dirn]))
+                        nest_todo.append((i, j, need))
+            # nesting extraction (P-NEST) of the pairs whose boxes overlap - only between parts that pass box and gaps:
+            # a part that breaks either is invalid whatever its way out, and a sweep is the slow part of a validation
+            for i, j, need in nest_todo:
+                if reasons[i] or reasons[j]:
+                    continue
+                ok, dirn, g = self._extract(i, j, bodies, boxes, need, R, T)
+                n_nest += 1
+                h = j if g == i else i
+                if ok is False:
+                    reasons[g].append(f"cannot be taken out of {self.units[h]['name']}: no straight way out "
+                                      f"keeping {need:g} mm (P-NEST)")
+                    reasons[h].append(f"traps {self.units[g]['name']} (P-NEST)")
+                elif ok and dirn is not None:
+                    nest_rows.append(dict(copy=self.units[g]["name"], host=self.units[h]["name"],
+                                          direction=[round(float(x), 4) for x in dirn]))
             # orientation: a Z turn out of the lock is allowed but marked
             out_lock = [False] * n
             for i, u in enumerate(self.units):

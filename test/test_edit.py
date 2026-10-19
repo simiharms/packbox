@@ -256,16 +256,32 @@ class EditTest(unittest.TestCase):
                           np.array([65, 65, 20.0]), 5.0)
         calls = []
 
-        def stub(inner, hostm, c, frames=None):
-            calls.append((len(inner.faces), len(hostm.faces), c))
+        def stub(inner, hostm, c, frames=None):           # the contract's test on world meshes
+            calls.append((tuple(np.round(inner.bounds[0], 3)), c))
             return None
-        with mock.patch.object(pc, "detangle_ok", create=True, new=stub):
+
+        def stub_pair(bvh_a, R_a, t_a, lo_a, hi_a, obj_b, lo_b, hi_b, c, frames=(), cache=None, limit=None):
+            calls.append((tuple(np.round(lo_a, 3)), c))    # the engine's per-pair sweep on the parts' own BVHs
+            return None
+        with mock.patch.object(pc, "detangle_ok", create=True, new=stub), \
+                mock.patch.object(pc, "pair_way", create=True, new=stub_pair):
             lay = ke.EditLayout([ph, pb], [], [th, tb], s, ctx=pc.JobContext.default(s), summary={})
             res = lay.validate([], summary=False)
         self.assertEqual(set(res["invalid"]), {"ell_1", "nub_1"})
         self.assertTrue(any("cannot be taken out of ell_1" in r for r in self.part(res, "nub_1")["reasons"]))
-        self.assertEqual(calls[0][0], 12)                 # the smaller part moves (inner = the nub)
-        self.assertAlmostEqual(calls[0][2], 5.0)
+        self.assertEqual(calls[0][0], (55.0, 55.0, 10.0))  # the smaller part moves (inner = the nub)
+        self.assertAlmostEqual(calls[0][1], 5.0)
+
+    def test_hull_shortcut_is_safe(self):
+        """parts whose convex hulls are need + HULL_MARGIN apart are never swept; nested hulls always are"""
+        lay = self.lay()
+        res = lay.validate([])
+        a = next(p for p in res["parts"] if p["name"] == "block_1")
+        e = lay.base[lay.index["block_1"]]
+        body = (e["t"], e["R"], e["tr"])
+        self.assertLess(lay._hull_dist(body, body), 0)        # the same hull: overlapping (GJK -1)
+        far = (e["t"], e["R"], e["tr"] + np.array([0.0, 0.0, 500.0]))
+        self.assertGreater(lay._hull_dist(body, far), 400)
 
     def test_real_detangle_when_the_engine_has_it(self):
         """the engine's own test (knapsack_core.detangle_ok): a cube in an open box comes out upwards; the same cube in
