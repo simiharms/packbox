@@ -805,7 +805,7 @@ class Refused(Exception):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "knapsack/4"
+    server_version = f"knapsack/{VERSION}"
 
     def log_message(self, fmt, *args):
         pass

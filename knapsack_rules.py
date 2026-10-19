@@ -1,5 +1,5 @@
 """
-knapsack_rules - the rule book of knapsack 4: rule catalogue with sources, hierarchy and conflicts, part analysis,
+knapsack_rules - the rule book of knapsack 5: rule catalogue with sources, hierarchy and conflicts, part analysis,
 orientation penalty, face regions (cosmetic / text / datum faces) and process advice.
 
 Sources (HP and HP-partner documents only; HP56 page numbers are the PDF pages of the local file):
@@ -36,7 +36,7 @@ from scipy.spatial.transform import Rotation as Rot
 
 from knapsack_geom import surface_samples, voxelize_solid, area_profile
 
-RULEBOOK_VERSION = "4.0"
+RULEBOOK_VERSION = "5.0"
 SOURCES = {
     "HP56": "HP Jet Fusion 5600 Series - Process recommendations for part quality (Technical Newsletter, Ed. 3, Aug 2026)",
     "HP17": "HP Multi Jet Fusion printing tips and tricks (2017), hosted by Cimquest / Endeavor 3D (excerpts)",

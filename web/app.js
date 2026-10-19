@@ -1123,6 +1123,7 @@ $('rp-close').onclick = () => { stopReplay(); motion.detach(); loadResultModel()
 /* ================================================================== start */
 async function init() {
   CFG = await api('/api/config');
+  document.querySelector('.brand')?.setAttribute('title', `knapsack ${CFG.version || ''} · rule book ${CFG.rulebook?.version || ''}`.trim());
   const rb = CFG.rulebook;
   const pre = $('preset');
   pre.innerHTML = Object.keys(CFG.presets).map((k) => `<option>${esc(k)}</option>`).join('') + '<option value="custom">custom size</option>';

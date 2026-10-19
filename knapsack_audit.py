@@ -1,5 +1,5 @@
 """
-knapsack_audit - rule audit of a finished packing job (rule book 4: HP and HP-partner documents only).
+knapsack_audit - rule audit of a finished packing job (rule book 5: HP / HP-partner documents, the owner's requirements).
 
     rows = knapsack_audit.audit(summary, placed, unplaced, templates, settings)
     # [dict(rule, part, status, value, expected, note, source)]

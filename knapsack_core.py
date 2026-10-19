@@ -21,7 +21,7 @@ selection of a layout compares (unplaced copies, J).
 """
 from __future__ import annotations
 
-__version__ = "4.0"
+__version__ = "5.0"
 
 import heapq, json, math, os, random, tempfile, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
