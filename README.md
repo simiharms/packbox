@@ -1,4 +1,4 @@
-# knapsack 4.0 — HP MJF 5600 build packer with a rule book
+# knapsack 5.0 — HP MJF 5600 build packer with a rule book
 
 *knapsack is the new name of packbox (same project; the GitHub repository is still `simiharms/packbox`, so a
 `git clone` creates a folder named `packbox` - the instructions below call the folder `knapsack`).*
@@ -11,17 +11,65 @@ HP-partner documents, packs the build with a global optimizer, shows where each 
 * a **PDF report** of the print with every part, the rule audit and an HP-based pre-print checklist,
 * a CSV / JSON report and process advice (print profile, cooling, density).
 
-Two guarantees hold for every output:
+Three guarantees hold for every output, also for a layout you edited by hand:
 
 * every part lies inside the box, within the wall, floor and ceiling clearances;
-* **no two parts are closer than the required gap** (exact distance check; never below 3 mm).
+* **no two parts are closer than the required gap** (exact distance check; never below 3 mm);
+* **every part can be taken out after unpacking**: a part that lies in the cavity of another one comes out along a
+  straight path that keeps the gap (exact check; closed cavities and positions behind a lip or around a peg are
+  never used).
 
-The rules, their sources with page numbers, the hierarchy and the documented conflicts are in
-**[RULES.md](RULES.md)** (generated from the code). The weight of every rule per goal is shown on
-**[docs/rule_weights.html](docs/rule_weights.html)** (open it in a browser). Decisions knapsack took for you, rendering
-costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weights: **[LEARNING.md](LEARNING.md)**.
+The rules, their sources with page numbers, the hierarchy and the documented conflicts are in **[RULES.md](RULES.md)**
+(generated from the code). The weight of every rule per goal is shown on
+**[docs/rule_weights.html](docs/rule_weights.html)** (open it in a browser). Decisions knapsack took for you,
+rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weights:
+**[LEARNING.md](LEARNING.md)**; the learning data platform for a data scientist and the collection server:
+**[docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)**.
 
-## New in 4.0
+## What is new in 5.0
+
+knapsack 5 is made to be handed to customers: easier to read and to correct by hand, and every run can teach the
+packer - without losing any tool of 4.0.
+
+* **Dark navy theme.** The whole app - page, panels, dialogs, 3D viewer and charts - opens in a dark navy theme; the
+  theme button next to the status chip switches to the light theme of 4.0 (remembered by the browser). The part,
+  face-role and chart colours were checked again for the navy background (contrast, colour-vision tests); on navy the
+  parts are shown in the darker steps of the same palette, the exported files keep the 4.0 colours.
+* **Readable cross-section.** With the section on (S, the section bar, or the fused-area chart), every cut face is
+  filled in a bright version of its part's colour with a thick outline, and the bodies below the cut are pale and
+  see-through with their edges drawn - you see at once what is cut and what lies below. The section that follows the
+  cursor over the fused-area chart, the pinned section and the slider work as before.
+* **Parts inside cavities (P-NEST).** Smaller parts may now lie in the open cavities of larger ones (bowls, boxes,
+  tubes, frames), only where each can be taken out of its host after unpacking along a straight path that keeps the
+  part gap. It is a hard rule: checked while placing and again exactly at the final check; a cavity behind an opening
+  narrower than 15 mm counts as closed. A copy that fits nowhere else also searches the cavities of the placed parts at
+  a tighter spacing. The result panel, the layout editor and the PDF report list the nested parts with their host and
+  the direction to take them out. Build step ▸ *Parts inside cavities* (on by default).
+* **Edit layout.** After packing and before exporting, move parts by hand in the Result step: click a part, move it
+  with the X / Y / Z arrow buttons or the keys, turn it 90° about Z, undo / redo, reset. Every move is checked on the
+  server like the final check (box clearances, gaps, detangling); a part that breaks one turns red with the reason,
+  and export waits until the layout is valid and saved. The figures of the result panel follow every move, the
+  exports and the PDF report (with its audit) use the edited layout.
+* **Training box.** The same editor opens a logged build of the Learning view (Print feedback ▸ a build ▸ *Open as
+  training box*): arrange it by hand and save it as a learning example (your layout counts as better than the packed
+  one).
+* **Rate / flag a run.** Next to *Edit layout*, rate the run 1-5, flag what is wrong (bad orientation, bad packing
+  density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other) and comment. It is
+  stored at once as learning data on your computer.
+* **Share with the knapsack team (opt-in).** When the knapsack team has given you a collection server, the Rate /
+  flag dialog offers to send the run. It says plainly what is sent (the part geometry, the job settings, the layout,
+  your labels) and sends only when you tick the consent box, every time; offline the run waits in an outbox and is
+  retried. Off by default; nothing leaves your computer without that box.
+* **Collection server and data platform.** `knapsack_collect.py` (standard library only) receives the submissions
+  behind HTTPS (token, size limits, safe unpacking, schema checks, a random install id as the only provenance) and
+  merges them into a central learning store. `knapsack_learn.py` is a data platform for a data scientist: dataset
+  tables (pandas DataFrames when pandas is installed), CSV / JSONL / Parquet export, merging stores, a model plugin
+  interface (the Bradley-Terry model is the default), cross-validated evaluation and a model card per version
+  ([docs/LEARNING_DATA.md](docs/LEARNING_DATA.md), [example notebook](docs/notebooks/learning_quickstart.ipynb)).
+
+<details><summary>Earlier versions</summary>
+
+**4.0**
 
 * **HP sources only.** The rules come from HP56 and from HP / HP-partner documents (HP tips & tricks hosted by
   Cimquest, HP's design guide, SmartStream, Forward AM for TPU); the shop-handbook rules of v3 are gone. Numbers HP
@@ -48,8 +96,6 @@ costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weig
   orientations and record print results; a trained model adjusts the weights of the HP orientation rules and of five
   build-score terms (height, thermal profile, homogeneity, centre, low) within 0.5-2x, only when you activate it -
   never your part requirements or grouping. The Parts step shows the orientation the packer will lock.
-
-<details><summary>Earlier versions</summary>
 
 **3.0** — rule book with hierarchy and conflicts, floor first only when the volume is scarce, global optimizer
 (parallel tempering), part popup with face roles, print-risk colours, build room with live motion, PDF report,
@@ -122,10 +168,10 @@ The interface walks through six steps; the bar at the top shows where you are.
 | **1 Parts** | Drag STEP / STL / 3MF files onto the window. A multi-solid STEP or a 3MF build is split into its parts. Each part gets a card with thumbnail, quantity, the classes knapsack recognised (plate, long & thin, dense, hollow, thin walls, ...) and a summary of its settings. |
 | **2 Part popup** | Opens after every upload (one after the other for several files). The 3D view shows the part as imported and in the orientation the rule book chooses, with the penalty explained term by term and the **print-risk colours** (**I**). Set the goal mix, quality, gap, orientation mode, grouped / scattered, critical, holes critical, the load axis, and pick **face roles** on the part (cosmetic, datum / sealing, embossed or debossed text). The orientation shown
 here is the one the packer uses. **Confirm** closes the popup; *Defaults for the other N* confirms this part and keeps the defaults for the rest. |
-| **3 Build** | Box preset, material, print profile, distances, the build's goal mix, floor mode and quality. Grouping is set per part (popup). The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
+| **3 Build** | Box preset, material, print profile, distances, the build's goal mix, floor mode and quality, the small-parts cage and **parts inside cavities** (on by default, with the smallest opening a cavity needs). Grouping is set per part (popup). The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
 | **4 Run** | The advanced settings in one block before execution: run time (Normal / Quick), relaxed orientation only when a part does not fit, the fused-area limits, orientation search, search mode, optimizer chains and time, compaction, cross-section pass and its extra height, workers, how meshes go into the STEP. The big **Execute** button is at the bottom right. |
 | **5 Build room** | The parts glide to their places while the engine packs (*show part motion* switches it off), with the stage list and the remaining time. |
-| **6 Result** | Build height, parts placed, density against the HP targets, the fused area per mm of height against the limits with peaks, start and finish (hover a point to see that section), grouped families with their levels, relaxed orientations, the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**) and a replay of the packing. **Edit layout** moves parts by hand before you export (below). |
+| **6 Result** | Build height, parts placed, density against the HP targets, the fused area per mm of height against the limits with peaks, start and finish (hover a point to see that section), grouped families with their levels, the **parts inside cavities** with their host and the direction to take them out, relaxed orientations, the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**) and a replay of the packing. The **Review this run** card under the figures holds **Edit layout** (move parts by hand before you export) and **Rate / flag this run** (below). |
 
 Viewer keys: **1-4** views, **O** orthographic, **F** fit, **S** section, **E** edges, **X** X-ray,
 **B** outline, **A** depth shading, **I** print-risk colours (Parts step only); hover shows the part and its HP penalty, double-click
@@ -138,21 +184,38 @@ several problems shows the most specific one. Click a legend entry to hide a pro
 that one. Hovering a face lists all its problems with what happens and how to fix it. Problems of the whole part
 (warpage, long & thin, dense, cross-section jumps, height) have no face; they are listed next to the legend.
 
-**Edit layout (Result step).** After packing and before you export, *Edit layout* moves parts by hand: click a part
-in the 3D view or in the list, then move it with the X / Y / Z −/+ buttons of the pad or the keys (← → X, ↑ ↓ Y,
-PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it 90° about Z (R), undo / redo
-(Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout; the small-parts cage moves as one part. Every move is checked
-on the server like the final check - the box clearances, the gap to every neighbour (exact mesh distance) and the
-detangling check (P-NEST): a part that breaks one turns red with the reason, and the downloads and *Save layout* wait
-until every part passes. The result panel (height, density, fused-area chart, J and its tiers, grouped parts and their
-levels) follows every move. A turn that leaves a part's orientation lock is allowed but marked (it counts as a relaxed
-copy in J). *Save layout* writes the 3D view and the CSV / JSON reports at once (`manual_edits` lists the moves, the
-moved parts and the packed layout's figures); STEP, 3MF, the preview and the PDF report (whose audit runs on the
-edited layout) are made from it when you download them; the packer's own report stays as
-`<name>_packed_report.json`, and *Save* with no moves restores the packed layout. The same editor opens a logged build
-of the Learning view as a **training box** (Learning ▸ Print feedback ▸ a build ▸ *Open as training box*): arrange it
-by hand and save it as a learning example (your layout counts as better than the packed one; it stays on your
-computer).
+**Edit layout (Result step, the *Review this run* card).** After packing and before you export, *Edit layout* moves
+parts by hand: click a part in the 3D view or in the list, then move it with the X / Y / Z −/+ buttons of the pad or
+the keys (← → X, ↑ ↓ Y, PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it 90° about Z
+(R), undo / redo (Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout; the small-parts cage moves as one part. Every
+move is checked on the server like the final check - the box clearances, the gap to every neighbour (exact mesh
+distance) and the detangling check (P-NEST): a part that breaks one turns red with the reason, and the downloads and
+*Save layout* wait until every part passes. The list marks the parts that lie in another part's cavity ("in obox_1");
+a selected part says where it lies and in which direction it comes out. The result panel (height, density, fused-area
+chart, J and its tiers, grouped parts and their levels) follows every move. A turn that leaves a part's orientation
+lock is allowed but marked (it counts as a relaxed copy in J). *Save layout* writes the 3D view and the CSV / JSON
+reports at once (`manual_edits` lists the moves, the moved parts and the packed layout's figures); STEP, 3MF, the
+preview and the PDF report (whose audit runs on the edited layout) are made from it when you download them; the
+packer's own report stays as `<name>_packed_report.json`, and *Save* with no moves restores the packed layout. The
+same editor opens a logged build of the Learning view as a **training box** (Learning ▸ Print feedback ▸ a build ▸
+*Open as training box*): arrange it by hand and save it as a learning example (your layout counts as better than the
+packed one; it stays on your computer). A saved edit of a logged run is stored as such an example too.
+
+**Rate / flag this run (Result step, the *Review this run* card).** A rating 1-5 (keys 1-5), what is wrong (bad
+orientation, bad packing density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other)
+and a comment. *Save* stores it at once as a label of the run in the learning folder on this computer
+(`knapsack_learn.flag_run`); nothing goes over the network. The button then shows your rating; open it again to
+change it. Flagged and rated runs are learning data like rated prints (LEARNING.md).
+
+**Sharing with the knapsack team (opt-in, off by default).** Only when a collection server is set up for your
+installation - the environment variables `KNAPSACK_SHARE_URL` and `KNAPSACK_SHARE_TOKEN`, the app's `--share-url` /
+`--share-token`, `python knapsack_learn.py share config --url https://... --token ...`, or a `knapsack_share.json`
+that came with knapsack - the Rate / flag dialog shows what would be sent (the part geometry and names, the job's
+name and settings, the layout with its figures, your labels of the run and a random id of this installation; never
+a name, e-mail address, computer name or file path) and a consent box, unticked every time. Only a ticked box sends;
+offline the run waits in the outbox of the learning folder and is retried in the background.
+`python knapsack_learn.py share status` lists what waits and what was sent; `share off` switches sharing off. The
+server side, `knapsack_collect.py`, and how to run it behind HTTPS: [docs/LEARNING_DATA.md](docs/LEARNING_DATA.md).
 
 ## 2. Command line
 
@@ -214,7 +277,8 @@ app once first.
 Part rules in a job file (`items[].rules`): `orientation` (`auto`, `free`, `upright`, `fixed`), `grouping`
 (`grouped`, `scattered`), `critical`, `holes_critical`, `priority` / `emphasis`, `quality`, `gap`, `load_axis`
 (`[x, y, z]` in part coordinates) and `faces` (`[{"role", "point", "normal"}]`; roles `cosmetic`, `datum`,
-`text_embossed`, `text_debossed`).
+`text_embossed`, `text_debossed`). Build keys of v5: `nest_cavities` (true / false, default true) and
+`nest_min_cavity_mm` (default 15).
 
 Exit codes: `0` every part fits, `2` some parts did not fit (the console and the report list them), `3` the PDF
 report was requested but could not be written.
@@ -227,7 +291,7 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 |---|---|
 | `build.step` | packed assembly: one named, colour-coded instance per part copy, in box coordinates (0…X, 0…Y, 0…Z) |
 | `build.3mf` | the same layout as meshes, ready for the print software. Each part is stored once, and every copy is a build item with its transform, so the file stays small. Written as zip64, so large builds work |
-| `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, HP penalty, part classes. The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective` (J, its tiers J0 / J1 / Js, the terms as contributions to J and uncompressed), `optimizer`, `relaxed_search`, `merge` (level merge), `groups`, `nesting` (every copy that lies in a cavity or recess of a larger part: its host, the direction it comes out, the distance kept on the way), `nest_check` (the final detangling check: pairs tested, pairs that could not come apart, settings), `conflicts_applied` and `templates`; the CSV and JSON rows carry `nested_in` |
+| `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, HP penalty, part classes. The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective` (J, its tiers J0 / J1 / Js, the terms as contributions to J and uncompressed), `optimizer`, `relaxed_search`, `merge` (level merge), `groups`, `nesting` (every copy that lies in a cavity or recess of a larger part: its host, the direction it comes out, the distance kept on the way), `nest_check` (the final detangling check: pairs tested, pairs that could not come apart, settings), `conflicts_applied` and `templates`; the CSV and JSON rows carry `nested_in`. A layout edited by hand adds `manual_edits` (the moves from the packed layout, the moved parts, the copies turned out of their orientation lock and the packed layout's J, tiers, height, density and smallest gap); the packer's own report is kept as `build_packed_report.json` |
 | `build_preview.png` | isometric, top and front view, plus the fused-area chart |
 | `build_view.glb` | the layout for the app's 3D viewer |
 | `build.pdf` (`--report-pdf`, or the PDF button in the app) | the print report: cover with the key numbers, build views, fused area per mm of height against the limits, parts table, print-risk views per part type, rule audit, hierarchy and the conflicts applied, build score and optimizer convergence, scarcity, process advice and the HP-based pre-print checklist. Example: [docs/sample_report.pdf](docs/sample_report.pdf) |
@@ -341,14 +405,21 @@ testbench contains trap jobs built so that greedy placement fails: two critical 
 
 ### Performance
 
-Measured for v4 (the engine with the strict orientation lock, the tiered J, the room gene and the level merge) on a
-shared 4-core machine, 2026-10-18, so the times are upper bounds:
+Measured for v5.0 (the merged branch: cavity nesting, the layout editor, the learning platform) on a shared 4-core
+machine, 2026-10-19, one worker, seed 0, so the times are upper bounds:
 
 | job | result | time |
 |---|---|---|
-| `example_job.json` (16 parts, 380 × 380 × 284 mm), run time Quick, seed 0 (`docs/sample_report.pdf`) | 15 / 16 placed (F_lower_leg_4 left out: the job is over-full), build height 276 mm, mean HP penalty 1.07, no copy relaxed, 16 pages | 149 s |
-| testbench `--profile quick --random 4 --no-files --box 300 220 220 --api` | 2760 checks, 0 FAIL, 0 ERROR, 51 of 51 rule ids judged, app API 11 of 11 | 265 s |
-| testbench `--profile quick --jobs parts,issue,region` (no packing) | 74 checks, all PASS | 32 s |
+| `example_job.json` (16 parts, 380 × 380 × 284 mm), run time Normal | 15 / 16 placed (F_lower_leg_4 left out: the job is over-full), build height 276 mm, mean HP penalty 1.07, no copy relaxed; no part nested (the parts are too large for each other's cavities): 43 pairs of overlapping boxes checked for detangling, none trapped | 294 s |
+| the same, run time Quick, with the PDF report | 15 / 16 placed, build height 278 mm, mean HP penalty 1.08, one F_upper copy relaxed (the locked search left two copies over in this run), 0 nested, 51 pairs checked; 16 pages | 143 s (191 s with STEP, 3MF and the PDF) |
+| testbench `--profile quick --random 4 --no-files --box 300 220 220 --api` | 3525 checks, 0 FAIL, 0 ERROR, 52 of 52 rule ids judged (P-NEST new), the 5 cavity-nesting traps and NEST-AUDIT, app API 17 of 17; within it the checks without packing (`--jobs parts,issue,region`): 74, all PASS | 373 s |
+| unit tests `python -m unittest discover -s test -p "test_*.py"` (editor, learning, sharing, collection server, end to end) | 65 tests OK | 83 s |
+| layout editor, a 20-part job (rings, stems, uppers, legs, a small-parts cage) | first check of the layout 0.29 s; a 10 mm move 57 ms median, 101 ms for 90 %, 252 ms at most; in the browser 44-93 ms per check | - |
+
+Run time against v4 (the engine package, both versions back to back on the same loaded machine, one worker, seed 0):
+Quick v4 166 / 203 s, v5 170 / 172 s; Normal v4 307 / 313 s, v5 312 / 315 s - cavity nesting costs a few seconds
+inside the automatic budgets, which end on the clock. v4 measured on 2026-10-18: Quick 149 s (15 / 16, 276 mm); the
+testbench run above took 265 s with 2760 checks (51 rule ids, API 11).
 
 **v3 against v4** on three jobs, run time Normal, 4 workers, every build measured with the same code
 (`area_ref` = the job's reference area, part volume over the compact height; "worse than best" = copies whose
@@ -391,9 +462,11 @@ takes 0.2-3 s per part type (a solid 60 mm block is the slowest case, because of
 measured independently of the engine (gaps with FCL, orientations re-scored, fused area from the meshes):
 
 ```
-python testbench.py --profile quick --random 4 --api        # ~5 min: parts, issue map, regions, single and mixed jobs, traps, app
+python testbench.py --profile quick --random 4 --api        # ~6 min: parts, issue map, regions, single and mixed jobs, traps
+                                                             #   (cavity nesting included), app
 python testbench.py --profile standard --random 8           # ~1 h: every part class x goal x quality x material
 python knapsack_testparts.py -o testparts_out                 # generate the parametric test parts and check the analysis
+python -m unittest discover -s test -p "test_*.py"          # ~1.5 min: layout editor, learning data, sharing, collection server
 ```
 
 It writes `report.html` (rule × status matrix with sources, issues by severity), `results.csv/json` and `jobs.csv`;

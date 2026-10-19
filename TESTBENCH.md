@@ -1,12 +1,12 @@
-# knapsack testbench 4
+# knapsack testbench 5
 
 The testbench packs test jobs with the real engine and audits every finished layout against the rule book
-(`knapsack_rules`, rule book 4.0: HP documents and HP partners only), one or more result rows per rule id - every rule
-1:1, **isolated** (one part per job, and scenarios that exercise one rule) and **holistic** (many parts per job). It
-answers two questions of the owner (requirement 2, 2026-10-17): **where does the code break** (FAIL / ERROR) and
-**where are the guides ambiguous** (AMBIG, with the conflict id K* of `knapsack_rules.CONFLICTS`), plus the question
-of the v4 review: **did the packer really avoid stair-stepping?** (ORI-lock: the stair-stepping share of the chosen
-vs. the best orientation, per part and over the build).
+(`knapsack_rules`, rule book 5.0: HP documents and HP partners only, and the owner's requirements), one or more result
+rows per rule id - every rule 1:1, **isolated** (one part per job, and scenarios that exercise one rule) and
+**holistic** (many parts per job). It answers two questions of the owner (requirement 2, 2026-10-17): **where does the
+code break** (FAIL / ERROR) and **where are the guides ambiguous** (AMBIG, with the conflict id K* of
+`knapsack_rules.CONFLICTS`), plus the question of the v4 review: **did the packer really avoid stair-stepping?**
+(ORI-lock: the stair-stepping share of the chosen vs. the best orientation, per part and over the build).
 
 ```
 python testbench.py --profile quick                  # smoke test: 6 classes, STL, every rule id, short budgets
@@ -17,7 +17,28 @@ python testbench.py --profile quick --api            # + smoke test of the app e
 python testbench.py --profile quick --jobs parts,issue,region   # only the checks that do not pack (~30 s; with the
                                                      # default profile standard: every class in 3 formats, minutes)
 python knapsack_testparts.py -o parts_out             # generate the test parts and verify their analysis
+python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 packages (~1.5 min, below)
 ```
+
+**New in 5.0** (each is described below):
+
+* **P-NEST** (the audit, every packed layout): every pair of parts whose bounding boxes overlap comes apart along a
+  straight path keeping the pair's gap (exact FCL sweep); the engine's `nesting` list is checked against the audit's
+  own nested copies. 52 rule ids now (51 in v4).
+* **Traps** NEST-BOX, NEST-TUBE, NEST-CLOSED, NEST-LIP, NEST-RING (cavity nesting: used where it can come apart,
+  never in a closed cavity, behind a lip or around a peg; the gain against `nest_cavities` off) and **NEST-AUDIT**
+  (hand-made layouts: the audit and `knapsack_core.detangle_ok` must find the trapped cup and the way out of a tilted
+  tube).
+* **api**: the layout editor (validate the packed layout, a collision that blocks the exports with 409, valid again),
+  rate / flag the run (`run_flag` label) and the sharing status - 17 endpoint checks.
+* **Unit tests** in `test/` (not part of `testbench.py`): `test_edit.py` (17) and `test_edit_api.py` (4) - the layout
+  editor: the unedited layout reproduces the engine's figures, moves, turns, the cage as one part, collisions, a part
+  inside a solid, the engine's detangling test and the nested parts as the engine lists them, the writers and the
+  audit on an edited layout, the app endpoints and the training box; `test_learn.py` (19) - flags, layout-edit labels,
+  the dataset tables, exports, merging, model plugins, evaluation and model cards; `test_share_collect.py` (24) -
+  the share client (consent, outbox, retries) and the collection server (token, size and time limits, zip-slip,
+  schema checks, merging, provenance), the app's flag and share endpoints; `test_learn_e2e.py` (1) - two installs pack,
+  label, flag, edit and share to a local collection server, which merges them; a model is trained there and packs.
 
 Options: `--jobs` (comma list: parts, issue, region, single, holistic, trap, robust, random, api), `--random N`
 and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps and the scenarios that need a

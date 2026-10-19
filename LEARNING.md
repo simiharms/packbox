@@ -5,6 +5,14 @@ algorithm**: you reach it through the menu (☰ ▸ Learning), and the packer on
 model (or set `use_learned` to `on`). The Parts step then previews each part in the orientation the packer will lock,
 with the same learned weights.
 
+**For the data scientist and the knapsack team:** every table and field of the learning data with its units, what
+each label teaches, the dataset API (pandas DataFrames when pandas is installed), the exports (CSV, JSONL, Parquet),
+model plugins, evaluation and model cards are in **[docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)**, with an example
+notebook, **[docs/notebooks/learning_quickstart.ipynb](docs/notebooks/learning_quickstart.ipynb)**. The **collection
+server** that receives the runs users share, `knapsack_collect.py` (standard library only: `serve`, `merge`,
+`status`, `token`), and how to run it behind HTTPS are in
+[docs/LEARNING_DATA.md, section 8](docs/LEARNING_DATA.md#8-the-collection-server).
+
 ## What is collected
 
 * **Every packing job** is written to the learning folder as one record: the settings, per part its classes, size,
@@ -21,13 +29,14 @@ with the same learned weights.
 
 ## Rate / flag a run (Result step)
 
-Under the result's figures, **Rate / flag this run** opens a small dialog: a rating 1-5, what is wrong (bad
-orientation, bad packing density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other)
-and a comment. Save stores it at once as a label of the run in the learning folder (`run_flag`) - nothing goes over
-the network. A rating trains the build-score multipliers like a rated print (pairs among the rated runs with the same
-J0 and J1); the orientation pairs of a run flagged for a bad orientation are offered for labelling first. A layout you
-improve by hand (the Result step's layout editor, or a training box of the Learning view) is stored as a `layout_edit`
-label: the edited layout beats the packer's.
+In the result's review card, next to *Edit layout*, **Rate / flag this run** opens a small dialog: a rating 1-5, what
+is wrong (bad orientation, bad packing density, parts too close, thermal / fused-area problem, grouping wrong, run too
+slow, other) and a comment. Save stores it at once as a label of the run in the learning folder (`run_flag`); nothing
+goes over the network. A run whose layout you edited and saved is rated as the packer's run (the learning record keeps
+the packed layout; the edit is its own `layout_edit` label). A rating trains the build-score multipliers like a rated
+print (pairs among the rated runs with the same J0 and J1); the orientation pairs of a run flagged for a bad
+orientation are offered for labelling first. A layout you improve by hand (the Result step's layout editor, or a
+training box of the Learning view) is stored as a `layout_edit` label: the edited layout beats the packer's.
 
 ## Share with the knapsack team (opt-in)
 

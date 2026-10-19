@@ -1,11 +1,41 @@
-# knapsack 4 — project notes
+# knapsack 5 — project notes
 
 Notes for the owner: what the viewer leaves out because it costs too much, decisions knapsack had to take where
 the guides or the brief leave room, known limits, and open questions. The day-to-day details of each part of the
 program are in `docs/notes_ui.md`, `docs/notes_report.md` and `docs/notes_audit.md`. v3 history, kept for reference
 and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding and fix `docs/REVIEW_v3.md` and
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
-changed" below).
+changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
+
+## What v5 changed
+
+The owner's four requests of 2026-10-19 and what giving knapsack to customers needs (rating runs, sharing them with
+consent, a data platform for the knapsack team's data scientist). No tool of v4 was dropped.
+
+* **Navy theme** (UI): the default look of the whole app; v4's light theme stays behind the theme button. Every
+  colour token exists in both themes; body text 14.95:1 on navy, captions 7.62:1, UI parts at least 3:1 (0 WCAG
+  failures in both themes); the part, issue, face-role, chart and goal colours were validated again for the navy
+  surface (dataviz validator: dark steps on navy pass every check). Structure unchanged: quiet chrome, hairlines, pill
+  buttons, serif headings, text tabs.
+* **Cross-section** (UI): every part is sliced in the browser at the section height (20-40 ms per million triangles);
+  the cut faces are filled in a bright version of the part colour with a thick outline, the bodies below are pale and
+  see-through with their edges. The chart <-> section link, the cursor-following section and the pinned section are
+  unchanged.
+* **Cavity nesting, P-NEST** (engine): smaller parts in the open cavities of larger ones, only where each comes out
+  along a straight path keeping the gap - a new L0 rule, checked while placing (voxel test) and exactly at the final
+  check (FCL sweep), judged by the audit and five new trap jobs. A copy that fits nowhere else searches the cavities
+  at a tighter spacing. v4 left cavities open but could not use them (its spacing was too wide) and, where it did, had
+  no way-out test (a cup behind a lip, a ring on a shaft).
+* **Layout editor and training box** (editor): moves by hand after packing, checked like the final check, with the
+  result panel following every move; exports, report and audit use the edited layout; the same editor turns a logged
+  build into a training box whose result is a learning label.
+* **Rate / flag, sharing, collection server, data platform** (learning): a rating and flags per run as learning
+  labels; opt-in sharing with consent per submission and an outbox; `knapsack_collect.py`; dataset tables, exports,
+  model plugins, evaluation and model cards in `knapsack_learn.py`, documented in `docs/LEARNING_DATA.md` with a
+  notebook.
+* **Together** (integration): the result step has one *Review this run* card (edit layout, rate / flag); the nested
+  parts are shown in the result panel, the editor and the PDF report; *Parts inside cavities* is a Build-step setting;
+  knapsack and its rule book are version 5.0.
 
 ## What v4 changed
 
@@ -64,7 +94,34 @@ changed" below).
 * The PDF report draws its part views with its own small rasteriser (matplotlib only, offline): 3-4 s for the
   build views of an 11-part job; the cost grows with the triangle count.
 
-## Decisions knapsack took (change them if you disagree)
+## Decisions knapsack took for v5 (2026-10-19)
+
+Every row is knapsack's own decision where your brief left room - none of them is an HP rule. Tell me which ones to
+change.
+
+| topic | decision | decided by | where |
+|---|---|---|---|
+| Navy is the default | The navy theme opens whatever the operating system's light / dark setting says; v4's grey dark theme is replaced by navy, the light theme of v4 stays behind the theme button. A v4 choice stored under `theme` is not taken over (every browser opens v5 in navy once); the new choice is kept per browser under `knapsack.ui-theme` | knapsack - yours to overrule | `web/style.css`, `web/app.js` |
+| Part colours on navy | The engine's palette (the light steps of the dataviz palette) fails the lightness band on navy (orange, yellow, magenta too light), so on navy every part is drawn in the dark step of its slot. The files (STEP, 3MF, GLB, preview, PDF) keep the light steps. The result's GLB colours are shown sRGB-correct (v4 showed them lighter than the part cards) | knapsack - yours to overrule | `viewer.partColor`, `--parts` |
+| Section look | Cut face: the part's hue at full chroma, opaque and unlit, outlined by a 3.2 px screen-space line (near-black on light, white on navy). Body below the cut: 62 % (light) / 50 % (navy) towards white, 42 % / 20 % opaque, its feature edges always drawn; above the cut hidden. On navy the cut face and the pale body differ by only 1.8-2.0:1 in luminance; the cut face is told apart by its chroma, its opacity and the white outline. Depth shading pauses while the section is on (see-through bodies). The part popup had no section in v4 and has none now | knapsack - yours to overrule | `web/section.js`, `web/viewer.js` |
+| Cavity nesting (P-NEST) | Your requirement: smaller parts in the open cavities of larger ones only where each can be taken out after unpacking. knapsack reads it as an L0 rule on every PAIR of parts whose bounding boxes overlap: a straight path (the 26 lattice directions, or an axis of either part) along which one leaves the other's bounding box keeping the pair's gap; the relation is symmetric, so it is the same test for the part inside and for the host. Closed voids are solid; a cavity behind an opening narrower than 15 mm (`nest_min_cavity_mm`, a knapsack default; HP56 p11 only says small cavities collect powder that must be bead-blasted out) counts as closed. Precise cavities: a copy that fits nowhere at the packer's conservative spacing (about 1.5-2 x the gap) searches the cavities of the placed parts at a tight spacing (the voxel dilation about one voxel smaller), every position exact-checked; it runs before a copy is relaxed or left out, so it can only fit more copies. Nesting only adds room: no orientation, grouping or term of J changes. On by default; the switch and the smallest opening are in the Build step next to the small-parts cage | knapsack - yours to overrule | `P-NEST`, `nesting_check`, `detangle_ok`, `Packer.tight_r` |
+| What counts as nested | A copy is listed as nested (summary `nesting`, the result panel, the editor, the PDF report) when at least half of its surface lies in the convex hull of a larger part whose box overlaps it (`NEST_SHARE` 0.5), with the smallest such host. The way-out test applies to every pair with overlapping boxes, whatever that share | knapsack - yours to overrule | `nest_share`, `NEST_SHARE` |
+| Ways out | The 26 lattice directions and the axes of both parts' own frames, with the pair's gap as clearance; a part that only comes out along another direction counts as trapped. Taking the whole layout apart part by part, one straight move each, is checked (`nest_check.order_ok`, an audit WARN) but not required | knapsack - yours to overrule | `extraction_dirs`, `nesting_check` |
+| Merge budget | The level merge gets half the packing time, 3-15 s, and at least 10 s (`MERGE_FLOOR`) when a grouped family has 3 or more copies: the testbench's group_levels job (12 grouped pin blocks) needs 4.3 s for its two merges and hit the 3 s floor on a loaded machine (v4 too: 5 levels, 2 needed). It only costs time while a merge is still searching | knapsack - yours to overrule | `merge_levels`, `MERGE_FLOOR` |
+| Layout editor | Your moves are a list from the packed layout: undo / redo / reset are list operations, every request validates the whole list, and a saved edit can always go back to the packed layout. A part is invalid only by the final check's hard rules (L0): the box clearances with the packer's mesh tolerance (walls + 0.05 mm), every gap max(gap_i, gap_j) + 0.1 mm (the packer's own check), a part inside another's solid, and the detangling check (P-NEST, when the engine has it). The softer rules are not enforced: a move may raise J, split a grouped level or turn a part out of its orientation lock (marked, a relaxed copy in J) - your choice; the summary, the report and the audit say so | knapsack - yours to overrule | `knapsack_edit` |
+| Editor keys and steps | Shift = 5x the step (1 -> 5, 5 -> 25, 10 -> 50 mm; the brief gave no factor); turns about Z in 90° steps only; the small-parts cage moves as one part; a turn the packer did not list for a part is appended to the job's orientation list with its penalty scored like the packer's own Z spins | knapsack - yours to overrule | `web/editor.js`, `knapsack_edit` |
+| Saving an edit | *Save layout* writes the 3D view and the CSV / JSON at once and drops STEP / 3MF / preview / PDF, which are made again from the edited layout when downloaded; the packer's report is kept once as `<name>_packed_report.json`; *Save* with no moves restores the packed layout; while a part is invalid the exports answer 409 | knapsack - yours to overrule | `knapsack_app.edit_save` |
+| Edited layouts in the audit | The audit runs on the edited layout. A FAIL of a check that judges what the engine chose (ORI-lock, ORI-optimal, U-GROUP, GROUP, FLOOR, P-FLOOR, JUMPS, P-JUMPS) becomes a WARN "edited by hand"; the L0 checks stay FAILs (the editor never saves such a layout); the optimizer rows judge the packed layout's J | knapsack - yours to overrule | `knapsack_audit.EDIT_SOFT` |
+| Editor's detangling check | Exactly the engine's final check, with shortcuts that never decide differently: a pair in its packed relative pose passed the engine's final check; two parts whose convex hulls stay the gap + 1 mm apart come apart along any lattice direction pointing away from their separating plane (no sweep); the rest is swept with the engine's own per-pair test (`pair_way` on the parts' models; `detangle_ok` otherwise); a part that already breaks the box or a gap is not swept. Saving runs the engine's `nesting_check` on the whole layout once more. The editor lists the nested parts as the engine does (half the surface in a larger part's hull, the smallest host); a pair still in its packed pose keeps the engine's row, also while another part is invalid | knapsack - yours to overrule | `knapsack_edit._extract` |
+| Training box | A logged build is rebuilt from its learning record: the clearances a record does not keep are the defaults, lowered to what the logged layout keeps; J uses a context estimated from the record (the packed and the edited layout of a label always with the same one); parts in the small-parts cage are not logged, so the training box does not show them | knapsack - yours to overrule | `knapsack_edit.training_layout` |
+| One review card | The Result step has one card for judging a run, *Review this run*, under the figures: *Edit layout* with Save / Discard / Close, and *Rate / flag this run* as a quiet link at its end. No other flag control | knapsack - yours to overrule | `web/index.html`, `web/feedback.js` |
+| Edits and flags as learning data | A saved edit of a logged run is stored as a `layout_edit` label (source result: the edited layout better than the packed one), a training-box save as source training; either becomes a training pair only when both layouts have the same J0 and J1. A rating / flag refers to the run as the packer made it (the learning record keeps the packed layout; the dialog says when the layout was edited). A run that is not in the learning data (learning off, another folder) is logged when you rate it - your explicit action | knapsack - yours to overrule | `label_layout_edit`, `flag_run`, `knapsack_app.learning_job` |
+| Sharing | Off by default. Set by the environment (`KNAPSACK_SHARE_URL` / `KNAPSACK_SHARE_TOKEN`), the learning folder's `share.json`, a `knapsack_share.json` next to the program or the app's `--share-url` / `--share-token` - not a packing setting, so packing never depends on it. https only (plain http only to this computer); consent asked for every submission, never remembered; a submission is checked with the server's own checks before it is queued; offline submissions are retried with backoff, a refused one is kept as rejected | knapsack - yours to overrule | `knapsack_share` |
+| Collection server | Standard library only; a bearer token; 100 MB per upload (`--max-mb`), 64 MB of JSON and 400 MB unpacked per submission; four uploads received at once, checked and merged one at a time; a stalled upload is answered 408; provenance is the random install id of the submission, never an IP address or e-mail; HTTPS from a reverse proxy in front of it | knapsack - yours to overrule | `knapsack_collect` |
+| Learned multipliers | Whatever a model plugin predicts, the packer reads only the multipliers of the learnable terms, clipped to 0.5-2x. Rated builds, rated runs and layout edits all count as build-score data (8 together train the build weights) | knapsack - yours to overrule | `knapsack_learn` |
+| Version | knapsack 5.0 and rule book 5.0 (P-NEST is a new rule); learning records and submissions carry the rule-book version | knapsack - yours to overrule | `__version__`, `RULEBOOK_VERSION` |
+
+## Decisions knapsack took in v4 (change them if you disagree)
 
 | topic | decision | where |
 |---|---|---|
@@ -83,12 +140,7 @@ changed" below).
 | Soft block (2026-10-18) | SOFT_CAP 150 (Js = 150 r / (150 + r)), J1 units 200 / 500, a part 1000, the placement's thermal term capped at 2.5 points (under a grouped copy's 9-point level step). Learned build multipliers act inside r only. `objective.terms_raw` stays uncompressed (learning records read it); the P-JUMPS limits, the report's thermal figures and the cross-section pass use the raw jump terms | `SOFT_CAP`, `TH_CAP`, `knapsack_learn` |
 | Orientation lock, strict (2026-10-18) | From quality 0.5 every copy keeps the rule-book best orientation (Z spins only); a copy takes a relaxed orientation only as a fallback, when it fits in no locked orientation at its turn. No count-level variant for over-full jobs and no move that re-places locked copies to make room for a leftover: the example job stays at 15 / 16 (see Open questions) | `Packer.run`, D5 |
 | Level quota (2026-10-18) | Copies per level from the bounding-box grid (2 rings around the centre per level), the best over the family's locked Z spins; the reference copy is the one whose up axis most copies share | `level_quota`, `family_ref` |
-| Merge budget (2026-10-19) | The level merge gets half the packing time, 3-15 s, and at least 10 s (`MERGE_FLOOR`) when a grouped family has 3 or more copies: the testbench's group_levels job (12 grouped pin blocks) needs 4.3 s for its two merges and hit the 3 s floor on a loaded machine (v4 too: 5 levels, 2 needed). It only costs time while a merge is still searching | `merge_levels`, `MERGE_FLOOR` |
-| Cavity nesting (P-NEST, 2026-10-19) | Your requirement: smaller parts in the open cavities of larger ones only where each can be taken out after unpacking. knapsack reads it as an L0 rule on every PAIR of parts whose bounding boxes overlap: a straight path (the 26 lattice directions, or an axis of either part) along which one leaves the other's bounding box keeping the pair's gap; the relation is symmetric, so it is the same test for the part inside and for the host. Closed voids are solid; a cavity behind an opening narrower than 15 mm (`nest_min_cavity_mm`, a knapsack default; HP56 p11 only says small cavities collect powder that must be bead-blasted out) counts as closed. Precise cavities: a copy that fits nowhere at the packer's conservative spacing (about 1.5-2 x the gap) searches the cavities of the placed parts at a tight spacing (the voxel dilation about one voxel smaller), every position exact-checked; it runs before a copy is relaxed or left out, so it can only fit more copies. Nesting only adds room: no orientation, grouping or term of J changes | `P-NEST`, `nesting_check`, `detangle_ok`, `Packer.tight_r` |
 | Level merge (2026-10-18) | Always keeps the hard plate limit: a plate or long thin part goes no higher than the higher of the two levels unless it stays in the lowest quarter of the build (P-LOW, as compaction and the cross-section pass); no switch | `merge_levels` |
-| Layout editor (2026-10-19) | Your moves are a list from the packed layout: undo / redo / reset are list operations, every request validates the whole list, and a saved edit can always go back to the packed layout. A part is invalid only by the final check's hard rules (L0): the box clearances with the packer's mesh tolerance (walls + 0.05 mm), every gap max(gap_i, gap_j) + 0.1 mm (the packer's own check), a part inside another's solid, and the detangling check (P-NEST, when the engine has it). The softer rules are not enforced: a move may raise J, split a grouped level or turn a part out of its orientation lock (marked, a relaxed copy in J) - your choice; the summary, the report and the audit say so | `knapsack_edit` |
-| Edited layouts in the audit (2026-10-19) | The audit runs on the edited layout. A FAIL of a check that judges what the engine chose (ORI-lock, ORI-optimal, U-GROUP, GROUP, FLOOR, P-FLOOR, JUMPS, P-JUMPS) becomes a WARN "edited by hand"; the L0 checks stay FAILs (the editor never saves such a layout); the optimizer rows judge the packed layout's J | `knapsack_audit.EDIT_SOFT` |
-| Editor's detangling check (2026-10-19) | Exactly the engine's final check, with shortcuts that never decide differently: a pair in its packed relative pose passed the engine's final check; two parts whose convex hulls stay the gap + 1 mm apart come apart along any lattice direction pointing away from their separating plane (no sweep); the rest is swept with the engine's own per-pair test (`pair_way` on the parts' models; `detangle_ok` otherwise); a part that already breaks the box or a gap is not swept. Saving runs the engine's `nesting_check` on the whole layout once more | `knapsack_edit._extract` |
 
 ## Local vs. global optimum
 
