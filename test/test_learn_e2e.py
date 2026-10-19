@@ -67,6 +67,24 @@ def layout_of(summary):
     return [dict(name=r["part"], template=r["source"], **{k: r[k] for k in kl.EDIT_KEYS}) for r in rows]
 
 
+class TestJobIds(unittest.TestCase):
+    def test_ids_differ_in_the_same_second(self):
+        """two installs that log the same parts in the same second (the example job) get different job ids: the server
+        keeps the first record of an id and files the second install's labels as foreign"""
+        tmp = Path(tempfile.mkdtemp(prefix="kl_ids_"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        t = pc.load_file(REPO / "test" / "F_clamp_ring.stl", 1)[0]
+        s = pc.Settings.from_dict(dict(box=[220, 180, 140], orient_level="fast", learn_log=False))
+        kl.pr.reclassify(t, s)
+        pc.Packer(s).orientations(t)
+        clock = lambda fmt, *a: "20261019-120000" if "%d-" in fmt else "2026-10-19T12:00:00"
+        with mock.patch.object(kl.time, "strftime", clock):
+            ids = [kl.job_record({"settings": {}}, [], [t], s, kl.Store(tmp / f"i{k}"), name="parts")["id"]
+                   for k in range(3)]
+        self.assertTrue(all(i.startswith("20261019-120000-") and kc.ID_RE.fullmatch(i) for i in ids), ids)
+        self.assertEqual(len(set(ids)), 3, ids)
+
+
 class TestEndToEnd(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kl_e2e_"))

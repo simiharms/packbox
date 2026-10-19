@@ -430,8 +430,10 @@ def job_record(summary, placed, templates, settings, store, name=""):
         tiers = None
     J = ob.get("J")
     jumps = summary.get("jumps") or {}
+    # the id: the local time and a hash with a random salt - two installs that log the same parts in the same second
+    # (the example job) get different ids (the collection server keeps the first record of an id)
     rid = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha1(json.dumps(
-        [p["mesh"] for p in parts] + [_now()], default=str).encode()).hexdigest()[:6]
+        [p["mesh"] for p in parts] + [_now()], default=str).encode() + os.urandom(8)).hexdigest()[:6]
     s = summary.get("settings") or {}
     return dict(
         id=rid, schema=SCHEMA, time=_now(), name=name, rulebook=pr.RULEBOOK_VERSION,
@@ -1325,7 +1327,7 @@ TABLES = ("jobs", "parts", "candidates", "copies", "labels", "pairs", "flags", "
 # column, type, unit, meaning. '<term>' columns repeat for every term of the list named in the meaning.
 TABLE_DOC = {
     "jobs": [
-        ("job_id", "str", "", "id of the job record (jobs/<id>.json): local time of logging + a hash"),
+        ("job_id", "str", "", "id of the job record (jobs/<id>.json): local time of logging + a random hash"),
         ("time", "str", "ISO 8601 local time", "when the job was logged"),
         ("name", "str", "", "job name (the output name; 'parts' for a parts-only record)"),
         ("install", "str", "", "random id of the install the record came from ('' = this computer; set by merge)"),

@@ -33,7 +33,7 @@ central store of the collection server has the same layout, so every function be
 
 | path | content |
 |---|---|
-| `jobs/<id>.json` | one **job record** per packing job (or per "Label the current parts": a parts-only record). The id is the local time of logging and a hash, e.g. `20261019-014854-ff03dd`. |
+| `jobs/<id>.json` | one **job record** per packing job (or per "Label the current parts": a parts-only record). The id is the local time of logging and a hash with a random salt (two installs that log the same parts in the same second get different ids), e.g. `20261019-014854-ff03dd`. |
 | `parts/<hash>.stl` | the part meshes of the job records, binary STL, stored once per content: `<hash>` is the first 16 hex digits of the SHA-1 of the file. These are the parts the users uploaded (the owner's statement: the learning set may use them; every user still consents before anything is sent). |
 | `labels.jsonl` | the human labels, one JSON object per line, appended (section 2) |
 | `models/<n>.json`, `models/<n>.card.json`, `model.json` | every trained model version, its model card, and the newest model |
@@ -180,7 +180,7 @@ code in step.
 
 | column | type | unit | meaning |
 |---|---|---|---|
-| `job_id` | str |  | id of the job record (jobs/&lt;id&gt;.json): local time of logging + a hash |
+| `job_id` | str |  | id of the job record (jobs/&lt;id&gt;.json): local time of logging + a random hash |
 | `time` | str | ISO 8601 local time | when the job was logged |
 | `name` | str |  | job name (the output name; 'parts' for a parts-only record) |
 | `install` | str |  | random id of the install the record came from ('' = this computer; set by merge) |
@@ -484,7 +484,9 @@ consent for each submission.
 * **Outbox**: submissions wait in `<learning folder>/outbox` and are sent at once; offline or on a server error they
   are retried with a growing delay (1 min, 2, 4, … 6 h; the app looks every 2 minutes and at its start). A submission
   the server refuses for its content (HTTP 400, 411, 413, 415, 422) is kept as *rejected* and not retried; a wrong
-  token or address is retried, so a fixed setting sends what waited. A sent one leaves a receipt in `sent/`.
+  token or address is retried, so a fixed setting sends what waited. A sent one leaves a receipt in `sent/`; when the
+  server merged only a part of it (`jobs_conflict`, `labels_unknown_job`, `labels_foreign_job`, `labels_bad_part` of its
+  answer) the receipt keeps those counts as `not_merged`, the log says so and `share status` counts it as `partial`.
 * App endpoints: `POST /api/job/<id>/flag {rating?, reasons[], comment, share?, consent?}` (stores the label at once,
   logs the job first if it was packed with learning off; with `share` and `consent` and a server set up it queues the
   run), `GET /api/share/status` (also as POST), `POST /api/share/send {consent: true, jobs: [...] | all: true}`

@@ -304,6 +304,25 @@ class TestOutbox(Env):
         self.assertEqual(m["attempts"], 1101)
         self.assertAlmostEqual(m["next_try"], t0 + ks.BACKOFF[1], delta=1)
 
+    def test_partial_merge_is_reported(self):
+        """a submission the server answers 200 but merges only in part (its job id was another install's) is sent,
+        and the receipt, flush and status say what the server left out"""
+        srv, base, central, _ = self.server("central_part")
+        a, b = self.store("part_a"), self.store("part_b")
+        jid = a.job_files()[0].stem
+        for st in (a, b):
+            ks.set_config(st.root, base, TOKEN)
+        self.assertEqual(ks.share_jobs(a.root, [jid], consent=True)["state"], "sent")
+        kl.flag_run(b, jid, rating=1, comment="b's rating of its own run")
+        r = ks.share_jobs(b.root, [jid], consent=True)
+        self.assertEqual(r["state"], "sent")
+        lost = r.get("not_merged") or {}
+        self.assertGreaterEqual(lost.get("labels_foreign_job", 0), 1, r)
+        receipt = json.loads((b.root / "sent" / f"{r['submission']}.json").read_text())
+        self.assertEqual(receipt["not_merged"], lost)
+        self.assertEqual(ks.status(b.root)["partial"], 1)
+        self.assertEqual(ks.status(a.root)["partial"], 0)
+
     def test_not_configured_never_sends(self):
         st = self.store("ob1")
         jid = st.job_files()[0].stem

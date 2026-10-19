@@ -52,6 +52,9 @@ REFUSED = (400, 411, 413, 415, 422)   # the server refused the submission itself
 #                                       Other answers (401 / 403 a wrong token, 404 a wrong address, 429, 5xx) and
 #                                       network errors are retried: a fixed setting sends what waited
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+NOT_MERGED = ("jobs_conflict", "labels_unknown_job", "labels_foreign_job", "labels_bad_part")   # merge counts of the
+#                                       server's answer: records it received but did not merge (a sent submission keeps
+#                                       them as 'not_merged', status() counts such submissions as 'partial')
 _LOCK = threading.Lock()         # one flush at a time in this process (the server ignores a repeated zip anyway)
 
 
@@ -302,10 +305,11 @@ def send_bytes(url, token, data, iid="", timeout=TIMEOUT):
 
 def flush(root, force=False, now=None, log=None):
     """send the queued submissions that are due (all with force). Returns dict(configured, sent, failed, rejected,
-    waiting). Not configured: nothing is sent."""
+    waiting, not_merged {submission: {count: n}} - sent submissions of which the server merged only a part: a job id
+    it holds from another install, labels about jobs it does not take). Not configured: nothing is sent."""
     root = Path(root)
     cfg = config(root)
-    res = dict(configured=cfg["configured"], sent=[], failed=[], rejected=[], waiting=0)
+    res = dict(configured=cfg["configured"], sent=[], failed=[], rejected=[], waiting=0, not_merged={})
     if not cfg["configured"]:
         res["waiting"] = sum(1 for m in _outbox(root) if m.get("state") == "queued")
         return res
@@ -329,7 +333,15 @@ def flush(root, force=False, now=None, log=None):
             m["attempts"] = int(m.get("attempts") or 0) + 1
             m["last_try"] = time.strftime("%Y-%m-%dT%H:%M:%S")
             if ok:
-                m.update(state="sent", sent=m["last_try"], server=ans if isinstance(ans, dict) else {}, last_error="")
+                ans = ans if isinstance(ans, dict) else {}
+                mg = ans.get("merged") if isinstance(ans.get("merged"), dict) else {}
+                lost = {k: mg[k] for k in NOT_MERGED if isinstance(mg.get(k), int) and mg[k] > 0}
+                m.update(state="sent", sent=m["last_try"], server=ans, last_error="", not_merged=lost)
+                if lost:
+                    res["not_merged"][m["id"]] = lost
+                    if log:
+                        log(f"knapsack: the server merged {m['id']} only in part (" +
+                            ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in lost.items()) + ")")
                 _write_json(root / "sent" / f"{m['id']}.json", m)
                 (root / "outbox" / f"{m['id']}.json").unlink(missing_ok=True)
                 zf.unlink(missing_ok=True)
@@ -368,6 +380,8 @@ def share_jobs(root, jobs=None, all_unsent=False, consent=False, app=None, send=
         out["flush"] = f
         if meta["id"] in f["sent"]:
             out["state"] = "sent"
+            if meta["id"] in f["not_merged"]:
+                out["not_merged"] = f["not_merged"][meta["id"]]
         elif meta["id"] in f["rejected"]:
             out["state"] = "rejected"
     return out
@@ -387,6 +401,7 @@ def status(root):
                 waiting=sum(1 for m in box if m.get("state") == "queued"),
                 rejected=sum(1 for m in box if m.get("state") == "rejected"),
                 sent=len(rec), last_sent=max((r.get("sent") or "" for r in rec), default="") or None,
+                partial=sum(1 for r in rec if r.get("not_merged")),
                 sent_labels=len(sent_sets(root)[0]), what_is_sent=list(WHAT_IS_SENT), consent_version=CONSENT_VERSION)
 
 
