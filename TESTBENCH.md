@@ -110,6 +110,8 @@ judges every rule id at least once.
 * **api** - in-process app server on a free port: config, upload, part mesh / preview, region, rules, pack, job,
   frames, job geometry, PDF export. An endpoint answering 404 / 501 is a FAIL; `--lenient` makes it INFO "not
   implemented: skipped" for a partial app. The config check FAILs without the `rulebook` key.
+  The layout editor (v5): the packed layout validates with the engine's J, the first copy moved onto the second is
+  invalid and blocks the exports (409), the packed layout validates again (`test/test_edit*.py` test the editor fully).
 
 ## Checks
 

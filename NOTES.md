@@ -53,6 +53,8 @@ changed" below).
 * **Section (v5):** the cut faces are computed in the browser for every height you show (20-40 ms per million
   triangles of the parts the plane crosses, once per frame at most; while parts move in the build room at most every
   90 ms). Depth shading pauses while the section is on, because the bodies below the cut are see-through.
+* **Layout editor (v5):** a moved part is shown at once (the browser's own transform) and takes the server's checked
+  pose when the validation answers (about 50 ms); an invalid part is drawn twice (a red see-through skin over it).
 * **Issue colours:** only in the Parts step (upload popup and part cards). The build room and the result show
   the layout without them; the PDF report keeps its print-risk section.
 * **Issue maps of big jobs:** one mask per distinct orientation of a part (about 76 kB per 28 000-face variant,
@@ -82,6 +84,9 @@ changed" below).
 | Orientation lock, strict (2026-10-18) | From quality 0.5 every copy keeps the rule-book best orientation (Z spins only); a copy takes a relaxed orientation only as a fallback, when it fits in no locked orientation at its turn. No count-level variant for over-full jobs and no move that re-places locked copies to make room for a leftover: the example job stays at 15 / 16 (see Open questions) | `Packer.run`, D5 |
 | Level quota (2026-10-18) | Copies per level from the bounding-box grid (2 rings around the centre per level), the best over the family's locked Z spins; the reference copy is the one whose up axis most copies share | `level_quota`, `family_ref` |
 | Level merge (2026-10-18) | Always keeps the hard plate limit: a plate or long thin part goes no higher than the higher of the two levels unless it stays in the lowest quarter of the build (P-LOW, as compaction and the cross-section pass); no switch | `merge_levels` |
+| Layout editor (2026-10-19) | Your moves are a list from the packed layout: undo / redo / reset are list operations, every request validates the whole list, and a saved edit can always go back to the packed layout. A part is invalid only by the final check's hard rules (L0): the box clearances with the packer's mesh tolerance (walls + 0.05 mm), every gap max(gap_i, gap_j) + 0.1 mm (the packer's own check), a part inside another's solid, and the detangling check (P-NEST, when the engine has it). The softer rules are not enforced: a move may raise J, split a grouped level or turn a part out of its orientation lock (marked, a relaxed copy in J) - your choice; the summary, the report and the audit say so | `knapsack_edit` |
+| Edited layouts in the audit (2026-10-19) | The audit runs on the edited layout. A FAIL of a check that judges what the engine chose (ORI-lock, ORI-optimal, U-GROUP, GROUP, FLOOR, P-FLOOR, JUMPS, P-JUMPS) becomes a WARN "edited by hand"; the L0 checks stay FAILs (the editor never saves such a layout); the optimizer rows judge the packed layout's J | `knapsack_audit.EDIT_SOFT` |
+| Editor's detangling check (2026-10-19) | Exactly the engine's final check, with shortcuts that never decide differently: a pair in its packed relative pose passed the engine's final check; two parts whose convex hulls stay the gap + 1 mm apart come apart along any lattice direction pointing away from their separating plane (no sweep); the rest is swept with the engine's own per-pair test (`pair_way` on the parts' models; `detangle_ok` otherwise); a part that already breaks the box or a gap is not swept. Saving runs the engine's `nesting_check` on the whole layout once more | `knapsack_edit._extract` |
 
 ## Local vs. global optimum
 
@@ -118,6 +123,16 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
 * The print-risk views of the PDF report show the orientation of a part's first copy.
 * The testbench's standard profile takes about an hour on one worker, the full one longer: run them on demand,
   not on every change.
+* **Layout editor:** turns are about Z in 90° steps only (no free rotation, no tilt); a turn the packer did not list
+  for the part is appended to the job's orientation list with its penalty scored like the packer's own Z spins. The
+  small-parts cage moves only as a whole. Speed (20-part job of the test parts with a cage, shared 4-core machine,
+  2026-10-19): the first check of a layout 0.23-0.27 s, then one move 48 ms (median; 89 ms at most) without the
+  detangling check and 56 ms (96 ms for 90 %, 282 ms at most) with it; a browser round trip 51-61 ms.
+* **Training box:** it rebuilds the logged build from its learning record: the clearances a record does not keep are
+  the defaults, lowered to what the logged layout keeps; parts in the small-parts cage are not logged; J is recomputed
+  with a context estimated from the record (reference area from its fused-area figures, scarcity from its height
+  term), so its figures can differ a little from the job's own - the packed and the edited layout of a label are
+  always compared with the same one.
 
 ## Open questions
 

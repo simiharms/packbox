@@ -2,6 +2,47 @@
 
 ## Progress log (newest first)
 
+* **v5 layout editor (v5-edit, 2026-10-19)** — the owner's v5 point (iv): "after packing / slicing and before
+  exporting, I would like to be able to move parts within the box by x-, y-, z-arrows (also for the training box to
+  optimize manually)".
+  * **Result step** (`web/editor.js`, `app.js`, `index.html`): an *Edit layout* card between the result and the
+    downloads. Selection: click a part in the 3D view or a row of the list (`[` / `]` previous / next, Esc deselects);
+    the small-parts cage and its contents move as one part. The pad over the viewer: X / Y / Z −/+, step 1 / 5 / 10 mm
+    or custom (remembered: `knapsack.edit-step`, `edit-custom`), ⟳ 90° (R, Shift+R the other way), undo / redo / reset;
+    keys ← → X, ↑ ↓ Y, PageUp / PageDown Z, Shift = 5x the step, Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y). The editor takes the
+    keys in the capture phase only when it handles them (the arrow keys of a pinned section otherwise), never in a
+    text field or under a dialog.
+  * Every change sends the whole move list from the packed layout to `POST /api/job/<id>/edit/validate`
+    (knapsack_edit: box clearances, gaps, a part inside another, P-NEST extraction when the engine has it); the view
+    moves at once and takes the server's poses when the newest request answers. An invalid part: a red see-through
+    skin (a child mesh on its geometry: it moves with the part, the section clips it, it is not picked), a red emissive
+    and a red box; the selected part a green box; the hover tint is off while editing (it would clear the red). The
+    side panel: status (✓ every part passes / ⚠ N invalid), the selected part (lowest corner, shift and turn, nearest
+    part, reasons, notes such as a turn out of the orientation lock), the parts with their state and shift.
+  * While the editor is open the result panel shows the draft (`lastResult.view`): stats, density, the fused-area
+    chart (dashed: packed, solid: edited - `cross_section.before_label / after_label`), J tiers, groups, conflicts,
+    advice, the hover tip, the section's fused area; the view label says "layout editor (not saved)". The downloads
+    wait: "export blocked: N parts are invalid" (the server answers 409 too) or "not saved yet"; Save layout only when
+    valid and changed, Discard changes, Close editor only without unsaved changes; the replay waits. A saved edit:
+    "Result (edited by hand)"; a page reload resumes from `summary.manual_edits.moves`.
+  * **Training box** (`web/training.js`): Learning ▸ Print feedback ▸ a build ▸ *Open as training box* (the one entry
+    in that view; nothing else of it changed) - a dialog with its own viewer, the same editor, the packed → edited
+    figures (J, Js, height, density, fused-area jumps), a note and *Save as learning example* (`POST /api/learn/job/<id>/
+    edit` -> `knapsack_learn.label_layout_edit`, source training; without that function the server answers 501 and the
+    dialog says so).
+  * Test hooks: the viewer element carries `data-edit-red` (red copies) and `data-edit-sel`; the panel `data-invalid`,
+    `data-moves`, `data-ms`; the pad `data-busy`.
+  * Self-tests (scratchpad `v5/edit/flows/flow_edit.py`, Chromium 1440 x 900, navy and light): a packed job of the test
+    parts with a cage -> Edit layout -> select in the list and by clicking the view -> 10 mm button steps and an arrow
+    key into a collision (red, reasons naming the neighbour, export blocked in the page and by the server, Save
+    blocked) -> section on while editing -> Ctrl+Z back (green), redo, R, reset, Shift = 5x, a custom step -> a valid
+    move with the keys -> Save -> the downloaded 3MF has the moved part at the edited pose, the STEP's envelope is the
+    edited layout's, the PDF says "Layout edited by hand" -> reload resumes -> light theme collision -> discard ->
+    close -> Learning entry -> training box move and save: 44/44 on this branch (the save answers 501: no
+    label_layout_edit here) and 44/44 on a scratch merge with v5-engine and v5-learn (the label is written; the checks
+    include detangling). Validate requests in the browser 51-61 ms. Unit tests `test/test_edit.py` 16 (+1 with the
+    engine's detangle_ok), API tests `test/test_edit_api.py` 4; `testbench --jobs api` 15/15 (4 editor checks);
+    flow_main 43/43, flow_learn 44/44. Screenshots: scratchpad `v5/edit/shots`.
 * **v5 ui (v5-ui, 2026-10-19)** — the owner's v5 points (i) "a dark navy blue background color" and (ii) "larger edges
   in the cross section ... a bright version of the cross section color of the specific part and a pale color
   equivalent for the lower body with edge lines".
@@ -198,9 +239,9 @@
 | 3 Build | side panel | preset / box, material, profile, distances, goal mix, floor mode, quality, small-parts cage, class thresholds (v4: no rule priority, no build-level grouping) |
 | 4 Run | side panel | advanced run settings: run time (Normal / Quick), relax orientation, orientation search, search, attempts, optimizer time, workers, fused-area limits; compaction (+ time), cross-section + extra height, mesh in STEP; big Execute bottom right |
 | 5 Build room | `web/motion.js` | frames polled from `/frames`, parts glide (lerp / slerp), "show part motion" switch, stage list and progress |
-| 6 Result | `web/charts.js` | stats, relaxed-orientation note, density vs the HP56 targets, fused area per height with the jump / peak limits (hover = section), grouped parts, conflicts applied, advice, downloads incl. PDF, motion replay |
+| 6 Result | `web/charts.js`, `web/editor.js` | stats, relaxed-orientation note, layout editor (moves by hand, checked like the final check; v5), density vs the HP56 targets, fused area per height with the jump / peak limits (hover = section), grouped parts, conflicts applied, advice, downloads incl. PDF, motion replay |
 | Rules (menu ☰) | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts (HP56 / other HP and partner documents / knapsack), catalogue |
-| Learning (menu ☰) | `web/learn.js` | label orientation pairs (A / B / equal / both bad), print feedback per copy and build, model: train, multipliers, "Use learned weights in packing", export |
+| Learning (menu ☰) | `web/learn.js`, `web/training.js` | label orientation pairs (A / B / equal / both bad), print feedback per copy and build (a build opens as a training box: the layout editor, saved as a learning example; v5), model: train, multipliers, "Use learned weights in packing", export |
 
 Viewer: views 1-4, ortho O, fit F, section S (bright caps with a thick contour, pale see-through bodies below, arrow keys), edges E, X-ray X (edges stay visible), outline B,
 depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only), hover tooltip, double-click focus, navy (default) and light theme.

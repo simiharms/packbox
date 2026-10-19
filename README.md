@@ -125,7 +125,7 @@ here is the one the packer uses. **Confirm** closes the popup; *Defaults for the
 | **3 Build** | Box preset, material, print profile, distances, the build's goal mix, floor mode and quality. Grouping is set per part (popup). The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
 | **4 Run** | The advanced settings in one block before execution: run time (Normal / Quick), relaxed orientation only when a part does not fit, the fused-area limits, orientation search, search mode, optimizer chains and time, compaction, cross-section pass and its extra height, workers, how meshes go into the STEP. The big **Execute** button is at the bottom right. |
 | **5 Build room** | The parts glide to their places while the engine packs (*show part motion* switches it off), with the stage list and the remaining time. |
-| **6 Result** | Build height, parts placed, density against the HP targets, the fused area per mm of height against the limits with peaks, start and finish (hover a point to see that section), grouped families with their levels, relaxed orientations, the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**) and a replay of the packing. |
+| **6 Result** | Build height, parts placed, density against the HP targets, the fused area per mm of height against the limits with peaks, start and finish (hover a point to see that section), grouped families with their levels, relaxed orientations, the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**) and a replay of the packing. **Edit layout** moves parts by hand before you export (below). |
 
 Viewer keys: **1-4** views, **O** orthographic, **F** fit, **S** section, **E** edges, **X** X-ray,
 **B** outline, **A** depth shading, **I** print-risk colours (Parts step only); hover shows the part and its HP penalty, double-click
@@ -137,6 +137,22 @@ the toggle next to the status chip switches to the light theme (remembered by th
 several problems shows the most specific one. Click a legend entry to hide a problem, double-click to show only
 that one. Hovering a face lists all its problems with what happens and how to fix it. Problems of the whole part
 (warpage, long & thin, dense, cross-section jumps, height) have no face; they are listed next to the legend.
+
+**Edit layout (Result step).** After packing and before you export, *Edit layout* moves parts by hand: click a part
+in the 3D view or in the list, then move it with the X / Y / Z −/+ buttons of the pad or the keys (← → X, ↑ ↓ Y,
+PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it 90° about Z (R), undo / redo
+(Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout; the small-parts cage moves as one part. Every move is checked
+on the server like the final check - the box clearances, the gap to every neighbour (exact mesh distance) and the
+detangling check (P-NEST): a part that breaks one turns red with the reason, and the downloads and *Save layout* wait
+until every part passes. The result panel (height, density, fused-area chart, J and its tiers, grouped parts and their
+levels) follows every move. A turn that leaves a part's orientation lock is allowed but marked (it counts as a relaxed
+copy in J). *Save layout* writes the 3D view and the CSV / JSON reports at once (`manual_edits` lists the moves, the
+moved parts and the packed layout's figures); STEP, 3MF, the preview and the PDF report (whose audit runs on the
+edited layout) are made from it when you download them; the packer's own report stays as
+`<name>_packed_report.json`, and *Save* with no moves restores the packed layout. The same editor opens a logged build
+of the Learning view as a **training box** (Learning ▸ Print feedback ▸ a build ▸ *Open as training box*): arrange it
+by hand and save it as a learning example (your layout counts as better than the packed one; it stays on your
+computer).
 
 ## 2. Command line
 
