@@ -465,8 +465,10 @@ NEST_SAMPLES = 1500      # most samples per swept direction (more: treated as bl
 NEST_SWEEPS = 12         # most FCL sweeps per pair while placing (more: treated as trapped)
 NEST_FACES = 4000        # nest_share: most triangles of a part that are tested (a fixed stride over the faces)
 NEST_TIGHT = True        # precise cavities: a copy that fits nowhere at the packer's spacing tries the cavities of the
-                         # placed parts at the tight spacing (Packer.tight_r; exact-checked decodes, locked orientations)
-NEST_TIGHT_VERIFY = 24   # ... its best positions there (all orientations together) that are checked exactly
+                         # placed parts at the tight spacing (Packer.tight_r; exact-checked decodes, locked orientations);
+                         # a grouped copy always does (beside its family's level), and so does the level merge
+NEST_TIGHT_VERIFY = 24   # ... its best positions there (the fallback: all orientations together; a grouped copy: per
+                         # orientation) that are checked exactly
 NEST_TIGHT_SLACK = 0.5   # ... the tight radius: ceil(gap / pitch - NEST_TIGHT_SLACK) voxels (the packer's: + 0.75)
 NEST_PROBES = 256        # ... voxels of the copy that first test whether it can lie in a host's box at all (_room_probe)
 NEST_PROBE_ANCHORS = 200000  # ... most anchors for that test (more: the exact correlation right away)
@@ -2206,15 +2208,31 @@ class Packer:
                 K, o, cen, h, prof = self.kernel(t, i)
                 searched.add(i)
                 feas = positions(i)
-                if len(feas) == 0:
-                    continue
-                sc = score(feas, i, cen)
-                k = min(topk, len(sc))
-                top = np.argpartition(sc, k - 1)[:k]
-                for b in top:
-                    heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
-                if len(sc) > k:
-                    pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used={int(b) for b in top}, left=NEST_EXTRA)
+                if len(feas):
+                    sc = score(feas, i, cen)
+                    k = min(topk, len(sc))
+                    top = np.argpartition(sc, k - 1)[:k]
+                    for b in top:
+                        heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
+                    if len(sc) > k:
+                        pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used={int(b) for b in top}, left=NEST_EXTRA)
+                if (fam is not None and exact and not self.approx and NEST_TIGHT and getattr(s, "nest_cavities", True)
+                        and in_lock(t, i) and i not in tight["done"]):
+                    # P-NEST, precise cavities for a grouped copy: its positions in the cavities of the placed parts at
+                    # the tight spacing compete with the others by the same score (a copy beside its family's level in
+                    # a box beats a new level above it: an L1 unit), the best NEST_TIGHT_VERIFY of them besides the
+                    # usual ones, so they never crowd those out; exact gap and detangling confirmed by _try
+                    tight["done"].add(i)
+                    tt = time.time()
+                    tf = tight_positions(i)
+                    if len(tf):
+                        tight["feas"][i] = tf
+                        sct = score(tf, i, cen)
+                        kt = min(NEST_TIGHT_VERIFY, len(sct))
+                        for b in np.argpartition(sct, kt - 1)[:kt]:
+                            heapq.heappush(heap, (float(sct[b]), i, tuple(int(x) for x in tf[b])))
+                    self.timing["nest_tight"] = self.timing.get("nest_tight", 0.0) + time.time() - tt
+                    self.timing["nest_tight_n"] = self.timing.get("nest_tight_n", 0) + 1
             if not ok:
                 unplaced.append((t, copies[ti]))
                 failed.add(fkey)
@@ -3532,7 +3550,9 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
     leaves the room for a second one only a few mm short.
     Layers: the two levels' own, those between them and MERGE_SPAN beyond (at most MERGE_LAYERS, else the layers
     around each level); the one with the lowest J wins if J falls. Only when none of them helps, the nearest
-    MERGE_GLOBAL far layers whose room map holds two copies side by side, the lowest J again. A plate or long thin part
+    MERGE_GLOBAL far layers whose room map holds two copies side by side, the lowest J again. Only when that finds
+    nothing either, the near layers once more in the cavities of the placed parts at the tight spacing (P-NEST precise
+    cavities: inside a placed part's kernel box, every part dilated by the pair's tight radius). A plate or long thin part
     goes no higher than the higher of the two levels unless it stays in the lowest quarter of the build (P-LOW, as
     compaction and the cross-section pass; HP56 p11, p14, p17). Nothing is unplaced, so plain J judges a merge: one
     level fewer saves an L1 level unit. Bounded by budget (s). Returns dict(families = families with more levels
@@ -3624,7 +3644,42 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                         maps[(i, z)] = free_map(t, i, z)
                     return maps[(i, z)]
 
-                def place_at(z):
+                tight_ = {}
+
+                def fmap_tight(i, z):
+                    """P-NEST precise cavities: the anchors on layer z where kernel i lies inside the kernel box of a
+                    placed part (in its cavity) and is free when every placed part is dilated by the pair's tight
+                    radius (Packer.tight_r, as the placement's tight search); _try confirms the exact gap"""
+                    if "occ" not in tight_:
+                        occ_t = pk.walls(np.zeros(pk.N, bool))
+                        for q in fixed0:
+                            if q.abc is not None:
+                                rq = pk.tight_r(max(float(mov[0].gap_req), float(q.gap_req)))
+                                pk._stamp(occ_t, pk.dilated(q.template, q.orient_index, rq), np.array(q.abc) - rq)
+                        tight_["occ"] = occ_t
+                    if ("m", i, z) not in tight_:
+                        K = pk.kernel(t, i)[0]
+                        kx, ky, kz = K.shape
+                        host = np.zeros((N0, N1), bool)
+                        for q in fixed0:
+                            if q.abc is None:
+                                continue
+                            qa = np.asarray(q.abc, int)
+                            qb = np.minimum(qa + np.array(pk.kernel(q.template, q.orient_index)[0].shape), pk.in_hi)
+                            qa = np.maximum(qa, pk.in_lo)
+                            if qa[2] <= z and z + kz <= qb[2] and qb[0] - qa[0] >= kx and qb[1] - qa[1] >= ky:
+                                host[qa[0]:qb[0] - kx + 1, qa[1]:qb[1] - ky + 1] = True
+                        M = None
+                        if host.any() and pk.in_lo[2] <= z and z + kz <= pk.in_hi[2]:
+                            slab = tight_["occ"][:, :, z:z + kz].astype(np.float32)
+                            V = scipy.signal.fftconvolve(slab, K[::-1, ::-1, ::-1].astype(np.float32), mode="valid")[:, :, 0] < 0.5
+                            M = np.zeros((N0, N1), bool)
+                            M[:V.shape[0], :V.shape[1]] = V
+                            M &= host
+                        tight_[("m", i, z)] = M
+                    return tight_[("m", i, z)]
+
+                def place_at(z, fm=fmap, rad=lambda p: p.r):
                     """the copies of mov jointly on layer z, from each anchor: (J, states) of the best, or None"""
                     best = None
                     for anc in ((-1, -1), (1, -1), (-1, 1), (1, 1), None):
@@ -3633,12 +3688,12 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                         for p in mov:
                             ok = False
                             for i in pk.family_set(t, p.orient_index):
-                                M0 = fmap(i, z)
+                                M0 = fm(i, z)
                                 if M0 is None:
                                     continue
                                 M = M0.copy()
                                 for j, ab0 in done:          # the room the copies already put take (gap included)
-                                    _apply_conflict(M, ab0, *pk._pair_mask(t, j, i, p.r))
+                                    _apply_conflict(M, ab0, *pk._pair_mask(t, j, i, rad(p)))
                                 cand = np.argwhere(M)
                                 if not len(cand):
                                     continue
@@ -3671,13 +3726,13 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                             put(p, s_)
                     return best
 
-                def scan(zs):
+                def scan(zs, **kw):
                     """the lowest J over the layers zs: (J, states, z) or None"""
                     best = None
                     for z in zs:
                         if over():
                             break
-                        b_ = place_at(z)
+                        b_ = place_at(z, **kw)
                         if b_ is not None and (best is None or b_[0] < best[0]):
                             best = (b_[0], b_[1], z)
                     return best
@@ -3708,6 +3763,13 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                     fb = scan(far)
                     if fb is not None and (best is None or fb[0] < best[0]):
                         best = fb
+                if ((best is None or best[0] >= J0 - 1e-6) and NEST_TIGHT and getattr(pk.s, "nest_cavities", True)
+                        and not over()):
+                    # P-NEST precise cavities: the same layers again with the copies in the cavities of the placed
+                    # parts at the tight spacing (a box that holds the family on one level only that tightly)
+                    tb = scan(near, fm=fmap_tight, rad=lambda p: pk.tight_r(float(p.gap_req)))
+                    if tb is not None and (best is None or tb[0] < best[0]):
+                        best = tb
                 if best is not None and best[0] < J0 - 1e-6:
                     for p, s_ in zip(mov, best[1]):
                         put(p, s_)
