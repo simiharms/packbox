@@ -13,7 +13,7 @@ function ensure() {
   if (view) return;
   view = new Viewer($('train-viewer'), { ortho: true, edges: true, ao: false, frameMode: 'parts', axesSize: 72 });
   editor = new LayoutEditor({
-    view, pad: $('train-pad'), panel: $('train-panel'), blockText: 'saving blocked',
+    view, pad: $('train-pad'), panel: $('train-panel'), blockText: 'saving blocked', kind: 'training',
     validate: (moves) => api(`/api/learn/job/${encodeURIComponent(cur)}/edit/validate`, { body: { moves } }),
     onResult: (res) => figures(res.summary),
     onChange: () => sync(),

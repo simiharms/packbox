@@ -57,7 +57,7 @@ const thumbs = new Thumbnailer();
    the result panel shows the draft's figures (lastResult.view); export waits for a valid, saved layout */
 let editJob = null;
 const editor = new LayoutEditor({
-  view, pad: $('edit-pad'), panel: $('edit-panel'), blockText: 'export and save blocked',
+  view, pad: $('edit-pad'), panel: $('edit-panel'), blockText: 'export and save blocked', kind: 'result',
   validate: (moves) => api(`/api/job/${editJob}/edit/validate`, { body: { moves } }),
   onResult: (res) => { if (lastResult && lastResult.id === editJob) { lastResult.view = res.summary; renderPanels(res.summary); } },
   onChange: () => syncEdit(),

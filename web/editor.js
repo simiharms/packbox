@@ -41,7 +41,8 @@ export function compactMoves(moves) {
 
 export class LayoutEditor {
   /* o: { view, pad (element in the viewer), panel (element of the side panel), validate(moves) -> Promise<result>,
-          onResult(result), onChange(), keys() -> whether the keyboard belongs to this editor now, label } */
+          onResult(result), onChange(), keys() -> whether the keyboard belongs to this editor now, kind (the view
+          content kind of the edited layout: clicks on other content are ignored), blockText } */
   constructor(o) {
     this.o = o; this.view = o.view;
     this.active = false; this.moves = []; this.saved = []; this.undoS = []; this.redoS = [];
@@ -67,7 +68,10 @@ export class LayoutEditor {
     this.undoS = []; this.redoS = []; this.sel = null; this.res = null; this.err = '';
     this._opt = { onClick: this.view.opt.onClick, hoverHighlight: this.view.opt.hoverHighlight };
     this.view.opt.onClick = (hit) => this.pick(hit);
-    this.view.opt.hoverHighlight = false;           // the hover tint would clear the red of an invalid part
+    // no hover tint on the edited layout (it would clear the red of an invalid part); other content keeps it
+    const prev = this._opt.hoverHighlight;
+    Object.defineProperty(this.view.opt, 'hoverHighlight', { configurable: true, enumerable: true,
+      get: () => (this.onLayout() ? false : prev) });
     this.view.setHover(null);
     document.addEventListener('keydown', this._key, true);
     this.attach();
@@ -79,7 +83,9 @@ export class LayoutEditor {
     if (!this.active) return;
     this.active = false; clearTimeout(this.timer); this.seq++;
     document.removeEventListener('keydown', this._key, true);
-    Object.assign(this.view.opt, this._opt || {});
+    delete this.view.opt.hoverHighlight;            // the accessor of open()
+    this.view.opt.onClick = this._opt?.onClick;
+    if (this._opt?.hoverHighlight !== undefined) this.view.opt.hoverHighlight = this._opt.hoverHighlight;
     this.paint(true); this.helpers.removeFromParent();
     this.o.pad.classList.add('hidden'); this.o.panel.innerHTML = '';
     for (const k of ['invalid', 'moves', 'ms']) delete this.o.panel.dataset[k];
@@ -227,8 +233,10 @@ export class LayoutEditor {
   }
 
   /* ---- selection */
+  /* the view shows the layout being edited (the main view may show a part preview meanwhile) */
+  onLayout() { return this.active && (!this.o.kind || this.view.content.userData.kind === this.o.kind); }
   pick(hit) {
-    if (!this.active) return;
+    if (!this.onLayout()) return;
     let o = hit?.object;
     while (o && !this.unitOf.has(o.name) && o.parent) o = o.parent;
     this.select(o ? this.unitOf.get(o.name) : null);
