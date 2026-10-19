@@ -632,7 +632,7 @@ def hull_volume(t):
     return _nest_geom(t)[2]
 
 
-def take_apart(idx, nb, vol, lo, hi, frames, free):
+def take_apart(idx, nb, vol, lo, hi, frames, free, seq=None, plan=None):
     """P-NEST for a set of parts (L0): the parts taken out one after the other, each with one straight move that keeps
     the gap to every part still there whose bounding box overlaps its own - so three parts locked together as a set
     (three frames linked like Borromean rings: every pair comes apart, the three never do) are caught, which a test of
@@ -641,23 +641,51 @@ def take_apart(idx, nb, vol, lo, hi, frames, free):
     part i moved along the unit direction d comes away from part j keeping their gap (sweep_clear). The directions of
     part i: extraction_dirs - the 26 lattice directions and the axes of i and of every part around it, away from them
     first; with one neighbour exactly the directions of the pair test (pair_way), so a pair alone passes here when it
-    passes there. Taking a part out never blocks another, so the greedy order decides. Returns the parts left (smallest
+    passes there. Taking a part out never blocks another, so the greedy order decides. seq: a list that receives
+    (part, direction) in the order the parts came out (direction None: nothing around it any more). plan: such a
+    sequence of an earlier arrangement in which the planned parts stood as they stand now (the layout editor: the parts
+    it did not move, in the order the engine's final check took them out) - a planned part goes first along its own
+    direction, which is known to clear the planned parts that came out after it there, so only the other parts around
+    it are swept; when the plan is stuck, every part is tried in every direction. Returns the parts left (smallest
     first): empty when the layout comes apart."""
     remaining = {i for i in idx if nb[i]}
+    way = {i: np.asarray(d, float) for i, d in (plan or ()) if d is not None and i in remaining}
+    pos = {i: n for n, (i, d) in enumerate(plan or ()) if i in way}
+
+    def dirs(i, js):
+        c_o = np.mean([(np.asarray(lo[j], float) + np.asarray(hi[j], float)) / 2.0 for j in js], axis=0)
+        fr = [frames[j] for j in sorted(js, key=lambda j: (-vol[j], j))] + [frames[i]]
+        return extraction_dirs((np.asarray(lo[i], float) + np.asarray(hi[i], float)) / 2.0, c_o, fr)
+
+    def out(i, d):
+        remaining.discard(i)
+        if seq is not None:
+            seq.append((i, d))
+
     while remaining:
         moved = False
+        for s in sorted((k for k in remaining if k in pos), key=lambda k: pos[k]):
+            if all(free(s, j, way[s]) for j in nb[s] if j in remaining and not (j in pos and pos[j] > pos[s])):
+                out(s, way[s])
+                moved = True
+                break
+        if moved:
+            continue
         for i in sorted(remaining, key=lambda k: (vol[k], k)):
+            if i in pos:
+                continue
             js = [j for j in nb[i] if j in remaining]
-            if js:
-                c_o = np.mean([(np.asarray(lo[j], float) + np.asarray(hi[j], float)) / 2.0 for j in js], axis=0)
-                fr = [frames[j] for j in sorted(js, key=lambda j: (-vol[j], j))] + [frames[i]]
-                c_i = (np.asarray(lo[i], float) + np.asarray(hi[i], float)) / 2.0
-                if not any(all(free(i, j, d) for j in js) for d in extraction_dirs(c_i, c_o, fr)):
-                    continue
-            remaining.discard(i)
+            d_ok = next((d for d in dirs(i, js) if all(free(i, j, d) for j in js)), None) if js else None
+            if js and d_ok is None:
+                continue
+            out(i, d_ok)
             moved = True
+            if pos:                                  # back to the plan
+                break
         if not moved:
-            break
+            if not pos:
+                break
+            pos = {}                                 # the plan is stuck: every part, every direction
     return sorted(remaining, key=lambda k: (vol[k], k))
 
 
@@ -670,7 +698,8 @@ def nesting_check(placed, log=None, order=True):
     the direction it comes out of the host, the lower bound of the distance along the path, the requirement and the
     path length; pairs (boxes that overlap), trapped ([(copy, host)] pairs that cannot come apart: L0 broken), order_ok
     (the layout comes apart part by part), stuck (the parts that do not: locked together as a set, or trapped - L0
-    broken too), ok (no part trapped or stuck), sweeps, runtime_s). order=False skips the set test (the pairs only)."""
+    broken too), ok (no part trapped or stuck), order ([name, direction] in the order the parts came out: the layout
+    editor's plan), sweeps, runtime_s). order=False skips the set test (the pairs only)."""
     t0 = time.time()
     n = len(placed)
     lo = [np.asarray(p.lo, float) for p in placed]
@@ -714,10 +743,10 @@ def nesting_check(placed, log=None, order=True):
             trapped.append((g, h))
         else:
             ways[(g, h)] = w
-    stuck = []
+    stuck, seq = [], []
     if order:                                           # the layout taken apart part by part (sets locked together)
         stuck = take_apart(range(n), nb, vol, lo, hi, [placed[i].R for i in range(n)],
-                           lambda i, j, d: sweep(i, j, d)[0])
+                           lambda i, j, d: sweep(i, j, d)[0], seq=seq)
     nested = []
     for g in range(n):
         hosts = []
@@ -739,7 +768,9 @@ def nesting_check(placed, log=None, order=True):
                        clearance_mm=round(float(lb), 2) if math.isfinite(lb) else None, path_mm=round(float(s), 1))
         nested.append(row)
     res = dict(nested=nested, pairs=len(pairs), trapped=[(placed[g].name, placed[h].name) for g, h in trapped],
-               order_ok=not stuck, stuck=[placed[i].name for i in stuck], ok=not trapped and not stuck, sweeps=cnt[0],
+               order_ok=not stuck, stuck=[placed[i].name for i in stuck], ok=not trapped and not stuck,
+               order=[[placed[i].name, None if d is None else [round(float(x), 6) for x in d]] for i, d in seq],
+               sweeps=cnt[0],
                runtime_s=round(time.time() - t0, 2))
     if log:
         log(f"  detangling: {len(pairs)} pairs of overlapping boxes, {len(nested)} nested copies, {cnt[0]} sweeps in "
@@ -4936,6 +4967,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                                    trapped=[list(x) for x in nest["trapped"]] if nest else [],
                                    order_ok=bool(nest["order_ok"]) if nest else True,
                                    stuck=list(nest["stuck"]) if nest else [],
+                                   order=list(nest["order"]) if nest else [],
                                    removed=list(nest["removed"]) if nest else [],
                                    sweeps=nest["sweeps"] if nest else 0, runtime_s=nest["runtime_s"] if nest else 0.0,
                                    placement=dict(voxel_tests=int(pk.timing.get("nest_voxel_n", 0)),

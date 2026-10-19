@@ -93,6 +93,27 @@ class LinkedSetTest(unittest.TestCase):
         self.assertEqual(sorted(res["invalid"]), ["fA_1", "fB_1", "fC_1"])
         self.assertEqual(sorted(res["stuck"]), ["fA_1", "fB_1", "fC_1"])
 
+    def test_editor_with_the_engines_plan(self):
+        """a packed layout that comes apart (fA lifted above the others): the engine's order is
+        the editor's plan; moving fA down into the others locks the three, moving it along its long axis does not"""
+        P, T = borromean()
+        up = np.array([0.0, 0.0, 60.0])
+        P[0].t = P[0].t + up
+        P[0].lo, P[0].hi = P[0].lo + up, P[0].hi + up
+        P[0].obj = fcl.CollisionObject(P[0].template.bvh, fcl.Transform(P[0].R, P[0].t))
+        nest = pc.nesting_check(P)
+        self.assertTrue(nest["ok"], nest)
+        self.assertEqual(len(nest["order"]), 3)
+        summ = dict(nesting=nest["nested"], nest_check=dict(enabled=True, pairs=nest["pairs"], trapped=[], order_ok=True,
+                                                            stuck=[], order=nest["order"]))
+        lay = ke.EditLayout(P, [], T, self.s, ctx=pc.JobContext.default(self.s), summary=summ)
+        self.assertTrue(lay.validate([], summary=False)["ok"])
+        self.assertEqual(sorted(lay._plan()[0][k][0] for k in range(3)), [0, 1, 2])   # the engine's order, all three
+        res = lay.validate([dict(op="move", part="fA_1", d=[0.0, 0.0, -60.0])], summary=False)
+        self.assertEqual(sorted(res["invalid"]), ["fA_1", "fB_1", "fC_1"])
+        res = lay.validate([dict(op="move", part="fA_1", d=[10.0, 0.0, 0.0])], summary=False)
+        self.assertTrue(res["ok"], [p["reasons"] for p in res["parts"]])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,8 @@ NEAR_MM = 25.0                      # nearest-part distances measured exactly up
 CACHE_N = 50000                     # exact distances / extraction tests kept per layout (by pose)
 HULL_MARGIN = 1.0                   # mm: convex hulls this much beyond the gap apart - the engine's sweep (steps of at
                                     # least this, NEST_SAMPLES of them) surely finds a way out, no sweep needed
+HULL_STEP = 0.2                     # mm: the set test's hull shortcut - hulls that do not come closer over this step of
+                                    # a move never come closer than HULL_STEP / 2 along it (convexity)
 TOL = 1e-6
 ROT_Z = {90: np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
          180: np.array([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]),
@@ -233,6 +235,7 @@ class EditLayout:
         self.vol = {}
         self._intra = None                               # nearest distances inside the cage (rigid, measured once)
         self._last = None
+        self._plan0 = None                               # the set test's plan of the packed layout (_plan)
         # the packed layout of an engine with the detangling check (it reports summary.nesting) passed its final check:
         # a pair in its packed relative pose needs no new extraction test
         self.trust_base = kind == "result" and self.nest_on and isinstance(self.summary0.get("nesting"), list)
@@ -527,23 +530,73 @@ class EditLayout:
             rows.append(row)
         return rows
 
-    def _sets(self, todo, reasons, bodies, boxes, R, T):
-        """P-NEST for sets of parts, the engine's final check (knapsack_core.take_apart): the units that pass the box,
-        gap and pair tests, grouped by overlapping boxes; a group of three or more is taken apart one unit at a time,
-        each with one straight move that keeps the gap to the units still there (exact sampled FCL sweeps, cached by the
-        pair's relative pose). A group whose pairs all stand in their packed relative pose came apart in the engine's
-        final check (an app job; its parts not in the packed summary's nest_check.stuck). A group of two is decided by
-        the pair test already. Returns ([groups of units that cannot be taken apart], sweeps)."""
-        take = getattr(pc, "take_apart", None)
-        if take is None or not todo:
-            return [], 0
+    def _entangled(self, todo, reasons, bodies):
+        """the pairs of the set test: (neighbours, gap needs) of the units whose boxes overlap (todo: (i, j, need)) and
+        that pass the box, gap and pair tests - two parts whose convex hulls stay need + HULL_MARGIN apart are not
+        entangled and never block each other in a lock of several parts here (a jam of convex parts is left to the
+        save's final check, which takes every pair into account)"""
         nb, need = {}, {}
         for i, j, nd in todo:
-            if reasons[i] or reasons[j]:
+            if reasons is not None and (reasons[i] or reasons[j]):
+                continue
+            if len(bodies[i]) == 1 and len(bodies[j]) == 1 and \
+                    self._hull_dist(bodies[i][0], bodies[j][0]) >= float(nd) + HULL_MARGIN:
                 continue
             nb.setdefault(i, []).append(j)
             nb.setdefault(j, []).append(i)
             need[(i, j)] = need[(j, i)] = float(nd)
+        return nb, need
+
+    def _free_fn(self, bodies, boxes, R, T, need, cnt):
+        """free(i, j, d) of take_apart for the units after the moves: unit i moved along d comes away from unit j keeping
+        their gap - the engine's exact sweep (sweep_clear), cached by the pair's relative pose; first the hull shortcut
+        (hulls need + HULL_MARGIN apart that do not come closer on the first HULL_STEP of the move never come closer
+        than HULL_STEP / 2 along it: their distance along a straight move is convex in the path length)"""
+        sb, objs, hulls = {}, {}, {}
+
+        def body(k):                                     # (BVH, R, t) of a unit: its one body, else its world mesh
+            if k not in sb:
+                b = bodies[k]
+                if len(b) == 1:
+                    sb[k] = (self._bvh(b[0][0]), np.asarray(b[0][1], float), np.asarray(b[0][2], float))
+                else:
+                    sb[k] = (pc.make_bvh(self._world(b)), np.eye(3), np.zeros(3))
+                objs[k] = fcl.CollisionObject(sb[k][0], fcl.Transform(sb[k][1], sb[k][2]))
+            return sb[k]
+
+        def hull_free(i, j, d):
+            if len(bodies[i]) != 1 or len(bodies[j]) != 1:
+                return False
+            if (i, j) not in hulls:
+                hulls[(i, j)] = self._hull_dist(bodies[i][0], bodies[j][0])
+            h0 = hulls[(i, j)]
+            if h0 < need[(i, j)] + HULL_MARGIN:
+                return False
+            ti, Ri, Ti = bodies[i][0]
+            return self._hull_dist((ti, Ri, np.asarray(Ti, float) + HULL_STEP * np.asarray(d, float)), bodies[j][0]) \
+                >= h0 - 1e-6
+
+        def free(i, j, d):
+            ji, jj = self.units[i]["members"][0], self.units[j]["members"][0]
+            key = ("set", i, j) + _pose_key(R[ji], T[ji] - T[jj]) + _pose_key(R[jj], np.zeros(3)) \
+                + tuple(np.round(np.asarray(d, float), 6).tolist()) + (round(need[(i, j)], 4),)
+            hit = self.ncache.get(key)
+            if hit is None:
+                if hull_free(i, j, d):
+                    hit = True
+                else:
+                    bi, Ri, Ti = body(i)
+                    body(j)
+                    hit = bool(pc.sweep_clear(bi, Ri, Ti, boxes[i][0], boxes[i][1], objs[j], boxes[j][0], boxes[j][1],
+                                              d, need[(i, j)])[0])
+                    cnt[0] += 1
+                self._cache_put(self.ncache, key, hit)
+            return hit
+        return free
+
+    @staticmethod
+    def _groups(nb):
+        """the connected groups of the neighbour graph"""
         seen, groups = set(), []
         for k0 in sorted(nb):
             if k0 in seen:
@@ -557,47 +610,80 @@ class EditLayout:
                     if x not in seen:
                         seen.add(x)
                         stack.append(x)
-            if len(grp) >= 3:
-                groups.append(sorted(grp))
+            groups.append(sorted(grp))
+        return groups
+
+    def _plan(self):
+        """(plan, stuck) of the packed layout for the set test: [(unit, direction)] in the order its units came apart
+        and the units that did not - the engine's final check (summary nest_check.order / stuck of an app job), else
+        taken apart here once (the training box, a job of an older engine)"""
+        if self._plan0 is None:
+            nc0 = self.summary0.get("nest_check") if isinstance(self.summary0.get("nest_check"), dict) else {}
+            name_of = {}
+            for k, u in enumerate(self.units):
+                name_of[u["name"]] = k
+                for m in u["members"]:
+                    name_of.setdefault(self.base[m]["name"], k)
+            if self.trust_base and isinstance(nc0.get("order"), list):
+                plan = [(name_of[str(r[0])], r[1]) for r in nc0["order"]
+                        if isinstance(r, (list, tuple)) and len(r) == 2 and str(r[0]) in name_of]
+                stuck = {name_of[str(x)] for x in nc0.get("stuck") or [] if str(x) in name_of}
+            else:
+                R0 = [e["R"] for e in self.base]
+                T0 = [e["tr"] for e in self.base]
+                boxes = [self._unit_box(u, R0, T0) for u in self.units]
+                bodies = [self._bodies(u, R0, T0, None) for u in self.units]
+                todo = [(i, j, max(self.units[i]["req"], self.units[j]["req"])) for i in range(len(self.units))
+                        for j in range(i + 1, len(self.units)) if _box_overlap(*boxes[i], *boxes[j])]
+                nb, need = self._entangled(todo, None, bodies)
+                free = self._free_fn(bodies, boxes, R0, T0, need, [0])
+                plan, stuck = [], set()
+                for grp in self._groups(nb):
+                    stuck |= set(pc.take_apart(grp, {k: nb[k] for k in grp},
+                                               {k: self._unit_volume(self.units[k]) for k in grp},
+                                               {k: boxes[k][0] for k in grp}, {k: boxes[k][1] for k in grp},
+                                               {k: np.asarray(bodies[k][0][1], float) for k in grp}, free, seq=plan))
+            self._plan0 = (plan, stuck)
+        return self._plan0
+
+    def _sets(self, todo, reasons, bodies, boxes, R, T):
+        """P-NEST for sets of parts, the engine's final check (knapsack_core.take_apart): the units that pass the box,
+        gap and pair tests and are entangled (_entangled), grouped; a group of three or more is taken apart one unit at a
+        time, each with one straight move that keeps the gap to the units still there (exact sampled FCL sweeps, cached
+        by the pair's relative pose). The units not moved go first, in the order and along the directions they came
+        apart in the packed layout (_plan: known to clear the unmoved units that came out after them, so only the moved
+        ones around them are swept); a group of unmoved units that came apart there still does. A group of two is
+        decided by the pair test. Returns ([groups of units that cannot be taken apart], sweeps)."""
+        take = getattr(pc, "take_apart", None)
+        if take is None or not todo:
+            return [], 0
+        nb, need = self._entangled(todo, reasons, bodies)
+        groups = [g for g in self._groups(nb) if len(g) >= 3]
         if not groups:
             return [], 0
+        cnt = [0]
+        free = self._free_fn(bodies, boxes, R, T, need, cnt)
+
+        def unmoved(k):
+            j = self.units[k]["members"][0]
+            return float(np.abs(R[j] - self.base[j]["R"]).max()) < 1e-9 and float(np.abs(T[j] - self.base[j]["tr"]).max()) < 1e-9
+
         nc0 = self.summary0.get("nest_check") if isinstance(self.summary0.get("nest_check"), dict) else {}
-        stuck0 = {str(x) for x in nc0.get("stuck") or []}
-        cnt, sb, objs = [0], {}, {}
-
-        def body(k):                                     # (BVH, R, t) of a unit: its one body, else its world mesh
-            if k not in sb:
-                b = bodies[k]
-                if len(b) == 1:
-                    sb[k] = (self._bvh(b[0][0]), np.asarray(b[0][1], float), np.asarray(b[0][2], float))
-                else:
-                    sb[k] = (pc.make_bvh(self._world(b)), np.eye(3), np.zeros(3))
-                objs[k] = fcl.CollisionObject(sb[k][0], fcl.Transform(sb[k][1], sb[k][2]))
-            return sb[k]
-
-        def free(i, j, d):
-            ji, jj = self.units[i]["members"][0], self.units[j]["members"][0]
-            key = ("set", i, j) + _pose_key(R[ji], T[ji] - T[jj]) + _pose_key(R[jj], np.zeros(3)) \
-                + tuple(np.round(np.asarray(d, float), 6).tolist()) + (round(need[(i, j)], 4),)
-            hit = self.ncache.get(key)
-            if hit is None:
-                bi, Ri, Ti = body(i)
-                body(j)
-                hit = bool(pc.sweep_clear(bi, Ri, Ti, boxes[i][0], boxes[i][1], objs[j], boxes[j][0], boxes[j][1], d,
-                                          need[(i, j)])[0])
-                cnt[0] += 1
-                self._cache_put(self.ncache, key, hit)
-            return hit
-
         out = []
         for grp in groups:
-            names = {self.base[m]["name"] for k in grp for m in self.units[k]["members"]} | {self.units[k]["name"] for k in grp}
-            if self.trust_base and not (names & stuck0) and all(self._pair_pose(i, j, R, T)[3]
-                                                                  for i in grp for j in nb[i] if i < j):
-                continue
-            vol = {k: self._unit_volume(self.units[k]) for k in grp}
-            left = take(grp, {k: nb[k] for k in grp}, vol, {k: boxes[k][0] for k in grp}, {k: boxes[k][1] for k in grp},
-                        {k: np.asarray(bodies[k][0][1], float) for k in grp}, free)
+            still = {k for k in grp if unmoved(k)}
+            if len(still) == len(grp):
+                if self.trust_base:                      # the engine's verdict on the packed layout
+                    names = {self.base[m]["name"] for k in grp for m in self.units[k]["members"]} | \
+                        {self.units[k]["name"] for k in grp}
+                    if not names & {str(x) for x in nc0.get("stuck") or []}:
+                        continue                         # as packed: it came apart
+                elif not still & self._plan()[1]:
+                    continue
+            left = take(grp, {k: nb[k] for k in grp}, {k: self._unit_volume(self.units[k]) for k in grp},
+                        {k: boxes[k][0] for k in grp}, {k: boxes[k][1] for k in grp},
+                        {k: np.asarray(bodies[k][0][1], float) for k in grp}, free,
+                        plan=[(k, d) for k, d in self._plan()[0] if k in still])
             if left:
                 out.append(list(left))
         return out, cnt[0]
