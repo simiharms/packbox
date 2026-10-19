@@ -14,10 +14,31 @@ with the same learned weights.
   (if any): a new model is never trained on its own output. The build-score terms are the uncompressed ones
   (`objective.terms_raw` of the summary, before the soft cap of J), with the rule-book J computed from them. The part
   meshes are stored once each (by content).
-  Nothing leaves your computer.
+  Nothing leaves your computer unless you share a run (below).
 * The folder is `~/.knapsack/learning` (or the environment variable `KNAPSACK_LEARN_DIR`, or the setting `learn_dir`).
   Logging is the setting `learn_log` (on by default). The testbench and the audit's own packing runs never write to
   this folder and never use a model.
+
+## Rate / flag a run (Result step)
+
+Under the result's figures, **Rate / flag this run** opens a small dialog: a rating 1-5, what is wrong (bad
+orientation, bad packing density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other)
+and a comment. Save stores it at once as a label of the run in the learning folder (`run_flag`) - nothing goes over
+the network. A rating trains the build-score multipliers like a rated print (pairs among the rated runs with the same
+J0 and J1); the orientation pairs of a run flagged for a bad orientation are offered for labelling first. A layout you
+improve by hand (the Result step's layout editor, or a training box of the Learning view) is stored as a `layout_edit`
+label: the edited layout beats the packer's.
+
+## Share with the knapsack team (opt-in)
+
+Off by default. When a collection server is set up for your installation (the setting `share_url` + `share_token`:
+the environment variables `KNAPSACK_SHARE_URL` / `KNAPSACK_SHARE_TOKEN`, `python knapsack_learn.py share config --url
+https://... --token ...`, or a `knapsack_share.json` that came with knapsack), the dialog also offers to send the run.
+It says plainly what is sent - the part geometry and names, the job settings, the layout with its build figures, your
+labels of the run, and a random id of this installation (no name, e-mail address, computer name or file path) - and
+only a ticked consent box sends it; the box is unticked every time. Offline the run waits in the outbox
+(`<learning folder>/outbox`) and is sent later automatically. `python knapsack_learn.py share status` shows what waits
+and what was sent; `share off` switches sharing off whatever else is set.
 
 ## What you label
 
@@ -42,14 +63,17 @@ unit (J1, 200 or 500) or a part that fits (1000). For the same reason two rated 
 have the same J0 and J1 (the job record keeps both): between builds that differ in a part or a requirement unit the
 packer never lets the soft terms decide, so such a pair says nothing about their multipliers.
 
-What learning never changes, following the rule hierarchy: hard constraints (box, gaps), your explicit part
+What learning never changes, following the rule hierarchy: hard constraints (box, gaps, detangling), your explicit part
 requirements (face roles, load axis, holes critical, grouping), the orientation-quality term of J (it contains those
 requirements), the grouping term of J, the requirement units J1 (extra levels and orientation of grouped families,
 relaxed orientations) and the cost of a part that does not fit (J0).
 
-A model is trained only with enough data (20 orientation pairs, 8 rated builds). The Model tab shows how often the
-plain rule book and the learned model agree with your labels (cross-validated from 30 pairs), and every model is
-kept as a version. Learning is incremental: label more, train again; switch the model off at any time to return to
+A model is trained only with enough data (20 orientation pairs, or 8 rated builds, rated runs and layout edits). The
+Model tab shows how often the plain rule book and the learned model agree with your labels (cross-validated from 30
+pairs), and every model is kept as a version with its model card (`models/<n>.card.json`: the data it learned from,
+the evaluation, what it may never change). The Bradley-Terry fit is the default model plugin; a data scientist can plug
+in another one (docs/LEARNING_DATA.md) - whatever it predicts, the packer only reads multipliers of the learnable terms
+within 0.5-2x. Learning is incremental: label more, train again; switch the model off at any time to return to
 the rule book. A job packed with learned weights says so in its summary (`learned`) and in the log.
 
 ## Command line
@@ -64,3 +88,9 @@ python knapsack_learn.py export data.zip    # the whole learning folder
 
 In a job file the setting `use_learned` is `auto` (use the model when it is activated), `on` (the newest model) or
 `off` (the plain rule book, even when learned weights are passed in).
+
+More commands - the dataset tables (`tables`, `export-tables DIR --format csv|jsonl|parquet`, `schema`), `merge`,
+`evaluate`, `card`, `models`, `import-model`, `flag`, `share`, `demo` - and everything for the data scientist (every
+table and field with its units, what each label teaches, model plugins, evaluation and model cards, the collection
+server `knapsack_collect.py` and how to run it behind HTTPS) are in **[docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)**;
+an example notebook is **[docs/notebooks/learning_quickstart.ipynb](docs/notebooks/learning_quickstart.ipynb)**.

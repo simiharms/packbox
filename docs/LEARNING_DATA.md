@@ -1,0 +1,568 @@
+# knapsack learning data — the data platform
+
+knapsack 5 is handed out to users who review the packing and flag bad runs. Their flagged runs and labels become
+learning data on their computer at once, and — only with their consent, per submission — are sent to the knapsack team,
+where a collection server merges them into one central learning store. This page is for the data scientist who
+works with that store: what is in it (every table and field, with units), what each label means for training, the
+Python dataset API, exports, merging stores, model plugins, evaluation and model cards, the command line, and how to
+run the collection server behind HTTPS. The user-facing part (labelling, print feedback, the Model tab) is in
+[LEARNING.md](../LEARNING.md); an example notebook that runs against a synthetic store is
+[notebooks/learning_quickstart.ipynb](notebooks/learning_quickstart.ipynb).
+
+Everything here lives in `knapsack_learn.py` (the dataset API, training, plugins, the command line),
+`knapsack_share.py` (the opt-in client, standard library only) and `knapsack_collect.py` (the collection server and
+the merge, standard library only). pandas and pyarrow are optional: without pandas a table is a list of dicts, without
+pyarrow there is no Parquet export. The packer itself never needs any of it: it only logs a job and, when a model is
+activated, reads its bounded multipliers.
+
+## Contents
+
+1. [The store](#1-the-store) — folders and files of a learning folder or a central store
+2. [Labels and what they teach](#2-labels-and-what-they-teach) — the five label kinds, training pairs, the tier rule
+3. [The dataset API](#3-the-dataset-api) — tables as DataFrames, exports, merge
+4. [Tables](#4-tables) — every column with type, unit and meaning
+5. [Model plugins, evaluation, model cards](#5-model-plugins-evaluation-model-cards)
+6. [Command line](#6-command-line)
+7. [Sharing (the user's side)](#7-sharing-the-users-side)
+8. [The collection server](#8-the-collection-server) — run it, put it behind HTTPS, what it checks
+
+## 1. The store
+
+A store is a folder. The user's is `~/.knapsack/learning` (or `KNAPSACK_LEARN_DIR`, or the setting `learn_dir`); the
+central store of the collection server has the same layout, so every function below works on both.
+
+| path | content |
+|---|---|
+| `jobs/<id>.json` | one **job record** per packing job (or per "Label the current parts": a parts-only record). The id is the local time of logging and a hash, e.g. `20261019-014854-ff03dd`. |
+| `parts/<hash>.stl` | the part meshes of the job records, binary STL, stored once per content: `<hash>` is the first 16 hex digits of the SHA-1 of the file. These are the parts the users uploaded (the owner's statement: the learning set may use them; every user still consents before anything is sent). |
+| `labels.jsonl` | the human labels, one JSON object per line, appended (section 2) |
+| `models/<n>.json`, `models/<n>.card.json`, `model.json` | every trained model version, its model card, and the newest model |
+| `active` | present: the packer may use `model.json` (`Settings.use_learned` "auto") |
+| `install_id` | the random id of this install (32 hex digits), made when it first shares |
+| `share.json`, `outbox/`, `sent/` | sharing settings, submissions waiting to be sent, receipts of sent ones (user side) |
+| `submissions/<sha256>.json`, `incoming/` | receipts of accepted submissions, uploads in progress (central store) |
+| `DEMO` | marks a synthetic store made by `demo_store` (never real prints) |
+
+**A job record** (`knapsack_learn.job_record`, schema 3):
+
+```
+{"id", "schema": 3, "time", "name", "rulebook", "install" (central store only),
+ "settings": {"box": [x, y, z] mm, "gap" mm, "quality" 0-1, "priority", "emphasis": {look, accuracy, mechanical} %,
+              "material", "print_profile", "floor_mode", "run_time", "jump_1mm", "jump_5mm", "peak_x"},
+ "learned": null | {"version", "orient": {term: m}, "build": {term: m}}    # the multipliers the job was packed with
+ "parts": [{"key", "name", "mesh", "qty", "classes": [...], "dims": [x, y, z] mm, "quality",
+            "weights": {term: w},                      # rule-book goal weights of the orientation terms
+            "rules": {...},                            # the part's own requirements (face roles left out)
+            "candidates": [{"i", "R": 3x3, "terms": {term: value}, "pen"}],
+            "copies": [{"copy", "i", "lo": [x, y, z], "hi": [x, y, z], "R": 3x3, "t": [x, y, z]}]}],
+ "build": {"requested", "placed", "height_mm", "density": {"used", "box", ...}, "J",
+           "terms": {term: value},                     # raw build-score terms (objective.terms_raw)
+           "tiers": {"J0", "J1", "soft_cap"}, "jumps": {...}, "relaxed": [part names]}}
+```
+
+Conventions:
+
+* **Coordinates** in mm. A copy is the stored mesh turned and moved: `box = R · v + t` for every vertex `v` of
+  `parts/<mesh>.stl`; `lo` / `hi` are its bounding box in the build box (0 … X, 0 … Y, 0 … Z, Z up).
+* **Rotations**: `R` is 3 x 3, part coordinates to box coordinates; row 3 of `R` is the part axis that points up. The
+  Euler angles of the tables are scipy's `xyz` (extrinsic) in degrees, as in the report CSV:
+  `Rotation.from_euler("xyz", [rx, ry, rz], degrees=True).as_matrix()` gives `R` back.
+* **Weights, penalties and build terms are the rule book's**, without learned multipliers, even when the job was packed
+  with a model (that one is recorded in `learned`): a model is never trained on its own output.
+* **Candidates**: the best orientations of the part with distinct rule-book terms (Z spins share their terms), the
+  orientations of the placed copies, and (index `i >= 1000`) orientations the quality filter rejected that are worth
+  labelling. `pen = Σ_k w_k · term_k + 3 · (faces + load + holes)`.
+* **Orientation terms** (`knapsack_rules.ORIENT_TERMS`, learnable, each 0 = ideal to about 1):
+
+  | term | rule | level | meaning |
+  |---|---|---|---|
+  | `stair` | O-STAIR | L2 | Stair-stepping on shallow surfaces |
+  | `top` | O-CAPIL | L2 | Capillarity: small horizontal top areas |
+  | `last` | O-LAST | L2 | Finish with a small area (abraded tops, sinks) |
+  | `first` | O-FIRST | L2 | Start small |
+  | `xsec` | O-XSEC | L2 | The part's own cross-section changes gradually |
+  | `bleed` | O-BLEED | L2 | No big mass above a narrow base (thermal bleed) |
+  | `height` | O-HEIGHT | L2 | Minimise the part's Z dimension |
+  | `warp` | O-WARP | L2 | Flat & thin parts (warpage) |
+  | `long` | O-LONG | L2 | Thin & long parts |
+  | `longy` | O-LONGY | L2 | Long parts along Y |
+  | `cyl` | O-HOLES | L2 | Holes, pins and cylinders vertical |
+  | `smallup` | O-SMALL | L2 | Small features upside down |
+  | `thinwall` | O-THINWALL | L2 | Thin walls not vertical |
+  | `ribs` | O-RIBS | L2 | Ribs on large flat areas face down |
+  | `hollow` | O-HOLLOW | L2 | Hollow enclosed parts not flat (hot spots) |
+  | `dense` | O-DENSE | L2 | Dense parts at an angle |
+  | `tiger` | O-TIGER | L2 | PA12S / PA12W: few planes facing front or rear |
+  | `matsurf` | O-MATSURF | L2 | Material-specific horizontal faces |
+
+  and the **L1 terms** (`L1_TERMS`, the user's explicit requirements, fixed weight 3, never learned): `faces` (U-FACE,
+  face roles picked on the part), `load` (U-LOAD, main load axis in the XY plane), `holes` (U-HOLES, holes / threads
+  critical).
+* **Build-score terms** (`build.terms`, the uncompressed terms of J, rule-book weights; J units): `unplaced` (J0, 1000
+  per copy that did not fit), `quality` (Σ part quality x orientation penalty, holds the L1 terms and the J1 units of
+  relaxed copies), `height` (build height, scaled by scarcity), `jumps` (fused-area jumps, peaks, start and finish
+  against the reference area, P-JUMPS), `homog` (P-HOMOG, uneven part volume over the floor), `center` (P-CENTER),
+  `low` (P-LOW), `group` (U-GROUP: J1 units of grouped families and the rest of grouping). The engine compares layouts
+  by (copies not placed, J) with `J = J0 + J1 + 150 r / (150 + r)` and `r` the sum of the soft terms. Learnable:
+  `BUILD_TERMS` = height, jumps, homog, center, low.
+
+## 2. Labels and what they teach
+
+Every label has `id` (12 hex digits), `kind`, `job` (the job record it is about), `time` (ISO 8601, local), `schema`,
+and in a central store `install`. Notes and comments are cut at 500 / 1000 characters; unknown tags are dropped.
+
+| kind | given in | fields | teaches |
+|---|---|---|---|
+| `orient_pair` | Learning view, *Label orientations* | `part`, `mesh`, `ia`, `ib` (candidate indices), `Ra`, `Rb`, `winner` (`a`, `b`, `tie`, `both_bad`), `weights`, `terms_a`, `terms_b`, `defects`, `note` | a / b: one orientation pair (`tie`, `both_bad` teach nothing) |
+| `print` | Learning view, *Print feedback* | `part`, `copy`, `ok`, `defects` (`DEFECTS`), `note` | within a part: a copy that printed well beats a copy in another orientation whose defects point to terms the two orientations differ in |
+| `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds: the higher rating beats the lower |
+| `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment` | build pairs among the rated runs (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
+| `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's |
+
+The newest rating of a job counts (a run rated again counts once; a later flag without a rating keeps the earlier
+rating). Labels are written by `label_pair`, `label_print`, `label_build`, `flag_run(store, job_id, rating=None,
+reasons=(), comment="")` and `label_layout_edit(store, job_id, original, edited, moves, note="", source="result")`;
+each checks its input and returns the label id.
+
+**Training pairs** (the `pairs` table, `TrainingData`): every pair says "a is better than b" (`y` = 1; an orientation
+label can also say b: `y` = 0) as features `x` and a fixed offset `o`. The score difference with multipliers `m`
+(1 = the rule book) is `s = x · m + o`; `s > 0` means the model scores a better.
+
+* orientation pairs, features over `ORIENT_TERMS`: `x_k = w_k (term_b,k − term_a,k)`, `o = 3 Σ_L1 (term_b − term_a)`;
+* build pairs, features over `BUILD_TERMS`: `x_k = term_b,k − term_a,k` (raw build terms), `o` = the difference of the
+  other terms of J (unscaled).
+
+**The tier rule**: two layouts form a build pair only when they have the same J0 and J1. The engine ranks builds by J0
+first, then J1, and only then by the soft block, so between builds that differ in a part or a requirement unit the
+learnable soft terms decide nothing — such a pair would teach them something wrong. Pairs without a learnable
+difference (`d` < 0.05) are left out too.
+
+**What is never learned** (`NEVER_LEARNED`): the L0 hard constraints (box, gaps, detangling) and the cost of a part
+that does not fit (J0); the L1 part requirements (face roles, load axis, holes critical, grouping, the orientation lock,
+the J1 units); the orientation-quality and grouping terms of J. A model only yields multipliers of the learnable
+terms, each within 0.5-2x (`BOUNDS`).
+
+## 3. The dataset API
+
+```python
+import knapsack_learn as kl
+
+ds = kl.dataset("~/.knapsack/learning")          # or a Store, or the central store's folder
+ds.counts()                                       # {"jobs": 412, "parts": 1310, "candidates": 9822, ...}
+jobs = ds.table("jobs")                           # a pandas DataFrame when pandas is installed, else a list of dicts
+cand = ds.table("candidates", as_frame=False)     # always a list of dicts
+ds.export("out/", "parquet")                      # out/<table>.parquet + out/schema.json (csv, jsonl, parquet)
+kl.export_tables(store, "out/", "csv", ["jobs", "flags"])
+kl.merge_stores("central/", "install_a/", "submission.zip", "learning_export.zip")
+kl.schema_markdown()                              # the column documentation below, as Markdown
+kl.TABLE_DOC["copies"]                            # [(column, type, unit, meaning), ...]
+```
+
+Every function takes a `Store` or a folder (`kl.as_store`). A `Dataset` reads the store once; make a new one after new
+jobs or labels. Columns come in the documented order;
+`<term>` columns repeat for every term of the list the meaning names. Types: `str`, `int`, `float`, `bool`; a missing
+value is `None` / NaN. `schema.json` of an export holds the same documentation as the tables below.
+
+**Merge** (`merge_stores`, `knapsack_collect.merge`): sources are learning folders, exported zips
+(`knapsack_learn.py export`) or submission zips. Parts are deduplicated by content hash (their file name), jobs and
+labels by id; a job id that exists with other content keeps the first record (`jobs_conflict`); a label whose job is in
+neither store is skipped (`labels_unknown_job`). Every merged job and label carries the install id it came from
+(`install`): the source's `install_id` file or manifest, `--install`, else a new random id per source. Every record is
+checked as on the collection server; bad ones are skipped and reported (`--strict` refuses the whole source).
+
+## 4. Tables
+
+Generated from `knapsack_learn.TABLE_DOC` (`python knapsack_learn.py schema`); a unit test keeps this section and the
+code in step.
+
+<!-- schema:begin -->
+### jobs
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `job_id` | str |  | id of the job record (jobs/&lt;id&gt;.json): local time of logging + a hash |
+| `time` | str | ISO 8601 local time | when the job was logged |
+| `name` | str |  | job name (the output name; 'parts' for a parts-only record) |
+| `install` | str |  | random id of the install the record came from ('' = this computer; set by merge) |
+| `schema` | int |  | schema version of the record (SCHEMA) |
+| `rulebook` | str |  | rule book version that scored it |
+| `parts_only` | bool |  | a record of 'Label the current parts': candidates only, nothing packed |
+| `box_x_mm` | float | mm | build box X |
+| `box_y_mm` | float | mm | build box Y |
+| `box_z_mm` | float | mm | build box Z (build height) |
+| `gap_mm` | float | mm | minimum gap between parts |
+| `quality` | float | 0-1 | quality slider (0 = most parts, 1 = best orientation) |
+| `priority` | str |  | goal preset (balanced, look, accuracy, mechanical, custom) |
+| `emphasis_look` | float | % | custom goal mix: look &amp; feel |
+| `emphasis_accuracy` | float | % | custom goal mix: accuracy |
+| `emphasis_mechanical` | float | % | custom goal mix: mechanical |
+| `material` | str |  | material (PA12, PA12S, PA12W, PA12GB, PA12FR, TPU) |
+| `print_profile` | str |  | print profile (balanced, standard, fast) |
+| `floor_mode` | str |  | floor first: auto, always, off |
+| `run_time` | str |  | run time preset: normal, quick |
+| `jump_1mm` | float | share | fused-area jump limit within 1 mm (setting) |
+| `jump_5mm` | float | share | fused-area jump limit within 5 mm (setting) |
+| `peak_x` | float | x reference area | peak limit (setting) |
+| `requested` | int | copies | copies asked for |
+| `placed` | int | copies | copies placed |
+| `height_mm` | float | mm | used build height |
+| `density_used` | float | share | part volume / (box floor x used height) |
+| `density_box` | float | share | part volume / box volume |
+| `J` | float | J units | build score of the layout (rule-book weights, lower is better) |
+| `J0` | float | J units | J0 tier: 1000 per copy that did not fit |
+| `J1` | float | J units | J1 tier: part-requirement units (200 / 500) |
+| `soft_cap` | float | J units | the soft block's cap (Js = cap r / (cap + r)) |
+| `term_<k>` | float | J units | raw build-score term k (objective.terms_raw: uncompressed, rule-book weights), for every term the record holds: unplaced, quality, height, jumps, homog, center, low, group |
+| `jump_max_1mm` | float | share | largest interior fused-area change within 1 mm |
+| `jump_max_5mm` | float | share | largest interior fused-area change within 5 mm |
+| `peak_max` | float | x reference area | largest fused area per layer |
+| `onset_max` | float | x reference area | largest fused area in the first 3 mm |
+| `finish_max` | float | x reference area | largest fused area in the last 3 mm |
+| `area_ref_cm2` | float | cm² | reference area: part volume / compact height |
+| `jump_cost` | float | J units | raw thermal cost of the fused-area profile |
+| `jumps_ok` | bool |  | within the fused-area limits |
+| `relaxed_parts` | int | parts | parts with copies in a relaxed orientation |
+| `learned_version` | int |  | model version the job was packed with (None = the rule book) |
+| `n_parts` | int | parts | part types in the record |
+| `n_copies` | int | copies | copies placed (records) |
+| `n_labels` | int | labels | labels of the job (every kind) |
+| `flagged` | bool |  | the run has a run_flag label |
+| `flag_rating` | int | 1-5 | newest rating of the run in the Result step (run_flag) |
+| `print_rating` | int | 1-5 | newest rating of the printed build (print feedback) |
+
+### parts
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `job_id` | str |  | job record |
+| `install` | str |  | provenance (see jobs) |
+| `part` | str |  | part key in the job (the app's part id or the name) |
+| `name` | str |  | part name |
+| `mesh` | str |  | SHA-1 prefix of the mesh file parts/&lt;mesh&gt;.stl |
+| `mesh_stored` | bool |  | the mesh file is in the store |
+| `qty` | int | copies | copies asked for |
+| `classes` | str |  | part classes, space separated (plate, long_thin, dense, hollow, ...) |
+| `dim_x_mm` | float | mm | size as imported, X |
+| `dim_y_mm` | float | mm | size as imported, Y |
+| `dim_z_mm` | float | mm | size as imported, Z |
+| `quality` | float | 0-1 | quality used for the part |
+| `rules` | str | JSON | the part's own rules (face roles left out) |
+| `n_candidates` | int |  | candidate orientations logged |
+| `n_copies` | int | copies | copies placed |
+| `w_<term>` | float |  | rule-book goal weight of orientation term &lt;term&gt;, for every term of ORIENT_TERMS |
+
+### candidates
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `job_id` | str |  | job record |
+| `install` | str |  | provenance |
+| `part` | str |  | part key |
+| `mesh` | str |  | mesh hash |
+| `i` | int |  | candidate index (&gt;= 1000: an orientation the quality filter rejected, for labelling) |
+| `rejected` | bool |  | i &gt;= 1000 |
+| `pen` | float | penalty | rule-book penalty: sum of w_&lt;term&gt; x t_&lt;term&gt; + 3 x the L1 terms |
+| `best` | bool |  | the part's lowest-penalty candidate |
+| `up_x` | float |  | the part axis that points up (+Z of the box) in this orientation, X (row 3 of R) |
+| `up_y` | float |  | ... Y |
+| `up_z` | float |  | ... Z |
+| `R` | str | JSON 3x3 | rotation, part coordinates -&gt; box coordinates |
+| `n_copies` | int | copies | copies placed in this candidate |
+| `t_<term>` | float | 0 .. ~1 | rule-book term value, for every term of ORIENT_TERMS and L1_TERMS |
+
+### copies
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `job_id` | str |  | job record |
+| `install` | str |  | provenance |
+| `part` | str |  | part key |
+| `mesh` | str |  | mesh hash |
+| `copy` | int |  | copy number (as in the STEP / 3MF names) |
+| `copy_name` | str |  | &lt;part name&gt;_&lt;copy&gt; |
+| `i` | int |  | candidate orientation of the copy |
+| `pen` | float | penalty | rule-book penalty of that candidate |
+| `lo_x` | float | mm | bounding box minimum, box coordinates |
+| `lo_y` | float | mm | ... |
+| `lo_z` | float | mm | ... (height of the copy's bottom) |
+| `hi_x` | float | mm | bounding box maximum |
+| `hi_y` | float | mm | ... |
+| `hi_z` | float | mm | ... |
+| `tx` | float | mm | translation of the copy (schema &gt;= 3; box = R x mesh + t) |
+| `ty` | float | mm | ... |
+| `tz` | float | mm | ... |
+| `rx_deg` | float | deg | rotation as xyz Euler angles (as in the report CSV) |
+| `ry_deg` | float | deg | ... |
+| `rz_deg` | float | deg | ... |
+| `R` | str | JSON 3x3 | rotation (schema &gt;= 3: of the copy; schema 2: of its candidate) |
+
+### labels
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `label_id` | str |  | label id |
+| `kind` | str |  | orient_pair, print, build, run_flag, layout_edit |
+| `time` | str | ISO 8601 | when it was given |
+| `job_id` | str |  | the job it is about |
+| `install` | str |  | provenance |
+| `schema` | int |  | schema when it was written |
+| `part` | str |  | part key (orient_pair, print) |
+| `copy` | int |  | copy number (print) |
+| `winner` | str |  | orient_pair: a, b, tie, both_bad |
+| `rating` | int | 1-5 | build / run_flag rating |
+| `ok` | bool |  | print: the copy printed well |
+| `defects` | str |  | defect tags, space separated (DEFECTS, BUILD_DEFECTS) |
+| `reasons` | str |  | run_flag reasons, space separated (FLAG_REASONS) |
+| `source` | str |  | layout_edit: result or training |
+| `n_moves` | int |  | layout_edit: moves |
+| `note` | str |  | note or comment |
+| `data` | str | JSON | the whole label |
+
+### pairs
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `model` | str |  | orient (orientation multipliers) or build (build-score multipliers) |
+| `source` | str |  | the label kind behind the pair: orient_pair, print, build, run_flag, layout_edit |
+| `label_id` | str |  | label id(s), space separated |
+| `job_a` | str |  | job of the better side |
+| `job_b` | str |  | job of the worse side |
+| `part` | str |  | part key (orientation pairs) |
+| `group` | str |  | cross-validation group (the part's mesh / the better build's job) |
+| `y` | float |  | 1 = a is better (orientation labels can say b: 0) |
+| `offset` | float |  | fixed part of the score difference (L1 terms, unscaled J terms) |
+| `d` | float |  | sum of \|term differences\| |
+| `xo_<term>` | float |  | orientation pairs: w_k (term_b,k - term_a,k), for every term of ORIENT_TERMS |
+| `xb_<term>` | float | J units | build pairs: term_b,k - term_a,k, for every term of BUILD_TERMS |
+
+### flags
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `label_id` | str |  | run_flag label |
+| `time` | str | ISO 8601 | when |
+| `job_id` | str |  | job |
+| `install` | str |  | provenance |
+| `rating` | int | 1-5 | rating (None = flagged without one) |
+| `reasons` | str |  | reasons, space separated |
+| `reason_<r>` | bool |  | the flag names reason &lt;r&gt;, for every reason of FLAG_REASONS |
+| `comment` | str |  | the user's comment |
+| `n_edits` | int |  | layout edits of the job |
+| `placed` | int | copies | copies placed in the run |
+| `requested` | int | copies | copies asked for |
+| `height_mm` | float | mm | used height of the run |
+
+### edits
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `label_id` | str |  | layout_edit label |
+| `time` | str | ISO 8601 | when |
+| `job_id` | str |  | job |
+| `install` | str |  | provenance |
+| `source` | str |  | result (Result step) or training (training box) |
+| `n_moves` | int |  | moves of the edit |
+| `n_parts` | int | copies | copies in the edited layout |
+| `note` | str |  | the user's note |
+| `J_orig` | float | J units | J of the packer's layout |
+| `J_edit` | float | J units | J of the edited layout |
+| `dJ` | float | J units | J_edit - J_orig |
+| `J0_orig` | float | J units | J0 of the packer's layout |
+| `J0_edit` | float | J units | J0 edited |
+| `J1_orig` | float | J units | J1 of the packer's layout |
+| `J1_edit` | float | J units | J1 edited |
+| `pair` | bool |  | usable as a build pair (raw terms, same J0 and J1, a difference in BUILD_TERMS) |
+| `dterm_<k>` | float | J units | raw build-score term k, edited - original (objective.terms_raw) |
+<!-- schema:end -->
+
+## 5. Model plugins, evaluation, model cards
+
+A model is a **plugin**: a class with `fit(data)` and `predict(data=None)`. `fit` gets a `TrainingData` (the training
+pairs per kind, `data.arrays("orient")` → `(X, y, o)` as numpy arrays, `data.terms["orient"]` the term names,
+`data.sources(kind)`, `data.groups(kind)`, `data.store` for more features via `kl.dataset(data.store)`) and returns
+self; `predict` returns the multipliers `{"orient": {term: m}, "build": {term: m}}` (terms left out stay 1). The
+framework keeps only learnable terms, finite and within `BOUNDS` (`kl.bounded`), so a plugin can never switch a rule
+off or touch an L0 / L1 term — and the packer reads nothing but these multipliers. `BradleyTerryModel` is the default
+(the Bradley-Terry / logistic fit: first one scale with every multiplier 1, then the log multipliers with an L2 pull
+towards the rule book); `RuleBookModel` (every multiplier 1) is the baseline.
+
+```python
+import numpy as np
+import knapsack_learn as kl
+
+class SignMean(kl.LearnModel):
+    """multiplier per term = exp(step x the mean signed direction in which the labels push the term)"""
+    name, version = "sign_mean", "1"
+
+    def __init__(self, step=0.6):
+        super().__init__(step=step)
+        self.m = {}
+
+    def fit(self, data):
+        for kind in data.KINDS:                                   # "orient", "build"
+            if data.n(kind):
+                X, y, o = data.arrays(kind)
+                t = np.where(y > 0.5, 1.0, -1.0)                  # +1: a is better
+                g = (X * t[:, None]).mean(0) / (np.abs(X).mean(0) + 1e-9)
+                self.m[kind] = {k: float(np.exp(self.params["step"] * v)) for k, v in zip(data.terms[kind], g)
+                                if abs(v) > 1e-9}
+        return self
+
+    def predict(self, data=None):
+        return {k: dict(v) for k, v in self.m.items()}
+
+kl.register_model(SignMean)                    # train(model="sign_mean"), --model sign_mean
+kl.evaluate(store, SignMean)                   # agreement of the plugin vs the plain rule book
+m = kl.train(store, model=SignMean)            # a new model version with its model card
+kl.as_store(store).set_active(True)            # the packer uses it (Settings.use_learned "auto")
+```
+
+From the command line a plugin is `--model module:Class` (imported from `sys.path`: your own code — never anything
+from a store or a submission).
+
+**train** (`kl.train(store, log=print, model=None)`) fits the orientation multipliers from `MIN_PAIRS` = 20 pairs and the
+build multipliers from `MIN_BUILDS` = 8 rated builds, rated runs and layout-edit pairs; below both it trains nothing.
+Each model is saved as the next version `models/<n>.json` (and `model.json`) with `orient`, `build`, `data` (counts per
+source), `metrics`, `evaluation` and `plugin` (`name`, `version`, `cls`, `params`, `info`).
+
+**evaluate** (`kl.evaluate(store, model=None, folds=5, seed=0)`) per kind (`orient`, `build`): `n` pairs,
+`agreement_rulebook` (share of pairs in which the better side also scores better with every multiplier 1),
+`agreement_fit` (the plugin fitted on all pairs), `agreement_cv` (cross-validated from 30 pairs; folds by group — a
+part's pairs, a build's pairs stay together — or by pair when there are fewer groups than folds), `by_source` and the
+bounded `multipliers`. Agreement is measured with the bounded multipliers, as the packer would use them; a tie counts
+as a miss.
+
+**The model card** (`models/<n>.card.json`, `store.card(n)`, `python knapsack_learn.py card N`): the plugin, the rule
+book version, the data it learned from (jobs, installs, labels per kind, time range, training pairs per source), the
+evaluation, the multipliers, the intended use, what it may never change (`NEVER_LEARNED`) and its limitations.
+`import_model(store, path)` takes a model trained elsewhere (e.g. on the central store) over as a new version of a
+user's store — only its bounded learnable multipliers.
+
+## 6. Command line
+
+```
+python knapsack_learn.py [--dir DIR] COMMAND        (--dir also after the command; default the user's folder)
+  status                          counts, folder, active model
+  train [--model NAME|module:Class]
+  activate on|off                 let the packer use the newest model
+  pairs [N]                       the next orientation pairs worth labelling
+  export FILE.zip                 the whole learning folder (without the sharing settings and queue)
+  tables                          row counts of the tables
+  export-tables OUT [--format csv|jsonl|parquet] [--tables jobs,flags]
+  schema [--tables ...]           the column documentation (Markdown)
+  merge SRC... [--install ID]     merge folders / exported zips / submission zips into --dir
+  evaluate [--model ...] [--folds 5] [--seed 0]
+  card [VERSION]  |  models  |  import-model FILE
+  flag JOB [--rating N] [--reason R ...] [--comment TEXT]
+  share status|config|on|off|send|retry|clear [JOBS...] [--url URL --token TOKEN] [--all] [--yes]
+  demo OUT [--seed N] [--overwrite]   a synthetic store (labels drawn from a hidden truth; not real prints)
+
+python knapsack_collect.py token | serve ... | merge SRC... --dir CENTRAL [--install ID] [--strict] | status --dir CENTRAL
+```
+
+## 7. Sharing (the user's side)
+
+Sharing is **off by default** and needs two things: a collection server set up for the install, and the user's
+consent for each submission.
+
+* **Setting** `share_url` + `share_token`, the first source that sets a URL wins: the environment variables
+  `KNAPSACK_SHARE_URL` / `KNAPSACK_SHARE_TOKEN` (the app's `--share-url` / `--share-token` set them for its session);
+  the learning folder's `share.json` (`python knapsack_learn.py share config --url https://… --token …`); a
+  `knapsack_share.json` next to `knapsack_share.py` (`{"share_url": …, "share_token": …}` — put it into the build you
+  hand out). `share.json` `{"enabled": false}` (`share off`) switches sharing off whatever the others say. The URL must
+  be `https://` (plain http only for 127.0.0.1 / localhost); `/submit` is appended.
+* **Consent**: the Rate / flag dialog of the Result step shows the consent box only when sharing is set up. It says
+  plainly what is sent (`knapsack_share.WHAT_IS_SENT`): the part geometry and names, the job settings, the layout with
+  the build figures, the user's labels of the run, and a random id of the install — no name, e-mail, computer name or
+  file path. The box is unticked every time; nothing is sent without it. On the command line `share send` needs
+  `--yes`.
+* **Submission**: a zip with `manifest.json` (format, version, install id, consent with its version and time, SHA-256
+  and size of every entry), `jobs/<id>.json`, `parts/<hash>.stl` and `labels.jsonl` — the shared jobs with their labels
+  not sent yet; job records and meshes already sent are left out. It is checked with the server's own checks before it
+  is queued (at most 100 MB).
+* **Outbox**: submissions wait in `<learning folder>/outbox` and are sent at once; offline or on a server error they
+  are retried with a growing delay (1 min, 2, 4, … 6 h; the app looks every 2 minutes and at its start). A submission
+  the server refuses for its content (HTTP 400, 411, 413, 415, 422) is kept as *rejected* and not retried; a wrong
+  token or address is retried, so a fixed setting sends what waited. A sent one leaves a receipt in `sent/`.
+* App endpoints: `POST /api/job/<id>/flag {rating?, reasons[], comment, share?, consent?}` (stores the label at once,
+  logs the job first if it was packed with learning off; with `share` and `consent` and a server set up it queues the
+  run), `GET /api/share/status`, `POST /api/share/send {consent: true, jobs: [...] | all: true}` (`{}` sends the
+  outbox now), `POST /api/share/clear {rejected_only?}`.
+
+## 8. The collection server
+
+`knapsack_collect.py` (Python standard library only) receives submissions and merges them into a central store.
+
+```
+python knapsack_collect.py token > /etc/knapsack/collect.token          # a new random submission token
+python knapsack_collect.py serve --dir /srv/knapsack/central --token-file /etc/knapsack/collect.token \
+                                 --port 8790 [--host 127.0.0.1] [--max-mb 100] [--keep-zips]
+python knapsack_collect.py status --dir /srv/knapsack/central
+python knapsack_learn.py --dir /srv/knapsack/central train               # train on everything merged so far
+```
+
+The token can also come from `KNAPSACK_COLLECT_TOKEN` or `--token` (visible in the process list: prefer the file). It
+must be at least 16 characters. Endpoints: `POST /submit` (`Authorization: Bearer <token>`, `Content-Type:
+application/zip`, `Content-Length` at most `--max-mb`; answers `{"ok", "duplicate", "submission", "merged": {counts}}`;
+the same zip again is answered as a duplicate), `GET /health` (no token), `GET /status` (token: counts).
+
+**Behind HTTPS.** The server speaks plain HTTP and binds 127.0.0.1 by default; put a TLS reverse proxy in front and
+give the users `https://collect.example.com` as `share_url`. With Caddy (certificates automatic):
+
+```
+collect.example.com {
+    request_body {
+        max_size 100MB
+    }
+    reverse_proxy 127.0.0.1:8790
+}
+```
+
+(Caddy writes no access log unless a `log` directive asks for one.) With nginx:
+
+```
+server {
+    listen 443 ssl;
+    server_name collect.example.com;
+    ssl_certificate     /etc/letsencrypt/live/collect.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/collect.example.com/privkey.pem;
+    access_log off;                          # no client addresses (provenance is the random install id only)
+    client_max_body_size 100m;
+    location ~ ^/(submit|health|status)$ {
+        proxy_pass http://127.0.0.1:8790;
+        proxy_read_timeout 120s;
+    }
+    location / { return 404; }
+}
+```
+
+A systemd unit keeps it running:
+
+```
+[Service]
+User=knapsack
+ExecStart=/usr/bin/python3 /opt/knapsack/knapsack_collect.py serve --dir /srv/knapsack/central --token-file /etc/knapsack/collect.token
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/knapsack/central
+```
+
+**What it checks — every submission is treated as hostile.** It is never extracted by its own paths and nothing in it
+is executed or imported. Only the entry names `manifest.json`, `labels.jsonl`, `jobs/<id>.json` and
+`parts/<16 hex>.stl` are accepted (any other name, `..`, an absolute path, a backslash, a duplicate, a symbolic link
+or an encrypted entry refuses the whole submission); only stored or deflated entries; the body, the number of entries,
+each entry, the total and the compression ratio are capped (`LIMITS`). JSON is parsed as UTF-8 with finite numbers only
+(no NaN / Infinity / 1e999), nesting and string lengths capped, and checked field by field: every field the dataset
+API, training and the Learning view read has its type. A mesh must be a binary STL whose size matches its triangle
+count (at most 3 million), with finite coordinates within ±100 m, and whose SHA-1 is its file name. Every entry must
+match the SHA-256 of the manifest, and the manifest must record the user's consent. A submission is merged all or
+nothing. At most four uploads are taken at a time; a merge holds a lock file per store.
+
+**Provenance** is the random per-install id of the manifest: every job and label of a submission is recorded with it,
+whatever a record claims, and a label may only be about a job of the same install (`labels_foreign_job` otherwise).
+The server never stores an IP address or an e-mail address; its log has neither (`submissions/<sha256>.json` holds the
+install id, the app and rule-book versions, the consent version and time, the job ids and the merge counts).
+
+**Training on the central store** is the same as on a user's: `python knapsack_learn.py --dir CENTRAL train`, then hand
+the model file out (`import-model` on an install, then `activate on`), or ship it in a build.

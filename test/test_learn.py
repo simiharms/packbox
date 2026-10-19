@@ -186,6 +186,13 @@ class TestTables(Base):
         for name in kl.TABLES:
             self.assertIn(f"### {name}", md)
 
+    def test_docs_in_step(self):
+        """docs/LEARNING_DATA.md holds the generated column documentation (python knapsack_learn.py schema)"""
+        doc = (Path(__file__).resolve().parents[1] / "docs" / "LEARNING_DATA.md").read_text(encoding="utf-8")
+        a, b = "<!-- schema:begin -->", "<!-- schema:end -->"
+        self.assertEqual(doc[doc.index(a) + len(a):doc.index(b)].strip(), kl.schema_markdown().strip(),
+                         "docs/LEARNING_DATA.md: paste the output of 'python knapsack_learn.py schema' between the markers")
+
     def test_table_contents(self):
         ds = kl.dataset(self.demo)
         jobs = {r["job_id"]: r for r in ds.rows("jobs")}
