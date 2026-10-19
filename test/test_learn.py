@@ -92,6 +92,7 @@ class TestFlag(Base):
         ids = []
         for k, (h, j) in enumerate(((40, 2), (60, 6), (50, 4))):
             rec = self.demo.job(self.job_ids(self.demo)[k])
+            rec.pop("install", None)                                     # a local store's records: one install
             rec["build"]["terms"] = dict(objective(height=h, jumps=j)["terms_raw"])
             rec["build"]["tiers"] = dict(J0=0.0, J1=0.0, soft_cap=150.0)
             st.log_job(rec)
@@ -112,6 +113,49 @@ class TestFlag(Base):
         self.assertFalse([r for r in rows if r["kind"] == "build"])      # one printed build: no pair, never mixed
         s = st.stats()
         self.assertEqual((s["flags"], s["flagged_jobs"], s["rated_runs"]), (3, 3, 2))
+
+
+class TestRatedPairs(Base):
+    def test_pairs_within_an_install_and_a_window(self):
+        """rated runs pair only within one install (rating scales differ) and each with the next RATED_WINDOW rated
+        runs: the pairs grow with N, not N^2; the tables other than 'pairs' never build them"""
+        from unittest import mock
+        st = kl.Store(self.tmp / "rated_many").ensure()
+        base = self.demo.job(self.job_ids(self.demo)[0])
+        rng = np.random.default_rng(0)
+        n, installs, lines = 240, 4, []
+        for i in range(n):
+            rec = json.loads(json.dumps(base))
+            rec.update(id=f"20261019-{i:06d}-rated0", install=f"{i % installs:032x}")
+            rec["build"].update(terms={k: float(rng.uniform(1, 60)) if k in kl.BUILD_TERMS else 0.0 for k in
+                                       ("unplaced", "quality", "height", "jumps", "homog", "center", "low", "group")},
+                                tiers=dict(J0=0.0, J1=0.0, soft_cap=150.0))
+            st.log_job(rec)
+            lines.append(json.dumps(dict(id=f"{i:012x}", kind="run_flag", job=rec["id"], rating=int(rng.integers(1, 6)),
+                                         reasons=[], comment="", time="2026-10-19T12:00:00", schema=3,
+                                         install=rec["install"])))
+        (st.root / "labels.jsonl").write_text("\n".join(lines) + "\n")
+        rows, c = kl._build_rows(st)
+        self.assertEqual(c["rated_runs"], n)
+        inst = {r: st.job(r)["install"] for r in {x["job"] for x in rows} | {x["job_b"] for x in rows}}
+        self.assertTrue(rows and all(inst[r["job"]] == inst[r["job_b"]] for r in rows))     # never across installs
+        self.assertLessEqual(len(rows), n * kl.RATED_WINDOW)
+        per = n // installs
+        self.assertLessEqual(len(rows), installs * per * (per - 1) // 2)
+        with mock.patch.object(kl.TrainingData, "from_store", side_effect=AssertionError("pairs built")):
+            ds = kl.dataset(st)
+            self.assertEqual(len(ds.rows("jobs")), n)
+            self.assertEqual(len(ds.rows("flags")), n)
+        self.assertEqual(len(kl.dataset(st).rows("pairs")), len(rows))
+        small = kl.Store(self.tmp / "rated_few").ensure()                   # up to RATED_WINDOW + 1 runs: every pair
+        for line in lines[:kl.RATED_WINDOW + 1:installs]:
+            r = json.loads(line)
+            small.log_job(st.job(r["job"]))
+            with open(small.root / "labels.jsonl", "a") as fh:
+                fh.write(line + "\n")
+        rated = [json.loads(x)["rating"] for x in lines[:kl.RATED_WINDOW + 1:installs]]
+        self.assertEqual(len(kl._build_rows(small)[0]),
+                         sum(1 for i in range(len(rated)) for j in range(i + 1, len(rated)) if rated[i] != rated[j]))
 
 
 class TestEdit(Base):
@@ -445,14 +489,15 @@ class TestPlugins(Base):
         self.assertIn("no model trained", lines[0])
 
     def test_evaluate(self):
-        ev = kl.evaluate(self.demo, kl.RuleBookModel)
+        demo = kl.demo_store(self.tmp / "ev_demo", seed=1, jobs=24)     # build pairs only within an install: 50
+        ev = kl.evaluate(demo, kl.RuleBookModel)
         for kind in ("orient", "build"):
             e = ev[kind]
             self.assertGreaterEqual(e["n"], kl.CV_MIN)
             self.assertEqual(e["agreement_fit"], e["agreement_rulebook"])
             self.assertEqual(e["agreement_cv"], e["agreement_rulebook"])
             self.assertEqual(e["folds"], kl.CV_FOLDS)
-        bt = kl.evaluate(self.demo)
+        bt = kl.evaluate(demo)
         self.assertEqual(bt["model"], "bradley_terry")
         o = bt["orient"]
         self.assertIsNotNone(o["agreement_cv"])
@@ -460,7 +505,7 @@ class TestPlugins(Base):
         self.assertIn("orient_pair", o["by_source"])
         self.assertTrue({"run_flag", "layout_edit"} <= set(bt["build"]["by_source"]))
         self.assertGreaterEqual(o["agreement_fit"], o["agreement_rulebook"] - 0.05)
-        self.assertEqual(kl.evaluate(self.demo), bt)                     # deterministic
+        self.assertEqual(kl.evaluate(demo), bt)                     # deterministic
 
 
 class TestMisc(Base):

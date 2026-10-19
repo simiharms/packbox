@@ -84,6 +84,8 @@ BETA_MIN = dict(orient=1.0, build=0.1)   # ... but at least this per unit of pen
                                          # with the rule book still teach the multipliers
 MIN_PAIRS = 20                   # orientation pairs needed before a model is trained
 MIN_BUILDS = 8                   # rated builds / rated runs / layout-edit pairs needed before build-score multipliers
+RATED_WINDOW = 32                # a rated build / run pairs with the next 32 rated ones of its install (by time): the
+#                                  pairs grow with N, not N^2, and a user's rating scale is compared with itself
 CV_MIN, CV_FOLDS = 30, 5         # cross-validation from 30 pairs, 5 folds
 MIN_DIFF = 0.05                  # term difference below which two orientations teach nothing (Z spins, near-duplicates)
 LEVERAGE = (0.9, 2.0)            # the default fit scales a pair down to at most 2 x the 90th percentile of the pairs'
@@ -864,27 +866,38 @@ def _rated_rows(store, ratings, kind, recs):
     """build pairs of rated layouts (the higher rating is the better): x_k = term_b,k - term_a,k over BUILD_TERMS,
     offset = the difference of the other (unscaled) terms of J. Only pairs with the same J0 and J1: the engine ranks
     two builds by J0, then J1, and only then by Js(r), which rises with r - so the multipliers inside r decide nothing
-    between builds that differ in a part or an L1 unit, and the raw soft terms must not be fitted against them."""
-    rated = []
+    between builds that differ in a part or an L1 unit, and the raw soft terms must not be fitted against them. Only
+    pairs within one install (a central store holds many users, whose rating scales differ), each rated layout with
+    the next RATED_WINDOW of its install in time (job ids start with the time): N rated layouts give at most
+    N x RATED_WINDOW pairs, every pair while there are at most RATED_WINDOW + 1."""
+    rated = {}
+    n = 0
     for jid, r in ratings.items():
         if jid not in recs:
             recs[jid] = store.job(jid)
-        b = (recs[jid] or {}).get("build") or {}
+        rec = recs[jid] or {}
+        b = rec.get("build") or {}
         terms = b.get("terms") or {}
         if terms and r.get("rating") is not None:
-            rated.append((int(r["rating"]), terms, _tier(b), jid, str(r.get("id"))))
+            rated.setdefault(str(rec.get("install") or ""), []).append(
+                (int(r["rating"]), terms, _tier(b), jid, str(r.get("id"))))
+            n += 1
     rows = []
-    for i in range(len(rated)):
-        for j in range(len(rated)):
-            if rated[i][0] > rated[j][0] and _same_tier(rated[i][2], rated[j][2]):
-                ta, tb = rated[i][1], rated[j][1]
+    for runs in rated.values():
+        runs.sort(key=lambda e: e[3])
+        for i in range(len(runs)):
+            for j in range(i + 1, min(len(runs), i + 1 + RATED_WINDOW)):
+                a, b = (runs[i], runs[j]) if runs[i][0] > runs[j][0] else (runs[j], runs[i])
+                if a[0] == b[0] or not _same_tier(a[2], b[2]):
+                    continue
+                ta, tb = a[1], b[1]
                 x = np.array([float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in BUILD_TERMS])
                 if np.abs(x).sum() > 1e-9:
                     rows.append(dict(x=x, y=1.0, kind=kind, o=sum(float(tb.get(k, 0.0)) - float(ta.get(k, 0.0))
                                                                 for k in set(ta) | set(tb) if k not in BUILD_TERMS),
-                                     group=rated[i][3], label=f"{rated[i][4]} {rated[j][4]}", job=rated[i][3],
-                                     job_b=rated[j][3], part="", d=float(np.abs(x).sum())))
-    return rows, len(rated)
+                                     group=a[3], label=f"{a[4]} {b[4]}", job=a[3], job_b=b[3], part="",
+                                     d=float(np.abs(x).sum())))
+    return rows, n
 
 
 def _edit_pair(r):
@@ -1030,8 +1043,8 @@ class TrainingData:
         self.terms = dict(self.TERMS)
 
     @classmethod
-    def from_store(cls, store):
-        lab = store.labels()
+    def from_store(cls, store, labels=None):
+        lab = store.labels() if labels is None else labels
         brows, counts = _build_rows(store, lab)
         return cls(dict(orient=_orient_rows(store, lab), build=brows), store, counts)
 
@@ -1580,7 +1593,7 @@ class Dataset:
 
     def __init__(self, store):
         self.store = as_store(store)
-        self._rows, self._loaded = {}, False
+        self._rows, self._loaded, self._data = {}, False, None
 
     def _load(self):
         if self._loaded:
@@ -1588,10 +1601,17 @@ class Dataset:
         st = self.store
         self.recs = [r for r in (st.job(f.stem) for f in st.job_files()) if r is not None]
         self.labels = st.labels()
-        self.data = TrainingData.from_store(st)
         pdir = st._p("parts")
         self.meshes = {f.stem for f in pdir.glob("*.stl")} if pdir.exists() else set()
         self._loaded = True
+
+    @property
+    def data(self):
+        """the training pairs (TrainingData) - built only for the 'pairs' table"""
+        if self._data is None:
+            self._load()
+            self._data = TrainingData.from_store(self.store, self.labels)
+        return self._data
 
     # ---- row builders
     def _jobs(self):

@@ -34,7 +34,7 @@ is wrong (bad orientation, bad packing density, parts too close, thermal / fused
 slow, other) and a comment. Save stores it at once as a label of the run in the learning folder (`run_flag`); nothing
 goes over the network. A run whose layout you edited and saved is rated as the packer's run (the learning record keeps
 the packed layout; the edit is its own `layout_edit` label). A rating trains the build-score multipliers like a rated
-print (pairs among the rated runs with the same J0 and J1); the orientation pairs of a run flagged for a bad
+print (pairs among your rated runs with the same J0 and J1, each with the next 32 in time); the orientation pairs of a run flagged for a bad
 orientation are offered for labelling first. A layout you improve by hand (the Result step's layout editor, or a
 training box of the Learning view) is stored as a `layout_edit` label: the edited layout beats the packer's.
 

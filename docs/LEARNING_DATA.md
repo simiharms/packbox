@@ -115,8 +115,8 @@ and in a central store `install`. Notes and comments are cut at 500 / 1000 chara
 |---|---|---|---|
 | `orient_pair` | Learning view, *Label orientations* | `part`, `mesh`, `ia`, `ib` (candidate indices), `Ra`, `Rb`, `winner` (`a`, `b`, `tie`, `both_bad`), `weights`, `terms_a`, `terms_b`, `defects`, `note` | a / b: one orientation pair (`tie`, `both_bad` teach nothing) |
 | `print` | Learning view, *Print feedback* | `part`, `copy`, `ok`, `defects` (`DEFECTS`), `note` | within a part: a copy that printed well beats a copy in another orientation whose defects point to terms the two orientations differ in |
-| `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds: the higher rating beats the lower |
-| `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment` | build pairs among the rated runs (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
+| `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds of one install: the higher rating beats the lower |
+| `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment` | build pairs among the rated runs of one install (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
 | `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's |
 
 The newest rating of a job counts (a run rated again counts once; a later flag without a rating keeps the earlier
@@ -133,6 +133,11 @@ label can also say b: `y` = 0) as features `x` and a fixed offset `o`. The score
   record is gone);
 * build pairs, features over `BUILD_TERMS`: `x_k = term_b,k − term_a,k` (raw build terms), `o` = the difference of the
   other terms of J (unscaled).
+
+**Rated layouts pair within one install**: a central store holds many users, whose rating scales differ, so a rated
+build or run forms pairs only with rated ones of the same install, each with the next `RATED_WINDOW` = 32 of its kind
+in time (job ids start with the time). N rated layouts give at most 32 N pairs instead of N² / 2; up to 33 of them
+still pair every one with every other. Only the `pairs` table builds the pairs (the other tables never do).
 
 **The tier rule**: two layouts form a build pair only when they have the same J0 and J1. The engine ranks builds by J0
 first, then J1, and only then by the soft block, so between builds that differ in a part or a requirement unit the
