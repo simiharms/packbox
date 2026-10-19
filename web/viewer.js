@@ -1,7 +1,9 @@
 /* 3D viewer of the knapsack app (Z up, mm): used by the stage (preview, build room, result) and the part popup.
    Rendering: smooth shading with creased normals, crisp feature edges, a headlight that follows the camera and
    ambient occlusion ("depth shading", three r160 GTAOPass) so cavities and fine edges stay readable. Frames are drawn
-   on demand; the AO pass runs once the camera rests, so orbiting stays fast on big builds. */
+   on demand; the AO pass runs once the camera rests, so orbiting stays fast on big builds.
+   Section (v5): the parts below the cut turn pale and see-through with their feature edges, every cut face is a real
+   cap in a bright version of its part colour with a thick contour (web/section.js). */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -10,6 +12,10 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { sliceMesh, sectionColors, LOOK } from './section.js';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 export { THREE };
@@ -134,7 +140,14 @@ export class Viewer {
     this.M = {                                                      // build box, floor grid, section plane (theme colours)
       box: new THREE.LineBasicMaterial(), box2: new THREE.LineDashedMaterial({ dashSize: 6, gapSize: 5 }),
       grid: new THREE.LineBasicMaterial(), plate: new THREE.LineBasicMaterial(), secEdge: new THREE.LineBasicMaterial(),
-      secFill: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }) };
+      // the plane's tint stays behind the caps that lie in it (polygon offset)
+      secFill: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 }) };
+    // section look (v5): pale see-through bodies (a mix towards white in the part shader), caps and contours per colour
+    this.U = { paleAmt: { value: 0 }, paleTo: { value: new THREE.Color(1, 1, 1) } };
+    this.capGroup = new THREE.Group(); this.capGroup.visible = false;
+    this.capMats = new Map(); this.lineMats = new Map(); this.edgeMats = new Map();
+    this.secSig = null; this.secAt = 0; this.secPending = false;
     this.persp = new THREE.PerspectiveCamera(30, 1, 1, 200000);
     this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -50000, 50000);   // frustum in px, zoom = px per mm
     this.camera = opt.ortho ? this.ortho : this.persp;
@@ -155,6 +168,7 @@ export class Viewer {
     this.content = new THREE.Group(); scene.add(this.content);
     this.overlay = new THREE.Group(); scene.add(this.overlay);         // highlights, axis arrows (not framed, not picked)
     this.sectionGroup = new THREE.Group(); this.sectionGroup.visible = false; scene.add(this.sectionGroup);
+    scene.add(this.capGroup);                                        // caps and contours, world coordinates (not framed, not picked)
     this.plane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
     this.section = { pinned: false, temp: null, h: 0 }; this.clipOn = null;
     this.frameMode = opt.frameMode || 'parts'; this.curView = 'iso'; this.anim = null;
@@ -188,6 +202,7 @@ export class Viewer {
       if (o.userData.srcColor != null && !o.material.vertexColors) o.material.color.set(partColor(o.userData.srcColor));
       if (o.geometry.userData.srcVC && !seen.has(o.geometry.uuid)) { seen.add(o.geometry.uuid); themeVertexColors(o.geometry); }
     });
+    this.secSig = null; this._applyLook();
     this.invalidate();
   }
   moved() { this.lastChange = performance.now(); this.dirty = true; }
@@ -204,6 +219,7 @@ export class Viewer {
     this.persp.aspect = this.W / this.H; this.persp.updateProjectionMatrix();
     Object.assign(this.ortho, { left: -this.W / 2, right: this.W / 2, top: this.H / 2, bottom: -this.H / 2 }); this.ortho.updateProjectionMatrix();
     if (this.composer) { this.composer.setSize(this.W, this.H); this.aoPass.setSize(this.W, this.H); }
+    this.lineMats.forEach((m) => m.resolution.set(this.W, this.H));   // the contour width is in screen pixels
     this.moved();
   }
 
@@ -215,7 +231,9 @@ export class Viewer {
     if (this.controls.update()) moving = true;
     if (this.onFrame && this.onFrame(now)) moving = true;   // part motion of the build room
     if (moving) { this.lastChange = now; this.dirty = true; }
-    const wantAO = this.ao && !this.xray && now - this.lastChange > STILL_MS;
+    if (this.sectionActive() && (this.dirty || this.secPending)) this._syncSection(now);
+    // no depth shading while the section is on: the bodies are see-through there (as in X-ray)
+    const wantAO = this.ao && !this.xray && !this.sectionActive() && now - this.lastChange > STILL_MS;
     if (!this.dirty && !(wantAO && !this.aoShown)) return;
     this.head.position.copy(this.camera.position); this.head.target.position.copy(this.controls.target);
     this._render(wantAO);
@@ -350,32 +368,37 @@ export class Viewer {
     pe.position.set(cx, cy, 0); this.sectionGroup.add(pe);
   }
 
-  /* ---- parts: material, section caps, feature edges */
+  /* ---- parts: material, feature edges (the section caps are built by _syncSection) */
   partMaterial(color, vertexColors) {
-    return new THREE.MeshStandardMaterial({ vertexColors, color: vertexColors ? 0xffffff : color, roughness: 0.55, metalness: 0,
+    const m = new THREE.MeshStandardMaterial({ vertexColors, color: vertexColors ? 0xffffff : color, roughness: 0.55, metalness: 0,
       side: THREE.FrontSide, transparent: this.xray, opacity: this.xray ? 0.28 : 1, depthWrite: !this.xray,
       clippingPlanes: this.clipOn ? [this.plane] : null,
       polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });   // edges win the depth test
+    // the pale body of the section look: the colour mixed towards paleTo by paleAmt (0 = the part colour itself)
+    const U = this.U;
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.paleAmt = U.paleAmt; sh.uniforms.paleTo = U.paleTo;
+      sh.fragmentShader = 'uniform float paleAmt;\nuniform vec3 paleTo;\n' + sh.fragmentShader.replace('#include <color_fragment>',
+        '#include <color_fragment>\n\tdiffuseColor.rgb = mix(diffuseColor.rgb, paleTo, paleAmt);');
+    };
+    m.customProgramCacheKey = () => 'knapsack-pale';
+    return m;
   }
 
+  /* o: a mesh; prep: {g, e, plainCap} of prepGeometry; color: the part colour (hex string or number, a light step of
+     PALETTE_REF, shown in the theme's step) unless the geometry has vertex colours. plainCap: a neutral section cap
+     (the issue map, where a cap must not look like a problem) */
   dress(o, prep, color = 0x8fa3bf) {
     o.geometry = prep.g;
     const vc = !!prep.g.attributes.color;
     o.material = this.partMaterial(vc ? 0xffffff : partColor(color), vc);
-    o.userData.part = true; o.userData.srcColor = vc ? null : color;
-    // section caps: back faces drawn unlit in the part colour, visible only where the section plane cuts
-    // (plainCap: one neutral colour, e.g. for the issue map, where a cap must not look like a problem)
-    const capVC = vc && !prep.plainCap;
-    const capColor = prep.plainCap ? 0x9a9ea6 : vc ? 0xd8d8d8 : new THREE.Color(partColor(color)).multiplyScalar(0.82);
-    const cap = new THREE.Mesh(prep.g, new THREE.MeshBasicMaterial({ vertexColors: capVC, color: capColor, side: THREE.BackSide,
-      clippingPlanes: this.clipOn ? [this.plane] : null }));
-    cap.userData.cap = true; cap.userData.noAO = true; cap.visible = !this.xray; cap.raycast = () => {};
-    o.add(cap);
+    o.userData.part = true; o.userData.srcColor = vc ? null : color; o.userData.plainCap = !!prep.plainCap;
     if (prep.e) {
       const ln = new THREE.LineSegments(prep.e, this.edgeMat);
       ln.userData.edge = true; ln.visible = this.showEdges || this.xray; ln.raycast = () => {};
       o.add(ln);
     }
+    if (this.clipOn) this._lookOf(o);                // a part added while the section is on (build room)
     return o;
   }
 
@@ -409,7 +432,7 @@ export class Viewer {
     this.content.clear(); this.overlay.clear(); this.setHover(null);
     if (obj) this.content.add(obj);
     this.content.userData.kind = kind;
-    this.clipOn = null; this.applySection();
+    this.clipOn = null; this.secSig = null; this.applySection();
     this._aoScale(); this.invalidate();
   }
 
@@ -509,26 +532,65 @@ export class Viewer {
   get isOrtho() { return this.camera === this.ortho; }
 
   /* ---- display modes */
-  setEdges(on) {
-    this.showEdges = on;
-    this.content.traverse((o) => { if (o.userData.edge) o.visible = on || this.xray; });
-    this.invalidate();
-  }
+  setEdges(on) { this.showEdges = on; this._applyLook(); }
   /* X-ray: see-through parts; their feature edges stay visible (light, through all parts) to show cavities and inner features */
   setXray(on) {
     this.xray = on;
     if (on) this.edgeMat.color.set(viewerColor('xray')); else this.edgeMat.color.setHex(0x0d1015); this.edgeMat.opacity = on ? 0.55 : 0.6;
-    this.content.traverse((o) => {
-      if (o.isMesh && !o.userData.cap && o.material?.isMeshStandardMaterial) {
-        o.material.transparent = on; o.material.opacity = on ? 0.28 : 1; o.material.depthWrite = !on; o.material.needsUpdate = true;
-      }
-      if (o.isMesh && o.userData.cap) o.visible = !on;
-      if (o.userData.edge) o.visible = on || this.showEdges;
-    });
+    this._applyLook();
+  }
+  /* the look of the parts: plain; X-ray (see-through, edges through all parts); section (below the cut pale and
+     see-through, its feature edges in the part's hue; X-ray on top makes the bodies fainter still). The caps of the
+     section are built by _syncSection. */
+  _applyLook() {
+    this.U.paleAmt.value = this.clipOn ? LOOK[viewerColor('mode')].pale : 0;
+    this.content.traverse((o) => { if (o.isMesh && o.userData.part) this._lookOf(o); });
     this.invalidate();
   }
+  _lookOf(o) {
+    const sec = !!this.clipOn, T = LOOK[viewerColor('mode')], m = o.material, see = sec || this.xray;
+    if (m.transparent !== see) { m.transparent = see; m.needsUpdate = true; }
+    m.opacity = sec ? (this.xray ? T.xalpha : T.alpha) : this.xray ? 0.28 : 1; m.depthWrite = !see;
+    for (const ln of o.children) {
+      if (!ln.userData.edge) continue;
+      ln.visible = see || this.showEdges;
+      ln.material = sec ? this._edgeMat(sectionColors(this._baseOf(o), viewerColor('mode')).edge) : this.edgeMat;
+    }
+  }
+  /* the part colour of a mesh as the theme shows it (sRGB hex): its material colour, the dominant colour of its file's
+     vertex colours, or the neutral cap colour (issue map) */
+  _baseOf(o) {
+    if (o.userData.plainCap) return viewerColor('cap');
+    if (o.userData.srcColor != null) return partColor(o.userData.srcColor);
+    if (o.geometry.userData.baseHex) return partColor(o.geometry.userData.baseHex);
+    return viewerColor('cap');
+  }
+  _edgeMat(hex) {
+    let m = this.edgeMats.get(hex);
+    if (!m) {
+      m = new THREE.LineBasicMaterial({ color: hex, transparent: true, opacity: LOOK[viewerColor('mode')].edgeA, clippingPlanes: [this.plane] });
+      this.edgeMats.set(hex, m);
+    }
+    m.opacity = LOOK[viewerColor('mode')].edgeA;
+    return m;
+  }
+  _capMat(hex) {
+    let m = this.capMats.get(hex);
+    if (!m) { m = new THREE.MeshBasicMaterial({ color: hex, side: THREE.DoubleSide }); this.capMats.set(hex, m); }
+    return m;
+  }
+  _lineMat(hex, w) {
+    const k = `${hex}|${w}`;
+    let m = this.lineMats.get(k);
+    if (!m) {
+      // screen-space wide lines, drawn in front of the cap they outline (polygon offset)
+      m = new LineMaterial({ color: hex, linewidth: w, worldUnits: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6 });
+      m.resolution.set(this.W, this.H); this.lineMats.set(k, m);
+    }
+    return m;
+  }
 
-  /* ---- section plane (cut at a height, caps filled) */
+  /* ---- section plane (cut at a height; the parts below pale, caps in the cut) */
   sectionActive() { return this.section.pinned || this.section.temp !== null; }
   sectionHeight() { return this.section.temp !== null ? this.section.temp : this.section.h; }
   applySection() {
@@ -538,10 +600,70 @@ export class Viewer {
       this.content.traverse((o) => { if (o.isMesh) { o.material.clippingPlanes = on ? [this.plane] : null; o.material.needsUpdate = true; } });
       this.edgeMat.clippingPlanes = on ? [this.plane] : null; this.edgeMat.needsUpdate = true;
       this.clipOn = on;
+      this._applyLook();
+      if (!on) this._clearCaps();
     }
-    this.sectionGroup.visible = on; this.sectionGroup.position.z = h;
+    this.sectionGroup.visible = on; this.sectionGroup.position.z = h; this.capGroup.visible = on;
+    if (on) this.secPending = true;                  // the caps follow on the next frame (one rebuild per frame at most)
     this.opt.onSection?.(on, h);
     this.invalidate();
+  }
+  /* rebuild the caps when the height, the theme or a part's place changed. While parts move (build room, replay) at
+     most every 90 ms; a new height is followed at once. force: now (snapshot). */
+  _syncSection(now, force = false) {
+    const h = this.sectionHeight();
+    this.content.updateMatrixWorld();
+    let acc = 0, n = 0;
+    this.content.traverse((o) => {
+      if (!o.isMesh || !o.userData.part || !o.visible) return;
+      const e = o.matrixWorld.elements;
+      acc += (e[12] * 1.31 + e[13] * 1.73 + e[14] * 2.17 + e[0] * 3 + e[1] * 5 + e[2] * 7 + e[4] * 11 + e[5] * 13 + e[6] * 17) * (n % 7 + 1); n++;
+    });
+    const sig = `${h}|${viewerColor('mode')}|${n}|${acc}`;
+    if (sig === this.secSig) { this.secPending = false; return; }
+    if (!force && h === this.secH && now - this.secAt < 90) { this.secPending = true; return; }
+    this.secSig = sig; this.secAt = now; this.secH = h; this.secPending = false;
+    this._buildCaps(h);
+  }
+  _clearCaps() {
+    for (const o of this.capGroup.children) o.geometry.dispose();
+    this.capGroup.clear(); this.secSig = null;
+    for (const k of ['sectionH', 'sectionCaps', 'sectionSegments']) delete this.host.dataset[k];
+  }
+  /* every part cut at h: its cap (the fill of the cut) in the bright colour of its part, one mesh per colour, and the
+     contours of all parts as one set of wide lines */
+  _buildCaps(h) {
+    for (const o of this.capGroup.children) o.geometry.dispose();
+    this.capGroup.clear();
+    const mode = viewerColor('mode'), T = LOOK[mode], fills = new Map(), segs = [];
+    let nseg = 0;
+    this.content.traverse((o) => {
+      if (!o.isMesh || !o.userData.part || !o.visible) return;
+      const s = sliceMesh(o, h);
+      if (!s) return;
+      const col = sectionColors(this._baseOf(o), mode).cap;
+      if (s.fill.length) { if (!fills.has(col)) fills.set(col, []); fills.get(col).push(s.fill); }
+      segs.push(s.segs); nseg += s.segs.length / 4;
+    });
+    for (const [col, list] of fills) {
+      const pos = new Float32Array(list.reduce((a, f) => a + f.length, 0) * 1.5);
+      let k = 0;
+      for (const f of list) for (let i = 0; i < f.length; i += 2) { pos[k++] = f[i]; pos[k++] = f[i + 1]; pos[k++] = h; }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      const m = new THREE.Mesh(g, this._capMat(col)); m.userData.noAO = true; m.userData.sectionCap = true; m.raycast = () => {};
+      this.capGroup.add(m);
+    }
+    if (nseg) {
+      const p = new Float32Array(nseg * 6);
+      let k = 0;
+      for (const s of segs) for (let i = 0; i < s.length; i += 4) { p[k++] = s[i]; p[k++] = s[i + 1]; p[k++] = h; p[k++] = s[i + 2]; p[k++] = s[i + 3]; p[k++] = h; }
+      const g = new LineSegmentsGeometry(); g.setPositions(p);
+      const ln = new LineSegments2(g, this._lineMat(T.line, T.linewidth)); ln.userData.noAO = true; ln.userData.sectionLine = true; ln.raycast = () => {};
+      this.capGroup.add(ln);
+    }
+    // what the section shows, on the viewer element (for the flows and tests): cap colours and contour segments
+    Object.assign(this.host.dataset, { sectionH: h.toFixed(2), sectionCaps: String(fills.size), sectionSegments: String(nseg) });
+    this.dirty = true;
   }
 
   /* ---- picking, hover, double-click focus */
@@ -591,7 +713,10 @@ export class Viewer {
     return { p, n };
   }
 
-  snapshot(type = 'image/png') { this._render(this.ao && !this.xray); return this.renderer.domElement.toDataURL(type); }
+  snapshot(type = 'image/png') {
+    if (this.sectionActive()) this._syncSection(performance.now(), true);
+    this._render(this.ao && !this.xray && !this.sectionActive()); return this.renderer.domElement.toDataURL(type);
+  }
 }
 
 /* small offscreen renderer for the part thumbnails (part cards) */
