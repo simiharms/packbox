@@ -821,7 +821,7 @@ class EditLayout:
             if vres.get("nested") is not None and self.nest_on:
                 out["nesting"] = vres["nested"]
                 if nc0 is not None:                           # the draft: the editor's own pair checks
-                    out["nest_check"] = dict(nc0, nested=len(vres["nested"]), trapped=[], edited=True,
+                    out["nest_check"] = dict(nc0, nested=len(vres["nested"]), trapped=[], edited=bool(mv),
                                              pairs=int(vres["timing"].get("extraction_pairs", 0)),
                                              method="layout editor: the engine's per-pair test (pair_way) on the pairs "
                                                     "whose boxes overlap; saving runs the engine's final check")
@@ -831,7 +831,7 @@ class EditLayout:
                     out["nesting"] = list(nest["nested"])
                     out["_trapped"] = [list(x) for x in nest.get("trapped") or []]
                     if nc0 is not None:                       # the saved layout: the engine's final check
-                        out["nest_check"] = dict(nc0, pairs=nest["pairs"], nested=len(nest["nested"]), edited=True,
+                        out["nest_check"] = dict(nc0, pairs=nest["pairs"], nested=len(nest["nested"]), edited=bool(mv),
                                                  trapped=[list(x) for x in nest["trapped"]], order_ok=bool(nest["order_ok"]),
                                                  stuck=list(nest["stuck"]), sweeps=nest["sweeps"],
                                                  runtime_s=nest["runtime_s"], method=nc0.get("method"))
