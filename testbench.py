@@ -75,6 +75,9 @@ TB_CHECKS = {
     "NEST-BOX": ("Cavity nesting: small parts that fit only inside an open box are placed in it, each one able to come "
                  "out after unpacking and listed in summary.nesting; with nest_cavities off they do not fit",
                  ["USER 2026-10-19", "P-NEST"]),
+    "NEST-GROUP": ("Precise cavities and grouping: 4 grouped cups fit side by side in an open box only at the tight "
+                   "spacing; a second level above the box is possible - one level expected (U-GROUP), every cup nested",
+                   ["USER 2026-10-19", "P-NEST", "USER 2026-10-17", "HP56 p17"]),
     "NEST-TUBE": ("Precise cavities: solid pins D16 (dense, 10 mm gap) fit only inside an open tube D50 / 42 with 13 mm "
                   "of room around them - closer than the packer's conservative voxel spacing, so only the tight search "
                   "of P-NEST (exact-checked) finds the room; with nest_cavities off the tube is left out",
@@ -86,7 +89,8 @@ TB_CHECKS = {
     "NEST-RING": ("Cavity nesting: no ring around a peg - the ring is not threaded onto a spool's shaft, every part "
                   "placed (v4 put it there)", ["USER 2026-10-19", "P-NEST"]),
     "NEST-AUDIT": ("Hand-made layouts: the audit's P-NEST FAILs a cup trapped behind a box's lip and passes it in an "
-                   "open box; knapsack_core.detangle_ok gives a direction or None (open box / lip / ring on a shaft)",
+                   "open box; knapsack_core.detangle_ok gives a direction or None (open box / lip / ring on a shaft); "
+                   "three frames linked as a set (no two linked) fail the engine's final check and the audit",
                    ["USER 2026-10-19", "P-NEST"]),
     "QUOTA-SPIN": ("The level quota of a grouped family does not drop when its copies use a 45 deg Z spin (engine "
                    "level_quota, audit level_need)", ["PB", "HP56 p17"]),
@@ -107,13 +111,13 @@ PROFILES = {
                   goals=("balanced",), qualities=(0.5,),
                   holistic=("mix", "tpu", "pa12w", "flat_parallel", "group_plane", "group_levels", "thermal_ends",
                             "orient_lock", "orient_relax"),
-                  traps=("centre", "hier_fit", "hier_group", "group_ring", "nest_box", "nest_tube", "nest_closed", "nest_lip",
+                  traps=("centre", "hier_fit", "hier_group", "group_ring", "nest_box", "nest_group", "nest_tube", "nest_closed", "nest_lip",
                          "nest_ring"),
                   formats=("stl",), orient="fast", budget=4.0),
     "standard": dict(kinds=ALL_KINDS, goals=("look", "accuracy", "mechanical"), qualities=(0.5,),
                      holistic=("mix", "floor_always", "floor_off", "pa12w", "tpu", "scarce", "flat_parallel", "group_plane",
                                "group_levels", "thermal_ends", "jump_limits", "orient_lock", "orient_relax", "orient_norelax"),
-                     traps=("centre", "plates", "hier_fit", "hier_group", "group_ring", "nest_box", "nest_tube", "nest_closed",
+                     traps=("centre", "plates", "hier_fit", "hier_group", "group_ring", "nest_box", "nest_group", "nest_tube", "nest_closed",
                             "nest_lip", "nest_ring"), formats=("step", "stl", "3mf"),
                      orient="normal", budget=15.0),
     "full": dict(kinds=ALL_KINDS, goals=("balanced", "look", "accuracy", "mechanical"), qualities=(0.2, 0.8),
@@ -193,6 +197,10 @@ JOB_TRAPS = {
                   "10 mm gap) in 75 x 75 x 225: the only room for the pins is inside the tube, 13 mm around them - the "
                   "packer's conservative spacing (12 mm + a voxel) closes it, the tight search finds it; all 3 placed, "
                   "both pins in the tube, coming out at its ends; with nest_cavities off the tube is left out"),
+    "nest_group": ("NEST-GROUP", "nest_group.json", "the open box and 4 cups grouped (U-GROUP) in 150 x 150 x 110: side "
+                   "by side in the box they keep 6 mm, closer than the packer's conservative spacing, while a second "
+                   "level above the box has room - all 5 placed, every cup in the box on one level (v5.0: two levels, "
+                   "J1 + 500)"),
     "nest_closed": ("NEST-CLOSED", "nest_closed.json", "a closed hollow box 120 x 120 x 70 (walls 4 mm) and 4 cups in "
                     "150 x 150 x 130: the void would be the lowest room, but it is closed - all 5 placed, the cups on top"),
     "nest_lip": ("NEST-LIP", "nest_lip.json", "a box 120 x 120 x 70 whose top has a 40 x 40 opening and 2 cups 46 x 46 x 30 "
@@ -202,7 +210,7 @@ JOB_TRAPS = {
                   "ID 40 / 20 (orientation free) in 144 x 84 x 100: the lowest room for the ring is around the shaft, "
                   "between the discs - both placed, the ring not threaded on the shaft (v4: around the shaft)"),
 }
-NEST_TRAPS = {"NEST-BOX", "NEST-TUBE", "NEST-CLOSED", "NEST-LIP", "NEST-RING"}
+NEST_TRAPS = {"NEST-BOX", "NEST-GROUP", "NEST-TUBE", "NEST-CLOSED", "NEST-LIP", "NEST-RING"}
 RING = dict(od=146.0, id=126.0, h=3.0, qty=6, box=(380.0, 284.0, 380.0),
             fillers=(("F_lid_stem.stl", 2), ("F_lower_leg.stl", 1)))
 # greedy placements checked besides the packing job: knapsack_optimizer.STRATEGIES indices (None: the seed-0 greedy run
@@ -517,7 +525,7 @@ def job_trap_job(name, a, prof, out, log):
     return res, jr
 
 
-NEST_HOST = {"NEST-BOX": "obox", "NEST-TUBE": "tube", "NEST-CLOSED": "cbox", "NEST-LIP": "lbox", "NEST-RING": "spool"}
+NEST_HOST = {"NEST-BOX": "obox", "NEST-GROUP": "obox", "NEST-TUBE": "tube", "NEST-CLOSED": "cbox", "NEST-LIP": "lbox", "NEST-RING": "spool"}
 NEST_GUEST = {"NEST-BOX": ("cup", 4), "NEST-TUBE": ("pin", 2)}       # the parts that must lie in the host, how many
 
 
@@ -555,6 +563,15 @@ def nest_trap_rows(rid, job, name, res, jr, ts, st, known, a, prof, out, log):
         guests = sorted(p.name for p in placed if p.template.name == gname)
         ok = jr["unplaced"] == 0 and sorted(inside) == guests and len(guests) == gn and listed == guests
         why = f"the {gname}s are not all placed, nested in the {host} and listed with a direction"
+    elif rid == "NEST-GROUP":
+        guests = sorted(p.name for p in placed if p.template.name == "cup")
+        fam = next((g for g in summ.get("groups") or [] if g.get("template") == "cup"), {})
+        lv = fam.get("levels_mm") or []
+        j1 = ((summ.get("objective") or {}).get("tiers") or {}).get("J1")
+        got += f"; cup levels {lv} ({fam.get('per_level')} per level), J1 {j1}"
+        ok = (jr["unplaced"] == 0 and len(guests) == 4 and sorted(inside) == guests and listed == guests
+              and len(lv) == 1 and not j1)
+        why = "the 4 grouped cups are not all in the box on one level (an extra level: J1)"
     elif rid == "NEST-CLOSED":
         ok, why = jr["unplaced"] == 0 and not inside, "a part in the closed void, or a part left out"
     else:
@@ -656,6 +673,25 @@ def nest_audit(out):
                     f"{nc['trapped'] or 'none'}; audit " + "; ".join(f"{r['part']} {r['status']}" for r in st),
                     "the tube's axis (+-" + str(np.round(axis, 3).tolist()) + "), audit PASS",
                     "" if ok else "a part that comes out only along its host's own (non-lattice) axis is judged wrong"))
+    # three frames linked as a set like Borromean rings (knapsack_testparts.frame_ring): every pair comes apart, the three
+    # never do - the engine's final check (nesting_check: not ok, the three stuck) and the audit (a FAIL) must see it
+    P3, T3, c3 = [], [], np.array([75.0, 75.0, 65.0])
+    for k, R in tp.BORROMEAN_R.items():
+        t = pc.Template(name=k, source=k + ".stl", mesh=tp.frame_ring(), qty=1, uid=k)
+        pc.analyze(t)
+        T3.append(t)
+        P3.append(place(t, R, c3))
+    nc = pc.nesting_check(P3)
+    au = pa._Audit(dict(nesting=nc["nested"]), P3, [], T3, s)
+    au.c_nest()
+    st = [r for r in au.rows if r["rule"] == "P-NEST"]
+    ok = (not nc.get("ok", True) and sorted(nc["stuck"]) == ["fA_1", "fB_1", "fC_1"] and not nc["trapped"]
+          and any(r["status"] == "FAIL" and "fA_1" in r["part"] for r in st))
+    rows.append(row("static", "three frames linked as a set", "NEST-AUDIT", "PASS" if ok else "FAIL",
+                    f"nesting_check: ok {nc.get('ok')}, trapped {nc['trapped'] or 'none'}, stuck {nc['stuck'] or 'none'}; "
+                    "audit " + "; ".join(f"{r['part']} {r['status']}" for r in st),
+                    "not ok, the three stuck, no pair trapped; audit FAIL",
+                    "" if ok else "a set of parts locked together (every pair comes apart) is accepted"))
     return rows
 
 

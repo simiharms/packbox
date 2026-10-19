@@ -20,8 +20,9 @@ final check, exactly:
     distance of the meshes for every pair whose bounding boxes are closer than that (knapsack_core.dist on the parts'
     BVH models), a part inside another's solid (ray parity, the audit's test) is a collision too;
   * nesting extraction (P-NEST, knapsack 5): every pair whose bounding boxes overlap must come apart along a straight
-    path that keeps the pair's gap - knapsack_core.detangle_ok, the exact test of the engine's final check. Guarded:
-    an engine without it (knapsack 4) reports 'not checked' and never blocks.
+    path that keeps the pair's gap - knapsack_core.detangle_ok, the exact test of the engine's final check - and every
+    set of three or more such parts must come apart one part at a time (knapsack_core.take_apart: rings linked as a
+    set). Guarded: an engine without it (knapsack 4) reports 'not checked' and never blocks.
 A part that breaks one of them is invalid (the client shows it red with the reasons); export and save stay blocked
 while any part is invalid. A Z turn that leaves the part's orientation lock (penalty above pen_lock) is allowed but
 marked; it counts as a relaxed copy in J (an L1 unit), as in the packer.
@@ -57,6 +58,8 @@ NEAR_MM = 25.0                      # nearest-part distances measured exactly up
 CACHE_N = 50000                     # exact distances / extraction tests kept per layout (by pose)
 HULL_MARGIN = 1.0                   # mm: convex hulls this much beyond the gap apart - the engine's sweep (steps of at
                                     # least this, NEST_SAMPLES of them) surely finds a way out, no sweep needed
+HULL_STEP = 0.2                     # mm: the set test's hull shortcut - hulls that do not come closer over this step of
+                                    # a move never come closer than HULL_STEP / 2 along it (convexity)
 TOL = 1e-6
 ROT_Z = {90: np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
          180: np.array([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]),
@@ -232,6 +235,7 @@ class EditLayout:
         self.vol = {}
         self._intra = None                               # nearest distances inside the cage (rigid, measured once)
         self._last = None
+        self._plan0 = None                               # the set test's plan of the packed layout (_plan)
         # the packed layout of an engine with the detangling check (it reports summary.nesting) passed its final check:
         # a pair in its packed relative pose needs no new extraction test
         self.trust_base = kind == "result" and self.nest_on and isinstance(self.summary0.get("nesting"), list)
@@ -526,6 +530,164 @@ class EditLayout:
             rows.append(row)
         return rows
 
+    def _entangled(self, todo, reasons, bodies):
+        """the pairs of the set test: (neighbours, gap needs) of the units whose boxes overlap (todo: (i, j, need)) and
+        that pass the box, gap and pair tests - two parts whose convex hulls stay need + HULL_MARGIN apart are not
+        entangled and never block each other in a lock of several parts here (a jam of convex parts is left to the
+        save's final check, which takes every pair into account)"""
+        nb, need = {}, {}
+        for i, j, nd in todo:
+            if reasons is not None and (reasons[i] or reasons[j]):
+                continue
+            if len(bodies[i]) == 1 and len(bodies[j]) == 1 and \
+                    self._hull_dist(bodies[i][0], bodies[j][0]) >= float(nd) + HULL_MARGIN:
+                continue
+            nb.setdefault(i, []).append(j)
+            nb.setdefault(j, []).append(i)
+            need[(i, j)] = need[(j, i)] = float(nd)
+        return nb, need
+
+    def _free_fn(self, bodies, boxes, R, T, need, cnt):
+        """free(i, j, d) of take_apart for the units after the moves: unit i moved along d comes away from unit j keeping
+        their gap - the engine's exact sweep (sweep_clear), cached by the pair's relative pose; first the hull shortcut
+        (hulls need + HULL_MARGIN apart that do not come closer on the first HULL_STEP of the move never come closer
+        than HULL_STEP / 2 along it: their distance along a straight move is convex in the path length)"""
+        sb, objs, hulls = {}, {}, {}
+
+        def body(k):                                     # (BVH, R, t) of a unit: its one body, else its world mesh
+            if k not in sb:
+                b = bodies[k]
+                if len(b) == 1:
+                    sb[k] = (self._bvh(b[0][0]), np.asarray(b[0][1], float), np.asarray(b[0][2], float))
+                else:
+                    sb[k] = (pc.make_bvh(self._world(b)), np.eye(3), np.zeros(3))
+                objs[k] = fcl.CollisionObject(sb[k][0], fcl.Transform(sb[k][1], sb[k][2]))
+            return sb[k]
+
+        def hull_free(i, j, d):
+            if len(bodies[i]) != 1 or len(bodies[j]) != 1:
+                return False
+            if (i, j) not in hulls:
+                hulls[(i, j)] = self._hull_dist(bodies[i][0], bodies[j][0])
+            h0 = hulls[(i, j)]
+            if h0 < need[(i, j)] + HULL_MARGIN:
+                return False
+            ti, Ri, Ti = bodies[i][0]
+            return self._hull_dist((ti, Ri, np.asarray(Ti, float) + HULL_STEP * np.asarray(d, float)), bodies[j][0]) \
+                >= h0 - 1e-6
+
+        def free(i, j, d):
+            ji, jj = self.units[i]["members"][0], self.units[j]["members"][0]
+            key = ("set", i, j) + _pose_key(R[ji], T[ji] - T[jj]) + _pose_key(R[jj], np.zeros(3)) \
+                + tuple(np.round(np.asarray(d, float), 6).tolist()) + (round(need[(i, j)], 4),)
+            hit = self.ncache.get(key)
+            if hit is None:
+                if hull_free(i, j, d):
+                    hit = True
+                else:
+                    bi, Ri, Ti = body(i)
+                    body(j)
+                    hit = bool(pc.sweep_clear(bi, Ri, Ti, boxes[i][0], boxes[i][1], objs[j], boxes[j][0], boxes[j][1],
+                                              d, need[(i, j)])[0])
+                    cnt[0] += 1
+                self._cache_put(self.ncache, key, hit)
+            return hit
+        return free
+
+    @staticmethod
+    def _groups(nb):
+        """the connected groups of the neighbour graph"""
+        seen, groups = set(), []
+        for k0 in sorted(nb):
+            if k0 in seen:
+                continue
+            grp, stack = [], [k0]
+            seen.add(k0)
+            while stack:
+                k = stack.pop()
+                grp.append(k)
+                for x in nb[k]:
+                    if x not in seen:
+                        seen.add(x)
+                        stack.append(x)
+            groups.append(sorted(grp))
+        return groups
+
+    def _plan(self):
+        """(plan, stuck) of the packed layout for the set test: [(unit, direction)] in the order its units came apart
+        and the units that did not - the engine's final check (summary nest_check.order / stuck of an app job), else
+        taken apart here once (the training box, a job of an older engine)"""
+        if self._plan0 is None:
+            nc0 = self.summary0.get("nest_check") if isinstance(self.summary0.get("nest_check"), dict) else {}
+            name_of = {}
+            for k, u in enumerate(self.units):
+                name_of[u["name"]] = k
+                for m in u["members"]:
+                    name_of.setdefault(self.base[m]["name"], k)
+            if self.trust_base and isinstance(nc0.get("order"), list):
+                plan = [(name_of[str(r[0])], r[1]) for r in nc0["order"]
+                        if isinstance(r, (list, tuple)) and len(r) == 2 and str(r[0]) in name_of]
+                stuck = {name_of[str(x)] for x in nc0.get("stuck") or [] if str(x) in name_of}
+            else:
+                R0 = [e["R"] for e in self.base]
+                T0 = [e["tr"] for e in self.base]
+                boxes = [self._unit_box(u, R0, T0) for u in self.units]
+                bodies = [self._bodies(u, R0, T0, None) for u in self.units]
+                todo = [(i, j, max(self.units[i]["req"], self.units[j]["req"])) for i in range(len(self.units))
+                        for j in range(i + 1, len(self.units)) if _box_overlap(*boxes[i], *boxes[j])]
+                nb, need = self._entangled(todo, None, bodies)
+                free = self._free_fn(bodies, boxes, R0, T0, need, [0])
+                plan, stuck = [], set()
+                for grp in self._groups(nb):
+                    stuck |= set(pc.take_apart(grp, {k: nb[k] for k in grp},
+                                               {k: self._unit_volume(self.units[k]) for k in grp},
+                                               {k: boxes[k][0] for k in grp}, {k: boxes[k][1] for k in grp},
+                                               {k: np.asarray(bodies[k][0][1], float) for k in grp}, free, seq=plan))
+            self._plan0 = (plan, stuck)
+        return self._plan0
+
+    def _sets(self, todo, reasons, bodies, boxes, R, T):
+        """P-NEST for sets of parts, the engine's final check (knapsack_core.take_apart): the units that pass the box,
+        gap and pair tests and are entangled (_entangled), grouped; a group of three or more is taken apart one unit at a
+        time, each with one straight move that keeps the gap to the units still there (exact sampled FCL sweeps, cached
+        by the pair's relative pose). The units not moved go first, in the order and along the directions they came
+        apart in the packed layout (_plan: known to clear the unmoved units that came out after them, so only the moved
+        ones around them are swept); a group of unmoved units that came apart there still does. A group of two is
+        decided by the pair test. Returns ([groups of units that cannot be taken apart], sweeps)."""
+        take = getattr(pc, "take_apart", None)
+        if take is None or not todo:
+            return [], 0
+        nb, need = self._entangled(todo, reasons, bodies)
+        groups = [g for g in self._groups(nb) if len(g) >= 3]
+        if not groups:
+            return [], 0
+        cnt = [0]
+        free = self._free_fn(bodies, boxes, R, T, need, cnt)
+
+        def unmoved(k):
+            j = self.units[k]["members"][0]
+            return float(np.abs(R[j] - self.base[j]["R"]).max()) < 1e-9 and float(np.abs(T[j] - self.base[j]["tr"]).max()) < 1e-9
+
+        nc0 = self.summary0.get("nest_check") if isinstance(self.summary0.get("nest_check"), dict) else {}
+        out = []
+        for grp in groups:
+            still = {k for k in grp if unmoved(k)}
+            if len(still) == len(grp):
+                if self.trust_base:                      # the engine's verdict on the packed layout
+                    names = {self.base[m]["name"] for k in grp for m in self.units[k]["members"]} | \
+                        {self.units[k]["name"] for k in grp}
+                    if not names & {str(x) for x in nc0.get("stuck") or []}:
+                        continue                         # as packed: it came apart
+                elif not still & self._plan()[1]:
+                    continue
+            left = take(grp, {k: nb[k] for k in grp}, {k: self._unit_volume(self.units[k]) for k in grp},
+                        {k: boxes[k][0] for k in grp}, {k: boxes[k][1] for k in grp},
+                        {k: np.asarray(bodies[k][0][1], float) for k in grp}, free,
+                        plan=[(k, d) for k, d in self._plan()[0] if k in still])
+            if left:
+                out.append(list(left))
+        return out, cnt[0]
+
     # ------------------------------------------------------------------ validation
     def validate(self, moves, summary=True):
         """the checks of the final check on the layout after the moves: {ok, parts: [{name, ok, min_gap_mm, reasons,
@@ -594,6 +756,7 @@ class EditLayout:
                         nest_todo.append((i, j, need))
             # nesting extraction (P-NEST) of the pairs whose boxes overlap - only between parts that pass box and gaps:
             # a part that breaks either is invalid whatever its way out, and a sweep is the slow part of a validation
+            trapped = []
             for i, j, need in nest_todo:
                 if reasons[i] or reasons[j]:
                     g, h, _, packed = self._pair_pose(i, j, R, T)
@@ -604,11 +767,21 @@ class EditLayout:
                 n_nest += 1
                 h = j if g == i else i
                 if ok is False:
+                    trapped.append((g, h))
                     reasons[g].append(f"cannot be taken out of {self.units[h]['name']}: no straight way out "
                                       f"keeping {need:g} mm (P-NEST)")
                     reasons[h].append(f"traps {self.units[g]['name']} (P-NEST)")
                 elif ok:
                     nest_rows.append((g, h, None if dirn is None else [round(float(x), 4) for x in dirn], meas, need))
+            # the parts taken apart one by one (P-NEST, the engine's take_apart): a set of three or more parts whose boxes
+            # overlap can be locked together although every pair of it comes apart (rings linked as a set)
+            stuck, n_set = self._sets(nest_todo, reasons, bodies, boxes, R, T)
+            for grp in stuck:
+                for i in grp:
+                    others = [self.units[k]["name"] for k in grp if k != i]
+                    reasons[i].append("locked together with " + ", ".join(others[:3]) + (" ..." if len(others) > 3 else "")
+                                      + ": no straight move takes one of them out of the others keeping the gap (P-NEST)")
+            trapped = [[self.units[g]["name"], self.units[h]["name"]] for g, h in trapped]
             # the nested parts (summary.nesting): the engine's definition, among the pairs that come apart
             nest_rows = self._nested_rows(nest_rows, R, T, boxes)
             nested_in = {r["copy"]: dict(host=r["host"], direction=r["direction"], way=dir_text(r["direction"])
@@ -654,8 +827,9 @@ class EditLayout:
                        checks=dict(box=True, gaps=True, nesting=self.nest_on,
                                    nesting_note=None if self.nest_on else
                                    "nesting extraction not checked: this engine has no knapsack_core.detangle_ok"),
-                       nested=nest_rows,
-                       timing=dict(checks_ms=round(1000 * (time.time() - t0), 1), exact_pairs=n_exact, extraction_pairs=n_nest))
+                       nested=nest_rows, trapped=trapped, stuck=[self.units[i]["name"] for grp in stuck for i in grp],
+                       timing=dict(checks_ms=round(1000 * (time.time() - t0), 1), exact_pairs=n_exact, extraction_pairs=n_nest,
+                                   set_sweeps=n_set))
             self._last = (moves, R, T, OI, shift, turn, near, nearest, res)
             if summary:
                 t1 = time.time()
@@ -820,16 +994,23 @@ class EditLayout:
             nc0 = S0.get("nest_check") if isinstance(S0.get("nest_check"), dict) else None
             if vres.get("nested") is not None and self.nest_on:
                 out["nesting"] = vres["nested"]
-                if nc0 is not None:                           # the draft: the editor's own pair checks
-                    out["nest_check"] = dict(nc0, nested=len(vres["nested"]), trapped=[], edited=bool(mv),
+                if nc0 is not None:                           # the draft: the editor's own checks of the edited layout
+                    stuck = list(vres.get("stuck") or [])
+                    out["nest_check"] = dict(nc0, nested=len(vres["nested"]), trapped=list(vres.get("trapped") or []),
+                                             order_ok=not stuck, stuck=stuck, edited=bool(mv),
                                              pairs=int(vres["timing"].get("extraction_pairs", 0)),
                                              method="layout editor: the engine's per-pair test (pair_way) on the pairs "
-                                                    "whose boxes overlap; saving runs the engine's final check")
+                                                    "whose boxes overlap, and its take_apart on every set of three or "
+                                                    "more; saving runs the engine's final check")
             if final and hasattr(pc, "nesting_check") and view:
                 try:
                     nest = pc.nesting_check(view)
                     out["nesting"] = list(nest["nested"])
-                    out["_trapped"] = [list(x) for x in nest.get("trapped") or []]
+                    tr = [list(x) for x in nest.get("trapped") or []]
+                    inn = {a for a, _ in tr}            # a set locked together: each of its parts with the others
+                    tr += [[a, ", ".join(b for b in nest.get("stuck") or [] if b != a)] for a in nest.get("stuck") or []
+                           if a not in inn and not any(a == h for _, h in tr)]
+                    out["_trapped"] = tr
                     if nc0 is not None:                       # the saved layout: the engine's final check
                         out["nest_check"] = dict(nc0, pairs=nest["pairs"], nested=len(nest["nested"]), edited=bool(mv),
                                                  trapped=[list(x) for x in nest["trapped"]], order_ok=bool(nest["order_ok"]),

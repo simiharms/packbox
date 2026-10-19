@@ -317,6 +317,32 @@ def _irfftn(a, s):
     return scipy.fft.irfftn(a, s, workers=FFT_WORKERS)
 
 
+def _room_probe(D, K):
+    """P-NEST precise cavities, a fast exact 'no': False when kernel K meets D (the host kernel dilated by the tight
+    radius) at every anchor inside D's box - tested with up to NEST_PROBES of K's voxels spread over it, so that a part
+    which cannot lie in a host (the usual case: no part of a job fits in another's cavity) costs no correlation; True:
+    maybe room (the caller correlates exactly) - also when more than NEST_PROBE_ANCHORS anchors, or half of them, are
+    still free after a quarter of the probes (room is likely: the correlation is cheaper than probing on)."""
+    v = np.array(D.shape) - np.array(K.shape) + 1
+    if np.any(v < 1):
+        return False
+    n0 = int(np.prod(v))
+    if n0 > NEST_PROBE_ANCHORS:
+        return True
+    O = np.stack(np.meshgrid(*[np.arange(int(n)) for n in v], indexing="ij"), -1).reshape(-1, 3)
+    P = np.argwhere(K)
+    if len(P) > NEST_PROBES:
+        P = P[np.linspace(0, len(P) - 1, NEST_PROBES).astype(int)]
+    for k, p in enumerate(P):
+        Q = O + p
+        O = O[~D[Q[:, 0], Q[:, 1], Q[:, 2]]]
+        if not len(O):
+            return False
+        if k == len(P) // 4 and 2 * len(O) > n0:
+            return True
+    return True
+
+
 def corr_valid(A, K):
     """C[a] = sum_k A[a + k] K[k] for every anchor a with K inside A (shape A.shape - K.shape + 1), by a circular FFT
     correlation of A's own size: no index wraps for these anchors, so it needs no padding to A + K (several times
@@ -423,10 +449,12 @@ class Cancelled(Exception):
 #     further test; free at the gap radius: swept with FCL (sweep_clear) in check(); blocked everywhere: the copy
 #     would be trapped (with a small pitch the voxel overlap itself proves that), unless an axis of a turned part
 #     frees it in the FCL sweep. Every stage that moves parts (compaction, level merge and snap, cross-section pass,
-#     settle) goes through _try / check.
+#     settle) goes through _try / check. The optimizer's coarse decoder does not test the way out (NEST_COARSE): its
+#     grid closes too many; every layout it proposes is decoded exactly before it counts.
 #   final check (nesting_check, also the audit's test): every pair with overlapping boxes is swept exactly with FCL;
-#     a pair that cannot come apart is a broken L0 rule. detangle_ok() is the same test for two meshes (the layout
-#     editor, the audit). summary.nesting lists every copy that lies in a larger part (nest_share).
+#     a pair that cannot come apart is a broken L0 rule, and so is a set of parts that cannot be taken apart part by
+#     part (take_apart: three rings linked as a set, no two of them linked). detangle_ok() is the pair test for two
+#     meshes (the layout editor, the audit). summary.nesting lists every copy that lies in a larger part (nest_share).
 NEST_MARGIN = 4          # voxels beyond the gap radius after which a voxel path keeps the gap exactly: surface point to
                          # cell centre <= 1.5 pitch on each body (samples p/3 apart, deduped at p/6), path between two
                          # lattice steps >= sqrt(R^2 - 0.75); valid while the meshes sit within 1 voxel of their kernels
@@ -438,10 +466,14 @@ NEST_SAMPLES = 1500      # most samples per swept direction (more: treated as bl
 NEST_SWEEPS = 12         # most FCL sweeps per pair while placing (more: treated as trapped)
 NEST_FACES = 4000        # nest_share: most triangles of a part that are tested (a fixed stride over the faces)
 NEST_TIGHT = True        # precise cavities: a copy that fits nowhere at the packer's spacing tries the cavities of the
-                         # placed parts at the tight spacing (Packer.tight_r; exact-checked decodes, locked orientations)
-NEST_TIGHT_VERIFY = 24   # ... its best positions there (all orientations together) that are checked exactly
+                         # placed parts at the tight spacing (Packer.tight_r; exact-checked decodes, locked orientations);
+                         # a grouped copy always does (beside its family's level), and so does the level merge
+NEST_TIGHT_VERIFY = 24   # ... its best positions there (the fallback: all orientations together; a grouped copy: per
+                         # orientation) that are checked exactly
 NEST_TIGHT_SLACK = 0.5   # ... the tight radius: ceil(gap / pitch - NEST_TIGHT_SLACK) voxels (the packer's: + 0.75)
-
+NEST_COARSE = False      # the way-out test in the coarse decoder too (Packer._try, exact=False): off - see _try
+NEST_PROBES = 256        # ... voxels of the copy that first test whether it can lie in a host's box at all (_room_probe)
+NEST_PROBE_ANCHORS = 200000  # ... most anchors for that test (more: the exact correlation right away)
 
 _LFAM = {d: line_family(d)[0] for d in LATTICE_DIRS}                   # lattice direction -> its line family
 _LNORM = {d: math.sqrt(abs(d[0]) + abs(d[1]) + abs(d[2])) for d in LATTICE_DIRS}
@@ -631,15 +663,74 @@ def hull_volume(t):
     return _nest_geom(t)[2]
 
 
+def take_apart(idx, nb, vol, lo, hi, frames, free, seq=None, plan=None):
+    """P-NEST for a set of parts (L0): the parts taken out one after the other, each with one straight move that keeps
+    the gap to every part still there whose bounding box overlaps its own - so three parts locked together as a set
+    (three frames linked like Borromean rings: every pair comes apart, the three never do) are caught, which a test of
+    the pairs alone cannot see. idx: the parts; nb[i]: the parts whose boxes overlap part i's; vol[i]: its size (the
+    smallest part goes first); lo / hi: the boxes; frames[i]: the part's rotation (3 x 3, its own axes); free(i, j, d):
+    part i moved along the unit direction d comes away from part j keeping their gap (sweep_clear). The directions of
+    part i: extraction_dirs - the 26 lattice directions and the axes of i and of the largest part around it, away from
+    them first; with one neighbour exactly the directions of the pair test (pair_way), so a pair alone passes here when it
+    passes there. Taking a part out never blocks another, so the greedy order decides. seq: a list that receives
+    (part, direction) in the order the parts came out (direction None: nothing around it any more). plan: such a
+    sequence of an earlier arrangement in which the planned parts stood as they stand now (the layout editor: the parts
+    it did not move, in the order the engine's final check took them out) - a planned part goes first along its own
+    direction, which is known to clear the planned parts that came out after it there, so only the other parts around
+    it are swept; when the plan is stuck, every part is tried in every direction. Returns the parts left (smallest
+    first): empty when the layout comes apart."""
+    remaining = {i for i in idx if nb[i]}
+    way = {i: np.asarray(d, float) for i, d in (plan or ()) if d is not None and i in remaining}
+    pos = {i: n for n, (i, d) in enumerate(plan or ()) if i in way}
+
+    def dirs(i, js):
+        c_o = np.mean([(np.asarray(lo[j], float) + np.asarray(hi[j], float)) / 2.0 for j in js], axis=0)
+        big = max(js, key=lambda j: (vol[j], -j))
+        return extraction_dirs((np.asarray(lo[i], float) + np.asarray(hi[i], float)) / 2.0, c_o, [frames[big], frames[i]])
+
+    def out(i, d):
+        remaining.discard(i)
+        if seq is not None:
+            seq.append((i, d))
+
+    while remaining:
+        moved = False
+        for s in sorted((k for k in remaining if k in pos), key=lambda k: pos[k]):
+            if all(free(s, j, way[s]) for j in nb[s] if j in remaining and not (j in pos and pos[j] > pos[s])):
+                out(s, way[s])
+                moved = True
+                break
+        if moved:
+            continue
+        for i in sorted(remaining, key=lambda k: (vol[k], k)):
+            if i in pos:
+                continue
+            js = [j for j in nb[i] if j in remaining]
+            d_ok = next((d for d in dirs(i, js) if all(free(i, j, d) for j in js)), None) if js else None
+            if js and d_ok is None:
+                continue
+            out(i, d_ok)
+            moved = True
+            if pos:                                  # back to the plan
+                break
+        if not moved:
+            if not pos:
+                break
+            pos = {}                                 # the plan is stuck: every part, every direction
+    return sorted(remaining, key=lambda k: (vol[k], k))
+
+
 def nesting_check(placed, log=None, order=True):
     """P-NEST, the exact final check of a layout (L0): every pair of parts whose bounding boxes overlap must come apart
     along a straight path that keeps the pair's gap requirement (pair_way: sweep_clear, the 26 lattice directions and
-    the axes of both parts; the smaller part moves). Returns dict(nested = the rows of summary.nesting: every copy with
-    NEST_SHARE of its surface inside the convex hull of a larger part, with its host (the smallest such part), the
-    direction it comes out of the host, the lower bound of the distance along the path, the requirement and the path
-    length; pairs (boxes that overlap), trapped ([(copy, host)] pairs that cannot come apart: L0 broken), order_ok
-    (the whole layout also comes apart part by part, one straight move each - a stronger property than the rule, a
-    diagnostic), stuck (the parts left when that order stops), sweeps, runtime_s)."""
+    the axes of both parts; the smaller part moves), and the whole layout must come apart part by part, one straight
+    move each (take_apart: parts locked together as a set). Returns dict(nested = the rows of summary.nesting: every
+    copy with NEST_SHARE of its surface inside the convex hull of a larger part, with its host (the smallest such part),
+    the direction it comes out of the host, the lower bound of the distance along the path, the requirement and the
+    path length; pairs (boxes that overlap), trapped ([(copy, host)] pairs that cannot come apart: L0 broken), order_ok
+    (the layout comes apart part by part), stuck (the parts that do not: locked together as a set, or trapped - L0
+    broken too), ok (no part trapped or stuck), order ([name, direction] in the order the parts came out: the layout
+    editor's plan), sweeps, runtime_s). order=False skips the set test (the pairs only)."""
     t0 = time.time()
     n = len(placed)
     lo = [np.asarray(p.lo, float) for p in placed]
@@ -683,25 +774,10 @@ def nesting_check(placed, log=None, order=True):
             trapped.append((g, h))
         else:
             ways[(g, h)] = w
-    stuck = []
-    if order:                                           # diagnostic: the layout taken apart part by part
-        remaining = {i for i in range(n) if nb[i]}
-        while remaining:
-            moved = False
-            for i in sorted(remaining, key=lambda k: (vol[k], k)):
-                js = [j for j in nb[i] if j in remaining]
-                if not js:
-                    remaining.discard(i); moved = True
-                    continue
-                big = max(js, key=lambda j: vol[j])
-                c_o = np.mean([(lo[j] + hi[j]) / 2.0 for j in js], axis=0)
-                for d in extraction_dirs((lo[i] + hi[i]) / 2.0, c_o, [placed[big].R, placed[i].R]):
-                    if all(sweep(i, j, d)[0] for j in js):
-                        remaining.discard(i); moved = True
-                        break
-            if not moved:
-                break
-        stuck = sorted(remaining, key=lambda k: (vol[k], k))
+    stuck, seq = [], []
+    if order:                                           # the layout taken apart part by part (sets locked together)
+        stuck = take_apart(range(n), nb, vol, lo, hi, [placed[i].R for i in range(n)],
+                           lambda i, j, d: sweep(i, j, d)[0], seq=seq)
     nested = []
     for g in range(n):
         hosts = []
@@ -723,13 +799,15 @@ def nesting_check(placed, log=None, order=True):
                        clearance_mm=round(float(lb), 2) if math.isfinite(lb) else None, path_mm=round(float(s), 1))
         nested.append(row)
     res = dict(nested=nested, pairs=len(pairs), trapped=[(placed[g].name, placed[h].name) for g, h in trapped],
-               order_ok=not stuck, stuck=[placed[i].name for i in stuck], sweeps=cnt[0],
+               order_ok=not stuck, stuck=[placed[i].name for i in stuck], ok=not trapped and not stuck,
+               order=[[placed[i].name, None if d is None else [round(float(x), 6) for x in d]] for i, d in seq],
+               sweeps=cnt[0],
                runtime_s=round(time.time() - t0, 2))
     if log:
         log(f"  detangling: {len(pairs)} pairs of overlapping boxes, {len(nested)} nested copies, {cnt[0]} sweeps in "
             f"{res['runtime_s']} s" + (" - cannot come apart: " + ", ".join(f"{a} / {b}" for a, b in res["trapped"])
                                        if trapped else "")
-            + ("" if not stuck else f" - not one straight move each: {', '.join(res['stuck'])}"))
+            + ("" if not stuck else f" - cannot be taken apart part by part: {', '.join(res['stuck'])}"))
     return res
 
 
@@ -1447,7 +1525,7 @@ class Packer:
                 t.kernels[key] = np.zeros((0, 3), int)
             else:
                 D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
-                t.kernels[key] = np.argwhere(corr_valid(D, K) < 0.5)
+                t.kernels[key] = np.argwhere(corr_valid(D, K) < 0.5) if _room_probe(D, K) else np.zeros((0, 3), int)
         return t.kernels[key]
 
     def prepare(self, t: Template):
@@ -2132,15 +2210,31 @@ class Packer:
                 K, o, cen, h, prof = self.kernel(t, i)
                 searched.add(i)
                 feas = positions(i)
-                if len(feas) == 0:
-                    continue
-                sc = score(feas, i, cen)
-                k = min(topk, len(sc))
-                top = np.argpartition(sc, k - 1)[:k]
-                for b in top:
-                    heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
-                if len(sc) > k:
-                    pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used={int(b) for b in top}, left=NEST_EXTRA)
+                if len(feas):
+                    sc = score(feas, i, cen)
+                    k = min(topk, len(sc))
+                    top = np.argpartition(sc, k - 1)[:k]
+                    for b in top:
+                        heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
+                    if len(sc) > k:
+                        pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used={int(b) for b in top}, left=NEST_EXTRA)
+                if (fam is not None and exact and not self.approx and NEST_TIGHT and getattr(s, "nest_cavities", True)
+                        and in_lock(t, i) and i not in tight["done"]):
+                    # P-NEST, precise cavities for a grouped copy: its positions in the cavities of the placed parts at
+                    # the tight spacing compete with the others by the same score (a copy beside its family's level in
+                    # a box beats a new level above it: an L1 unit), the best NEST_TIGHT_VERIFY of them besides the
+                    # usual ones, so they never crowd those out; exact gap and detangling confirmed by _try
+                    tight["done"].add(i)
+                    tt = time.time()
+                    tf = tight_positions(i)
+                    if len(tf):
+                        tight["feas"][i] = tf
+                        sct = score(tf, i, cen)
+                        kt = min(NEST_TIGHT_VERIFY, len(sct))
+                        for b in np.argpartition(sct, kt - 1)[:kt]:
+                            heapq.heappush(heap, (float(sct[b]), i, tuple(int(x) for x in tf[b])))
+                    self.timing["nest_tight"] = self.timing.get("nest_tight", 0.0) + time.time() - tt
+                    self.timing["nest_tight_n"] = self.timing.get("nest_tight_n", 0) + 1
             if not ok:
                 unplaced.append((t, copies[ti]))
                 failed.add(fkey)
@@ -2328,8 +2422,12 @@ class Packer:
     def _try(self, t, i, abc, placed, lim_lo, lim_hi, g_t, exact=True):
         """placement of orientation i at voxel position abc: (R, t, nearest distance, FCL object, lo, hi, kernel), or
         None if it breaks a limit or a gap, or a part around it would trap it (P-NEST; self.fail says which: box, gap,
-        trap, and self.fail_by names the trapping part). exact=False (coarse decoder): limits and the voxel extraction
-        test only, the voxels did the rest."""
+        trap, and self.fail_by names the trapping part). exact=False (the coarse decoder, the scarcity pre-pack): the
+        limits only, the voxels did the rest - no way-out test (NEST_COARSE): on the coarse grid the pooled kernels at
+        the decoder's expected gaps close the ways out of a dense layout (even without the gap), and the optimizer
+        steered away from layouts the exact test accepts (the example job, Quick, 24 evaluations, seeds 0 / 1 / 2:
+        14 / 14 / 14 of 16 placed with the test, 14 / 15 / 15 without, v4 15 / 15 / 15 - its 15 on seed 0 with an
+        F_upper trapped in an F_lower_leg). Every layout that counts is decoded exactly: there the full test decides."""
         self.fail = self.fail_by = None
         K, o, cen, _h, _p = self.kernel(t, i)
         R = t.orients[i]
@@ -2341,7 +2439,7 @@ class Packer:
             self.fail = "box"
             return None
         nest = None
-        nb = self._neighbours(t, i, abc, placed)
+        nb = self._neighbours(t, i, abc, placed) if exact or NEST_COARSE else None
         if nb:
             tv = time.time()
             nest, by = self._extraction(t, i, abc, nb, g_t, exact, float(np.abs(tr - tr0).max()))
@@ -2440,7 +2538,8 @@ class Packer:
         the gap exactly: no sweep; only while the meshes sit within one voxel of their kernels, d_p + q's offset), else
         the unit directions for check()'s FCL sweep: the free ones; if none is free, those whose voxels do not meet q
         at all (a voxel overlap proves a blocked path when sqrt(3) pitch + the offsets < the gap) and the axes of a
-        turned copy or q (frame_dirs). exact=False (decoder grids): a direction free at the gap radius suffices."""
+        turned copy or q (frame_dirs). exact=False (a coarse grid, only with NEST_COARSE): a direction free at the gap
+        radius suffices."""
         r0 = self.dil_of(g_t)
         a = tuple(int(x) for x in abc)
         ks = np.array(self.kernel(t, i)[0].shape)
@@ -3458,7 +3557,9 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
     leaves the room for a second one only a few mm short.
     Layers: the two levels' own, those between them and MERGE_SPAN beyond (at most MERGE_LAYERS, else the layers
     around each level); the one with the lowest J wins if J falls. Only when none of them helps, the nearest
-    MERGE_GLOBAL far layers whose room map holds two copies side by side, the lowest J again. A plate or long thin part
+    MERGE_GLOBAL far layers whose room map holds two copies side by side, the lowest J again. Only when that finds
+    nothing either, the near layers once more in the cavities of the placed parts at the tight spacing (P-NEST precise
+    cavities: inside a placed part's kernel box, every part dilated by the pair's tight radius). A plate or long thin part
     goes no higher than the higher of the two levels unless it stays in the lowest quarter of the build (P-LOW, as
     compaction and the cross-section pass; HP56 p11, p14, p17). Nothing is unplaced, so plain J judges a merge: one
     level fewer saves an L1 level unit. Bounded by budget (s). Returns dict(families = families with more levels
@@ -3550,7 +3651,42 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                         maps[(i, z)] = free_map(t, i, z)
                     return maps[(i, z)]
 
-                def place_at(z):
+                tight_ = {}
+
+                def fmap_tight(i, z):
+                    """P-NEST precise cavities: the anchors on layer z where kernel i lies inside the kernel box of a
+                    placed part (in its cavity) and is free when every placed part is dilated by the pair's tight
+                    radius (Packer.tight_r, as the placement's tight search); _try confirms the exact gap"""
+                    if "occ" not in tight_:
+                        occ_t = pk.walls(np.zeros(pk.N, bool))
+                        for q in fixed0:
+                            if q.abc is not None:
+                                rq = pk.tight_r(max(float(mov[0].gap_req), float(q.gap_req)))
+                                pk._stamp(occ_t, pk.dilated(q.template, q.orient_index, rq), np.array(q.abc) - rq)
+                        tight_["occ"] = occ_t
+                    if ("m", i, z) not in tight_:
+                        K = pk.kernel(t, i)[0]
+                        kx, ky, kz = K.shape
+                        host = np.zeros((N0, N1), bool)
+                        for q in fixed0:
+                            if q.abc is None:
+                                continue
+                            qa = np.asarray(q.abc, int)
+                            qb = np.minimum(qa + np.array(pk.kernel(q.template, q.orient_index)[0].shape), pk.in_hi)
+                            qa = np.maximum(qa, pk.in_lo)
+                            if qa[2] <= z and z + kz <= qb[2] and qb[0] - qa[0] >= kx and qb[1] - qa[1] >= ky:
+                                host[qa[0]:qb[0] - kx + 1, qa[1]:qb[1] - ky + 1] = True
+                        M = None
+                        if host.any() and pk.in_lo[2] <= z and z + kz <= pk.in_hi[2]:
+                            slab = tight_["occ"][:, :, z:z + kz].astype(np.float32)
+                            V = scipy.signal.fftconvolve(slab, K[::-1, ::-1, ::-1].astype(np.float32), mode="valid")[:, :, 0] < 0.5
+                            M = np.zeros((N0, N1), bool)
+                            M[:V.shape[0], :V.shape[1]] = V
+                            M &= host
+                        tight_[("m", i, z)] = M
+                    return tight_[("m", i, z)]
+
+                def place_at(z, fm=fmap, rad=lambda p: p.r):
                     """the copies of mov jointly on layer z, from each anchor: (J, states) of the best, or None"""
                     best = None
                     for anc in ((-1, -1), (1, -1), (-1, 1), (1, 1), None):
@@ -3559,12 +3695,12 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                         for p in mov:
                             ok = False
                             for i in pk.family_set(t, p.orient_index):
-                                M0 = fmap(i, z)
+                                M0 = fm(i, z)
                                 if M0 is None:
                                     continue
                                 M = M0.copy()
                                 for j, ab0 in done:          # the room the copies already put take (gap included)
-                                    _apply_conflict(M, ab0, *pk._pair_mask(t, j, i, p.r))
+                                    _apply_conflict(M, ab0, *pk._pair_mask(t, j, i, rad(p)))
                                 cand = np.argwhere(M)
                                 if not len(cand):
                                     continue
@@ -3597,13 +3733,13 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                             put(p, s_)
                     return best
 
-                def scan(zs):
+                def scan(zs, **kw):
                     """the lowest J over the layers zs: (J, states, z) or None"""
                     best = None
                     for z in zs:
                         if over():
                             break
-                        b_ = place_at(z)
+                        b_ = place_at(z, **kw)
                         if b_ is not None and (best is None or b_[0] < best[0]):
                             best = (b_[0], b_[1], z)
                     return best
@@ -3634,6 +3770,13 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                     fb = scan(far)
                     if fb is not None and (best is None or fb[0] < best[0]):
                         best = fb
+                if ((best is None or best[0] >= J0 - 1e-6) and NEST_TIGHT and getattr(pk.s, "nest_cavities", True)
+                        and not over()):
+                    # P-NEST precise cavities: the same layers again with the copies in the cavities of the placed
+                    # parts at the tight spacing (a box that holds the family on one level only that tightly)
+                    tb = scan(near, fm=fmap_tight, rad=lambda p: pk.tight_r(float(p.gap_req)))
+                    if tb is not None and (best is None or tb[0] < best[0]):
+                        best = tb
                 if best is not None and best[0] < J0 - 1e-6:
                     for p, s_ in zip(mov, best[1]):
                         put(p, s_)
@@ -4808,20 +4951,26 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                           metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_settle=True)
         pk.timing["settle"] = time.time() - tst
     # ---- P-NEST, the exact final check (L0): every pair of parts whose boxes overlap comes apart along a straight
-    # path that keeps the pair's gap (FCL sweeps). Every placement and move was checked already, so no pair is expected
-    # to be trapped; if one is (a last resort), its smaller part is left out: a part that cannot be taken out makes the
-    # layout invalid, whatever it gains
+    # path that keeps the pair's gap (FCL sweeps), and the layout comes apart part by part (no set locked together).
+    # Every placement and move was checked pair by pair already, so nothing is expected to be trapped; if a pair is
+    # (a last resort), its smaller part is left out, and of a set locked together its smallest part: a part that
+    # cannot be taken out makes the layout invalid, whatever it gains
     nest = None
     if placed:
         tn = time.time()
         nest = nesting_check(placed, log)
         removed = []
-        while nest["trapped"]:
-            p = next(q for q in placed if q.name == nest["trapped"][0][0])
+        while nest["trapped"] or nest["stuck"]:
+            if nest["trapped"]:
+                name, why = nest["trapped"][0][0], f"cannot be taken out of {nest['trapped'][0][1]}"
+            else:
+                name = nest["stuck"][0]
+                why = "is locked together with " + ", ".join(nest["stuck"][1:4])
+            p = next(q for q in placed if q.name == name)
             placed.remove(p)
             unplaced.append((p.template, p.copy))
             removed.append(p.name)
-            log(f"knapsack: {p.name} cannot be taken out of {nest['trapped'][0][1]} - left out (P-NEST, L0)")
+            log(f"knapsack: {p.name} {why} - left out (P-NEST, L0)")
             nest = nesting_check(placed, log)
         nest["removed"] = removed
         pk.timing["detangle"] = time.time() - tn
@@ -4914,6 +5063,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                                    trapped=[list(x) for x in nest["trapped"]] if nest else [],
                                    order_ok=bool(nest["order_ok"]) if nest else True,
                                    stuck=list(nest["stuck"]) if nest else [],
+                                   order=list(nest["order"]) if nest else [],
                                    removed=list(nest["removed"]) if nest else [],
                                    sweeps=nest["sweeps"] if nest else 0, runtime_s=nest["runtime_s"] if nest else 0.0,
                                    placement=dict(voxel_tests=int(pk.timing.get("nest_voxel_n", 0)),
@@ -4922,7 +5072,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                                                   tight_searches=int(pk.timing.get("nest_tight_n", 0)),
                                                   tight_placements=int(pk.timing.get("nest_tight_placed_n", 0))),
                                    method="every pair with overlapping boxes: FCL sampled sweep along the 26 lattice "
-                                          "directions and the parts' own axes, clearance = the pair's gap"),
+                                          "directions and the parts' own axes, clearance = the pair's gap; then the "
+                                          "layout taken apart part by part, one straight move each"),
                    conflicts_applied=conflicts_applied(placed, settings, advice),
                    templates=[dict(key=t.uid or t.name, name=t.name,
                                    color="#%02x%02x%02x" % tuple(int(round(255 * c)) for c in colors[id(t)]))
