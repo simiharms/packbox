@@ -409,8 +409,8 @@ def _zip_entry_count(path, cap):
             if len(loc) == 20 and loc[:4] == b"PK\x06\x07" and cd_end >= 76:
                 fh.seek(cd_end - 76)
                 z = fh.read(56)
-                if z[:4] == b"PK\x06\x06":
-                    declared = max(declared, int.from_bytes(z[32:40], "little"))
+                if z[:4] == b"PK\x06\x06":                   # its count replaces the 0xFFFF mark
+                    declared = int.from_bytes(z[32:40], "little")
                     cd_size, cd_end = int.from_bytes(z[40:48], "little"), cd_end - 76
         n, pos = 0, cd_end - cd_size                           # where zipfile reads the directory (prefixed data too)
         if pos >= 0:
