@@ -3,7 +3,7 @@
    on the server like the final check (knapsack_edit.training_layout) - and saves it as a learning label: the edited
    layout counts as better than the packed one (knapsack_learn.label_layout_edit, source 'training'; it stays local).
    Entry: Learning > Print feedback > a build > "Open as training box". */
-import { Viewer } from './viewer.js';
+import { Viewer, VIEWS } from './viewer.js';
 import { LayoutEditor } from './editor.js';
 import { $, esc, fmt, api } from './util.js';
 
@@ -24,7 +24,16 @@ function mayClose() {
 
 function ensure() {
   if (view) return;
-  view = new Viewer($('train-viewer'), { ortho: true, edges: true, ao: false, frameMode: 'parts', axesSize: 72 });
+  view = new Viewer($('train-viewer'), { ortho: true, edges: true, ao: false, frameMode: 'parts', axesSize: 72, toolbar: () => $('train-tools') });
+  // the view tools of the Result step: views, fit, ortho, edges, X-ray (a part inside another), section; their keys
+  // while the box is open (the app's keys stay off under a dialog; the editor's keys are not view keys)
+  document.querySelectorAll('#train-tools [data-view]').forEach((b) => (b.onclick = () => viewKey(String(VIEWS.indexOf(b.dataset.view) + 1))));
+  for (const [id, k] of [['train-fit', 'f'], ['train-ortho', 'o'], ['train-edges', 'e'], ['train-xray', 'x'], ['train-section', 's']]) $(id).onclick = () => viewKey(k);
+  $('train-sec').oninput = (e) => { view.section.h = +e.target.value; view.applySection(); syncTools(); };
+  document.addEventListener('keydown', (e) => {                      // the focus may be on <body> (a list row re-drawn)
+    if (!$('train-dlg').open || (e.target.closest && e.target.closest('input, select, textarea')) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (viewKey(e.key.toLowerCase())) e.preventDefault();
+  });
   editor = new LayoutEditor({
     view, pad: $('train-pad'), panel: $('train-panel'), blockText: 'saving blocked', kind: 'training',
     validate: (moves) => api(`/api/learn/job/${encodeURIComponent(cur)}/edit/validate`, { body: { moves } }),
@@ -37,6 +46,29 @@ function ensure() {
   $('train-dlg').addEventListener('close', () => { editor.close(); cur = null; leaveArmed = null; });
   $('train-save').onclick = save;
   $('train-reset').onclick = () => editor.reset();
+}
+
+/* a view key (1-4, f, o, e, x, s) on the training box's viewer; false: not a view key */
+function viewKey(k) {
+  if (!view) return false;
+  if (['1', '2', '3', '4'].includes(k)) view.setView(VIEWS[+k - 1]);
+  else if (k === 'f') view.fit();
+  else if (k === 'o') view.setOrtho(!view.isOrtho);
+  else if (k === 'e') view.setEdges(!view.showEdges);
+  else if (k === 'x') view.setXray(!view.xray);
+  else if (k === 's') {
+    const s = view.section;
+    s.pinned = !s.pinned;
+    if (s.pinned && !s.h) { const b = view.frameBox3(); s.h = b.isEmpty() ? 0 : Math.round((b.min.z + b.max.z)) / 2; }
+    view.applySection();
+  } else return false;
+  syncTools();
+  return true;
+}
+function syncTools() {
+  for (const [id, on] of [['train-ortho', view.isOrtho], ['train-edges', view.showEdges], ['train-xray', view.xray], ['train-section', view.section.pinned]]) $(id).classList.toggle('on', on);
+  $('train-secbar').classList.toggle('hidden', !view.section.pinned);
+  $('train-sec').value = view.section.h; $('train-sec-v').textContent = `${fmt(view.section.h, 1)} mm`;
 }
 
 /* jid: the logged job; saved(): called after a label was stored (the Learning view refreshes its counts) */
@@ -56,11 +88,12 @@ export async function openTraining(jid, saved) {
     $('train-meta').innerHTML = `${esc(d.name || 'build')} · ${esc(String(d.time || '').replace('T', ' ').slice(0, 16))} · box ${d.box.map((x) => fmt(x, 0)).join(' × ')} mm`
       + (d.label_available ? '' : ' · <span class="bad">saving a label needs the learning module of knapsack 5</span>');
     view.drawBox(d.box, { xy: d.walls.xy, floor: d.walls.floor, top: d.walls.top });
+    $('train-sec').max = d.box[2];
     await view.loadModel(d.glb, { kind: 'training' });
     view.setView('iso', true);
     $('train-label').innerHTML = `<b>${esc(d.name || 'build')}</b> — ${d.parts.length} parts · height ${fmt(base.used_height_mm, 0)} mm · J ${fmt(base.objective?.J, 1)}`;
     editor.open([]);
-    figures(base);
+    figures(base); syncTools();
   } catch (e) {
     $('train-label').textContent = '';
     $('train-msg').className = 'small bad'; $('train-msg').textContent = `⚠ ${e.message}`;
