@@ -21,10 +21,11 @@ it binds 127.0.0.1 by default and speaks plain HTTP.
 Every submission is treated as hostile: it is never extracted by its own paths and nothing in it is executed. Only
 the entry names manifest.json, labels.jsonl, jobs/<id>.json and parts/<sha1>.stl are accepted (no other path, no
 duplicate, symbolic link or encrypted entry, stored or deflated only), every size is capped (body, entries, each
-entry, the total, the compression ratio), JSON is parsed with finite numbers only and checked field by field, a mesh
-must be a binary STL whose size matches its triangle count, whose coordinates are finite and bounded and whose SHA-1
-is its file name. One bad entry refuses the whole submission. Provenance is the random per-install id of the manifest
-(knapsack_share.install_id); the server never stores an IP address or an e-mail address, and its log has neither.
+entry, the total, the JSON, the compression ratio, the upload time), JSON is parsed with finite numbers only and
+checked field by field, a mesh must be a binary STL whose size matches its triangle count, whose coordinates are
+finite and bounded and whose SHA-1 is its file name. One bad entry refuses the whole submission. Provenance is the
+random per-install id of the manifest (knapsack_share.install_id); the server never stores an IP address or an e-mail
+address, and its log has neither.
 
 Merge: parts deduplicated by content hash (their file name), jobs by id, labels by id; every merged job and label
 carries the install id it came from ('install').
@@ -72,9 +73,15 @@ LIMITS = dict(
     labels=64_000_000,          # labels.jsonl
     label_line=4_000_000,       # one label
     labels_n=200_000,           # labels per source
-    stl=100_000_000,            # one mesh
-    total=1_000_000_000,        # all entries of a zip, uncompressed
+    stl=84 + 50 * 3_000_000,    # one mesh (a binary STL of 'triangles' triangles)
+    total=1_000_000_000,        # all entries of a zip, uncompressed (a learning folder exported for a merge)
+    submission_total=400_000_000,   # all entries of a submission, uncompressed: a 100 MB body of meshes
+    submission_json=64_000_000,     # the JSON of a submission (manifest, job records, labels): parsed JSON takes
+    #                                 several times its size in memory, and the server holds a submission's records
+    #                                 until they are merged
     ratio=200,                  # uncompressed / compressed size of an entry above 1 MB
+    min_rate=20_000,            # bytes / s: a body that arrives slower on average than this ...
+    min_time=120.0,             # ... and takes longer than this (s) is dropped
     triangles=3_000_000,        # per mesh
     coord=1e5,                  # mm: |coordinate| of a mesh vertex
     depth=12,                   # JSON nesting
@@ -392,7 +399,8 @@ class Source:
         except Exception as ex:                  # zipfile raises many types on a malformed file
             raise Bad(f"not a readable zip file ({type(ex).__name__})")
         _need(len(infos) <= cap, "too many entries in the zip")
-        seen, total = set(), 0
+        seen, total, js = set(), 0, 0
+        max_total = LIMITS["submission_total"] if self.strict else LIMITS["total"]
         for info in infos:
             name = info.filename
             _need(name not in seen, "duplicate entry names in the zip")
@@ -411,7 +419,10 @@ class Source:
             _need(info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED), "unsupported zip compression")
             _need(0 <= info.file_size <= _cap(kind), f"entry too large ({kind})")
             total += info.file_size
-            _need(total <= LIMITS["total"], "zip content too large")
+            _need(total <= max_total, "zip content too large")
+            if kind != "part":
+                js += info.file_size
+                _need(not self.strict or js <= LIMITS["submission_json"], "too much JSON in the submission")
             if info.file_size > 1_000_000:
                 _need(info.file_size <= LIMITS["ratio"] * max(1, info.compress_size), "suspicious compression ratio")
             self.entries.append((kind, key, info, info.file_size))
@@ -424,6 +435,7 @@ class Source:
             if d.is_dir() and not d.is_symlink():
                 cand += sorted(d.glob(pat))
         _need(len(cand) <= LIMITS["entries"] * 10, "too many files in the folder")
+        total, js = 0, 0
         for f in cand:
             try:
                 st = f.lstat()
@@ -438,6 +450,11 @@ class Source:
                 if self.strict:
                     raise Bad(f"file too large ({kind})")
                 continue
+            if self.strict:                      # a folder checked as a submission: the submission's totals
+                total += st.st_size
+                js += st.st_size if kind != "part" else 0
+                _need(total <= LIMITS["submission_total"], "folder content too large")
+                _need(js <= LIMITS["submission_json"], "too much JSON in the submission")
             self.entries.append((kind, key, f, st.st_size))
 
     def read(self, entry):
@@ -736,7 +753,9 @@ class CollectServer(ThreadingHTTPServer):
             raise ValueError("a submission token of at least 16 characters is needed (python knapsack_collect.py token)")
         self.root, self.token, self.max_bytes, self.keep_zips, self.logf = Path(root), token.encode(), int(max_bytes), \
             bool(keep_zips), log
-        self.slots = threading.BoundedSemaphore(4)          # concurrent uploads
+        self.slots = threading.BoundedSemaphore(4)          # concurrent uploads (bodies are written to disk)
+        self.checking = threading.Lock()                     # one submission is read, checked and merged at a time:
+        #                                                      the memory of the checks stays that of one submission
         for d in ("jobs", "parts", "submissions", "incoming"):
             (self.root / d).mkdir(parents=True, exist_ok=True)
         super().__init__(addr, CollectHandler)
@@ -832,14 +851,30 @@ class CollectHandler(BaseHTTPRequestHandler):
         fd, f = tempfile.mkstemp(dir=self.server.root / "incoming", suffix=".part")
         tmp.append(f)
         h = hashlib.sha256()
-        with os.fdopen(fd, "wb") as fh:
-            left = n
-            while left > 0:
-                chunk = self.rfile.read(min(left, 1 << 20))
-                if not chunk:
-                    return {"error": "body ended early"}, 400, None
-                fh.write(chunk); h.update(chunk); left -= len(chunk)
+        # a body that trickles in (or stalls) is dropped at its deadline: it never holds an upload slot for long
+        deadline = time.monotonic() + max(LIMITS["min_time"], n / LIMITS["min_rate"])
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                left = n
+                while left > 0:
+                    rest = deadline - time.monotonic()
+                    if rest <= 0:
+                        return {"error": "upload too slow"}, 408, None
+                    self.connection.settimeout(min(float(self.timeout), rest))
+                    try:
+                        chunk = self.rfile.read1(min(left, 1 << 16))
+                    except TimeoutError:
+                        return {"error": "upload too slow"}, 408, None
+                    if not chunk:
+                        return {"error": "body ended early"}, 400, None
+                    fh.write(chunk); h.update(chunk); left -= len(chunk)
+        finally:
+            self.connection.settimeout(self.timeout)
         sha = h.hexdigest()
+        with self.server.checking:
+            return self._check_merge(f, n, sha, tmp)
+
+    def _check_merge(self, f, n, sha, tmp):
         rec_f = self.server.root / "submissions" / f"{sha}.json"
         if rec_f.exists():                                   # a retry after a lost answer: already merged
             old = json.loads(rec_f.read_text())

@@ -553,14 +553,17 @@ ReadWritePaths=/srv/knapsack/central
 is executed or imported. Only the entry names `manifest.json`, `labels.jsonl`, `jobs/<id>.json` and
 `parts/<16 hex>.stl` are accepted (any other name, `..`, an absolute path, a backslash, a duplicate, a symbolic link
 or an encrypted entry refuses the whole submission); only stored or deflated entries; the body, the number of entries
-(read from the end record before the directory is parsed), each entry, the total and the compression ratio are capped
-(`LIMITS`). JSON is parsed as UTF-8 with finite numbers only (no NaN / Infinity / 1e999), nesting and string lengths
+(read from the end record before the directory is parsed), each entry, the total (400 MB uncompressed), the JSON
+(64 MB: manifest, job records and labels together - parsed JSON takes several times its size in memory) and the
+compression ratio are capped (`LIMITS`). JSON is parsed as UTF-8 with finite numbers only (no NaN / Infinity / 1e999), nesting and string lengths
 capped, and checked field by field: every field the dataset API, training and the Learning view read has its type. A
 mesh must be a binary STL whose size matches its triangle count (at most 3 million), with finite coordinates within
 ±100 m, and whose SHA-1 is its file name. Every entry must match the SHA-256 of the manifest, and the manifest must
 record the user's consent. One bad entry refuses the whole submission, and its temporary file is gone before the
-answer. At most four uploads are taken at a time and a merge holds a lock file per store; a busy server answers 503
-(Retry-After) and the client tries again later.
+answer. At most four uploads are received at a time (written to disk), and one submission at a time is checked and
+merged, so the memory of the checks stays that of one submission; a merge holds a lock file per store. A body that
+arrives slower than 20 kB/s on average and takes longer than 2 minutes is dropped (408), so a trickling upload never
+holds a slot for long. A busy server answers 503 (Retry-After); the client tries again later after either.
 
 **Provenance** is the random per-install id of the manifest: every job and label of a submission is recorded with it,
 whatever a record claims, and a label may only be about a job of the same install (`labels_foreign_job` otherwise).

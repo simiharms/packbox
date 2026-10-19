@@ -412,6 +412,71 @@ class TestServer(Env):
         z[i + 8:i + 12] = (60_000).to_bytes(2, "little") * 2
         self.refused(base, bytes(z), root, "too many")
         self.refused(base, b"\0" * 200, root, "no end of central directory")
+        # the JSON of a submission and its whole content are capped (the server holds one submission's records in
+        # memory while it checks and merges them); a learning folder merged locally has the larger caps
+        jobs = {f"jobs/j{i}.json": json.dumps(dict(id=f"j{i}", parts=[], pad="x" * 900)).encode() for i in range(3)}
+        with mock.patch.dict(kc.LIMITS, submission_json=2500):
+            self.refused(base, submission(jobs), root, "too much JSON")
+            f = self.tmp / "json_cap.zip"
+            f.write_bytes(submission(jobs))
+            self.assertEqual(len(kc.load_source(f)["jobs"]), 3)                   # not a submission: merged
+        stl, h = binary_stl([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]] * 40)
+        with mock.patch.dict(kc.LIMITS, submission_total=len(stl) + 100):
+            self.refused(base, submission({f"parts/{h}.stl": stl, "jobs/j1.json": jobs["jobs/j1.json"]}), root,
+                         "too large")
+
+    def test_slow_body_dropped(self):
+        """a body that trickles in is dropped once it is overdue (min_rate, min_time): it never holds an upload slot"""
+        srv, base, root, _ = self.server("c_slow")
+        data, _ = self.valid()
+        self.assertGreater(len(data), 1000)
+        with mock.patch.dict(kc.LIMITS, min_time=0.8, min_rate=1e9):
+            with socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=30) as s:
+                s.sendall((f"POST /submit HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
+                           f"Content-Type: application/zip\r\nContent-Length: {len(data)}\r\n\r\n").encode())
+                t0 = time.monotonic()
+                for i in range(0, 800, 200):                        # 200 bytes every 0.1 s, then nothing
+                    s.sendall(data[i:i + 200])
+                    time.sleep(0.1)
+                answer = s.recv(4096).decode("latin-1")
+                waited = time.monotonic() - t0
+        self.assertIn(" 408 ", answer.splitlines()[0])
+        self.assertLess(waited, 20)                                 # at the deadline, not after the 60 s read timeout
+        self.assertEqual(kc.status(root)["jobs"], 0)
+        self.assertEqual(list((root / "incoming").iterdir()), [])
+        self.assertEqual(self.post(base, data)[0], 200)                         # a normal upload still works
+
+    def test_one_check_at_a_time(self):
+        """submissions are received side by side, but checked and merged one at a time"""
+        srv, base, root, _ = self.server("c_serial")
+        st = self.store("srv_serial")
+        zips = []
+        for f in st.job_files()[:3]:
+            m = ks.build_submission(st.root, [f.stem], consent=True)
+            zips.append((st.root / "outbox" / f"{m['id']}.zip").read_bytes())
+        busy, peak, lock = [0], [0], threading.Lock()
+        real = kc.load_source
+
+        def slow_load(*a, **k):
+            with lock:
+                busy[0] += 1
+                peak[0] = max(peak[0], busy[0])
+            time.sleep(0.3)
+            try:
+                return real(*a, **k)
+            finally:
+                with lock:
+                    busy[0] -= 1
+        codes = []
+        with mock.patch.object(kc, "load_source", slow_load):
+            ts = [threading.Thread(target=lambda z=z: codes.append(self.post(base, z)[0])) for z in zips]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(60)
+        self.assertEqual(sorted(codes), [200, 200, 200])
+        self.assertEqual(peak[0], 1)
+        self.assertEqual(kc.status(root)["submissions"], 3)
 
     def test_hostile_json(self):
         srv, base, root, _ = self.server("c_json")
