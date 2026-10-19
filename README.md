@@ -197,8 +197,8 @@ parts by hand: click a part in the 3D view or in the list, then move it with the
 the keys (← → X, ↑ ↓ Y, PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it 90° about Z
 (R), undo / redo (Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout; the small-parts cage moves as one part. Every
 move is checked on the server like the final check - the box clearances, the gap to every neighbour (exact mesh
-distance) and the detangling check (P-NEST): a part that breaks one turns red with the reason, and the downloads and
-*Save layout* wait until every part passes. The list marks the parts that lie in another part's cavity ("in obox_1");
+distance) and the detangling check (P-NEST): a part that breaks one turns red, hatched with light stripes, with the
+reason, and the downloads and *Save layout* wait until every part passes. The list marks the parts that lie in another part's cavity ("in obox_1");
 a selected part says where it lies and in which direction it comes out. The result panel (height, density, fused-area
 chart, J and its tiers, grouped parts and their levels) follows every move. A turn that leaves a part's orientation
 lock is allowed but marked (it counts as a relaxed copy in J). *Save layout* writes the 3D view and the CSV / JSON
@@ -206,14 +206,21 @@ reports at once (`manual_edits` lists the moves, the moved parts and the packed 
 preview and the PDF report (whose audit runs on the edited layout) are made from it when you download them; the
 packer's own report stays as `<name>_packed_report.json`, and *Save* with no moves restores the packed layout. The
 same editor opens a logged build of the Learning view as a **training box** (Learning ▸ Print feedback ▸ a build ▸
-*Open as training box*): arrange it by hand and save it as a learning example (your layout counts as better than the
-packed one; it stays on your computer). A saved edit of a logged run is stored as such an example too.
+*Open as training box*): arrange it by hand - with the view tools of the result (views, Fit, X-ray to see a part
+inside another, Section; keys 1-4, F, O, E, X, S) - and save it as a learning example (your layout counts as better
+than the packed one; it stays on your computer). A saved edit of a logged run is stored as such an example too.
+Unsaved moves are never dropped without a word: *Close editor* waits for Save or Discard, *Execute* asks for them
+first, the training box's close (or Esc) says how many moves are unsaved and closes on the second press, and the
+browser asks before the page is left. Closing the editor (or leaving the page) drops an unsaved draft, so an invalid
+draft no longer blocks the downloads of the saved layout.
 
 **Rate / flag this run (Result step, the *Review this run* card).** A rating 1-5 (keys 1-5), what is wrong (bad
 orientation, bad packing density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other)
 and a comment. *Save* stores it at once as a label of the run in the learning folder on this computer
 (`knapsack_learn.flag_run`); nothing goes over the network. The button then shows your rating; open it again to
-change it. Flagged and rated runs are learning data like rated prints (LEARNING.md).
+change it. Flagged and rated runs are learning data like rated prints (LEARNING.md). After a saved layout edit the
+dialog asks about the packer's layout: the rating is stored for the run as it was packed (your edit is its own
+learning example).
 
 **Sharing with the knapsack team (opt-in, off by default).** Only when a collection server is set up for your
 installation - the environment variables `KNAPSACK_SHARE_URL` and `KNAPSACK_SHARE_TOKEN`, the app's `--share-url` /
