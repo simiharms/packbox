@@ -68,7 +68,11 @@ Conventions:
   Euler angles of the tables are scipy's `xyz` (extrinsic) in degrees, as in the report CSV:
   `Rotation.from_euler("xyz", [rx, ry, rz], degrees=True).as_matrix()` gives `R` back.
 * **Weights, penalties and build terms are the rule book's**, without learned multipliers, even when the job was packed
-  with a model (that one is recorded in `learned`): a model is never trained on its own output.
+  with a model (that one is recorded in `learned`): a model is never trained on its own output. For the build terms
+  this holds for the orientation multipliers too: the `quality` term, J1 and J are computed with the rule-book penalty
+  of every placed orientation (`knapsack_core.objective(learned=False)`, `rulebook_penalties`; the summary's
+  `objective.terms_raw` and, with a model, `objective.tiers.J1_raw`); which copies count as relaxed stays the
+  packer's.
 * **Candidates**: the best orientations of the part with distinct rule-book terms (Z spins share their terms), the
   orientations of the placed copies, and (index `i >= 1000`) orientations the quality filter rejected that are worth
   labelling. `pen = Σ_k w_k · term_k + 3 · (faces + load + holes)`.

@@ -420,11 +420,12 @@ def job_record(summary, placed, templates, settings, store, name=""):
     ob = summary.get("objective") or {}
     if ob.get("terms_raw") and ob.get("tiers"):
         # tiered J (knapsack_core.objective): terms are compressed contributions to J; terms_raw are the terms
-        # uncompressed and without learned multipliers (sum = J0 + J1 + r). The rule-book J of the layout from them:
-        # J0 + J1 + soft_cap x r / (soft_cap + r)
+        # uncompressed and without learned multipliers (sum = J0 + J1 + r; with a model J1_raw, the J1 of the rule-book
+        # penalties). The rule-book J of the layout from them: J0 + J1 + soft_cap x r / (soft_cap + r)
         obj = {k: float(v) for k, v in ob["terms_raw"].items()}
         tr = ob["tiers"]
-        U, J1, S = float(tr.get("J0") or 0.0), float(tr.get("J1") or 0.0), float(tr.get("soft_cap") or 0.0)
+        U, S = float(tr.get("J0") or 0.0), float(tr.get("soft_cap") or 0.0)
+        J1 = float(tr.get("J1_raw", tr.get("J1")) or 0.0)
         r = max(0.0, float(sum(obj.values())) - U - J1)
         J_rb = U + J1 + (S * r / (S + r) if S > 0 else r)
         tiers = dict(J0=round(U, 4), J1=round(J1, 4), soft_cap=S)   # build pairs compare these first (_build_rows)
@@ -446,7 +447,7 @@ def job_record(summary, placed, templates, settings, store, name=""):
         learned=summary.get("learned"), parts=parts,
         build=dict(requested=summary.get("requested"), placed=summary.get("placed"),
                    height_mm=summary.get("used_height_mm"), density=summary.get("density"),
-                   J=round(float(J_rb), 4) if lb and J_rb is not None else J,
+                   J=round(float(J_rb), 4) if summary.get("learned") and J_rb is not None else J,
                    terms={k: round(float(v), 4) for k, v in obj.items()}, tiers=tiers,
                    jumps={k: jumps.get(k) for k in ("max_rel_1mm_interior", "max_rel_5mm_interior", "peak_max",
                                                     "onset_max", "finish_max", "area_ref_cm2", "cost", "ok")},
@@ -709,7 +710,8 @@ def _objective(o):
             out[k] = num(o[k])
     tr = o.get("tiers")
     if isinstance(tr, dict):
-        out["tiers"] = {k: float(tr[k]) for k in ("J0", "J1", "Js", "r", "soft_cap", "slope") if _finite(tr.get(k))}
+        out["tiers"] = {k: float(tr[k]) for k in ("J0", "J1", "J1_raw", "Js", "r", "soft_cap", "slope")
+                        if _finite(tr.get(k))}
         if isinstance(tr.get("J1_terms"), dict):
             out["tiers"]["J1_terms"] = num(tr["J1_terms"])
     return out
@@ -915,7 +917,7 @@ def _edit_pair(r):
     ta, tb = a.get("terms_raw"), b.get("terms_raw")
     if not ta or not tb or not a.get("tiers") or not b.get("tiers"):
         return None
-    tier = lambda o: (float(o["tiers"].get("J0") or 0.0), float(o["tiers"].get("J1") or 0.0))
+    tier = lambda o: (float(o["tiers"].get("J0") or 0.0), float(o["tiers"].get("J1_raw", o["tiers"].get("J1")) or 0.0))
     if not _same_tier(tier(a), tier(b)):
         return None
     x = np.array([float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in BUILD_TERMS])

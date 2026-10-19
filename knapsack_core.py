@@ -1235,13 +1235,17 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
           group     2 x the continuous group terms (GROUP_W: spread, over the quota, balance, align, stack)
     With learned build multipliers (Settings.learned_weights["build"], knapsack_learn) the terms of LEARN_BUILD are
     scaled by their multiplier (bounded to LEARN_BOUNDS) inside r; J0 and J1, 'quality' (holds the L1 face / load /
-    hole terms) and 'group' never are. learned=False: the rule-book J without multipliers.
+    hole terms) and 'group' never are. learned=False: the rule-book J without multipliers - the build multipliers
+    off, and the orientation penalties and the quality filter's lock as the rule book scores them (rulebook_penalties;
+    which copies count as relaxed stays the packer's); what a learning record stores.
     Returns (J, terms): terms are the contributions to J (they sum to J): 'unplaced' = J0, the continuous terms
     their share of Js (x Js / r), 'quality' and 'group' plus their J1 units. detail=True returns (J, terms, d) with
     d = dict(U=J0, J1, J1_terms={quality, group}, r, Js, slope = dJs / dr = (SOFT_CAP / (SOFT_CAP + r))^2, raw): raw
     are the terms uncompressed - the continuous ones as they enter r, 'unplaced' = J0 and the J1 units added to
     'quality' and 'group' (sum(raw) = J0 + J1 + r; with learned=False what a learning record stores)."""
     s = ctx.settings
+    lo = (s.learned_weights or {}).get("orient") if s.learned_weights and not learned else None
+    rb = {}                                                      # template -> its rule-book penalties and lock
     raw = dict.fromkeys(OBJ_W, 0.0)                              # the continuous terms (r)
     U = OBJ_W["unplaced"] * sum(ctx.part(t)["count"] for t, _ in unplaced)
     hq = hg = 0.0                                                # J1: relaxed copies, grouped families
@@ -1253,8 +1257,11 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
             t, i = p.template, p.orient_index
             if t.penalty is None or i >= len(t.penalty):
                 continue
-            pen = float(t.penalty[i])
-            ex = max(0.0, pen - t.pen_lock)
+            pen, lock = float(t.penalty[i]), t.pen_lock
+            if lo:                                               # learned=False: the penalties hold the model's
+                pens, lock = rb.get(id(t)) or rb.setdefault(id(t), rulebook_penalties(t, ctx, lo))   # multipliers
+                pen = float(pens[i])
+            ex = max(0.0, pen - lock)
             raw["quality"] += OBJ_W["quality"] * ctx.part(t)["q"] * pen
             if in_lock(t, i):                                    # a Z spin of a locked candidate: its small excess
                 raw["quality"] += OBJ_W["quality"] * RELAX_J * ex
@@ -1285,6 +1292,24 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
     full = dict(raw, unplaced=U, quality=raw["quality"] + hq, group=raw["group"] + hg)
     return J, terms, dict(U=float(U), J1=float(hq + hg), J1_terms=dict(quality=float(hq), group=float(hg)), r=r,
                           Js=float(Js), slope=float(f * f), raw={k: round(float(v), 4) for k, v in full.items()})
+
+
+def rulebook_penalties(t, ctx, lo):
+    """(the penalties of t's orientations, the quality filter's lock) as the rule book scores them, for a job packed
+    with learned orientation multipliers lo: part_weights scaled each goal weight w_k by m_k, so the rule book's
+    penalty is pen - sum_k w_k (1 - 1 / m_k) term_k (the correction knapsack_learn.job_record applies to the logged
+    candidates), and the lock (best penalty + the filter's tolerance) moves with the best penalty"""
+    w = ctx.part(t)["prio"]                                      # the job's weights: the multipliers in
+    dw = {k: float(w[k]) * (1.0 - 1.0 / float(np.clip(float(m), *LEARN_BOUNDS))) for k, m in lo.items() if k in w}
+    pen = np.asarray(t.penalty, float).copy()
+    for j in range(len(pen)):
+        tm = t.terms[j] if t.terms and j < len(t.terms) else None
+        if tm:
+            pen[j] -= sum(d * float(tm.get(k, 0.0)) for k, d in dw.items())
+    lock = t.pen_lock
+    if math.isfinite(lock) and len(pen):
+        lock = lock - float(np.min(t.penalty)) + float(np.min(pen))
+    return pen, lock
 
 
 # =========================================================================== packer
@@ -4849,9 +4874,12 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                    soft_cap=SOFT_CAP, slope=round(J_det["slope"], 6),
                    J1_terms={k: round(v, 3) for k, v in J_det["J1_terms"].items()})
     # the terms uncompressed and without learned multipliers: what a learning record stores (retraining never fits
-    # its own output); terms (the contributions to J) are compressed by the soft cap
-    J_raw = objective(placed, unplaced, ctx, learned=False, detail=True)[2]["raw"] if settings.learned_weights \
-        else dict(J_det["raw"])
+    # its own output); terms (the contributions to J) are compressed by the soft cap. With a model, J1_raw is the J1
+    # of those terms (the relaxed copies' units with rule-book penalties): sum(terms_raw) = J0 + J1_raw + r
+    J_raw = dict(J_det["raw"])
+    if settings.learned_weights:
+        d_rb = objective(placed, unplaced, ctx, learned=False, detail=True)[2]
+        J_raw, J_tiers["J1_raw"] = d_rb["raw"], round(d_rb["J1"], 3)
     groups = groups_summary(placed, ctx)
     jumps = jumps_summary(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw) if placed else None
     if opt_res is not None:
