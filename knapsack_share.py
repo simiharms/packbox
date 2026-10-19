@@ -39,7 +39,7 @@ import knapsack_collect as kc
 CONSENT_VERSION = "share-consent-1"
 WHAT_IS_SENT = (
     "the part geometry (the meshes of the parts in the run) and the part names",
-    "the job settings (box, gaps, material, goals, quality ...)",
+    "the job's name and settings (box, gaps, material, goals, quality ...)",
     "the layout: where every copy was placed and how it was turned, with the build figures (height, density, "
     "fused-area profile, build score)",
     "your labels of the run: rating, reasons, comment, print feedback, layout edits",

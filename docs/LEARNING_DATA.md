@@ -472,10 +472,10 @@ consent for each submission.
   hand out). `share.json` `{"enabled": false}` (`share off`) switches sharing off whatever the others say. The URL must
   be `https://` (plain http only for 127.0.0.1 / localhost); `/submit` is appended.
 * **Consent**: the Rate / flag dialog of the Result step shows the consent box only when sharing is set up. It says
-  plainly what is sent (`knapsack_share.WHAT_IS_SENT`): the part geometry and names, the job settings, the layout with
-  the build figures, the user's labels of the run, and a random id of the install — no name, e-mail, computer name or
-  file path. The box is unticked every time; nothing is sent without it. On the command line `share send` needs
-  `--yes`.
+  plainly what is sent (`knapsack_share.WHAT_IS_SENT`): the part geometry and names, the job's name and settings, the
+  layout with the build figures, the user's labels of the run, and a random id of the install — no name, e-mail,
+  computer name or file path. The box is unticked every time; nothing is sent without it. On the command line
+  `share send` needs `--yes`.
 * **Submission**: a zip with `manifest.json` (format, version, install id, consent with its version and time, SHA-256
   and size of every entry), `jobs/<id>.json`, `parts/<hash>.stl` and `labels.jsonl` — the shared jobs with their labels
   not sent yet; job records and meshes already sent are left out. It is checked with the server's own checks before it

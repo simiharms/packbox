@@ -708,7 +708,8 @@ def _layout(d, what):
     for p in d["parts"]:
         if not isinstance(p, dict) or not isinstance(p.get("name"), str) or not p["name"]:
             raise ValueError(f"{what}: every part needs a name")
-        e = dict(name=p["name"][:300], template=str(p.get("template") or "")[:300])
+        # template: the part's name, or its file name - never a folder path (a shared label carries no file paths)
+        e = dict(name=p["name"][:300], template=re.split(r"[/\\]", str(p.get("template") or ""))[-1][:300])
         for k in EDIT_KEYS:
             try:
                 v = float(p.get(k))

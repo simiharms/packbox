@@ -165,6 +165,13 @@ class TestEdit(Base):
             kl.label_layout_edit(st, jid, ok, "not a layout", [])
         with self.assertRaises(ValueError):
             kl.label_layout_edit(st, jid, ok, ok, "not a list")
+        lay = layout()                                                   # a template given as a path: its file name only
+        lay["parts"][0]["template"] = "/home/someone/parts/bracket.stl"
+        lay["parts"][1]["template"] = "C:\\Users\\someone\\cover.step"
+        lid = kl.label_layout_edit(st, jid, dict(lay, objective=objective()), ok, [])
+        r = [x for x in st.labels("layout_edit") if x["id"] == lid][0]
+        self.assertEqual([p["template"] for p in r["original"]["parts"]], ["bracket.stl", "cover.step"])
+        self.assertEqual(r["edited"]["parts"][0]["template"], "a")
 
 
 class TestTables(Base):
