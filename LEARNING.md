@@ -45,7 +45,8 @@ the environment variables `KNAPSACK_SHARE_URL` / `KNAPSACK_SHARE_TOKEN`, `python
 https://... --token ...`, or a `knapsack_share.json` that came with knapsack), the dialog also offers to send the run.
 It says plainly what is sent - the part geometry and names, the job's name and settings, the layout with its build
 figures, your labels of the run, and a random id of this installation (no name, e-mail address, computer name or file
-path) - and only a ticked consent box sends it; the box is unticked every time. Offline the run waits in the outbox
+path) - and only a ticked consent box sends it; the box is unticked every time, and a rating you save without ticking it
+stays on this computer for good (a later share of the run does not send it). Offline the run waits in the outbox
 (`<learning folder>/outbox`) and is sent later automatically. `python knapsack_learn.py share status` shows what waits
 and what was sent; `share off` switches sharing off whatever else is set.
 

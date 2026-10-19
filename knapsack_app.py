@@ -1367,12 +1367,16 @@ class Handler(BaseHTTPRequestHandler):
     def _flag(self, job_id):
         """POST /api/job/<id>/flag {rating?, reasons[], comment, share?, consent?} -> knapsack_learn.flag_run on the
         job's learning record (logged now if needed, learning_job), stored at once. With share and consent (and a
-        collection server set up) the run is queued for the knapsack team and sent in the background."""
+        collection server set up) the run is queued for the knapsack team and sent in the background. Saved while a
+        collection server is set up (the dialog offered to share) without consent, the label is private: it is never
+        sent, also not with a later consented share of the run."""
         job = STATE.jobs.get(job_id)
         if job is None or not job.get("summary"):
             return self._json({"error": "no result"}, 404)
         d = self._jbody()
         pl, st = _learn(), learn_store()
+        consent = bool(d.get("share")) and d.get("consent") is True
+        private = not consent and _share().config(st.root)["configured"]
         with LEARN_LOCK:
             jid = learning_job(job, pl, st)
             if jid is None:
@@ -1380,7 +1384,7 @@ class Handler(BaseHTTPRequestHandler):
                                             "again to rate it"}, 409)
             try:
                 lid = pl.flag_run(st, jid, d.get("rating"), _tags(d.get("reasons"), pl.FLAG_REASONS),
-                                  str(d.get("comment") or "")[:pl.COMMENT_CAP])
+                                  str(d.get("comment") or "")[:pl.COMMENT_CAP], private=private)
             except ValueError as ex:
                 return self._json({"error": f"not stored: {ex}"}, 400)
         share = share_now(st, [jid], consent=d.get("consent") is True) if d.get("share") else dict(state="local")

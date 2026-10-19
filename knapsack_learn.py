@@ -650,12 +650,14 @@ def _rating(v):
     return int(f)
 
 
-def flag_run(store, job_id, rating=None, reasons=(), comment=""):
+def flag_run(store, job_id, rating=None, reasons=(), comment="", private=False):
     """a packing run rated or flagged by the user ('Rate / flag this run' in the Result step): label kind run_flag with
     a rating 1-5 (optional), reasons (FLAG_REASONS; unknown ones are dropped) and a comment. The job must be in the
     store. A rating trains the build-score multipliers like a printed build's (pairs among the rated runs with the same
     J0 and J1); reasons and comment are kept for review (flags table, the training box) and pairs of runs flagged for
-    a bad orientation are offered for labelling first. Returns the label id."""
+    a bad orientation are offered for labelling first. private: the user saw the offer to share and did not consent -
+    the label ('private': true) is never sent to the knapsack team, also not with a later consented share of the run
+    (knapsack_share). Returns the label id."""
     store = as_store(store)
     rec = store.job(job_id) if _id_ok(job_id) else None
     if rec is None:
@@ -670,7 +672,10 @@ def flag_run(store, job_id, rating=None, reasons=(), comment=""):
     comment = str(comment or "")[:COMMENT_CAP]
     if rating is None and not rs and not comment.strip():
         raise ValueError("a rating, a reason or a comment expected")
-    return store.add_label(dict(kind="run_flag", job=rec["id"], rating=rating, reasons=rs, comment=comment))
+    lab = dict(kind="run_flag", job=rec["id"], rating=rating, reasons=rs, comment=comment)
+    if private:
+        lab["private"] = True
+    return store.add_label(lab)
 
 
 def _small(v, depth=0):

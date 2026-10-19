@@ -42,7 +42,8 @@ WHAT_IS_SENT = (
     "the job's name and settings (box, gaps, material, goals, quality ...)",
     "the layout: where every copy was placed and how it was turned, with the build figures (height, density, "
     "fused-area profile, build score)",
-    "your labels of the run: rating, reasons, comment, print feedback, layout edits",
+    "your labels of the run that were not sent yet: rating, reasons, comment, print feedback, layout edits (a rating "
+    "you saved without ticking this box stays on this computer)",
     "a random id of this installation (no name, no e-mail address, no computer name, no file paths)",
 )
 PROGRAM_FILE = Path(__file__).resolve().parent / "knapsack_share.json"
@@ -186,7 +187,8 @@ def _labels(root):
 # =========================================================================== submissions
 def build_submission(root, jobs=None, all_unsent=False, consent=False, app=None):
     """write a consented submission zip into the outbox: the given jobs (learning job ids) with their labels not sent
-    yet, or (all_unsent) every label not sent yet with its job. Job records and meshes already sent are left out.
+    yet, or (all_unsent) every label not sent yet with its job. Job records and meshes already sent are left out, and
+    so are private labels (a flag saved while sharing was offered without consent: knapsack_learn.flag_run private).
     The zip passes knapsack_collect's checks before it is queued. Returns the outbox entry; ShareError when there is
     no consent or nothing new to send."""
     if consent is not True:
@@ -195,7 +197,7 @@ def build_submission(root, jobs=None, all_unsent=False, consent=False, app=None)
     s_lab, s_job, s_mesh = sent_sets(root)
     q_lab, q_job = _queued_sets(root)
     done_lab = s_lab | q_lab
-    labels = [r for r in _labels(root) if r["id"] not in done_lab]
+    labels = [r for r in _labels(root) if r["id"] not in done_lab and r.get("private") is not True]
     if all_unsent:
         want = {str(r.get("job")) for r in labels}
     else:

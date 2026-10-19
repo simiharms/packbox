@@ -116,7 +116,7 @@ and in a central store `install`. Notes and comments are cut at 500 / 1000 chara
 | `orient_pair` | Learning view, *Label orientations* | `part`, `mesh`, `ia`, `ib` (candidate indices), `Ra`, `Rb`, `winner` (`a`, `b`, `tie`, `both_bad`), `weights`, `terms_a`, `terms_b`, `defects`, `note` | a / b: one orientation pair (`tie`, `both_bad` teach nothing) |
 | `print` | Learning view, *Print feedback* | `part`, `copy`, `ok`, `defects` (`DEFECTS`), `note` | within a part: a copy that printed well beats a copy in another orientation whose defects point to terms the two orientations differ in |
 | `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds of one install: the higher rating beats the lower |
-| `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment` | build pairs among the rated runs of one install (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
+| `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment`, `private` (true: saved while the dialog offered sharing, without consent - never sent) | build pairs among the rated runs of one install (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
 | `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's (the newest edit of a job and source; an edit without moves withdraws the earlier ones) |
 
 The newest rating of a job counts (a run rated again counts once; a later flag without a rating keeps the earlier
@@ -493,8 +493,10 @@ consent for each submission.
 * **Consent**: the Rate / flag dialog of the Result step shows the consent box only when sharing is set up. It says
   plainly what is sent (`knapsack_share.WHAT_IS_SENT`): the part geometry and names, the job's name and settings, the
   layout with the build figures, the user's labels of the run, and a random id of the install — no name, e-mail,
-  computer name or file path. The box is unticked every time; nothing is sent without it. On the command line
-  `share send` needs `--yes`.
+  computer name or file path. The box is unticked every time; nothing is sent without it. A rating saved while the
+  dialog offered sharing and the box was not ticked is private (`"private": true` in the label): it is never sent,
+  also not with a later consented share of the same run or `share send --all`. On the command line `share send` needs
+  `--yes`.
 * **Submission**: a zip with `manifest.json` (format, version, install id, consent with its version and time, SHA-256
   and size of every entry), `jobs/<id>.json`, `parts/<hash>.stl` and `labels.jsonl` — the shared jobs with their labels
   not sent yet; job records and meshes already sent are left out. It is checked with the server's own checks before it

@@ -244,6 +244,23 @@ class TestSubmission(Env):
         with self.assertRaises(ks.ShareError):
             ks.build_submission(st.root, ["../jobs/x", "no-such-job"], consent=True)
 
+    def test_private_labels_never_sent(self):
+        """a flag saved while sharing was offered and the consent box was not ticked stays on this computer: a later
+        consented share of the run (or of everything) does not send it"""
+        st = self.store("sub_private")
+        jid = st.job_files()[0].stem
+        mine = kl.flag_run(st, jid, rating=2, comment="not for the team", private=True)
+        ok = kl.flag_run(st, jid, rating=3, comment="ok to share")
+        self.assertIs([r for r in st.labels() if r["id"] == mine][0]["private"], True)
+        self.assertNotIn("private", [r for r in st.labels() if r["id"] == ok][0])
+        for kw in (dict(jobs=[jid]), dict(all_unsent=True)):
+            m = ks.build_submission(st.root, consent=True, **kw)
+            self.assertIn(ok, m["labels"])
+            self.assertNotIn(mine, m["labels"])
+            with zipfile.ZipFile(st.root / "outbox" / f"{m['id']}.zip") as z:
+                self.assertNotIn(b"not for the team", z.read("labels.jsonl"))
+            ks.clear(st.root)
+
 
 class TestOutbox(Env):
     def test_retry_then_send(self):
@@ -835,6 +852,9 @@ class TestAppEndpoints(Env):
         code, d = self.call("POST", "/api/job/run1/flag", dict(rating=2, share=True, consent=False))
         self.assertEqual(d["share"]["state"], "no_consent")
         self.assertFalse((self.st.root / "outbox").exists())
+        declined = d["id"]                                           # offered and not consented: never sent
+        self.assertIs([r for r in self.st.labels() if r["id"] == declined][0].get("private"), True)
+        shareable = lambda job=None: [r for r in self.st.labels() if not r.get("private") and job in (None, r["job"])]
         code, d = self.call("POST", "/api/job/run1/flag", dict(rating=1, reasons=["thermal"], share=True, consent=True))
         self.assertEqual((code, d["share"]["state"]), (200, "queued"))
         code, d = self.call("POST", "/api/share/send", {})          # the worker's job, here at once
@@ -843,14 +863,18 @@ class TestAppEndpoints(Env):
         self.assertEqual(d["status"]["sent"], 1)
         cs = kc.status(central)
         self.assertEqual(cs["jobs"], 1)
-        self.assertEqual(cs["labels"], len([r for r in self.st.labels() if r["job"] == self.jid]))   # the run's labels,
-        #                                                              its three ratings of this test among them
+        self.assertEqual(cs["labels"], len(shareable(self.jid)))    # the run's labels, two ratings of this test among
+        #                                                              them - not the one saved without consent
+        self.assertNotIn(declined, kc.label_ids(central))
         code, d = self.call("POST", "/api/share/send", dict(all=True))
         self.assertEqual(code, 400)                                  # no consent
         code, d = self.call("POST", "/api/share/send", dict(all=True, consent=True))
         self.assertEqual((code, d["share"]["state"]), (200, "queued"))
         self.assertEqual(len(d["flush"]["sent"]), 1)
-        self.assertEqual(kc.status(central)["labels"], len(self.st.labels()))
+        self.assertEqual(kc.status(central)["labels"], len(shareable()))
+        self.assertNotIn(declined, kc.label_ids(central))
+        self.assertEqual(self.call("POST", "/api/share/send", dict(all=True, consent=True))[1]["share"]["state"],
+                         "nothing")                                  # the private rating is not 'new to send'
         code, d = self.call("POST", "/api/share/clear", {})
         self.assertEqual((code, d["removed"]), (200, 0))
         self.assertEqual(self.call("GET", "/api/learn/status")[1]["share"]["sent"], 2)
