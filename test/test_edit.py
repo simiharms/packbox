@@ -319,14 +319,28 @@ class EditTest(unittest.TestCase):
                 self.assertGreater(row["direction"][2], 0.5, row)
                 self.assertEqual(row["required_mm"], 5.0)
                 self.assertGreaterEqual(row["clearance_mm"], 5.0)
-                self.assertTrue(any(n.startswith("lies in host_1") for n in self.part(res, "cube_1")["notes"]))
-                self.assertTrue(any("holds cube_1" in n for n in self.part(res, "host_1")["notes"]))
+                self.assertEqual(self.part(res, "cube_1")["nested_in"]["host"], "host_1")
+                self.assertEqual(self.part(res, "cube_1")["nested_in"]["way"], "+Z")
+                self.assertEqual(self.part(res, "host_1")["holds"], ["cube_1"])
                 # moved out of the box's hull: no longer nested (and still valid)
                 res = lay.validate([dict(op="move", part="cube_1", d=[60.0, 0.0, 0.0])], summary=False)
                 self.assertEqual(res["nested"], [], res["nested"])
                 # the final check of a save lists the same nested copy
                 S = lay.build([], final=True)[0]
                 self.assertEqual([(r["copy"], r["host"]) for r in S["nesting"]], [("cube_1", "host_1")])
+                # an app job (the engine reported summary.nesting): a third part pushed into the host's wall makes the
+                # host invalid; the cube, unmoved against it, keeps the engine's row (no new sweep)
+                tb = pc.Template(name="block", source="block.stl", mesh=trimesh.creation.box((20, 20, 20)), qty=1, uid="block")
+                pc.analyze(tb)
+                tb.orients, tb.penalty, tb.terms, tb.n_free, tb.pen_lock = [np.eye(3)], np.zeros(1), [None], 1, float("inf")
+                pbk = pc.Placement(tb, 1, np.eye(3), np.array([160.0, 70.0, 30.0]), 0, None, 0, *(np.asarray(tb.mesh.bounds) + [160, 70, 30]), 5.0)
+                row = dict(row, direction=[0.0, 0.0, 1.0], clearance_mm=7.5, path_mm=60.0)
+                lay = ke.EditLayout([ph, pcb, pbk], [], [th, tc, tb], s, ctx=pc.JobContext.default(s), summary=dict(nesting=[row]))
+                self.assertTrue(lay.trust_base)
+                res = lay.validate([dict(op="move", part="block_1", d=[-45.0, 0.0, 0.0])], summary=False)
+                self.assertIn("host_1", res["invalid"])
+                self.assertEqual([(r["copy"], r["host"], r["clearance_mm"]) for r in res["nested"]], [("cube_1", "host_1", 7.5)])
+                self.assertEqual(self.part(res, "cube_1")["nested_in"]["way"], "+Z")
 
     # ------------------------------------------------------------------ input
     def test_bad_moves(self):

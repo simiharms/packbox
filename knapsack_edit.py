@@ -193,7 +193,7 @@ class EditLayout:
         self.unplaced = list(unplaced)
         self.lock = threading.RLock()
         self.pk = None                                   # a Packer for kernels of new orientations (lazy)
-        self.dcache, self.ncache = OrderedDict(), OrderedDict()
+        self.dcache, self.ncache, self.scache = OrderedDict(), OrderedDict(), OrderedDict()
         self._ext_cache = {}
         self.nest_on = nesting_available() is not None
         b = []
@@ -432,14 +432,9 @@ class EditLayout:
         the rest is swept with the engine's pair_way on the parts' own BVH models (what detangle_ok runs on world
         meshes), else detangle_ok itself. The 4th item: (lower bound of the distance along the path, path length) when
         a sweep measured them, else None."""
-        vi, vj = self._unit_volume(self.units[ui]), self._unit_volume(self.units[uj])
-        g, h = (ui, uj) if (vi, ui) <= (vj, uj) else (uj, ui)
-        jg, jh = self.units[g]["members"][0], self.units[h]["members"][0]
-        rel = _pose_key(R[jg], T[jg] - T[jh]) + _pose_key(R[jh], np.zeros(3))
-        if self.trust_base:
-            bg, bh = self.base[jg], self.base[jh]
-            if rel == _pose_key(bg["R"], bg["tr"] - bh["tr"]) + _pose_key(bh["R"], np.zeros(3)):
-                return True, None, g, None
+        g, h, rel, packed = self._pair_pose(ui, uj, R, T)
+        if packed:
+            return True, None, g, None
         key = (g, h) + rel + (round(need, 4),)
         hit = self.ncache.get(key)
         if hit is None:
@@ -460,14 +455,50 @@ class EditLayout:
             self._cache_put(self.ncache, key, hit)
         return hit
 
-    def _nested_rows(self, cand, R, T):
+    def _pair_pose(self, ui, uj, R, T):
+        """(the smaller unit, the larger, their relative pose key, whether it is the packed one and the engine's final
+        check passed it - an app job of an engine that reports summary.nesting)"""
+        vi, vj = self._unit_volume(self.units[ui]), self._unit_volume(self.units[uj])
+        g, h = (ui, uj) if (vi, ui) <= (vj, uj) else (uj, ui)
+        jg, jh = self.units[g]["members"][0], self.units[h]["members"][0]
+        rel = _pose_key(R[jg], T[jg] - T[jh]) + _pose_key(R[jh], np.zeros(3))
+        packed = False
+        if self.trust_base:
+            bg, bh = self.base[jg], self.base[jh]
+            packed = rel == _pose_key(bg["R"], bg["tr"] - bh["tr"]) + _pose_key(bh["R"], np.zeros(3))
+        return g, h, rel, packed
+
+    def _share(self, g, h, R, T, box_h):
+        """the engine's nest_share of unit g in unit h (the share of g's surface in h's convex hull), cached by the
+        pair's relative pose; first a cheap upper bound - the share of g's surface whose sample points lie in h's
+        bounding box (the hull lies in it): below NEST_SHARE the hull test is not needed"""
+        ug, uh = self.units[g], self.units[h]
+        tg = ug["block"][0] if ug["block"] is not None else self.base[ug["members"][0]]["t"]
+        th = uh["block"][0] if uh["block"] is not None else self.base[uh["members"][0]]["t"]
+        jg, jh = ug["members"][0], uh["members"][0]
+        key = (g, h) + _pose_key(R[jg], T[jg] - T[jh]) + _pose_key(R[jh], np.zeros(3))
+        hit = self.scache.get(key)
+        if hit is None:
+            hit = None
+            geo = getattr(pc, "_nest_geom", None)
+            if geo is not None:
+                C, W = geo(tg)[3:5]
+                P = C @ np.asarray(R[jg], float).T + np.asarray(T[jg], float)
+                inb = np.all((P >= np.asarray(box_h[0]) - 0.5) & (P <= np.asarray(box_h[1]) + 0.5), axis=1)
+                if float(W[inb].sum()) < float(getattr(pc, "NEST_SHARE", 0.5)):
+                    hit = float(W[inb].sum())                 # an upper bound below the limit: not nested
+            if hit is None:
+                hit = float(pc.nest_share(tg, R[jg], T[jg], th, R[jh], T[jh]))
+            self._cache_put(self.scache, key, hit)
+        return hit
+
+    def _nested_rows(self, cand, R, T, boxes):
         """summary.nesting of the layout after the moves, as the engine's final check lists it (nesting_check): a unit
         is nested when at least NEST_SHARE of its surface lies in the convex hull of a larger unit whose box overlaps
         its own (nest_share), with the smallest such host, the direction it comes out, the distance kept on the way
         and the requirement. cand: [(inner unit, host unit, direction, (lower bound, path) or None, need)] of the pairs
         that come apart. A pair still in its packed relative pose keeps the engine's own row (direction, distance)."""
-        share = getattr(pc, "nest_share", None)
-        if share is None or not cand:
+        if getattr(pc, "nest_share", None) is None or not cand:
             return []
         lim = float(getattr(pc, "NEST_SHARE", 0.5))
         packed = {(r.get("copy"), r.get("host")): r for r in (self.summary0.get("nesting") or []) if isinstance(r, dict)}
@@ -478,10 +509,7 @@ class EditLayout:
                 continue
             if ug["block"] is None and len(ug["members"]) != 1 or uh["block"] is None and len(uh["members"]) != 1:
                 continue                                  # a cage without its block: judged by its parts' gaps only
-            tg = ug["block"][0] if ug["block"] is not None else self.base[ug["members"][0]]["t"]
-            th = uh["block"][0] if uh["block"] is not None else self.base[uh["members"][0]]["t"]
-            jg, jh = ug["members"][0], uh["members"][0]
-            if share(tg, R[jg], T[jg], th, R[jh], T[jh]) >= lim:
+            if self._share(g, h, R, T, boxes[h]) >= lim:
                 hosts.setdefault(g, []).append((self._unit_volume(uh), h, dirn, meas, need))
         rows = []
         for g in sorted(hosts):
@@ -568,6 +596,9 @@ class EditLayout:
             # a part that breaks either is invalid whatever its way out, and a sweep is the slow part of a validation
             for i, j, need in nest_todo:
                 if reasons[i] or reasons[j]:
+                    g, h, _, packed = self._pair_pose(i, j, R, T)
+                    if packed:                            # unmoved against each other: still nested as packed
+                        nest_rows.append((g, h, None, None, need))
                     continue
                 ok, dirn, g, meas = self._extract(i, j, bodies, boxes, need, R, T)
                 n_nest += 1
@@ -579,11 +610,12 @@ class EditLayout:
                 elif ok:
                     nest_rows.append((g, h, None if dirn is None else [round(float(x), 4) for x in dirn], meas, need))
             # the nested parts (summary.nesting): the engine's definition, among the pairs that come apart
-            nest_rows = self._nested_rows(nest_rows, R, T)
+            nest_rows = self._nested_rows(nest_rows, R, T, boxes)
+            nested_in = {r["copy"]: dict(host=r["host"], direction=r["direction"], way=dir_text(r["direction"])
+                                         if r.get("direction") is not None else None) for r in nest_rows}
+            holds = {}
             for r in nest_rows:                           # the selected part's panel says where it lies / what it holds
-                notes[self.unit_of[r["copy"]]].append(f"lies in {r['host']}" + (
-                    f": comes out towards {dir_text(r['direction'])}" if r.get("direction") is not None else ""))
-                notes[self.unit_of[r["host"]]].append(f"holds {r['copy']} in a cavity (P-NEST)")
+                holds.setdefault(r["host"], []).append(r["copy"])
             # orientation: a Z turn out of the lock is allowed but marked
             out_lock = [False] * n
             for i, u in enumerate(self.units):
@@ -615,6 +647,7 @@ class EditLayout:
                                   moved=bool(np.abs(shift[i]).max() > 1e-9 or turn[i]),
                                   shift_mm=[round(float(x), 4) for x in shift[i]], turn_deg=int(turn[i]),
                                   out_of_lock=out_lock[i], cage=u["cage"], members=members, poses=poses,
+                                  nested_in=nested_in.get(u["name"]), holds=holds.get(u["name"], []),
                                   lo=[round(float(x), 3) for x in boxes[i][0]], hi=[round(float(x), 3) for x in boxes[i][1]]))
             invalid = [p["name"] for p in parts if not p["ok"]]
             res = dict(ok=not invalid, invalid=invalid, parts=parts, moves=moves, n_moves=len(moves),
