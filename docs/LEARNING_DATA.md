@@ -556,7 +556,7 @@ ReadWritePaths=/srv/knapsack/central
 is executed or imported. Only the entry names `manifest.json`, `labels.jsonl`, `jobs/<id>.json` and
 `parts/<16 hex>.stl` are accepted (any other name, `..`, an absolute path, a backslash, a duplicate, a symbolic link
 or an encrypted entry refuses the whole submission); only stored or deflated entries; the body, the number of entries
-(read from the end record before the directory is parsed), each entry, the total (400 MB uncompressed), the JSON
+(the central directory is counted header by header before zipfile parses it), each entry, the total (400 MB uncompressed), the JSON
 (64 MB: manifest, job records and labels together - parsed JSON takes several times its size in memory) and the
 compression ratio are capped (`LIMITS`). JSON is parsed as UTF-8 with finite numbers only (no NaN / Infinity / 1e999), nesting and string lengths
 capped, and checked field by field: every field the dataset API, training and the Learning view read has its type. A

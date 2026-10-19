@@ -448,6 +448,20 @@ class TestServer(Env):
         z[i + 8:i + 12] = (60_000).to_bytes(2, "little") * 2
         self.refused(base, bytes(z), root, "too many")
         self.refused(base, b"\0" * 200, root, "no end of central directory")
+        # zipfile reads the central directory by its size, not by the count of the end record: one that declares 1
+        # entry but holds more than the cap is counted (and refused) before zipfile builds an object per entry
+        one = struct.pack("<4s6H3I5H2I", b"PK\x01\x02", 20, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0) + b"x"
+        for n, cap in ((60, 50), (kc.LIMITS["entries"] + 1, kc.LIMITS["entries"])):
+            cd = one * n
+            f = self.tmp / f"cd_{n}.zip"
+            f.write_bytes(cd + struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 1, 1, len(cd), 0, 0))
+            with mock.patch.dict(kc.LIMITS, entries=cap), \
+                    mock.patch.object(kc.zipfile, "ZipFile", side_effect=AssertionError("zipfile parsed it")):
+                with self.assertRaises(kc.Bad) as cm:
+                    kc.Source(f, strict=True)
+                self.assertIn("too many entries", str(cm.exception))
+        with mock.patch.dict(kc.LIMITS, entries=50):                    # the same through the server
+            self.refused(base, (self.tmp / "cd_60.zip").read_bytes(), root, "too many")
         # the JSON of a submission and its whole content are capped (the server holds one submission's records in
         # memory while it checks and merges them); a learning folder merged locally has the larger caps
         jobs = {f"jobs/j{i}.json": json.dumps(dict(id=f"j{i}", parts=[], pad="x" * 900)).encode() for i in range(3)}

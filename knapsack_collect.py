@@ -357,19 +357,46 @@ def _cap(kind):
             "install_id": 200}[kind]
 
 
-def _zip_entry_count(path):
-    """the number of entries a zip file declares in its end-of-central-directory record, read before zipfile parses
-    the central directory (a small body can declare millions of entries, each a Python object in memory). Zip64
-    archives declare 0xFFFF here and are counted by zipfile's own limits only after this check; None: no record."""
+def _zip_entry_count(path, cap):
+    """the number of entries of a zip file, read before zipfile parses its central directory (a small body can hold
+    millions of entries, each a Python object in memory): the count its end-of-central-directory record declares, and
+    the entries of the central directory walked as zipfile reads it - by the directory's size, whatever the declared
+    count (zip64 records included) - counting headers only and stopping after cap + 1. Returns the larger of the two;
+    None: no end record."""
+    u16 = lambda b, i: int.from_bytes(b[i:i + 2], "little")
+    u32 = lambda b, i: int.from_bytes(b[i:i + 4], "little")
     with open(path, "rb") as fh:
         fh.seek(0, os.SEEK_END)
         size = fh.tell()
-        fh.seek(max(0, size - 65_557))
+        start = max(0, size - 65_557)
+        fh.seek(start)
         tail = fh.read()
-    i = tail.rfind(b"PK\x05\x06")
-    if i < 0 or len(tail) - i < 22:
-        return None
-    return int.from_bytes(tail[i + 10:i + 12], "little")
+        i = tail.rfind(b"PK\x05\x06")
+        if i < 0 or len(tail) - i < 22:
+            return None
+        declared, cd_size, cd_end = u16(tail, i + 10), u32(tail, i + 12), start + i
+        if declared == 0xFFFF or cd_size == 0xFFFFFFFF or u32(tail, i + 16) == 0xFFFFFFFF:
+            fh.seek(max(0, cd_end - 20))                       # zip64: its end record, located by the locator
+            loc = fh.read(20)
+            if len(loc) == 20 and loc[:4] == b"PK\x06\x07" and cd_end >= 76:
+                fh.seek(cd_end - 76)
+                z = fh.read(56)
+                if z[:4] == b"PK\x06\x06":
+                    declared = max(declared, int.from_bytes(z[32:40], "little"))
+                    cd_size, cd_end = int.from_bytes(z[40:48], "little"), cd_end - 76
+        n, pos = 0, cd_end - cd_size                           # where zipfile reads the directory (prefixed data too)
+        if pos >= 0:
+            fh.seek(pos)
+            done = 0
+            while done < cd_size and n <= cap:
+                h = fh.read(46)
+                if len(h) < 46 or h[:4] != b"PK\x01\x02":     # zipfile refuses such a directory itself
+                    break
+                k = 46 + u16(h, 28) + u16(h, 30) + u16(h, 32)
+                n += 1
+                done += k
+                fh.seek(k - 46, os.SEEK_CUR)
+    return max(declared, n)
 
 
 class Source:
@@ -388,11 +415,11 @@ class Source:
     def _scan_zip(self):
         cap = LIMITS["entries"] * (1 if self.strict else 10)      # a submission / an exported learning folder
         try:
-            n = _zip_entry_count(self.path)
+            n = _zip_entry_count(self.path, cap)
         except OSError as ex:
             raise Bad(f"not a readable file ({type(ex).__name__})")
         _need(n is not None, "not a readable zip file (no end of central directory)")
-        _need(n <= cap or (n == 0xFFFF and not self.strict), "too many entries in the zip")
+        _need(n <= cap, "too many entries in the zip")
         try:
             self._zip = zipfile.ZipFile(self.path)
             infos = self._zip.infolist()
