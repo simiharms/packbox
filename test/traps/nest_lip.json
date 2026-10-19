@@ -1,0 +1,10 @@
+{
+ "box": [150, 150, 100],
+ "gap": 5,
+ "quality": 0.5,
+ "priority": "balanced",
+ "items": [
+  {"file": "lip_box_120x120x70_o40.stl", "qty": 1, "name": "lbox", "rules": {"orientation": "upright"}},
+  {"file": "cup_46x46x30.stl", "qty": 2, "name": "cup", "rules": {"orientation": "upright"}}
+ ]
+}

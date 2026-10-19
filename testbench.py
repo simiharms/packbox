@@ -72,6 +72,14 @@ TB_CHECKS = {
                    ["USER 2026-10-17", "HP56 p17"]),
     "GROUP-LEVELS": ("Holistic grouped families: base levels vs. the audit's needed count (U-GROUP 'levels vs needed')",
                      ["USER 2026-10-17", "HP56 p17"]),
+    "NEST-BOX": ("Cavity nesting: small parts that fit only inside an open box are placed in it, each one able to come "
+                 "out after unpacking; with nest_cavities off they are left out", ["USER 2026-10-19", "P-NEST"]),
+    "NEST-CLOSED": ("Cavity nesting: the closed void of a hollow part stays empty (the small parts go on top of it)",
+                    ["USER 2026-10-19", "P-NEST"]),
+    "NEST-LIP": ("Cavity nesting: no part behind a lip - parts larger than a box's opening never go inside it "
+                 "(v4 put them there)", ["USER 2026-10-19", "P-NEST"]),
+    "NEST-RING": ("Cavity nesting: no ring around a peg - a ring whose only room is around the shaft of a spool stays "
+                  "out (v4 put it there)", ["USER 2026-10-19", "P-NEST"]),
     "QUOTA-SPIN": ("The level quota of a grouped family does not drop when its copies use a 45 deg Z spin (engine "
                    "level_quota, audit level_need)", ["PB", "HP56 p17"]),
     "TIER-BOUNDS": ("Static bounds of the tiered objective: Js < SOFT_CAP < every L1 unit < an unplaced part; the "
@@ -91,11 +99,13 @@ PROFILES = {
                   goals=("balanced",), qualities=(0.5,),
                   holistic=("mix", "tpu", "pa12w", "flat_parallel", "group_plane", "group_levels", "thermal_ends",
                             "orient_lock", "orient_relax"),
-                  traps=("centre", "hier_fit", "hier_group", "group_ring"), formats=("stl",), orient="fast", budget=4.0),
+                  traps=("centre", "hier_fit", "hier_group", "group_ring", "nest_box", "nest_closed", "nest_lip", "nest_ring"),
+                  formats=("stl",), orient="fast", budget=4.0),
     "standard": dict(kinds=ALL_KINDS, goals=("look", "accuracy", "mechanical"), qualities=(0.5,),
                      holistic=("mix", "floor_always", "floor_off", "pa12w", "tpu", "scarce", "flat_parallel", "group_plane",
                                "group_levels", "thermal_ends", "jump_limits", "orient_lock", "orient_relax", "orient_norelax"),
-                     traps=("centre", "plates", "hier_fit", "hier_group", "group_ring"), formats=("step", "stl", "3mf"),
+                     traps=("centre", "plates", "hier_fit", "hier_group", "group_ring", "nest_box", "nest_closed", "nest_lip",
+                            "nest_ring"), formats=("step", "stl", "3mf"),
                      orient="normal", budget=15.0),
     "full": dict(kinds=ALL_KINDS, goals=("balanced", "look", "accuracy", "mechanical"), qualities=(0.2, 0.8),
                  holistic=None, traps=None, formats=("step", "stl", "3mf"), orient="normal", budget=40.0),
@@ -166,7 +176,20 @@ JOB_TRAPS = {
     "group_ring": ("GROUP-RING", None, "6 grouped annuli OD 146 / ID 126 / 3 mm (warpage-prone plates, centre pull) "
                    "with 2 lid stems and a lower leg (test/) in 380 x 284 x 380: 2 rings side by side per level, 3 "
                    "levels - a centred first ring leaves 107 mm per side and blocks its level"),
+    # P-NEST (USER 2026-10-19): cavities of other parts, only where a part can be taken out after unpacking
+    "nest_box": ("NEST-BOX", "nest_box.json", "an open box 120 x 120 x 70 (walls 4 mm, upright) and 4 cups 46 x 46 x 30 "
+                 "in 150 x 150 x 100: the cups fit only inside the box (two of them stacked) - all 5 placed, every cup "
+                 "comes out upwards; with nest_cavities off they cannot go in"),
+    "nest_closed": ("NEST-CLOSED", "nest_closed.json", "a closed hollow box 120 x 120 x 70 (walls 4 mm) and 4 cups in "
+                    "150 x 150 x 130: the void would be the lowest room, but it is closed - all 5 placed, the cups on top"),
+    "nest_lip": ("NEST-LIP", "nest_lip.json", "a box 120 x 120 x 70 whose top has a 40 x 40 opening and 2 cups 46 x 46 x 30 "
+                 "in 150 x 150 x 100: the cups fit only inside, behind the lip, where they could never come out - no "
+                 "cup inside the box (v4: both inside)"),
+    "nest_ring": ("NEST-RING", "nest_ring.json", "a spool (two discs D60 on a tube shaft D20, 120 mm long) and a ring OD 50 / "
+                  "ID 40 / 20 (orientation free) in 144 x 84 x 79: the only room for the ring is around the shaft, "
+                  "between the discs - the ring stays out (v4: around the shaft)"),
 }
+NEST_TRAPS = {"NEST-BOX", "NEST-CLOSED", "NEST-LIP", "NEST-RING"}
 RING = dict(od=146.0, id=126.0, h=3.0, qty=6, box=(380.0, 284.0, 380.0),
             fillers=(("F_lid_stem.stl", 2), ("F_lower_leg.stl", 1)))
 # greedy placements checked besides the packing job: knapsack_optimizer.STRATEGIES indices (None: the seed-0 greedy run
@@ -431,6 +454,12 @@ def job_trap_job(name, a, prof, out, log):
     res, jr = run_job(job, ts, s, out / "jobs", log, False, "trap")
     if jr is None:
         return res, None
+    if rid in NEST_TRAPS:
+        if not optimizer_available():
+            res.append(row(job, name, rid, "INFO", f"{jr['placed']}/{jr['parts']} placed", known,
+                           "knapsack_optimizer is not importable: trap skipped"))
+            return res, jr
+        return res + nest_trap_rows(rid, job, name, res, jr, ts, st, known, a, prof, out, log), jr
     grouped = [t for t in ts if (t.rules or {}).get("grouping") == "grouped"]
     l0 = [r for r in res if r["rule"] in ("INV-box", "INV-gap", "C-BOX", "C-GAP") and r["status"] == "FAIL"]
     got = f"{jr['placed']}/{jr['parts']} placed, height {jr['height_mm']} mm, J {jr['J']}"
@@ -473,6 +502,57 @@ def job_trap_job(name, a, prof, out, log):
         except Exception as ex:
             res.append(row(job, label, rid, "ERROR", f"{type(ex).__name__}: {ex}", "runs", traceback.format_exc()[-900:]))
     return res, jr
+
+
+NEST_HOST = {"NEST-BOX": "obox", "NEST-CLOSED": "cbox", "NEST-LIP": "lbox", "NEST-RING": "spool"}
+
+
+def nest_inside(placed, host):
+    """names of the copies with at least half of their bounding box inside the box of a copy of the part host"""
+    out = []
+    for h in [p for p in placed if p.template.name == host]:
+        for p in placed:
+            if p is h:
+                continue
+            ov = np.maximum(np.minimum(np.asarray(p.hi), np.asarray(h.hi)) - np.maximum(np.asarray(p.lo), np.asarray(h.lo)), 0.0)
+            if float(np.prod(ov)) >= 0.5 * float(np.prod(np.asarray(p.hi) - np.asarray(p.lo))):
+                out.append(p.name)
+    return out
+
+
+def nest_trap_rows(rid, job, name, res, jr, ts, st, known, a, prof, out, log):
+    """the row of a P-NEST trap (USER 2026-10-19): the copies measured inside the host's box against the trap's
+    expectation and the engine's summary 'nesting'; no L0 row may fail (P-NEST included). NEST-BOX also packs the job
+    with nest_cavities off: the evidence that nesting fits more (or builds lower)"""
+    summ, placed = LAST.get("summary") or {}, LAST.get("placed") or []
+    host = NEST_HOST[rid]
+    inside = sorted(nest_inside(placed, host))
+    listed = sorted(str(r.get("copy")) for r in summ.get("nesting") or []
+                    if isinstance(r, dict) and str(r.get("host", "")).rsplit("_", 1)[0] == host)
+    l0 = [r for r in res if r["rule"] in ("INV-box", "INV-gap", "C-BOX", "C-GAP", "P-NEST") and r["status"] in ("FAIL", "ERROR")]
+    got = (f"{jr['placed']}/{jr['parts']} placed, height {jr['height_mm']} mm; inside {host}: {', '.join(inside) or 'none'}; "
+           f"summary nesting: {', '.join(listed) or 'none'}")
+    if rid == "NEST-BOX":
+        ok, why = jr["unplaced"] == 0 and len(inside) == 4 and listed == inside, "the cups are not all nested and listed"
+    elif rid == "NEST-CLOSED":
+        ok, why = jr["unplaced"] == 0 and not inside, "a part in the closed void, or a part left out"
+    else:
+        ok, why = not inside, "a part is trapped (it could never come out)"
+    if l0:
+        why = "L0 rows fail: " + "; ".join(f"{r['rule']} {r['part']}" for r in l0[:3])
+    rows = [row(job, name, rid, "PASS" if ok and not l0 else "FAIL", got, known, "" if ok and not l0 else why)]
+    if rid == "NEST-BOX":
+        ts_off, cfg = load_job(TRAP_DIR / JOB_TRAPS[name][1])
+        s_off = settings_for(a, prof, **dict(st, nest_cavities=False))
+        r_off, j_off = run_job(job + "_off", ts_off, s_off, out / "jobs", log, False, "trap")
+        rows += r_off
+        if j_off is not None:
+            more = (jr["placed"] > j_off["placed"]) or (jr["placed"] == j_off["placed"] and jr["height_mm"] < j_off["height_mm"] - 1.0)
+            rows.append(row(job, name + " off", rid, "PASS" if more else "WARN",
+                            f"nest_cavities on: {jr['placed']}/{jr['parts']} placed, {jr['height_mm']} mm; off: "
+                            f"{j_off['placed']}/{j_off['parts']} placed, {j_off['height_mm']} mm",
+                            "nesting places more copies or builds lower", "" if more else "the trap does not show the gain"))
+    return rows
 
 
 def job_static(out, log):

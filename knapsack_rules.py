@@ -17,7 +17,8 @@ Sources (HP and HP-partner documents only; HP56 page numbers are the PDF pages o
   opened here): wording and page are to be checked before relying on them; knapsack cites them as "(excerpt)".
 
 Hierarchy (what wins when two rules pull a part in different directions):
-  L0  hard constraints: box, wall / floor / ceiling clearances, part-to-part gaps. Never traded.
+  L0  hard constraints: box, wall / floor / ceiling clearances, part-to-part gaps, nested parts that can be taken
+      out after unpacking (P-NEST). Never traded.
   L1  explicit requirements set on a part: face roles, load axis, holes critical, critical part, grouping.
   L2  official HP guide for the 5600 (HP56), weighted by the part's goal mix (look & feel / accuracy / mechanical).
   L3  other HP and HP-partner documents (HP17, HPDG, FAM-TPU): only where HP56 is silent; HP56 wins on conflicts.
@@ -47,7 +48,7 @@ SOURCES = {
     "USER": "shop owner's decision given to knapsack",
 }
 LEVELS = {
-    0: "Hard constraint (never traded)",
+    0: "Hard constraint (never traded): box, clearances, gaps, nested parts can be taken out",
     1: "Explicit part requirement (weight 3, any goal)",
     2: "Official HP guide for the 5600 (HP56)",
     3: "Other HP / HP-partner documents - only where HP56 is silent",
@@ -110,6 +111,26 @@ RULES = [
          rule="Many same-shape parts tightly packed with their main surfaces parallel: treat them as dense and increase "
               "the distance between them (mechanical properties).",
          impl="Flat & thin parts with qty >= 4 and a mechanical share >= 50 % get the dense gap.",
+         terms=[], conflicts=[]),
+    dict(id="P-NEST", level=0, scope="constraint", title="Nested parts can be taken out after unpacking (detangling)",
+         sources=["USER 2026-10-19 (smaller parts inside the large cavities of other parts, provided they can be "
+                  "detangled after unpacking)",
+                  "PB (straight extraction along the 26 lattice directions or the host's own axes, the part gap as "
+                  "clearance; cavities behind openings below 15 mm closed: knapsack defaults, HP gives no rule)"],
+         rule="Smaller parts may lie in the open cavities of larger parts (bowls, boxes, tubes, frames) when, and only "
+              "when, each of them can be taken out of its host after unpacking: a straight path along which it leaves "
+              "the host's bounding box without touching the host, keeping the part gap. Closed cavities and "
+              "interlocking positions (behind a lip, a ring around a peg) are never used. A layout with a part that "
+              "cannot be taken out is invalid.",
+         impl="Voxel model: closed voids are solid, a cavity behind an opening narrower than nest_min_cavity_mm "
+              "(default 15 mm) is closed, the other open cavities stay free (nest_cavities on, the default; off: "
+              "everything a part encloses along a straight line is closed). Every placement and every move: one of "
+              "the 26 lattice directions along which the copy, moved voxel by voxel, meets none of the parts around "
+              "it dilated by the gap, so it can come out before them (an exact FCL sweep where the voxel path keeps "
+              "less than 4 voxels of margin). Final check: every pair with overlapping bounding boxes is swept with "
+              "FCL (every sample at least the gap + 0.1 mm, the steps short enough that the path in between keeps the "
+              "gap) and the layout is taken apart part by part; summary 'nesting' lists every nested copy with its "
+              "host and direction. Nesting only adds room: it changes no orientation, grouping or term of J.",
          terms=[], conflicts=[]),
     # ---- L1 explicit part requirements
     dict(id="U-FACE", level=1, scope="orientation", title="Face roles picked on the part",
