@@ -646,9 +646,12 @@ def _install_of(f):
 
 def merge_loaded(root, src, install=None, submission=False):
     """merge a checked source (load_source) into the store at root. Returns counts of new and duplicate records.
-    submission (the server): every record is recorded with the install id of the manifest, whatever a record says,
-    and a label may only be about a job of that install (sent now or before; labels_foreign_job otherwise) - an
-    install can neither label another install's jobs nor pass itself off as another install."""
+    submission (the server, and merge() for a source with a manifest): every record is recorded with the install id
+    of the manifest, whatever a record says, and a label may only be about a job of that install (sent now or before;
+    labels_foreign_job otherwise) - an install can neither label another install's jobs nor pass itself off as
+    another install. In every merge a label about a job id this source holds with other content than the store
+    (jobs_conflict: the store keeps its first record) is about the source's job, not the stored one, and a label
+    that names its install (an exported central store) must name its job's: labels_foreign_job otherwise."""
     root = Path(root)
     iid = src.get("install") or install
     rep = dict(install=iid, jobs_new=0, jobs_dup=0, jobs_conflict=0, parts_new=0, parts_dup=0, labels_new=0,
@@ -657,6 +660,7 @@ def merge_loaded(root, src, install=None, submission=False):
     with StoreLock(root):
         (root / "jobs").mkdir(parents=True, exist_ok=True)
         (root / "parts").mkdir(parents=True, exist_ok=True)
+        conflict = set()                                     # job ids stored with other content than this source's
         for h, b in src["parts"].items():                    # content hash = file name: one copy per mesh
             f = root / "parts" / f"{h}.stl"
             if f.exists():
@@ -677,6 +681,8 @@ def merge_loaded(root, src, install=None, submission=False):
                 same = isinstance(old, dict) and {k: v for k, v in old.items() if k != "install"} == \
                     {k: v for k, v in rec.items() if k != "install"}
                 rep["jobs_dup" if same else "jobs_conflict"] += 1   # the first record of an id is kept
+                if not same:
+                    conflict.add(jid)
                 continue
             _write_atomic(f, json.dumps(rec, separators=(",", ":")).encode())
             rep["jobs_new"] += 1
@@ -687,13 +693,16 @@ def merge_loaded(root, src, install=None, submission=False):
                 rep["labels_dup"] += 1
                 continue
             jf = root / "jobs" / f"{r['job']}.json"
+            if r["job"] in conflict:                         # about this source's record, not the stored one
+                rep["labels_foreign_job"] += 1
+                continue
             if r["job"] not in src["jobs"] and not jf.exists():
                 rep["labels_unknown_job"] += 1
                 continue
-            if submission:                                   # the job as stored now (this submission's, or older)
-                if r["job"] not in owner:
+            if submission or r["job"] not in src["jobs"] or r.get("install"):
+                if r["job"] not in owner:                    # the job as stored now (this source's, or older)
                     owner[r["job"]] = _install_of(jf)
-                if owner[r["job"]] != iid:
+                if owner[r["job"]] != own(r):
                     rep["labels_foreign_job"] += 1
                     continue
             r = dict(r)
@@ -710,7 +719,8 @@ def merge_loaded(root, src, install=None, submission=False):
 
 def merge(root, sources, install=None, strict=False, log=print):
     """merge submission zips, exported learning zips and learning folders into the store at root (created if
-    missing). A source without a manifest takes its provenance from its install_id file, else install, else a new
+    missing). A source with a manifest (a submission zip) is merged by the server's rules (merge_loaded
+    submission=True); a source without one takes its provenance from its install_id file, else install, else a new
     random id. Returns one report per source."""
     out = []
     for s in sources:
@@ -726,12 +736,14 @@ def merge(root, sources, install=None, strict=False, log=print):
             iid = secrets.token_hex(16)
             if log:
                 log(f"knapsack_collect: {s}: no install id - recorded as {iid}")
-        rep = dict(source=str(s), **merge_loaded(root, src, iid))
+        rep = dict(source=str(s), **merge_loaded(root, src, iid, submission=src.get("manifest") is not None))
         out.append(rep)
         if log:
-            log(f"knapsack_collect: {s}: jobs +{rep['jobs_new']} (dup {rep['jobs_dup']}), parts +{rep['parts_new']} "
-                f"(dup {rep['parts_dup']}), labels +{rep['labels_new']} (dup {rep['labels_dup']}"
-                f"{', unknown job ' + str(rep['labels_unknown_job']) if rep['labels_unknown_job'] else ''})")
+            skipped = "".join(f", {k.replace('labels_', '').replace('_', ' ')} {rep[k]}"
+                              for k in ("labels_unknown_job", "labels_foreign_job") if rep[k])
+            log(f"knapsack_collect: {s}: jobs +{rep['jobs_new']} (dup {rep['jobs_dup']}"
+                f"{', conflict ' + str(rep['jobs_conflict']) if rep['jobs_conflict'] else ''}), parts +{rep['parts_new']} "
+                f"(dup {rep['parts_dup']}), labels +{rep['labels_new']} (dup {rep['labels_dup']}{skipped})")
     return out
 
 

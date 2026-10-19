@@ -668,6 +668,51 @@ class TestMergeCli(Env):
         with contextlib.redirect_stdout(io.StringIO()):
             kc.main(["token"])
 
+    def test_merge_conflicting_job_id(self):
+        """a label of a source whose job id is stored with another record is about that source's job, not the stored
+        one: it is not merged (the first record of an id is kept)"""
+        a, b = self.store("cf_a"), self.store("cf_b")
+        jid = a.job_files()[0].stem
+        rec = json.loads((b.root / "jobs" / f"{jid}.json").read_text())
+        rec["build"]["placed"], rec["name"] = 1, "b's own run"           # another run under the same id
+        (b.root / "jobs" / f"{jid}.json").write_text(json.dumps(rec))
+        lid = kl.flag_run(b, jid, rating=1, comment="b: terrible density")
+        other = kl.flag_run(b, b.job_files()[1].stem, rating=4)          # about a job both stores hold alike
+        (a.root / "install_id").write_text("aa" * 16)
+        (b.root / "install_id").write_text("bb" * 16)
+        c = self.tmp / "cf_central"
+        ra, rb = kl.merge_stores(c, a, b, log=None)
+        self.assertEqual((rb["jobs_conflict"], rb["labels_foreign_job"]), (1, 1))   # b's copied labels: duplicates
+        central = kl.Store(c)
+        self.assertNotIn(lid, {x["id"] for x in central.labels()})
+        self.assertEqual(central.job(jid)["install"], "aa" * 16)
+        self.assertFalse([f for f in kl.dataset(central).rows("flags") if f["comment"].startswith("b:")])
+        self.assertIn(other, {x["id"] for x in central.labels()})       # a duplicate job's new label is merged
+        self.assertEqual(rb["labels_new"], 1)
+
+    def test_merge_submission_zips_by_hand(self):
+        """a submission zip merged by hand (knapsack_learn.py merge, knapsack_collect.py merge) follows the server's
+        rules: its records take the manifest's install id, and it cannot label another install's jobs"""
+        victim_job = "20261019-090000-vvvvvv"
+        job = lambda jid, **kw: json.dumps(dict(dict(id=jid, schema=3, name="j", parts=[], build=dict(
+            requested=1, placed=1, terms=dict(unplaced=0, quality=1, height=40, jumps=3, homog=1, center=1, low=1,
+                                              group=0), tiers=dict(J0=0, J1=0, soft_cap=150))), **kw)).encode()
+        victim = submission({f"jobs/{victim_job}.json": job(victim_job)}, install="bb" * 16)
+        lab = dict(id="evil00000001", kind="run_flag", job=victim_job, rating=1, reasons=["density"], comment="x",
+                   install="bb" * 16)
+        mine = "20261019-090000-mmmmmm"
+        attacker = submission({f"jobs/{mine}.json": job(mine, install="cc" * 16),
+                               "labels.jsonl": (json.dumps(lab) + "\n").encode()}, install="aa" * 16)
+        (self.tmp / "victim.zip").write_bytes(victim)
+        (self.tmp / "attacker.zip").write_bytes(attacker)
+        c = self.tmp / "bh_central"
+        rv, ra = kl.merge_stores(c, self.tmp / "victim.zip", self.tmp / "attacker.zip", log=None)
+        self.assertEqual((ra["labels_new"], ra["labels_foreign_job"]), (0, 1))
+        central = kl.Store(c)
+        self.assertEqual(central.job(mine)["install"], "aa" * 16)        # the manifest's, not the one claimed
+        self.assertEqual(central.job(victim_job)["install"], "bb" * 16)
+        self.assertEqual(central.labels(), [])
+
 
 class TestAppEndpoints(Env):
     """the app's flag and share endpoints on an in-process server"""

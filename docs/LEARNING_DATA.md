@@ -165,10 +165,14 @@ value is `None` / NaN. `schema.json` of an export holds the same documentation a
 
 **Merge** (`merge_stores`, `knapsack_collect.merge`): sources are learning folders, exported zips
 (`knapsack_learn.py export`) or submission zips. Parts are deduplicated by content hash (their file name), jobs and
-labels by id; a job id that exists with other content keeps the first record (`jobs_conflict`); a label whose job is in
-neither store is skipped (`labels_unknown_job`). Every merged job and label carries the install id it came from
-(`install`): the source's `install_id` file or manifest, `--install`, else a new random id per source. Every record is
-checked as on the collection server; bad ones are skipped and reported (`--strict` refuses the whole source).
+labels by id; a job id that exists with other content keeps the first record (`jobs_conflict`), and the source's labels
+about that id are skipped (they are about the source's record, `labels_foreign_job`); a label whose job is in neither
+store is skipped (`labels_unknown_job`). Every merged job and label carries the install id it came from (`install`):
+the source's `install_id` file or manifest, `--install`, else a new random id per source. A submission zip (a source
+with a manifest) is merged by the collection server's rules: every record takes the manifest's install id, whatever it
+claims, and its labels may only be about jobs of that install; in other sources a label that names its install must
+name its job's (`labels_foreign_job` otherwise). Every record is checked as on the collection server; bad ones are
+skipped and reported (`--strict` refuses the whole source).
 
 ## 4. Tables
 
