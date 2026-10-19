@@ -1,6 +1,14 @@
 # REPORT workstream notes (knapsack_report.py)
 
 ## Progress log
+* v5.0 integration (2026-10-19): docs/sample_report.pdf and docs/report_page1-16.png made again with knapsack 5.0
+  (the footer and the PDF metadata say "knapsack 5.0 · rule book 5.0"):
+  `python knapsack.py --job example_job.json --run-time quick --seed 0 --workers 1 -o OUT/sample_report
+  --report-pdf OUT/sample_report.pdf`, then `pdftoppm -r 80 -png`: 14 / 16 placed (F_upper_3, F_upper_4 left out:
+  Quick in time mode, see NOTES), height 278.4 mm, 155.9 s, 16 pages. The example job has no nested parts, so this
+  report has no "Nested parts" page; it appears when summary `nesting` lists a copy (P-NEST: the copy, its host, the
+  direction to take it out, the distance kept on the way; e.g. the NEST-TUBE trap or an open box with cups). A layout
+  edited by hand says so on the cover, and its fused-area charts label the curves "packed" and "edited".
 * v4f-docs (2026-10-18), the tiered objective of the engine (J = J0 + J1 + Js, knapsack_core.objective):
   * holistic layout: four tiles (J, J0 fit, J1 your requirements, Js soft block with r and the cap), the hierarchy in
     one paragraph (units and caps read from knapsack_core when importable), the J1 items of the layout (families
@@ -69,7 +77,8 @@
 ## Measured (4 shared cores, 2026-10-17, v4 engine 7d2a8e3; the sample report again on 2026-10-18)
 | job | pages | time |
 |---|---|---|
-| example_job.json, 16 parts, Quick (docs/sample_report.pdf; automatic budgets, 4 workers, seed 0; strict orientation lock: 15 / 16 placed, height 276 mm; 2026-10-18) | 16 | 149 s run, report included |
+| example_job.json, 16 parts, Quick, v5.0 (docs/sample_report.pdf; automatic budgets, 1 worker, seed 0: 14 / 16 placed, height 278 mm; 2026-10-19) | 16 | 156 s run, ~35 s more for STEP, 3MF and the report |
+| example_job.json, 16 parts, Quick, v4 (automatic budgets, 4 workers, seed 0; strict orientation lock: 15 / 16 placed, height 276 mm; 2026-10-18) | 16 | 149 s run, report included |
 | the same short pack at 7d2a8e3 (before the strict lock: 16 / 16 after the relaxed search, height 278 mm) | 16 | report ~8 s of a 150 s run |
 | 6 grouped plates, 2 brackets, debossed relief, cone in 300 x 220 x 220 | 14 | 6.7 s (build views 2.1 s) |
 | summary only (the same job as JSON) | 8 | 1.7 s |

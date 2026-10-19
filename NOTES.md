@@ -187,6 +187,11 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   back): Quick v4 166 / 203 s, v5 170 / 172 s; Normal v4 307 / 313 s, v5 312 / 315 s; 14-15 of 16 placed either way.
   P-NEST's share of a run: voxel way-out tests 3-4 s, FCL sweeps 1-3 s, the tight search 1-2 s, the final check
   0.6-1.6 s - inside the automatic budgets, which end on the clock.
+* **Example job in time mode (v5.0, 2026-10-19, 1 worker, seed 0, a loaded machine):** Normal 15 / 16 in 294 s;
+  Quick 15 / 16 in one of three runs (143 s, one F_upper copy relaxed) and 14 / 16 in the other two (156 / 158 s,
+  F_upper_3 and F_upper_4 left out) - Quick's 20 s optimizer budget evaluates only 12-20 layouts here, so which
+  layouts it reaches varies from run to run. The engine package measured the same spread for v4 (15 / 16 and 14 /
+  16). `--optimizer-evals N` makes a run reproducible; Normal is the default.
 * Compaction can overrun its time budget by up to ~40 % (one ruin & recreate move re-places several parts).
 * The optimizer's coarse decoder (2x coarser grid, voxel check only, expected gaps) can place more copies than the
   full-resolution decode of the same solution, which tries every locked orientation of a copy before it leaves the
