@@ -339,7 +339,7 @@ code in step.
 | `job_a` | str |  | job of the better side |
 | `job_b` | str |  | job of the worse side |
 | `part` | str |  | part key (orientation pairs) |
-| `group` | str |  | cross-validation group (the part's mesh / the better build's job) |
+| `group` | str |  | cross-validation group (orientation pairs: the part's mesh; build pairs: the jobs linked by build pairs, named by the smallest job id - a job is in one group only) |
 | `y` | float |  | 1 = a is better (orientation labels can say b: 0) |
 | `offset` | float |  | fixed part of the score difference (L1 terms, unscaled J terms) |
 | `d` | float |  | sum of \|term differences\| |
@@ -442,8 +442,9 @@ source), `metrics`, `evaluation` and `plugin` (`name`, `version`, `cls`, `params
 **evaluate** (`kl.evaluate(store, model=None, folds=5, seed=0)`) per kind (`orient`, `build`): `n` pairs,
 `agreement_rulebook` (share of pairs in which the better side also scores better with every multiplier 1),
 `agreement_fit` (the plugin fitted on all pairs), `agreement_cv` (cross-validated from 30 pairs; folds by group — a
-part's pairs, a build's pairs stay together — or by pair when there are fewer groups than folds), `by_source` and the
-bounded `multipliers`. Agreement is measured with the bounded multipliers, as the packer would use them; a tie counts
+part's pairs stay together, and so do the build pairs of the jobs linked by build pairs, so no job of a test fold is in
+a training fold; in practice a group is one install's rated layouts or one job's edits — or by pair when there are
+fewer groups than folds: `grouped_by` says which), `by_source` and the bounded `multipliers`. Agreement is measured with the bounded multipliers, as the packer would use them; a tie counts
 as a miss.
 
 **The model card** (`models/<n>.card.json`, `store.card(n)`, `python knapsack_learn.py card N`): the plugin, the rule

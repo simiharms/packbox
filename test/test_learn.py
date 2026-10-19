@@ -480,6 +480,22 @@ class TestPlugins(Base):
         self.assertEqual(kl.learned_weights(S), dict(version=9, orient={}, build={}))
         self.assertIsNone(st.stats()["model"]["orient"] or None)
 
+    def test_cv_groups_are_job_disjoint(self):
+        """cross-validation keeps every build pair of a job in one group: no job of a test fold is in a training fold"""
+        c = self.tmp / "cv_central"
+        kl.merge_stores(c, kl.demo_store(self.tmp / "cv_a", seed=0, jobs=24), kl.demo_store(self.tmp / "cv_b", seed=1,
+                                                                                         jobs=24), log=None)
+        data = kl.TrainingData.from_store(kl.Store(c))
+        groups = {}
+        for r, g in zip(data.rows["build"], data.groups("build")):
+            for j in (r["job"], r["job_b"]):
+                groups.setdefault(j, set()).add(g)
+        self.assertTrue(groups and all(len(g) == 1 for g in groups.values()),
+                        {j: g for j, g in groups.items() if len(g) > 1})
+        ev = kl.evaluate(kl.Store(c))["build"]
+        self.assertEqual(ev["grouped_by"], "group")
+        self.assertGreaterEqual(ev["groups"], kl.CV_FOLDS)
+
     def test_not_enough_data(self):
         st = kl.Store(self.tmp / "empty")
         st.ensure()

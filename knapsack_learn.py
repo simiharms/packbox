@@ -940,8 +940,30 @@ def _build_rows(store, labels=None):
     edits = [r for r in lab if r.get("kind") == "layout_edit"]
     r3 = _finite_rows([p for p in map(_edit_pair, edits) if p is not None])
     r1, r2 = _finite_rows(r1), _finite_rows(r2)
+    _job_groups(r1 + r2 + r3)
     return r1 + r2 + r3, dict(rated_builds=n1, rated_runs=n2, edits=len(edits), edit_pairs=len(r3),
                               units=n1 + n2 + len(r3))
+
+
+def _job_groups(rows):
+    """the cross-validation group of every build pair: the jobs linked by build pairs (a union-find over job and
+    job_b), named by the smallest job id among them - so every pair that shares a job with a test pair is in the same
+    fold, and no job of a test fold is seen in training (in practice: one install's rated layouts, or one job's
+    edits)"""
+    up = {}
+
+    def root(j):
+        while up.setdefault(j, j) != j:
+            up[j] = up[up[j]]
+            j = up[j]
+        return j
+    for r in rows:
+        a, b = root(r["job"]), root(r.get("job_b") or r["job"])
+        if a != b:
+            up[max(a, b)] = min(a, b)
+    for r in rows:
+        r["group"] = root(r["job"])
+    return rows
 
 
 def _build_pairs(store):
@@ -1030,7 +1052,8 @@ class TrainingData:
     """the training pairs of a store per model kind: 'orient' (features over ORIENT_TERMS: w_k (term_b,k -
     term_a,k)) and 'build' (over BUILD_TERMS: term_b,k - term_a,k); a pair says 'a is better than b' when y = 1. Each
     row is a dict: x (numpy array), y, kind (pair, print | build, flag, edit), o (the fixed, unscaled part of the score
-    difference), group (cross-validation group: the part's mesh / the better build's job), label (label ids), job,
+    difference), group (cross-validation group: the part's mesh / the jobs linked by build pairs), label (label
+    ids), job,
     part, d. A score difference is s = x . m + o with the multipliers m (1 = the rule book): s > 0 means a scores
     better. store: the Store, for plugins that want more features (dataset(data.store))."""
     KINDS = ("orient", "build")
@@ -1182,8 +1205,9 @@ def _mvec(mult, names):
 def evaluate(store=None, model=None, folds=CV_FOLDS, seed=0, data=None, min_cv=CV_MIN):
     """how well a model plugin agrees with the labels, against the plain rule book: per kind (orient, build) the
     number of pairs, the agreement of the rule book (every multiplier 1), of the model fitted on all pairs, and
-    cross-validated (folds by group - a part's pairs / a build's pairs stay together; with fewer groups than folds by
-    pair) - overall and per source of the pairs. Agreement = share of pairs in which the better one also scores better
+    cross-validated (folds by group - a part's pairs stay together, and every build pair of the jobs linked by build
+    pairs, so no job of a test fold is in a training fold; with fewer groups than folds by pair) - overall and per
+    source of the pairs. Agreement = share of pairs in which the better one also scores better
     with the bounded multipliers, i.e. as the packer would use them. Cross-validation from min_cv pairs."""
     make = model_factory(model)
     data = data if data is not None else TrainingData.from_store(as_store(store))
@@ -1483,7 +1507,8 @@ TABLE_DOC = {
         ("label_id", "str", "", "label id(s), space separated"),
         ("job_a", "str", "", "job of the better side"), ("job_b", "str", "", "job of the worse side"),
         ("part", "str", "", "part key (orientation pairs)"),
-        ("group", "str", "", "cross-validation group (the part's mesh / the better build's job)"),
+        ("group", "str", "", "cross-validation group (orientation pairs: the part's mesh; build pairs: the jobs linked "
+                             "by build pairs, named by the smallest job id - a job is in one group only)"),
         ("y", "float", "", "1 = a is better (orientation labels can say b: 0)"),
         ("offset", "float", "", "fixed part of the score difference (L1 terms, unscaled J terms)"),
         ("d", "float", "", "sum of |term differences|"),
