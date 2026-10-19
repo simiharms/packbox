@@ -19,6 +19,7 @@ const SHIFT_X = 5;                                  // Shift: 5x the step
 const KEY_AX = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [1, 1], ArrowDown: [1, -1], PageUp: [2, 1], PageDown: [2, -1] };
 const AX = ['X', 'Y', 'Z'];
 const RED = 0x9b1c10, OVER = 0xff1f1f, SEL = 0x3fb950;   // invalid: emissive + a red skin; selected: a green box
+const HATCH = [16 * Math.min(window.devicePixelRatio || 1, 2), 6 * Math.min(window.devicePixelRatio || 1, 2)];   // stripe period, light part (device px)
 const sanitize = (n) => THREE.PropertyBinding.sanitizeNodeName(String(n));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const r4 = (x) => Math.round(x * 1e4) / 1e4;
@@ -195,10 +196,17 @@ export class LayoutEditor {
     if (!clear && this.res) for (const p of this.res.parts) if (!p.ok) p.members.forEach((m) => bad.add(sanitize(m)));
     if (!clear && this.sel) this.members(this.sel).forEach((m) => sel.add(sanitize(m)));
     // an invalid part: a translucent red skin over it (a child mesh on its geometry: it moves with the part, the section
-    // clips it like the parts, it is not picked) and a red emissive; the part's own material colour stays as it is
+    // clips it like the parts, it is not picked) and a red emissive; the part's own material colour stays as it is.
+    // The skin is hatched with light diagonal stripes in screen space: red alone is close to the orange and red part
+    // colours of the palette, the stripes do not depend on the hue
     if (!this.ovMat) {
       this.ovMat = new THREE.MeshBasicMaterial({ color: OVER, transparent: true, opacity: 0.62, depthWrite: false,
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+      this.ovMat.onBeforeCompile = (sh) => {
+        sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+          if (mod(gl_FragCoord.x + gl_FragCoord.y, ${HATCH[0].toFixed(1)}) < ${HATCH[1].toFixed(1)}) diffuseColor = vec4(1.0, 0.96, 0.94, 0.86);`);
+      };
+      this.ovMat.customProgramCacheKey = () => 'knapsack-invalid-hatch';
     }
     this.ovMat.clippingPlanes = this.view.clipOn ? [this.view.plane] : null; this.ovMat.needsUpdate = true;
     let red = 0;
