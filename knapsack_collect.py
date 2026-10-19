@@ -23,7 +23,7 @@ the entry names manifest.json, labels.jsonl, jobs/<id>.json and parts/<sha1>.stl
 duplicate, symbolic link or encrypted entry, stored or deflated only), every size is capped (body, entries, each
 entry, the total, the compression ratio), JSON is parsed with finite numbers only and checked field by field, a mesh
 must be a binary STL whose size matches its triangle count, whose coordinates are finite and bounded and whose SHA-1
-is its file name. A submission is merged all or nothing. Provenance is the random per-install id of the manifest
+is its file name. One bad entry refuses the whole submission. Provenance is the random per-install id of the manifest
 (knapsack_share.install_id); the server never stores an IP address or an e-mail address, and its log has neither.
 
 Merge: parts deduplicated by content hash (their file name), jobs by id, labels by id; every merged job and label
@@ -350,6 +350,21 @@ def _cap(kind):
             "install_id": 200}[kind]
 
 
+def _zip_entry_count(path):
+    """the number of entries a zip file declares in its end-of-central-directory record, read before zipfile parses
+    the central directory (a small body can declare millions of entries, each a Python object in memory). Zip64
+    archives declare 0xFFFF here and are counted by zipfile's own limits only after this check; None: no record."""
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - 65_557))
+        tail = fh.read()
+    i = tail.rfind(b"PK\x05\x06")
+    if i < 0 or len(tail) - i < 22:
+        return None
+    return int.from_bytes(tail[i + 10:i + 12], "little")
+
+
 class Source:
     """the entries of a zip or a learning folder that knapsack accepts: (kind, key, bytes). strict = a submission:
     any other entry refuses the whole source."""
@@ -364,12 +379,19 @@ class Source:
             self._scan_zip()
 
     def _scan_zip(self):
+        cap = LIMITS["entries"] * (1 if self.strict else 10)      # a submission / an exported learning folder
+        try:
+            n = _zip_entry_count(self.path)
+        except OSError as ex:
+            raise Bad(f"not a readable file ({type(ex).__name__})")
+        _need(n is not None, "not a readable zip file (no end of central directory)")
+        _need(n <= cap or (n == 0xFFFF and not self.strict), "too many entries in the zip")
         try:
             self._zip = zipfile.ZipFile(self.path)
             infos = self._zip.infolist()
         except Exception as ex:                  # zipfile raises many types on a malformed file
             raise Bad(f"not a readable zip file ({type(ex).__name__})")
-        _need(len(infos) <= LIMITS["entries"], "too many entries in the zip")
+        _need(len(infos) <= cap, "too many entries in the zip")
         seen, total = set(), 0
         for info in infos:
             name = info.filename
@@ -785,54 +807,62 @@ class CollectHandler(BaseHTTPRequestHandler):
             return self._json({"error": f"submission too large (at most {self.server.max_bytes // 1_000_000} MB)"}, 413)
         if not self.server.slots.acquire(blocking=False):
             return self._json({"error": "busy, try again later"}, 503, {"Retry-After": "60"})
-        tmp = None
+        tmp = []                                             # the upload's temporary file, removed before the answer
         try:
-            fd, tmp = tempfile.mkstemp(dir=self.server.root / "incoming", suffix=".part")
-            h = hashlib.sha256()
-            with os.fdopen(fd, "wb") as fh:
-                left = n
-                while left > 0:
-                    chunk = self.rfile.read(min(left, 1 << 20))
-                    if not chunk:
-                        return self._json({"error": "body ended early"}, 400)
-                    fh.write(chunk); h.update(chunk); left -= len(chunk)
-            sha = h.hexdigest()
-            rec_f = self.server.root / "submissions" / f"{sha}.json"
-            if rec_f.exists():                               # a retry after a lost answer: already merged
-                old = json.loads(rec_f.read_text())
-                return self._json(dict(ok=True, duplicate=True, submission=old.get("id"), merged=old.get("merged")))
-            try:
-                src = load_source(tmp, strict=True)
-            except Bad as ex:
-                self._say(f"refused submission: {ex}")
-                return self._json({"error": f"submission refused: {ex}"}, 400)
-            rep = merge_loaded(self.server.root, src, submission=True)
-            m = src["manifest"]
-            short = lambda d, keys: {k: d[k] for k in keys if isinstance(d, dict) and _str(d.get(k), 80)}
-            receipt = dict(id=sha[:16], sha256=sha, time=time.strftime("%Y-%m-%dT%H:%M:%S"), install=m["install"],
-                           app=short(m.get("app"), ("knapsack", "rulebook")), bytes=n,
-                           consent=dict(short(m["consent"], ("version", "time")), given=True), jobs=sorted(src["jobs"]),
-                           merged=rep)
-            _write_atomic(rec_f, json.dumps(receipt, indent=1).encode())
-            if self.server.keep_zips:
-                os.replace(tmp, self.server.root / "submissions" / f"{sha}.zip")
-                tmp = None
-            self._say(f"submission {sha[:16]} from install {m['install'][:8]}…: jobs +{rep['jobs_new']}, "
-                      f"parts +{rep['parts_new']}, labels +{rep['labels_new']}")
-            return self._json(dict(ok=True, duplicate=False, submission=sha[:16], merged=rep))
-        except (ConnectionError, TimeoutError, OSError) as ex:
+            res = self._receive(n, tmp)
+        except TimeoutError:                                 # the store is locked by a long merge: try again later
+            res = ({"error": "busy, try again later"}, 503, {"Retry-After": "60"})
+        except (ConnectionError, OSError) as ex:
             self._say(f"submission failed: {type(ex).__name__}")
-            try:
-                return self._json({"error": "upload failed"}, 400)
-            except OSError:
-                return None
+            res = ({"error": "upload failed"}, 500, None)
         finally:
             self.server.slots.release()
-            if tmp is not None:
+            for f in tmp:
                 try:
-                    os.unlink(tmp)
+                    os.unlink(f)
                 except OSError:
                     pass
+        try:
+            return self._json(*res)
+        except OSError:
+            return None
+
+    def _receive(self, n, tmp):
+        """read, check and merge one submission of n bytes: (answer, HTTP code, headers)"""
+        fd, f = tempfile.mkstemp(dir=self.server.root / "incoming", suffix=".part")
+        tmp.append(f)
+        h = hashlib.sha256()
+        with os.fdopen(fd, "wb") as fh:
+            left = n
+            while left > 0:
+                chunk = self.rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    return {"error": "body ended early"}, 400, None
+                fh.write(chunk); h.update(chunk); left -= len(chunk)
+        sha = h.hexdigest()
+        rec_f = self.server.root / "submissions" / f"{sha}.json"
+        if rec_f.exists():                                   # a retry after a lost answer: already merged
+            old = json.loads(rec_f.read_text())
+            return dict(ok=True, duplicate=True, submission=old.get("id"), merged=old.get("merged")), 200, None
+        try:
+            src = load_source(f, strict=True)
+        except Bad as ex:
+            self._say(f"refused submission: {ex}")
+            return {"error": f"submission refused: {ex}"}, 400, None
+        rep = merge_loaded(self.server.root, src, submission=True)
+        m = src["manifest"]
+        short = lambda d, keys: {k: d[k] for k in keys if isinstance(d, dict) and _str(d.get(k), 80)}
+        receipt = dict(id=sha[:16], sha256=sha, time=time.strftime("%Y-%m-%dT%H:%M:%S"), install=m["install"],
+                       app=short(m.get("app"), ("knapsack", "rulebook")), bytes=n,
+                       consent=dict(short(m["consent"], ("version", "time")), given=True), jobs=sorted(src["jobs"]),
+                       merged=rep)
+        _write_atomic(rec_f, json.dumps(receipt, indent=1).encode())
+        if self.server.keep_zips:
+            os.replace(f, self.server.root / "submissions" / f"{sha}.zip")
+            tmp.remove(f)
+        self._say(f"submission {sha[:16]} from install {m['install'][:8]}…: jobs +{rep['jobs_new']}, "
+                  f"parts +{rep['parts_new']}, labels +{rep['labels_new']}")
+        return dict(ok=True, duplicate=False, submission=sha[:16], merged=rep), 200, None
 
 
 def make_server(root, token, host="127.0.0.1", port=8790, max_bytes=LIMITS["body"], keep_zips=False, log=print):

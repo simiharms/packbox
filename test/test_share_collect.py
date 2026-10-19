@@ -407,6 +407,11 @@ class TestServer(Env):
                          root, "too large")
         with mock.patch.dict(kc.LIMITS, entries=3):
             self.refused(base, submission({f"jobs/j{i}.json": b"{}" for i in range(4)}), root, "too many")
+        z = bytearray(submission({}))                                # a directory that declares 60 000 entries:
+        i = z.rfind(b"PK\x05\x06")                                   # refused before zipfile parses it
+        z[i + 8:i + 12] = (60_000).to_bytes(2, "little") * 2
+        self.refused(base, bytes(z), root, "too many")
+        self.refused(base, b"\0" * 200, root, "no end of central directory")
 
     def test_hostile_json(self):
         srv, base, root, _ = self.server("c_json")
