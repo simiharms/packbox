@@ -425,8 +425,9 @@ class Cancelled(Exception):
 #     frees it in the FCL sweep. Every stage that moves parts (compaction, level merge and snap, cross-section pass,
 #     settle) goes through _try / check.
 #   final check (nesting_check, also the audit's test): every pair with overlapping boxes is swept exactly with FCL;
-#     a pair that cannot come apart is a broken L0 rule. detangle_ok() is the same test for two meshes (the layout
-#     editor, the audit). summary.nesting lists every copy that lies in a larger part (nest_share).
+#     a pair that cannot come apart is a broken L0 rule, and so is a set of parts that cannot be taken apart part by
+#     part (take_apart: three rings linked as a set, no two of them linked). detangle_ok() is the pair test for two
+#     meshes (the layout editor, the audit). summary.nesting lists every copy that lies in a larger part (nest_share).
 NEST_MARGIN = 4          # voxels beyond the gap radius after which a voxel path keeps the gap exactly: surface point to
                          # cell centre <= 1.5 pitch on each body (samples p/3 apart, deduped at p/6), path between two
                          # lattice steps >= sqrt(R^2 - 0.75); valid while the meshes sit within 1 voxel of their kernels
@@ -631,15 +632,45 @@ def hull_volume(t):
     return _nest_geom(t)[2]
 
 
+def take_apart(idx, nb, vol, lo, hi, frames, free):
+    """P-NEST for a set of parts (L0): the parts taken out one after the other, each with one straight move that keeps
+    the gap to every part still there whose bounding box overlaps its own - so three parts locked together as a set
+    (three frames linked like Borromean rings: every pair comes apart, the three never do) are caught, which a test of
+    the pairs alone cannot see. idx: the parts; nb[i]: the parts whose boxes overlap part i's; vol[i]: its size (the
+    smallest part goes first); lo / hi: the boxes; frames[i]: the part's rotation (3 x 3, its own axes); free(i, j, d):
+    part i moved along the unit direction d comes away from part j keeping their gap (sweep_clear). The directions of
+    part i: extraction_dirs - the 26 lattice directions and the axes of i and of every part around it, away from them
+    first; with one neighbour exactly the directions of the pair test (pair_way), so a pair alone passes here when it
+    passes there. Taking a part out never blocks another, so the greedy order decides. Returns the parts left (smallest
+    first): empty when the layout comes apart."""
+    remaining = {i for i in idx if nb[i]}
+    while remaining:
+        moved = False
+        for i in sorted(remaining, key=lambda k: (vol[k], k)):
+            js = [j for j in nb[i] if j in remaining]
+            if js:
+                c_o = np.mean([(np.asarray(lo[j], float) + np.asarray(hi[j], float)) / 2.0 for j in js], axis=0)
+                fr = [frames[j] for j in sorted(js, key=lambda j: (-vol[j], j))] + [frames[i]]
+                c_i = (np.asarray(lo[i], float) + np.asarray(hi[i], float)) / 2.0
+                if not any(all(free(i, j, d) for j in js) for d in extraction_dirs(c_i, c_o, fr)):
+                    continue
+            remaining.discard(i)
+            moved = True
+        if not moved:
+            break
+    return sorted(remaining, key=lambda k: (vol[k], k))
+
+
 def nesting_check(placed, log=None, order=True):
     """P-NEST, the exact final check of a layout (L0): every pair of parts whose bounding boxes overlap must come apart
     along a straight path that keeps the pair's gap requirement (pair_way: sweep_clear, the 26 lattice directions and
-    the axes of both parts; the smaller part moves). Returns dict(nested = the rows of summary.nesting: every copy with
-    NEST_SHARE of its surface inside the convex hull of a larger part, with its host (the smallest such part), the
-    direction it comes out of the host, the lower bound of the distance along the path, the requirement and the path
-    length; pairs (boxes that overlap), trapped ([(copy, host)] pairs that cannot come apart: L0 broken), order_ok
-    (the whole layout also comes apart part by part, one straight move each - a stronger property than the rule, a
-    diagnostic), stuck (the parts left when that order stops), sweeps, runtime_s)."""
+    the axes of both parts; the smaller part moves), and the whole layout must come apart part by part, one straight
+    move each (take_apart: parts locked together as a set). Returns dict(nested = the rows of summary.nesting: every
+    copy with NEST_SHARE of its surface inside the convex hull of a larger part, with its host (the smallest such part),
+    the direction it comes out of the host, the lower bound of the distance along the path, the requirement and the
+    path length; pairs (boxes that overlap), trapped ([(copy, host)] pairs that cannot come apart: L0 broken), order_ok
+    (the layout comes apart part by part), stuck (the parts that do not: locked together as a set, or trapped - L0
+    broken too), ok (no part trapped or stuck), sweeps, runtime_s). order=False skips the set test (the pairs only)."""
     t0 = time.time()
     n = len(placed)
     lo = [np.asarray(p.lo, float) for p in placed]
@@ -684,24 +715,9 @@ def nesting_check(placed, log=None, order=True):
         else:
             ways[(g, h)] = w
     stuck = []
-    if order:                                           # diagnostic: the layout taken apart part by part
-        remaining = {i for i in range(n) if nb[i]}
-        while remaining:
-            moved = False
-            for i in sorted(remaining, key=lambda k: (vol[k], k)):
-                js = [j for j in nb[i] if j in remaining]
-                if not js:
-                    remaining.discard(i); moved = True
-                    continue
-                big = max(js, key=lambda j: vol[j])
-                c_o = np.mean([(lo[j] + hi[j]) / 2.0 for j in js], axis=0)
-                for d in extraction_dirs((lo[i] + hi[i]) / 2.0, c_o, [placed[big].R, placed[i].R]):
-                    if all(sweep(i, j, d)[0] for j in js):
-                        remaining.discard(i); moved = True
-                        break
-            if not moved:
-                break
-        stuck = sorted(remaining, key=lambda k: (vol[k], k))
+    if order:                                           # the layout taken apart part by part (sets locked together)
+        stuck = take_apart(range(n), nb, vol, lo, hi, [placed[i].R for i in range(n)],
+                           lambda i, j, d: sweep(i, j, d)[0])
     nested = []
     for g in range(n):
         hosts = []
@@ -723,13 +739,13 @@ def nesting_check(placed, log=None, order=True):
                        clearance_mm=round(float(lb), 2) if math.isfinite(lb) else None, path_mm=round(float(s), 1))
         nested.append(row)
     res = dict(nested=nested, pairs=len(pairs), trapped=[(placed[g].name, placed[h].name) for g, h in trapped],
-               order_ok=not stuck, stuck=[placed[i].name for i in stuck], sweeps=cnt[0],
+               order_ok=not stuck, stuck=[placed[i].name for i in stuck], ok=not trapped and not stuck, sweeps=cnt[0],
                runtime_s=round(time.time() - t0, 2))
     if log:
         log(f"  detangling: {len(pairs)} pairs of overlapping boxes, {len(nested)} nested copies, {cnt[0]} sweeps in "
             f"{res['runtime_s']} s" + (" - cannot come apart: " + ", ".join(f"{a} / {b}" for a, b in res["trapped"])
                                        if trapped else "")
-            + ("" if not stuck else f" - not one straight move each: {', '.join(res['stuck'])}"))
+            + ("" if not stuck else f" - cannot be taken apart part by part: {', '.join(res['stuck'])}"))
     return res
 
 
@@ -4808,20 +4824,26 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                           metrics_after=cs_metrics(A, max(float(p.hi[2]) for p in placed)), after_settle=True)
         pk.timing["settle"] = time.time() - tst
     # ---- P-NEST, the exact final check (L0): every pair of parts whose boxes overlap comes apart along a straight
-    # path that keeps the pair's gap (FCL sweeps). Every placement and move was checked already, so no pair is expected
-    # to be trapped; if one is (a last resort), its smaller part is left out: a part that cannot be taken out makes the
-    # layout invalid, whatever it gains
+    # path that keeps the pair's gap (FCL sweeps), and the layout comes apart part by part (no set locked together).
+    # Every placement and move was checked pair by pair already, so nothing is expected to be trapped; if a pair is
+    # (a last resort), its smaller part is left out, and of a set locked together its smallest part: a part that
+    # cannot be taken out makes the layout invalid, whatever it gains
     nest = None
     if placed:
         tn = time.time()
         nest = nesting_check(placed, log)
         removed = []
-        while nest["trapped"]:
-            p = next(q for q in placed if q.name == nest["trapped"][0][0])
+        while nest["trapped"] or nest["stuck"]:
+            if nest["trapped"]:
+                name, why = nest["trapped"][0][0], f"cannot be taken out of {nest['trapped'][0][1]}"
+            else:
+                name = nest["stuck"][0]
+                why = "is locked together with " + ", ".join(nest["stuck"][1:4])
+            p = next(q for q in placed if q.name == name)
             placed.remove(p)
             unplaced.append((p.template, p.copy))
             removed.append(p.name)
-            log(f"knapsack: {p.name} cannot be taken out of {nest['trapped'][0][1]} - left out (P-NEST, L0)")
+            log(f"knapsack: {p.name} {why} - left out (P-NEST, L0)")
             nest = nesting_check(placed, log)
         nest["removed"] = removed
         pk.timing["detangle"] = time.time() - tn
@@ -4922,7 +4944,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                                                   tight_searches=int(pk.timing.get("nest_tight_n", 0)),
                                                   tight_placements=int(pk.timing.get("nest_tight_placed_n", 0))),
                                    method="every pair with overlapping boxes: FCL sampled sweep along the 26 lattice "
-                                          "directions and the parts' own axes, clearance = the pair's gap"),
+                                          "directions and the parts' own axes, clearance = the pair's gap; then the "
+                                          "layout taken apart part by part, one straight move each"),
                    conflicts_applied=conflicts_applied(placed, settings, advice),
                    templates=[dict(key=t.uid or t.name, name=t.name,
                                    color="#%02x%02x%02x" % tuple(int(round(255 * c)) for c in colors[id(t)]))

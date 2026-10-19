@@ -137,7 +137,11 @@ RULES = [
               "with a 4-voxel margin no further test, else an exact FCL sweep; when every lattice direction is "
               "blocked, the axes of the two parts (a turned host) are swept. Final check: every such pair is swept "
               "with FCL (every sample at least the gap + 0.1 mm, steps short enough that the path in between keeps "
-              "the gap); summary 'nesting' lists every copy with at least half of its surface in the convex hull of a "
+              "the gap), and the whole layout must come apart part by part: the parts taken out one after the other, "
+              "each with one straight move that keeps the gap to every part still there whose box overlaps its own "
+              "(a set locked together, like three rings of which no two are linked, is invalid too; such a part is "
+              "left out as a last resort, the layout editor marks the set invalid); summary 'nesting' lists every "
+              "copy with at least half of its surface in the convex hull of a "
               "larger part, with its host and the direction it comes out. Nesting only adds room: it changes no "
               "orientation, grouping or term of J.",
          terms=[], conflicts=[]),
@@ -521,7 +525,9 @@ UNDEFINED_TERMS = {
     "can be taken out (detangled)": "Not defined by HP. knapsack (P-NEST, USER 2026-10-19): a straight path along one "
                                     "of the 26 lattice directions or an axis of either part, along which the copy "
                                     "leaves the other part's bounding box without coming closer to it than the pair's "
-                                    "gap (exact FCL sweep); asked of every pair of parts whose bounding boxes overlap.",
+                                    "gap (exact FCL sweep); asked of every pair of parts whose bounding boxes overlap, "
+                                    "and of the whole layout taken apart part by part (one straight move each, "
+                                    "keeping the gap to the parts still there).",
     "closed cavity": "HP56 p11 asks to bead-blast the powder out of small cavities but gives no size. knapsack: an "
                      "enclosed void, or a cavity behind an opening narrower than nest_min_cavity_mm (default 15 mm: "
                      "the cavity that walls thickened by half of it enclose), is closed for other parts.",
