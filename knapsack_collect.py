@@ -82,12 +82,25 @@ LIMITS = dict(
     ratio=200,                  # uncompressed / compressed size of an entry above 1 MB
     min_rate=20_000,            # bytes / s: a body that arrives slower on average than this ...
     min_time=120.0,             # ... and takes longer than this (s) is dropped
+    max_time=900.0,             # s: every body is dropped after this, however large it is declared (a 100 MB body
+    #                             needs 111 kB/s): four slow uploads hold the four upload slots for 15 min at most
     triangles=3_000_000,        # per mesh
     coord=1e5,                  # mm: |coordinate| of a mesh vertex
     depth=12,                   # JSON nesting
     str_len=20_000,             # one JSON string
     parts=5_000, candidates=5_000, copies=100_000, edit_parts=20_000, moves=5_000,
 )
+# the term names of knapsack_rules (ORIENT_TERMS, L1_TERMS) and of J (knapsack_core.OBJ_W): this module is standard
+# library only, so they are copied here (a unit test keeps them in step). A term dict of a record may hold only these.
+ORIENT_TERMS = ("stair", "top", "last", "first", "xsec", "bleed", "height", "warp", "long", "longy", "cyl", "smallup",
+                "thinwall", "ribs", "hollow", "dense", "tiger", "matsurf")
+L1_TERMS = ("faces", "load", "holes")
+J_TERMS = ("unplaced", "height", "quality", "jumps", "homog", "center", "low", "group")
+# value ranges of what knapsack writes, with a wide margin (training reads these numbers: a record outside them is no
+# record of a real job). Orientation terms are shares and cosines (real: 0 .. about 3.5), goal weights up to about 3;
+# raw J terms are >= 0 (1000 per copy that did not fit, the thermal cost up to about 15 000)
+RANGES = dict(term=(-1e-3, 10.0), weight=(0.0, 20.0), pen=(-1.0, 1e4), J=(-1e-3, 1e9), mult=(0.0, 10.0))
+INT64 = (-2 ** 63, 2 ** 63 - 1)
 _lock = threading.Lock()       # merges of this process; other processes: StoreLock's lock file
 
 
@@ -121,7 +134,7 @@ def plain(o, what="JSON", depth=0):
     if o is None or isinstance(o, bool):
         return
     if isinstance(o, int):
-        if abs(o) > 2 ** 63:
+        if not INT64[0] <= o <= INT64[1]:                    # a 64-bit integer (Parquet, pandas, numpy)
             raise Bad(f"{what}: integer out of range")
         return
     if isinstance(o, float):
@@ -187,9 +200,20 @@ def _opt(d, k, test):
     return d.get(k) is None or test(d[k])
 
 
+def _ranged(d, keys, rng, n=64):
+    """d is a dict of numbers within rng (RANGES) whose keys are term names of keys"""
+    lo, hi = RANGES[rng]
+    return isinstance(d, dict) and len(d) <= n and all(k in keys and _num(v) and lo <= v <= hi for k, v in d.items())
+
+
+def _jval(v):
+    return _num(v) and RANGES["J"][0] <= v <= RANGES["J"][1]
+
+
 def _tiers(t):
-    """objective tiers: numbers, and number dicts (J1_terms)"""
-    return isinstance(t, dict) and len(t) <= 40 and all(_num(v) or _numdict(v) for v in t.values())
+    """objective tiers: J values, and dicts of J values (J1_terms)"""
+    return isinstance(t, dict) and len(t) <= 40 and all(
+        _jval(v) or (isinstance(v, dict) and len(v) <= 40 and all(_jval(x) for x in v.values())) for v in t.values())
 
 
 SETTING_LISTS = dict(box=3)      # job settings that are lists of numbers (length); emphasis is a number dict
@@ -223,8 +247,8 @@ def check_job(rec, file_id=None):
     if rec.get("settings") is not None:
         check_settings(rec["settings"], j)
     lw = rec.get("learned")
-    _need(lw is None or (_opt(lw, "version", _int) and _opt(lw, "orient", _numdict) and _opt(lw, "build", _numdict)),
-          f"{j}: bad learned weights")
+    _need(lw is None or (_opt(lw, "version", _int) and _opt(lw, "orient", lambda d: _ranged(d, ORIENT_TERMS, "mult"))
+                         and _opt(lw, "build", lambda d: _ranged(d, J_TERMS, "mult"))), f"{j}: bad learned weights")
     parts = rec.get("parts", [])
     _need(isinstance(parts, list) and len(parts) <= LIMITS["parts"], f"{j}: bad parts")
     for p in parts:
@@ -234,14 +258,16 @@ def check_job(rec, file_id=None):
         _need(p.get("qty") is None or (_int(p["qty"]) and 0 <= p["qty"] <= 1_000_000), f"{j}: bad qty")
         _need(p.get("classes") is None or _strlist(p["classes"]), f"{j}: bad classes")
         _need(p.get("dims") is None or _numlist(p["dims"], maxlen=3), f"{j}: bad dims")
-        _need(p.get("weights") is None or _numdict(p["weights"]), f"{j}: bad weights")
+        _need(p.get("weights") is None or _ranged(p["weights"], ORIENT_TERMS, "weight"), f"{j}: bad weights")
         _need(p.get("quality") is None or _num(p["quality"]), f"{j}: bad quality")
         _need(p.get("rules") is None or isinstance(p["rules"], dict), f"{j}: bad rules")
         cands = p.get("candidates", [])
         _need(isinstance(cands, list) and len(cands) <= LIMITS["candidates"], f"{j}: bad candidates")
         for c in cands:
-            _need(isinstance(c, dict) and _int(c.get("i")) and _mat3(c.get("R")) and _numdict(c.get("terms") or {})
-                  and (c.get("pen") is None or _num(c["pen"])), f"{j}: bad candidate")
+            _need(isinstance(c, dict) and _int(c.get("i")) and _mat3(c.get("R"))
+                  and _ranged(c.get("terms") or {}, ORIENT_TERMS + L1_TERMS, "term")
+                  and (c.get("pen") is None or (_num(c["pen"]) and RANGES["pen"][0] <= c["pen"] <= RANGES["pen"][1])),
+                  f"{j}: bad candidate")
         cps = p.get("copies", [])
         _need(isinstance(cps, list) and len(cps) <= LIMITS["copies"], f"{j}: bad copies")
         for c in cps:
@@ -250,12 +276,12 @@ def check_job(rec, file_id=None):
                   and (c.get("R") is None or _mat3(c["R"])) and (c.get("t") is None or _numlist(c["t"], 3)),
                   f"{j}: bad copy")
     b = rec.get("build") or {}
-    _need(b.get("terms") is None or _numdict(b["terms"]), f"{j}: bad build terms")
+    _need(b.get("terms") is None or _ranged(b["terms"], J_TERMS, "J"), f"{j}: bad build terms")
     _need(_opt(b, "tiers", _tiers), f"{j}: bad tiers")
     for k in ("requested", "placed"):
         _need(b.get(k) is None or _int(b[k]), f"{j}: bad {k}")
-    for k in ("height_mm", "J"):
-        _need(b.get(k) is None or _num(b[k]), f"{j}: bad {k}")
+    _need(b.get("height_mm") is None or _num(b["height_mm"]), f"{j}: bad height_mm")
+    _need(b.get("J") is None or _jval(b["J"]), f"{j}: bad J")
     _need(_opt(b, "density", lambda v: _num(v) or (isinstance(v, dict) and len(v) <= 40 and all(
         _num(x) or _numlist(x) for x in v.values()))), f"{j}: bad density")
     _need(_opt(b, "jumps", lambda v: isinstance(v, dict) and len(v) <= 40 and all(_scalar(x, 80) for x in v.values())),
@@ -281,7 +307,9 @@ def check_label(r):
               "label: bad orientation pair")
         _need(r.get("mesh") is None or (isinstance(r["mesh"], str) and MESH_RE.fullmatch(r["mesh"])), "label: bad mesh")
         _need(all(r.get(x) is None or _mat3(r[x]) for x in ("Ra", "Rb")), "label: bad orientation")
-        _need(all(r.get(x) is None or _numdict(r[x]) for x in ("weights", "terms_a", "terms_b")), "label: bad terms")
+        _need(r.get("weights") is None or _ranged(r["weights"], ORIENT_TERMS, "weight"), "label: bad weights")
+        _need(all(r.get(x) is None or _ranged(r[x], ORIENT_TERMS + L1_TERMS, "term") for x in ("terms_a", "terms_b")),
+              "label: bad terms")
     elif k == "print":
         _need(_str(r.get("part")) and _int(r.get("copy")) and isinstance(r.get("ok"), bool), "label: bad print feedback")
     elif k == "build":
@@ -301,8 +329,8 @@ def check_label(r):
                       and all(_num(p.get(x)) for x in ("rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz")),
                       f"label: bad {side} part")
             ob = lay.get("objective")
-            _need(ob is None or (isinstance(ob, dict) and (ob.get("J") is None or _num(ob["J"]))
-                                 and all(ob.get(x) is None or _numdict(ob[x]) for x in ("terms", "terms_raw"))
+            _need(ob is None or (isinstance(ob, dict) and (ob.get("J") is None or _jval(ob["J"]))
+                                 and all(ob.get(x) is None or _ranged(ob[x], J_TERMS, "J") for x in ("terms", "terms_raw"))
                                  and _opt(ob, "tiers", _tiers)), f"label: bad {side} objective")
         _need(isinstance(r.get("moves", []), list) and len(r.get("moves", [])) <= LIMITS["moves"], "label: bad moves")
         _need(_opt(r, "n_moves", _int), "label: bad move count")
@@ -357,19 +385,46 @@ def _cap(kind):
             "install_id": 200}[kind]
 
 
-def _zip_entry_count(path):
-    """the number of entries a zip file declares in its end-of-central-directory record, read before zipfile parses
-    the central directory (a small body can declare millions of entries, each a Python object in memory). Zip64
-    archives declare 0xFFFF here and are counted by zipfile's own limits only after this check; None: no record."""
+def _zip_entry_count(path, cap):
+    """the number of entries of a zip file, read before zipfile parses its central directory (a small body can hold
+    millions of entries, each a Python object in memory): the count its end-of-central-directory record declares, and
+    the entries of the central directory walked as zipfile reads it - by the directory's size, whatever the declared
+    count (zip64 records included) - counting headers only and stopping after cap + 1. Returns the larger of the two;
+    None: no end record."""
+    u16 = lambda b, i: int.from_bytes(b[i:i + 2], "little")
+    u32 = lambda b, i: int.from_bytes(b[i:i + 4], "little")
     with open(path, "rb") as fh:
         fh.seek(0, os.SEEK_END)
         size = fh.tell()
-        fh.seek(max(0, size - 65_557))
+        start = max(0, size - 65_557)
+        fh.seek(start)
         tail = fh.read()
-    i = tail.rfind(b"PK\x05\x06")
-    if i < 0 or len(tail) - i < 22:
-        return None
-    return int.from_bytes(tail[i + 10:i + 12], "little")
+        i = tail.rfind(b"PK\x05\x06")
+        if i < 0 or len(tail) - i < 22:
+            return None
+        declared, cd_size, cd_end = u16(tail, i + 10), u32(tail, i + 12), start + i
+        if declared == 0xFFFF or cd_size == 0xFFFFFFFF or u32(tail, i + 16) == 0xFFFFFFFF:
+            fh.seek(max(0, cd_end - 20))                       # zip64: its end record, located by the locator
+            loc = fh.read(20)
+            if len(loc) == 20 and loc[:4] == b"PK\x06\x07" and cd_end >= 76:
+                fh.seek(cd_end - 76)
+                z = fh.read(56)
+                if z[:4] == b"PK\x06\x06":                   # its count replaces the 0xFFFF mark
+                    declared = int.from_bytes(z[32:40], "little")
+                    cd_size, cd_end = int.from_bytes(z[40:48], "little"), cd_end - 76
+        n, pos = 0, cd_end - cd_size                           # where zipfile reads the directory (prefixed data too)
+        if pos >= 0:
+            fh.seek(pos)
+            done = 0
+            while done < cd_size and n <= cap:
+                h = fh.read(46)
+                if len(h) < 46 or h[:4] != b"PK\x01\x02":     # zipfile refuses such a directory itself
+                    break
+                k = 46 + u16(h, 28) + u16(h, 30) + u16(h, 32)
+                n += 1
+                done += k
+                fh.seek(k - 46, os.SEEK_CUR)
+    return max(declared, n)
 
 
 class Source:
@@ -388,11 +443,11 @@ class Source:
     def _scan_zip(self):
         cap = LIMITS["entries"] * (1 if self.strict else 10)      # a submission / an exported learning folder
         try:
-            n = _zip_entry_count(self.path)
+            n = _zip_entry_count(self.path, cap)
         except OSError as ex:
             raise Bad(f"not a readable file ({type(ex).__name__})")
         _need(n is not None, "not a readable zip file (no end of central directory)")
-        _need(n <= cap or (n == 0xFFFF and not self.strict), "too many entries in the zip")
+        _need(n <= cap, "too many entries in the zip")
         try:
             self._zip = zipfile.ZipFile(self.path)
             infos = self._zip.infolist()
@@ -615,19 +670,34 @@ def _install_of(f):
     return v if isinstance(v, str) else None
 
 
+def _candidates_of(f):
+    """{part key: the candidate indices} of a stored job record"""
+    try:
+        rec = json.loads(f.read_text())
+        return {p["key"]: {c.get("i") for c in p.get("candidates") or [] if isinstance(c, dict)}
+                for p in rec.get("parts") or [] if isinstance(p, dict) and isinstance(p.get("key"), str)}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
 def merge_loaded(root, src, install=None, submission=False):
     """merge a checked source (load_source) into the store at root. Returns counts of new and duplicate records.
-    submission (the server): every record is recorded with the install id of the manifest, whatever a record says,
-    and a label may only be about a job of that install (sent now or before; labels_foreign_job otherwise) - an
-    install can neither label another install's jobs nor pass itself off as another install."""
+    submission (the server, and merge() for a source with a manifest): every record is recorded with the install id
+    of the manifest, whatever a record says, and a label may only be about a job of that install (sent now or before;
+    labels_foreign_job otherwise) - an install can neither label another install's jobs nor pass itself off as
+    another install. In every merge a label about a job id this source holds with other content than the store
+    (jobs_conflict: the store keeps its first record) is about the source's job, not the stored one, and a label
+    that names its install (an exported central store) must name its job's: labels_foreign_job otherwise."""
     root = Path(root)
     iid = src.get("install") or install
     rep = dict(install=iid, jobs_new=0, jobs_dup=0, jobs_conflict=0, parts_new=0, parts_dup=0, labels_new=0,
-               labels_dup=0, labels_unknown_job=0, labels_foreign_job=0, problems=list(src.get("problems") or []))
+               labels_dup=0, labels_unknown_job=0, labels_foreign_job=0, labels_bad_part=0,
+               problems=list(src.get("problems") or []))
     own = (lambda r: iid) if submission else (lambda r: r.get("install") or iid)
     with StoreLock(root):
         (root / "jobs").mkdir(parents=True, exist_ok=True)
         (root / "parts").mkdir(parents=True, exist_ok=True)
+        conflict = set()                                     # job ids stored with other content than this source's
         for h, b in src["parts"].items():                    # content hash = file name: one copy per mesh
             f = root / "parts" / f"{h}.stl"
             if f.exists():
@@ -648,24 +718,36 @@ def merge_loaded(root, src, install=None, submission=False):
                 same = isinstance(old, dict) and {k: v for k, v in old.items() if k != "install"} == \
                     {k: v for k, v in rec.items() if k != "install"}
                 rep["jobs_dup" if same else "jobs_conflict"] += 1   # the first record of an id is kept
+                if not same:
+                    conflict.add(jid)
                 continue
             _write_atomic(f, json.dumps(rec, separators=(",", ":")).encode())
             rep["jobs_new"] += 1
         have = label_ids(root)
-        new, owner = [], {}
+        new, owner, cands = [], {}, {}
         for r in src["labels"]:
             if r["id"] in have:
                 rep["labels_dup"] += 1
                 continue
             jf = root / "jobs" / f"{r['job']}.json"
+            if r["job"] in conflict:                         # about this source's record, not the stored one
+                rep["labels_foreign_job"] += 1
+                continue
             if r["job"] not in src["jobs"] and not jf.exists():
                 rep["labels_unknown_job"] += 1
                 continue
-            if submission:                                   # the job as stored now (this submission's, or older)
-                if r["job"] not in owner:
+            if submission or r["job"] not in src["jobs"] or r.get("install"):
+                if r["job"] not in owner:                    # the job as stored now (this source's, or older)
                     owner[r["job"]] = _install_of(jf)
-                if owner[r["job"]] != iid:
+                if owner[r["job"]] != own(r):
                     rep["labels_foreign_job"] += 1
+                    continue
+            if r["kind"] == "orient_pair":                   # two candidates of a part of its job record (training
+                if r["job"] not in cands:                    # reads their terms and weights from the record)
+                    cands[r["job"]] = _candidates_of(jf)
+                c = cands[r["job"]].get(r["part"]) or ()
+                if r["ia"] == r["ib"] or r["ia"] not in c or r["ib"] not in c:
+                    rep["labels_bad_part"] += 1
                     continue
             r = dict(r)
             if own(r):
@@ -681,7 +763,8 @@ def merge_loaded(root, src, install=None, submission=False):
 
 def merge(root, sources, install=None, strict=False, log=print):
     """merge submission zips, exported learning zips and learning folders into the store at root (created if
-    missing). A source without a manifest takes its provenance from its install_id file, else install, else a new
+    missing). A source with a manifest (a submission zip) is merged by the server's rules (merge_loaded
+    submission=True); a source without one takes its provenance from its install_id file, else install, else a new
     random id. Returns one report per source."""
     out = []
     for s in sources:
@@ -697,12 +780,14 @@ def merge(root, sources, install=None, strict=False, log=print):
             iid = secrets.token_hex(16)
             if log:
                 log(f"knapsack_collect: {s}: no install id - recorded as {iid}")
-        rep = dict(source=str(s), **merge_loaded(root, src, iid))
+        rep = dict(source=str(s), **merge_loaded(root, src, iid, submission=src.get("manifest") is not None))
         out.append(rep)
         if log:
-            log(f"knapsack_collect: {s}: jobs +{rep['jobs_new']} (dup {rep['jobs_dup']}), parts +{rep['parts_new']} "
-                f"(dup {rep['parts_dup']}), labels +{rep['labels_new']} (dup {rep['labels_dup']}"
-                f"{', unknown job ' + str(rep['labels_unknown_job']) if rep['labels_unknown_job'] else ''})")
+            skipped = "".join(f", {k.replace('labels_', '').replace('_', ' ')} {rep[k]}"
+                              for k in ("labels_unknown_job", "labels_foreign_job", "labels_bad_part") if rep[k])
+            log(f"knapsack_collect: {s}: jobs +{rep['jobs_new']} (dup {rep['jobs_dup']}"
+                f"{', conflict ' + str(rep['jobs_conflict']) if rep['jobs_conflict'] else ''}), parts +{rep['parts_new']} "
+                f"(dup {rep['parts_dup']}), labels +{rep['labels_new']} (dup {rep['labels_dup']}{skipped})")
     return out
 
 
@@ -852,7 +937,7 @@ class CollectHandler(BaseHTTPRequestHandler):
         tmp.append(f)
         h = hashlib.sha256()
         # a body that trickles in (or stalls) is dropped at its deadline: it never holds an upload slot for long
-        deadline = time.monotonic() + max(LIMITS["min_time"], n / LIMITS["min_rate"])
+        deadline = time.monotonic() + min(LIMITS["max_time"], max(LIMITS["min_time"], n / LIMITS["min_rate"]))
         try:
             with os.fdopen(fd, "wb") as fh:
                 left = n

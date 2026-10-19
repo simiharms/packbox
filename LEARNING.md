@@ -34,9 +34,9 @@ is wrong (bad orientation, bad packing density, parts too close, thermal / fused
 slow, other) and a comment. Save stores it at once as a label of the run in the learning folder (`run_flag`); nothing
 goes over the network. A run whose layout you edited and saved is rated as the packer's run (the learning record keeps
 the packed layout; the edit is its own `layout_edit` label). A rating trains the build-score multipliers like a rated
-print (pairs among the rated runs with the same J0 and J1); the orientation pairs of a run flagged for a bad
+print (pairs among your rated runs with the same J0 and J1, each with the next 32 in time); the orientation pairs of a run flagged for a bad
 orientation are offered for labelling first. A layout you improve by hand (the Result step's layout editor, or a
-training box of the Learning view) is stored as a `layout_edit` label: the edited layout beats the packer's.
+training box of the Learning view) is stored as a `layout_edit` label: the edited layout beats the packer's (the newest edit of a run counts; saving the packed layout again withdraws it).
 
 ## Share with the knapsack team (opt-in)
 
@@ -45,7 +45,8 @@ the environment variables `KNAPSACK_SHARE_URL` / `KNAPSACK_SHARE_TOKEN`, `python
 https://... --token ...`, or a `knapsack_share.json` that came with knapsack), the dialog also offers to send the run.
 It says plainly what is sent - the part geometry and names, the job's name and settings, the layout with its build
 figures, your labels of the run, and a random id of this installation (no name, e-mail address, computer name or file
-path) - and only a ticked consent box sends it; the box is unticked every time. Offline the run waits in the outbox
+path) - and only a ticked consent box sends it; the box is unticked every time, and a rating you save without ticking it
+stays on this computer for good (a later share of the run does not send it). Offline the run waits in the outbox
 (`<learning folder>/outbox`) and is sent later automatically. `python knapsack_learn.py share status` shows what waits
 and what was sent; `share off` switches sharing off whatever else is set.
 
@@ -63,7 +64,7 @@ The rule book scores an orientation as a weighted sum of its terms; the weights 
 the part's goal mix. Training fits one **multiplier per HP orientation term** (the L2 / L3 terms,
 `knapsack_rules.ORIENT_TERMS`) with a Bradley-Terry / logistic regression on your pairs: first one common scale with
 every multiplier at 1, then the multipliers with that scale fixed, pulled towards 1 so that the rule book stays the
-starting point (one label moves them only a little), and **bounded to 0.5-2x**: no amount of labels can switch an
+starting point (one label moves them only a little; a label far larger than the others is scaled down to their size), and **bounded to 0.5-2x**: no amount of labels can switch an
 HP rule off or make it dominate everything. The terms of your explicit part requirements (face roles, load axis,
 holes critical) still count in every pair, as a fixed part of the score, but are never scaled. The build-score
 multipliers work the same way on five terms of J: height, thermal profile (jumps), homogeneity, centre and low.

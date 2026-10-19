@@ -33,7 +33,7 @@ central store of the collection server has the same layout, so every function be
 
 | path | content |
 |---|---|
-| `jobs/<id>.json` | one **job record** per packing job (or per "Label the current parts": a parts-only record). The id is the local time of logging and a hash, e.g. `20261019-014854-ff03dd`. |
+| `jobs/<id>.json` | one **job record** per packing job (or per "Label the current parts": a parts-only record). The id is the local time of logging and a hash with a random salt (two installs that log the same parts in the same second get different ids), e.g. `20261019-014854-ff03dd`. |
 | `parts/<hash>.stl` | the part meshes of the job records, binary STL, stored once per content: `<hash>` is the first 16 hex digits of the SHA-1 of the file. These are the parts the users uploaded (the owner's statement: the learning set may use them; every user still consents before anything is sent). |
 | `labels.jsonl` | the human labels, one JSON object per line, appended (section 2) |
 | `models/<n>.json`, `models/<n>.card.json`, `model.json` | every trained model version, its model card, and the newest model |
@@ -68,7 +68,11 @@ Conventions:
   Euler angles of the tables are scipy's `xyz` (extrinsic) in degrees, as in the report CSV:
   `Rotation.from_euler("xyz", [rx, ry, rz], degrees=True).as_matrix()` gives `R` back.
 * **Weights, penalties and build terms are the rule book's**, without learned multipliers, even when the job was packed
-  with a model (that one is recorded in `learned`): a model is never trained on its own output.
+  with a model (that one is recorded in `learned`): a model is never trained on its own output. For the build terms
+  this holds for the orientation multipliers too: the `quality` term, J1 and J are computed with the rule-book penalty
+  of every placed orientation (`knapsack_core.objective(learned=False)`, `rulebook_penalties`; the summary's
+  `objective.terms_raw` and, with a model, `objective.tiers.J1_raw`); which copies count as relaxed stays the
+  packer's.
 * **Candidates**: the best orientations of the part with distinct rule-book terms (Z spins share their terms), the
   orientations of the placed copies, and (index `i >= 1000`) orientations the quality filter rejected that are worth
   labelling. `pen = Σ_k w_k · term_k + 3 · (faces + load + holes)`.
@@ -115,12 +119,14 @@ and in a central store `install`. Notes and comments are cut at 500 / 1000 chara
 |---|---|---|---|
 | `orient_pair` | Learning view, *Label orientations* | `part`, `mesh`, `ia`, `ib` (candidate indices), `Ra`, `Rb`, `winner` (`a`, `b`, `tie`, `both_bad`), `weights`, `terms_a`, `terms_b`, `defects`, `note` | a / b: one orientation pair (`tie`, `both_bad` teach nothing) |
 | `print` | Learning view, *Print feedback* | `part`, `copy`, `ok`, `defects` (`DEFECTS`), `note` | within a part: a copy that printed well beats a copy in another orientation whose defects point to terms the two orientations differ in |
-| `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds: the higher rating beats the lower |
-| `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment` | build pairs among the rated runs (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
-| `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's |
+| `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds of one install: the higher rating beats the lower |
+| `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment`, `private` (true: saved while the dialog offered sharing, without consent - never sent) | build pairs among the rated runs of one install (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
+| `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's (the newest edit of a job and source; an edit without moves withdraws the earlier ones) |
 
 The newest rating of a job counts (a run rated again counts once; a later flag without a rating keeps the earlier
-rating). Labels are written by `label_pair`, `label_print`, `label_build`, `flag_run(store, job_id, rating=None,
+rating), and so does the newest layout edit of a job and source: a run edited and saved again counts once, and saving
+the packed layout again in the Result step (*Save* with no moves after a saved edit) stores a `layout_edit` without
+moves that withdraws the earlier edits (it forms no pair). Labels are written by `label_pair`, `label_print`, `label_build`, `flag_run(store, job_id, rating=None,
 reasons=(), comment="")` and `label_layout_edit(store, job_id, original, edited, moves, note="", source="result")`;
 each checks its input and returns the label id.
 
@@ -128,14 +134,21 @@ each checks its input and returns the label id.
 label can also say b: `y` = 0) as features `x` and a fixed offset `o`. The score difference with multipliers `m`
 (1 = the rule book) is `s = x · m + o`; `s > 0` means the model scores a better.
 
-* orientation pairs, features over `ORIENT_TERMS`: `x_k = w_k (term_b,k − term_a,k)`, `o = 3 Σ_L1 (term_b − term_a)`;
+* orientation pairs, features over `ORIENT_TERMS`: `x_k = w_k (term_b,k − term_a,k)`, `o = 3 Σ_L1 (term_b − term_a)`,
+  with the weights and the two candidates' terms of the label's job record (the copies in the label only when the
+  record is gone);
 * build pairs, features over `BUILD_TERMS`: `x_k = term_b,k − term_a,k` (raw build terms), `o` = the difference of the
   other terms of J (unscaled).
+
+**Rated layouts pair within one install**: a central store holds many users, whose rating scales differ, so a rated
+build or run forms pairs only with rated ones of the same install, each with the next `RATED_WINDOW` = 32 of its kind
+in time (job ids start with the time). N rated layouts give at most 32 N pairs instead of N² / 2; up to 33 of them
+still pair every one with every other. Only the `pairs` table builds the pairs (the other tables never do).
 
 **The tier rule**: two layouts form a build pair only when they have the same J0 and J1. The engine ranks builds by J0
 first, then J1, and only then by the soft block, so between builds that differ in a part or a requirement unit the
 learnable soft terms decide nothing — such a pair would teach them something wrong. Pairs without a learnable
-difference (`d` < 0.05) are left out too.
+difference (`d` < 0.05) are left out too, and so are pairs whose features or offset are not finite numbers.
 
 **What is never learned** (`NEVER_LEARNED`): the L0 hard constraints (box, gaps, detangling) and the cost of a part
 that does not fit (J0); the L1 part requirements (face roles, load axis, holes critical, grouping, the orientation lock,
@@ -161,14 +174,20 @@ kl.TABLE_DOC["copies"]                            # [(column, type, unit, meanin
 Every function takes a `Store` or a folder (`kl.as_store`). A `Dataset` reads the store once; make a new one after new
 jobs or labels. Columns come in the documented order;
 `<term>` columns repeat for every term of the list the meaning names. Types: `str`, `int`, `float`, `bool`; a missing
-value is `None` / NaN. `schema.json` of an export holds the same documentation as the tables below.
+value is `None` / NaN. A Parquet export has exactly these types (string, int64, double, bool), also for a column that is
+missing in every row, so the exports of several installs or dates read as one dataset (`pyarrow.dataset`); an integer
+beyond 64 bits is exported as missing. `schema.json` of an export holds the same documentation as the tables below.
 
 **Merge** (`merge_stores`, `knapsack_collect.merge`): sources are learning folders, exported zips
 (`knapsack_learn.py export`) or submission zips. Parts are deduplicated by content hash (their file name), jobs and
-labels by id; a job id that exists with other content keeps the first record (`jobs_conflict`); a label whose job is in
-neither store is skipped (`labels_unknown_job`). Every merged job and label carries the install id it came from
-(`install`): the source's `install_id` file or manifest, `--install`, else a new random id per source. Every record is
-checked as on the collection server; bad ones are skipped and reported (`--strict` refuses the whole source).
+labels by id; a job id that exists with other content keeps the first record (`jobs_conflict`), and the source's labels
+about that id are skipped (they are about the source's record, `labels_foreign_job`); a label whose job is in neither
+store is skipped (`labels_unknown_job`). Every merged job and label carries the install id it came from (`install`):
+the source's `install_id` file or manifest, `--install`, else a new random id per source. A submission zip (a source
+with a manifest) is merged by the collection server's rules: every record takes the manifest's install id, whatever it
+claims, and its labels may only be about jobs of that install; in other sources a label that names its install must
+name its job's (`labels_foreign_job` otherwise). Every record is checked as on the collection server; bad ones are
+skipped and reported (`--strict` refuses the whole source).
 
 ## 4. Tables
 
@@ -180,7 +199,7 @@ code in step.
 
 | column | type | unit | meaning |
 |---|---|---|---|
-| `job_id` | str |  | id of the job record (jobs/&lt;id&gt;.json): local time of logging + a hash |
+| `job_id` | str |  | id of the job record (jobs/&lt;id&gt;.json): local time of logging + a random hash |
 | `time` | str | ISO 8601 local time | when the job was logged |
 | `name` | str |  | job name (the output name; 'parts' for a parts-only record) |
 | `install` | str |  | random id of the install the record came from ('' = this computer; set by merge) |
@@ -328,7 +347,7 @@ code in step.
 | `job_a` | str |  | job of the better side |
 | `job_b` | str |  | job of the worse side |
 | `part` | str |  | part key (orientation pairs) |
-| `group` | str |  | cross-validation group (the part's mesh / the better build's job) |
+| `group` | str |  | cross-validation group (orientation pairs: the part's mesh; build pairs: the jobs linked by build pairs, named by the smallest job id - a job is in one group only) |
 | `y` | float |  | 1 = a is better (orientation labels can say b: 0) |
 | `offset` | float |  | fixed part of the score difference (L1 terms, unscaled J terms) |
 | `d` | float |  | sum of \|term differences\| |
@@ -371,7 +390,7 @@ code in step.
 | `J0_edit` | float | J units | J0 edited |
 | `J1_orig` | float | J units | J1 of the packer's layout |
 | `J1_edit` | float | J units | J1 edited |
-| `pair` | bool |  | usable as a build pair (raw terms, same J0 and J1, a difference in BUILD_TERMS) |
+| `pair` | bool |  | a build pair in training: the newest edit of its job and source (a later one, or a reset without moves, replaces it), raw terms, the same J0 and J1, a difference in BUILD_TERMS |
 | `dterm_<k>` | float | J units | raw build-score term k, edited - original (objective.terms_raw) |
 <!-- schema:end -->
 
@@ -380,11 +399,14 @@ code in step.
 A model is a **plugin**: a class with `fit(data)` and `predict(data=None)`. `fit` gets a `TrainingData` (the training
 pairs per kind, `data.arrays("orient")` → `(X, y, o)` as numpy arrays, `data.terms["orient"]` the term names,
 `data.sources(kind)`, `data.groups(kind)`, `data.store` for more features via `kl.dataset(data.store)`) and returns
-self; `predict` returns the multipliers `{"orient": {term: m}, "build": {term: m}}` (terms left out stay 1). The
-framework keeps only learnable terms, finite and within `BOUNDS` (`kl.bounded`), so a plugin can never switch a rule
-off or touch an L0 / L1 term — and the packer reads nothing but these multipliers. `BradleyTerryModel` is the default
+self; `predict` returns the multipliers `{"orient": {term: m}, "build": {term: m}}` (terms left out stay 1; Python
+or numpy numbers). The framework keeps only learnable terms, finite and within `BOUNDS` (`kl.bounded`), so a plugin can
+never switch a rule off or touch an L0 / L1 term — and the packer reads nothing but these multipliers; `train` logs a
+warning for a learnable term whose predicted value is no number. `BradleyTerryModel` is the default
 (the Bradley-Terry / logistic fit: first one scale with every multiplier 1, then the log multipliers with an L2 pull
-towards the rule book); `RuleBookModel` (every multiplier 1) is the baseline.
+towards the rule book; a pair whose largest `|x_k|` exceeds twice the 90th percentile of all pairs' is scaled down to
+that, `x` and `o` together - `LEVERAGE` -, so that no single label outweighs the rest: in a logistic fit a pair pulls
+with `|x|`); `RuleBookModel` (every multiplier 1) is the baseline.
 
 ```python
 import numpy as np
@@ -428,8 +450,9 @@ source), `metrics`, `evaluation` and `plugin` (`name`, `version`, `cls`, `params
 **evaluate** (`kl.evaluate(store, model=None, folds=5, seed=0)`) per kind (`orient`, `build`): `n` pairs,
 `agreement_rulebook` (share of pairs in which the better side also scores better with every multiplier 1),
 `agreement_fit` (the plugin fitted on all pairs), `agreement_cv` (cross-validated from 30 pairs; folds by group — a
-part's pairs, a build's pairs stay together — or by pair when there are fewer groups than folds), `by_source` and the
-bounded `multipliers`. Agreement is measured with the bounded multipliers, as the packer would use them; a tie counts
+part's pairs stay together, and so do the build pairs of the jobs linked by build pairs, so no job of a test fold is in
+a training fold; in practice a group is one install's rated layouts or one job's edits — or by pair when there are
+fewer groups than folds: `grouped_by` says which), `by_source` and the bounded `multipliers`. Agreement is measured with the bounded multipliers, as the packer would use them; a tie counts
 as a miss.
 
 **The model card** (`models/<n>.card.json`, `store.card(n)`, `python knapsack_learn.py card N`): the plugin, the rule
@@ -474,8 +497,10 @@ consent for each submission.
 * **Consent**: the Rate / flag dialog of the Result step shows the consent box only when sharing is set up. It says
   plainly what is sent (`knapsack_share.WHAT_IS_SENT`): the part geometry and names, the job's name and settings, the
   layout with the build figures, the user's labels of the run, and a random id of the install — no name, e-mail,
-  computer name or file path. The box is unticked every time; nothing is sent without it. On the command line
-  `share send` needs `--yes`.
+  computer name or file path. The box is unticked every time; nothing is sent without it. A rating saved while the
+  dialog offered sharing and the box was not ticked is private (`"private": true` in the label): it is never sent,
+  also not with a later consented share of the same run or `share send --all`. On the command line `share send` needs
+  `--yes`.
 * **Submission**: a zip with `manifest.json` (format, version, install id, consent with its version and time, SHA-256
   and size of every entry), `jobs/<id>.json`, `parts/<hash>.stl` and `labels.jsonl` — the shared jobs with their labels
   not sent yet; job records and meshes already sent are left out. It is checked with the server's own checks before it
@@ -483,7 +508,9 @@ consent for each submission.
 * **Outbox**: submissions wait in `<learning folder>/outbox` and are sent at once; offline or on a server error they
   are retried with a growing delay (1 min, 2, 4, … 6 h; the app looks every 2 minutes and at its start). A submission
   the server refuses for its content (HTTP 400, 411, 413, 415, 422) is kept as *rejected* and not retried; a wrong
-  token or address is retried, so a fixed setting sends what waited. A sent one leaves a receipt in `sent/`.
+  token or address is retried, so a fixed setting sends what waited. A sent one leaves a receipt in `sent/`; when the
+  server merged only a part of it (`jobs_conflict`, `labels_unknown_job`, `labels_foreign_job`, `labels_bad_part` of its
+  answer) the receipt keeps those counts as `not_merged`, the log says so and `share status` counts it as `partial`.
 * App endpoints: `POST /api/job/<id>/flag {rating?, reasons[], comment, share?, consent?}` (stores the label at once,
   logs the job first if it was packed with learning off; with `share` and `consent` and a server set up it queues the
   run), `GET /api/share/status` (also as POST), `POST /api/share/send {consent: true, jobs: [...] | all: true}`
@@ -553,20 +580,29 @@ ReadWritePaths=/srv/knapsack/central
 is executed or imported. Only the entry names `manifest.json`, `labels.jsonl`, `jobs/<id>.json` and
 `parts/<16 hex>.stl` are accepted (any other name, `..`, an absolute path, a backslash, a duplicate, a symbolic link
 or an encrypted entry refuses the whole submission); only stored or deflated entries; the body, the number of entries
-(read from the end record before the directory is parsed), each entry, the total (400 MB uncompressed), the JSON
+(the central directory is counted header by header before zipfile parses it), each entry, the total (400 MB uncompressed), the JSON
 (64 MB: manifest, job records and labels together - parsed JSON takes several times its size in memory) and the
 compression ratio are capped (`LIMITS`). JSON is parsed as UTF-8 with finite numbers only (no NaN / Infinity / 1e999), nesting and string lengths
-capped, and checked field by field: every field the dataset API, training and the Learning view read has its type. A
+capped, and checked field by field: every field the dataset API, training and the Learning view read has its type,
+and the numbers training reads lie in the range of what knapsack writes, with a wide margin (`RANGES`: orientation
+terms 0-10, goal weights 0-20, candidate penalties up to 10 000, the raw J terms, J and its tiers 0-10⁹, multipliers
+0-10; integers within 64 bits); a term dict may hold only term names (`ORIENT_TERMS`, `L1_TERMS`, the terms of J). A
 mesh must be a binary STL whose size matches its triangle count (at most 3 million), with finite coordinates within
 ±100 m, and whose SHA-1 is its file name. Every entry must match the SHA-256 of the manifest, and the manifest must
 record the user's consent. One bad entry refuses the whole submission, and its temporary file is gone before the
 answer. At most four uploads are received at a time (written to disk), and one submission at a time is checked and
 merged, so the memory of the checks stays that of one submission; a merge holds a lock file per store. A body that
-arrives slower than 20 kB/s on average and takes longer than 2 minutes is dropped (408), so a trickling upload never
-holds a slot for long. A busy server answers 503 (Retry-After); the client tries again later after either.
+arrives slower than 20 kB/s on average and takes longer than 2 minutes is dropped (408), and every body is dropped
+after 15 minutes however large it is declared (`max_time`; a 100 MB submission needs 111 kB/s), so a trickling upload
+holds a slot for 15 minutes at most. A busy server answers 503 (Retry-After); the client tries again later after
+either. The server cannot tell two clients apart (it stores no address, and the install id is in the zip), so a
+token holder who keeps four slow uploads going can still keep others waiting: limit that in the reverse proxy
+(nginx `client_body_timeout`, `limit_conn`; Caddy `request_body` / `timeouts`).
 
 **Provenance** is the random per-install id of the manifest: every job and label of a submission is recorded with it,
 whatever a record claims, and a label may only be about a job of the same install (`labels_foreign_job` otherwise).
+An orientation label must name a part and two different candidates of its job record (`labels_bad_part` otherwise):
+training reads the terms and weights of a pair from the job record, not the numbers the label carries.
 The server never stores an IP address or an e-mail address; its log has neither (`submissions/<sha256>.json` holds the
 install id, the app and rule-book versions, the consent version and time, the job ids and the merge counts).
 

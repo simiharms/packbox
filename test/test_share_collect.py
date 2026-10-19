@@ -244,6 +244,23 @@ class TestSubmission(Env):
         with self.assertRaises(ks.ShareError):
             ks.build_submission(st.root, ["../jobs/x", "no-such-job"], consent=True)
 
+    def test_private_labels_never_sent(self):
+        """a flag saved while sharing was offered and the consent box was not ticked stays on this computer: a later
+        consented share of the run (or of everything) does not send it"""
+        st = self.store("sub_private")
+        jid = st.job_files()[0].stem
+        mine = kl.flag_run(st, jid, rating=2, comment="not for the team", private=True)
+        ok = kl.flag_run(st, jid, rating=3, comment="ok to share")
+        self.assertIs([r for r in st.labels() if r["id"] == mine][0]["private"], True)
+        self.assertNotIn("private", [r for r in st.labels() if r["id"] == ok][0])
+        for kw in (dict(jobs=[jid]), dict(all_unsent=True)):
+            m = ks.build_submission(st.root, consent=True, **kw)
+            self.assertIn(ok, m["labels"])
+            self.assertNotIn(mine, m["labels"])
+            with zipfile.ZipFile(st.root / "outbox" / f"{m['id']}.zip") as z:
+                self.assertNotIn(b"not for the team", z.read("labels.jsonl"))
+            ks.clear(st.root)
+
 
 class TestOutbox(Env):
     def test_retry_then_send(self):
@@ -286,6 +303,42 @@ class TestOutbox(Env):
         r = ks.share_jobs(st.root, [jid], consent=True)
         self.assertEqual(r["state"], "sent")
         self.assertEqual(kc.status(central)["labels"], n_job())
+
+    def test_backoff_after_many_attempts(self):
+        """the retry delay stays at its longest after any number of attempts (2 ** 1100 is no float)"""
+        st = self.store("ob_many")
+        jid = st.job_files()[0].stem
+        ks.set_config(st.root, f"http://127.0.0.1:{free_port()}", TOKEN)     # offline
+        sid = ks.build_submission(st.root, [jid], consent=True)["id"]
+        f = st.root / "outbox" / f"{sid}.json"
+        m = json.loads(f.read_text())
+        m["attempts"] = 1100
+        f.write_text(json.dumps(m))
+        t0 = time.time()
+        r = ks.flush(st.root, force=True, now=t0)
+        self.assertEqual(r["failed"], [sid])
+        m = json.loads(f.read_text())
+        self.assertEqual(m["attempts"], 1101)
+        self.assertAlmostEqual(m["next_try"], t0 + ks.BACKOFF[1], delta=1)
+
+    def test_partial_merge_is_reported(self):
+        """a submission the server answers 200 but merges only in part (its job id was another install's) is sent,
+        and the receipt, flush and status say what the server left out"""
+        srv, base, central, _ = self.server("central_part")
+        a, b = self.store("part_a"), self.store("part_b")
+        jid = a.job_files()[0].stem
+        for st in (a, b):
+            ks.set_config(st.root, base, TOKEN)
+        self.assertEqual(ks.share_jobs(a.root, [jid], consent=True)["state"], "sent")
+        kl.flag_run(b, jid, rating=1, comment="b's rating of its own run")
+        r = ks.share_jobs(b.root, [jid], consent=True)
+        self.assertEqual(r["state"], "sent")
+        lost = r.get("not_merged") or {}
+        self.assertGreaterEqual(lost.get("labels_foreign_job", 0), 1, r)
+        receipt = json.loads((b.root / "sent" / f"{r['submission']}.json").read_text())
+        self.assertEqual(receipt["not_merged"], lost)
+        self.assertEqual(ks.status(b.root)["partial"], 1)
+        self.assertEqual(ks.status(a.root)["partial"], 0)
 
     def test_not_configured_never_sends(self):
         st = self.store("ob1")
@@ -412,6 +465,20 @@ class TestServer(Env):
         z[i + 8:i + 12] = (60_000).to_bytes(2, "little") * 2
         self.refused(base, bytes(z), root, "too many")
         self.refused(base, b"\0" * 200, root, "no end of central directory")
+        # zipfile reads the central directory by its size, not by the count of the end record: one that declares 1
+        # entry but holds more than the cap is counted (and refused) before zipfile builds an object per entry
+        one = struct.pack("<4s6H3I5H2I", b"PK\x01\x02", 20, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0) + b"x"
+        for n, cap in ((60, 50), (kc.LIMITS["entries"] + 1, kc.LIMITS["entries"])):
+            cd = one * n
+            f = self.tmp / f"cd_{n}.zip"
+            f.write_bytes(cd + struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 1, 1, len(cd), 0, 0))
+            with mock.patch.dict(kc.LIMITS, entries=cap), \
+                    mock.patch.object(kc.zipfile, "ZipFile", side_effect=AssertionError("zipfile parsed it")):
+                with self.assertRaises(kc.Bad) as cm:
+                    kc.Source(f, strict=True)
+                self.assertIn("too many entries", str(cm.exception))
+        with mock.patch.dict(kc.LIMITS, entries=50):                    # the same through the server
+            self.refused(base, (self.tmp / "cd_60.zip").read_bytes(), root, "too many")
         # the JSON of a submission and its whole content are capped (the server holds one submission's records in
         # memory while it checks and merges them); a learning folder merged locally has the larger caps
         jobs = {f"jobs/j{i}.json": json.dumps(dict(id=f"j{i}", parts=[], pad="x" * 900)).encode() for i in range(3)}
@@ -445,6 +512,37 @@ class TestServer(Env):
         self.assertEqual(kc.status(root)["jobs"], 0)
         self.assertEqual(list((root / "incoming").iterdir()), [])
         self.assertEqual(self.post(base, data)[0], 200)                         # a normal upload still works
+
+    def test_slow_body_deadline_capped(self):
+        """a large declared body earns no longer deadline than max_time: four slow uploads cannot hold every upload
+        slot for Content-Length / min_rate seconds (a 100 MB body: 83 min)"""
+        self.assertLessEqual(kc.LIMITS["max_time"], 900)
+        srv, base, root, _ = self.server("c_slow_cap")
+        data, _ = self.valid()
+        with mock.patch.dict(kc.LIMITS, min_time=0.3, min_rate=len(data) / 10, max_time=1.0):   # uncapped: 10 s
+            with socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=30) as s:
+                s.sendall((f"POST /submit HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
+                           f"Content-Type: application/zip\r\nContent-Length: {len(data)}\r\n\r\n").encode())
+                t0, step = time.monotonic(), max(1, len(data) // 60)
+                s.settimeout(0.05)
+                answer = b""
+                for i in range(0, len(data), step):                 # the whole body in about 6 s
+                    try:
+                        s.sendall(data[i:i + step])
+                        answer = s.recv(4096)
+                    except socket.timeout:
+                        pass
+                    except OSError:
+                        break
+                    if answer:
+                        break
+                    time.sleep(0.1)
+                s.settimeout(30)
+                answer = (answer or s.recv(4096)).decode("latin-1")
+                waited = time.monotonic() - t0
+        self.assertIn(" 408 ", answer.splitlines()[0])
+        self.assertLess(waited, 4)
+        self.assertEqual(kc.status(root)["jobs"], 0)
 
     def test_one_check_at_a_time(self):
         """submissions are received side by side, but checked and merged one at a time"""
@@ -518,6 +616,65 @@ class TestServer(Env):
             with self.subTest(what):
                 self.refused(base, submission({"jobs/j1.json": job, "labels.jsonl": json.dumps(lab).encode()}), root)
 
+    def test_hostile_values(self):
+        """well-typed records whose values no knapsack writes: out of range, term names that are none, integers beyond
+        int64 - refused; an orientation label must name a part and two candidates of its job record"""
+        self.assertEqual(kc.ORIENT_TERMS, kl.ORIENT_TERMS)              # the stdlib copies of the term names
+        self.assertEqual(kc.L1_TERMS, kl.L1_TERMS)
+        import knapsack_core as pc
+        self.assertEqual(set(kc.J_TERMS), set(pc.OBJ_W))
+        cand = lambda **t: dict(i=0, R=[[1, 0, 0], [0, 1, 0], [0, 0, 1]], terms=t, pen=0.5)
+        part = lambda **kw: dict(dict(key="a", mesh="0123456789abcdef", candidates=[cand(stair=0.2)]), **kw)
+        jobs = {
+            "candidate term 1e308": dict(parts=[part(candidates=[cand(stair=1e308)])]),
+            "candidate term name": dict(parts=[part(candidates=[cand(zz_junk=0.1)])]),
+            "weight 1e6": dict(parts=[part(weights=dict(stair=1e6))]),
+            "weight name": dict(parts=[part(weights=dict(faces=1.0))]),
+            "pen": dict(parts=[part(candidates=[dict(cand(stair=0.2), pen=1e9)])]),
+            "build terms 1e308": dict(parts=[], build=dict(terms=dict(height=1e308))),
+            "build term names": dict(parts=[], build=dict(terms={f"zz_{k:03d}": 0.0 for k in range(390)})),
+            "negative term": dict(parts=[], build=dict(terms=dict(jumps=-5.0))),
+            "tiers": dict(parts=[], build=dict(tiers=dict(J0=0.0, J1=-1e300))),
+            "learned": dict(parts=[], learned=dict(version=1, orient=dict(stair=1e9))),
+        }
+        for what, rec in jobs.items():
+            with self.subTest(what):
+                with self.assertRaises(kc.Bad):
+                    kc.check_job(dict(rec, id="j1"))
+        with self.assertRaises(kc.Bad):
+            kc.loads(json.dumps(dict(id="l1", kind="print", job="j1", part="a", copy=2 ** 63, ok=True)).encode())
+        kc.loads(json.dumps(dict(copy=2 ** 63 - 1)).encode())
+        ok_pair = dict(kind="orient_pair", id="l1", job="j1", part="a", ia=0, ib=1, winner="b")
+        edit = lambda **raw: dict(kind="layout_edit", id="l1", job="j1", source="result", original=dict(parts=[]),
+                                  edited=dict(parts=[], objective=dict(J=1.0, terms_raw=raw, tiers=dict(J0=0, J1=0))))
+        labels = {
+            "terms 1e6": dict(ok_pair, terms_a=dict(stair=0.0), terms_b=dict(stair=1e6), weights=dict(stair=1.0)),
+            "weights 50": dict(ok_pair, weights=dict(stair=50.0)),
+            "term name": dict(ok_pair, terms_a=dict(zz=0.1)),
+            "edit terms_raw 1e308": edit(height=1e308, jumps=-1e308),
+            "edit term name": edit(zz_junk=0.0),
+        }
+        for what, lab in labels.items():
+            with self.subTest(what):
+                with self.assertRaises(kc.Bad):
+                    kc.check_label(lab)
+        st = self.store("values_ok")                                    # everything knapsack writes passes
+        src = kc.load_source(st.root)
+        self.assertEqual(src["problems"], [])
+        self.assertEqual(len(src["labels"]), len(st.labels()))
+        # through the server: an orientation label about a part its job record does not hold is not merged
+        srv, base, root, _ = self.server("c_values")
+        J = "20261019-120000-cccccc"
+        rec = dict(id=J, schema=3, name="j", parts=[part(candidates=[cand(stair=0.0), dict(cand(stair=1.0), i=1)])])
+        good = dict(ok_pair, id="l1goodpair01", job=J, part="a", ia=0, ib=1)
+        bad = [dict(good, id="l1badpart001", part="p"), dict(good, id="l1badcand001", ib=7),
+               dict(good, id="l1samecand01", ib=0)]
+        code, d = self.post(base, submission({f"jobs/{J}.json": json.dumps(rec).encode(), "labels.jsonl": "".join(
+            json.dumps(x) + "\n" for x in [good] + bad).encode()}))
+        self.assertEqual(code, 200, d)
+        self.assertEqual((d["merged"]["labels_new"], d["merged"]["labels_bad_part"]), (1, 3))
+        self.assertEqual([x["id"] for x in kl.Store(root).labels()], ["l1goodpair01"])
+
     def test_hostile_meshes(self):
         srv, base, root, _ = self.server("c_mesh")
         tri = [[0, 0, 0], [10, 0, 0], [0, 10, 0]]
@@ -587,6 +744,51 @@ class TestMergeCli(Env):
         with contextlib.redirect_stdout(io.StringIO()):
             kc.main(["token"])
 
+    def test_merge_conflicting_job_id(self):
+        """a label of a source whose job id is stored with another record is about that source's job, not the stored
+        one: it is not merged (the first record of an id is kept)"""
+        a, b = self.store("cf_a"), self.store("cf_b")
+        jid = a.job_files()[0].stem
+        rec = json.loads((b.root / "jobs" / f"{jid}.json").read_text())
+        rec["build"]["placed"], rec["name"] = 1, "b's own run"           # another run under the same id
+        (b.root / "jobs" / f"{jid}.json").write_text(json.dumps(rec))
+        lid = kl.flag_run(b, jid, rating=1, comment="b: terrible density")
+        other = kl.flag_run(b, b.job_files()[1].stem, rating=4)          # about a job both stores hold alike
+        (a.root / "install_id").write_text("aa" * 16)
+        (b.root / "install_id").write_text("bb" * 16)
+        c = self.tmp / "cf_central"
+        ra, rb = kl.merge_stores(c, a, b, log=None)
+        self.assertEqual((rb["jobs_conflict"], rb["labels_foreign_job"]), (1, 1))   # b's copied labels: duplicates
+        central = kl.Store(c)
+        self.assertNotIn(lid, {x["id"] for x in central.labels()})
+        self.assertEqual(central.job(jid)["install"], "aa" * 16)
+        self.assertFalse([f for f in kl.dataset(central).rows("flags") if f["comment"].startswith("b:")])
+        self.assertIn(other, {x["id"] for x in central.labels()})       # a duplicate job's new label is merged
+        self.assertEqual(rb["labels_new"], 1)
+
+    def test_merge_submission_zips_by_hand(self):
+        """a submission zip merged by hand (knapsack_learn.py merge, knapsack_collect.py merge) follows the server's
+        rules: its records take the manifest's install id, and it cannot label another install's jobs"""
+        victim_job = "20261019-090000-vvvvvv"
+        job = lambda jid, **kw: json.dumps(dict(dict(id=jid, schema=3, name="j", parts=[], build=dict(
+            requested=1, placed=1, terms=dict(unplaced=0, quality=1, height=40, jumps=3, homog=1, center=1, low=1,
+                                              group=0), tiers=dict(J0=0, J1=0, soft_cap=150))), **kw)).encode()
+        victim = submission({f"jobs/{victim_job}.json": job(victim_job)}, install="bb" * 16)
+        lab = dict(id="evil00000001", kind="run_flag", job=victim_job, rating=1, reasons=["density"], comment="x",
+                   install="bb" * 16)
+        mine = "20261019-090000-mmmmmm"
+        attacker = submission({f"jobs/{mine}.json": job(mine, install="cc" * 16),
+                               "labels.jsonl": (json.dumps(lab) + "\n").encode()}, install="aa" * 16)
+        (self.tmp / "victim.zip").write_bytes(victim)
+        (self.tmp / "attacker.zip").write_bytes(attacker)
+        c = self.tmp / "bh_central"
+        rv, ra = kl.merge_stores(c, self.tmp / "victim.zip", self.tmp / "attacker.zip", log=None)
+        self.assertEqual((ra["labels_new"], ra["labels_foreign_job"]), (0, 1))
+        central = kl.Store(c)
+        self.assertEqual(central.job(mine)["install"], "aa" * 16)        # the manifest's, not the one claimed
+        self.assertEqual(central.job(victim_job)["install"], "bb" * 16)
+        self.assertEqual(central.labels(), [])
+
 
 class TestAppEndpoints(Env):
     """the app's flag and share endpoints on an in-process server"""
@@ -650,6 +852,9 @@ class TestAppEndpoints(Env):
         code, d = self.call("POST", "/api/job/run1/flag", dict(rating=2, share=True, consent=False))
         self.assertEqual(d["share"]["state"], "no_consent")
         self.assertFalse((self.st.root / "outbox").exists())
+        declined = d["id"]                                           # offered and not consented: never sent
+        self.assertIs([r for r in self.st.labels() if r["id"] == declined][0].get("private"), True)
+        shareable = lambda job=None: [r for r in self.st.labels() if not r.get("private") and job in (None, r["job"])]
         code, d = self.call("POST", "/api/job/run1/flag", dict(rating=1, reasons=["thermal"], share=True, consent=True))
         self.assertEqual((code, d["share"]["state"]), (200, "queued"))
         code, d = self.call("POST", "/api/share/send", {})          # the worker's job, here at once
@@ -658,14 +863,18 @@ class TestAppEndpoints(Env):
         self.assertEqual(d["status"]["sent"], 1)
         cs = kc.status(central)
         self.assertEqual(cs["jobs"], 1)
-        self.assertEqual(cs["labels"], len([r for r in self.st.labels() if r["job"] == self.jid]))   # the run's labels,
-        #                                                              its three ratings of this test among them
+        self.assertEqual(cs["labels"], len(shareable(self.jid)))    # the run's labels, two ratings of this test among
+        #                                                              them - not the one saved without consent
+        self.assertNotIn(declined, kc.label_ids(central))
         code, d = self.call("POST", "/api/share/send", dict(all=True))
         self.assertEqual(code, 400)                                  # no consent
         code, d = self.call("POST", "/api/share/send", dict(all=True, consent=True))
         self.assertEqual((code, d["share"]["state"]), (200, "queued"))
         self.assertEqual(len(d["flush"]["sent"]), 1)
-        self.assertEqual(kc.status(central)["labels"], len(self.st.labels()))
+        self.assertEqual(kc.status(central)["labels"], len(shareable()))
+        self.assertNotIn(declined, kc.label_ids(central))
+        self.assertEqual(self.call("POST", "/api/share/send", dict(all=True, consent=True))[1]["share"]["state"],
+                         "nothing")                                  # the private rating is not 'new to send'
         code, d = self.call("POST", "/api/share/clear", {})
         self.assertEqual((code, d["removed"]), (200, 0))
         self.assertEqual(self.call("GET", "/api/learn/status")[1]["share"]["sent"], 2)

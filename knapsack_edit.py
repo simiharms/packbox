@@ -954,8 +954,10 @@ class EditLayout:
             J_tiers = dict(J0=round(J_det["U"], 3), J1=round(J_det["J1"], 3), Js=round(J_det["Js"], 3), r=round(J_det["r"], 3),
                            soft_cap=pc.SOFT_CAP, slope=round(J_det["slope"], 6),
                            J1_terms={k: round(v, 3) for k, v in J_det["J1_terms"].items()})
-            J_raw = pc.objective(view, unplaced, ctx, learned=False, detail=True)[2]["raw"] if s.learned_weights \
-                else dict(J_det["raw"])
+            J_raw = dict(J_det["raw"])
+            if s.learned_weights:                                 # rule-book terms and J1, as pack() reports them
+                d_rb = pc.objective(view, unplaced, ctx, learned=False, detail=True)[2]
+                J_raw, J_tiers["J1_raw"] = d_rb["raw"], round(d_rb["J1"], 3)
             ob0 = S0.get("objective") or {}
             stages = [x for x in (ob0.get("stages") or []) if x.get("stage") != "edited by hand"]
             if mv:

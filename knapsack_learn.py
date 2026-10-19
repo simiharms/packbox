@@ -61,6 +61,7 @@ import importlib
 import importlib.util
 import json
 import math
+import numbers
 import os
 import random
 import re
@@ -83,8 +84,12 @@ BETA_MIN = dict(orient=1.0, build=0.1)   # ... but at least this per unit of pen
                                          # with the rule book still teach the multipliers
 MIN_PAIRS = 20                   # orientation pairs needed before a model is trained
 MIN_BUILDS = 8                   # rated builds / rated runs / layout-edit pairs needed before build-score multipliers
+RATED_WINDOW = 32                # a rated build / run pairs with the next 32 rated ones of its install (by time): the
+#                                  pairs grow with N, not N^2, and a user's rating scale is compared with itself
 CV_MIN, CV_FOLDS = 30, 5         # cross-validation from 30 pairs, 5 folds
 MIN_DIFF = 0.05                  # term difference below which two orientations teach nothing (Z spins, near-duplicates)
+LEVERAGE = (0.9, 2.0)            # the default fit scales a pair down to at most 2 x the 90th percentile of the pairs'
+#                                  largest |x_k|: one label weighs at most about as much as the largest real ones
 N_CAND = 12                      # candidate orientations kept per part in a job record (the best of each up-direction)
 RESERVE_I = 1000                 # candidate index of the k-th orientation the quality filter rejected
 ORIENT_TERMS = tuple(pr.ORIENT_TERMS)                         # L2 / L3 orientation terms: learnable
@@ -122,7 +127,12 @@ def _id_ok(x):
 
 
 def _finite(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """v is a finite number: Python or numpy (a plugin may predict float32 / int64), never a bool"""
+    return isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_)) and math.isfinite(v)
+
+
+def _dict(d):
+    return d if isinstance(d, dict) else {}
 
 
 def _read(f):
@@ -148,7 +158,7 @@ def _clip(m):
 def _learnable(m):
     """the multipliers of a model the packer applies: the learnable terms only (a model of an older version may hold
     others, e.g. 'quality' or 'group'), within BOUNDS"""
-    pick = lambda d, names: {k: _clip(v) for k, v in (d or {}).items() if k in names and _finite(v)}
+    pick = lambda d, names: {k: _clip(v) for k, v in _dict(d).items() if k in names and _finite(v)}
     return pick(m.get("orient"), ORIENT_TERMS), pick(m.get("build"), BUILD_TERMS)
 
 
@@ -410,11 +420,12 @@ def job_record(summary, placed, templates, settings, store, name=""):
     ob = summary.get("objective") or {}
     if ob.get("terms_raw") and ob.get("tiers"):
         # tiered J (knapsack_core.objective): terms are compressed contributions to J; terms_raw are the terms
-        # uncompressed and without learned multipliers (sum = J0 + J1 + r). The rule-book J of the layout from them:
-        # J0 + J1 + soft_cap x r / (soft_cap + r)
+        # uncompressed and without learned multipliers (sum = J0 + J1 + r; with a model J1_raw, the J1 of the rule-book
+        # penalties). The rule-book J of the layout from them: J0 + J1 + soft_cap x r / (soft_cap + r)
         obj = {k: float(v) for k, v in ob["terms_raw"].items()}
         tr = ob["tiers"]
-        U, J1, S = float(tr.get("J0") or 0.0), float(tr.get("J1") or 0.0), float(tr.get("soft_cap") or 0.0)
+        U, S = float(tr.get("J0") or 0.0), float(tr.get("soft_cap") or 0.0)
+        J1 = float(tr.get("J1_raw", tr.get("J1")) or 0.0)
         r = max(0.0, float(sum(obj.values())) - U - J1)
         J_rb = U + J1 + (S * r / (S + r) if S > 0 else r)
         tiers = dict(J0=round(U, 4), J1=round(J1, 4), soft_cap=S)   # build pairs compare these first (_build_rows)
@@ -424,8 +435,10 @@ def job_record(summary, placed, templates, settings, store, name=""):
         tiers = None
     J = ob.get("J")
     jumps = summary.get("jumps") or {}
+    # the id: the local time and a hash with a random salt - two installs that log the same parts in the same second
+    # (the example job) get different ids (the collection server keeps the first record of an id)
     rid = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha1(json.dumps(
-        [p["mesh"] for p in parts] + [_now()], default=str).encode()).hexdigest()[:6]
+        [p["mesh"] for p in parts] + [_now()], default=str).encode() + os.urandom(8)).hexdigest()[:6]
     s = summary.get("settings") or {}
     return dict(
         id=rid, schema=SCHEMA, time=_now(), name=name, rulebook=pr.RULEBOOK_VERSION,
@@ -434,7 +447,7 @@ def job_record(summary, placed, templates, settings, store, name=""):
         learned=summary.get("learned"), parts=parts,
         build=dict(requested=summary.get("requested"), placed=summary.get("placed"),
                    height_mm=summary.get("used_height_mm"), density=summary.get("density"),
-                   J=round(float(J_rb), 4) if lb and J_rb is not None else J,
+                   J=round(float(J_rb), 4) if summary.get("learned") and J_rb is not None else J,
                    terms={k: round(float(v), 4) for k, v in obj.items()}, tiers=tiers,
                    jumps={k: jumps.get(k) for k in ("max_rel_1mm_interior", "max_rel_5mm_interior", "peak_max",
                                                     "onset_max", "finish_max", "area_ref_cm2", "cost", "ok")},
@@ -638,12 +651,14 @@ def _rating(v):
     return int(f)
 
 
-def flag_run(store, job_id, rating=None, reasons=(), comment=""):
+def flag_run(store, job_id, rating=None, reasons=(), comment="", private=False):
     """a packing run rated or flagged by the user ('Rate / flag this run' in the Result step): label kind run_flag with
     a rating 1-5 (optional), reasons (FLAG_REASONS; unknown ones are dropped) and a comment. The job must be in the
     store. A rating trains the build-score multipliers like a printed build's (pairs among the rated runs with the same
     J0 and J1); reasons and comment are kept for review (flags table, the training box) and pairs of runs flagged for
-    a bad orientation are offered for labelling first. Returns the label id."""
+    a bad orientation are offered for labelling first. private: the user saw the offer to share and did not consent -
+    the label ('private': true) is never sent to the knapsack team, also not with a later consented share of the run
+    (knapsack_share). Returns the label id."""
     store = as_store(store)
     rec = store.job(job_id) if _id_ok(job_id) else None
     if rec is None:
@@ -658,7 +673,10 @@ def flag_run(store, job_id, rating=None, reasons=(), comment=""):
     comment = str(comment or "")[:COMMENT_CAP]
     if rating is None and not rs and not comment.strip():
         raise ValueError("a rating, a reason or a comment expected")
-    return store.add_label(dict(kind="run_flag", job=rec["id"], rating=rating, reasons=rs, comment=comment))
+    lab = dict(kind="run_flag", job=rec["id"], rating=rating, reasons=rs, comment=comment)
+    if private:
+        lab["private"] = True
+    return store.add_label(lab)
 
 
 def _small(v, depth=0):
@@ -692,7 +710,8 @@ def _objective(o):
             out[k] = num(o[k])
     tr = o.get("tiers")
     if isinstance(tr, dict):
-        out["tiers"] = {k: float(tr[k]) for k in ("J0", "J1", "Js", "r", "soft_cap", "slope") if _finite(tr.get(k))}
+        out["tiers"] = {k: float(tr[k]) for k in ("J0", "J1", "J1_raw", "Js", "r", "soft_cap", "slope")
+                        if _finite(tr.get(k))}
         if isinstance(tr.get("J1_terms"), dict):
             out["tiers"]["J1_terms"] = num(tr["J1_terms"])
     return out
@@ -731,7 +750,9 @@ def label_layout_edit(store, job_id, original, edited, moves, note="", source="r
     label kind layout_edit. original / edited = {"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx",
     "ty", "tz"}, ...], "objective": summary.objective}; moves = the editor's moves (kept small). For training the
     edited layout beats the original as a build pair over BUILD_TERMS (objective.terms_raw), when both have the same
-    J0 and J1. The job must be in the store. Returns the label id."""
+    J0 and J1 - only the newest edit of a job and source counts: an edit saved again replaces the earlier one, and an
+    edit without moves (the Result step's reset to the packed layout) withdraws it. The job must be in the store.
+    Returns the label id."""
     store = as_store(store)
     rec = store.job(job_id) if _id_ok(job_id) else None
     if rec is None:
@@ -768,11 +789,22 @@ def _orient_rows(store, labels=None):
     for r in lab:
         if r.get("kind") != "orient_pair" or r.get("winner") not in ("a", "b"):
             continue
-        ta, tb = r.get("terms_a") or {}, r.get("terms_b") or {}
+        # the terms and weights of the two candidates in the job record (what label_pair copied into the label; a
+        # label from elsewhere could carry any numbers) - the label's own only when its record is gone
+        jid = str(r.get("job"))
+        if jid not in recs:
+            recs[jid] = store.job(jid)
+        part = _part(recs[jid], r.get("part")) or {}
+        cand = {c.get("i"): c for c in part.get("candidates") or [] if isinstance(c, dict) and _id_int(c.get("i"))}
+        ia, ib = r.get("ia"), r.get("ib")
+        if part.get("weights") and _id_int(ia) and _id_int(ib) and ia in cand and ib in cand and ia != ib:
+            ta, tb, w = cand[r["ia"]].get("terms") or {}, cand[r["ib"]].get("terms") or {}, part["weights"]
+        else:
+            ta, tb, w = r.get("terms_a") or {}, r.get("terms_b") or {}, _label_weights(store, r, recs)
         d = _diff(ta, tb)
         if d < MIN_DIFF:
             continue
-        x, o = _pair_x(_label_weights(store, r, recs), ta, tb)
+        x, o = _pair_x(w, ta, tb)
         rows.append(dict(x=x, y=1.0 if r["winner"] == "a" else 0.0, kind="pair", o=o,
                          group=str(r.get("mesh") or f"{r.get('job')}/{r.get('part')}"), label=str(r.get("id")),
                          job=str(r.get("job")), part=str(r.get("part")), d=d))
@@ -816,7 +848,17 @@ def _orient_rows(store, labels=None):
                 x, o = _pair_x(part["weights"], ta, tb)
                 rows.append(dict(x=x, y=1.0, kind="print", o=o, group=str(part.get("mesh") or f"{jid}/{key}"),
                                  label=" ".join(ids[g][:3] + ids[b][:3]), job=jid, part=key, d=_diff(ta, tb)))
-    return rows
+    return _finite_rows(rows)
+
+
+def _id_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _finite_rows(rows):
+    """the rows whose features and offset are finite numbers (a record of extreme values - e.g. terms of +-1e308 -
+    makes x or o infinite or NaN, and one such row turns the whole fit into NaN)"""
+    return [r for r in rows if np.isfinite(r["x"]).all() and math.isfinite(float(r["o"])) and math.isfinite(r["d"])]
 
 
 def _pairs_from_labels(store):
@@ -838,27 +880,38 @@ def _rated_rows(store, ratings, kind, recs):
     """build pairs of rated layouts (the higher rating is the better): x_k = term_b,k - term_a,k over BUILD_TERMS,
     offset = the difference of the other (unscaled) terms of J. Only pairs with the same J0 and J1: the engine ranks
     two builds by J0, then J1, and only then by Js(r), which rises with r - so the multipliers inside r decide nothing
-    between builds that differ in a part or an L1 unit, and the raw soft terms must not be fitted against them."""
-    rated = []
+    between builds that differ in a part or an L1 unit, and the raw soft terms must not be fitted against them. Only
+    pairs within one install (a central store holds many users, whose rating scales differ), each rated layout with
+    the next RATED_WINDOW of its install in time (job ids start with the time): N rated layouts give at most
+    N x RATED_WINDOW pairs, every pair while there are at most RATED_WINDOW + 1."""
+    rated = {}
+    n = 0
     for jid, r in ratings.items():
         if jid not in recs:
             recs[jid] = store.job(jid)
-        b = (recs[jid] or {}).get("build") or {}
+        rec = recs[jid] or {}
+        b = rec.get("build") or {}
         terms = b.get("terms") or {}
         if terms and r.get("rating") is not None:
-            rated.append((int(r["rating"]), terms, _tier(b), jid, str(r.get("id"))))
+            rated.setdefault(str(rec.get("install") or ""), []).append(
+                (int(r["rating"]), terms, _tier(b), jid, str(r.get("id"))))
+            n += 1
     rows = []
-    for i in range(len(rated)):
-        for j in range(len(rated)):
-            if rated[i][0] > rated[j][0] and _same_tier(rated[i][2], rated[j][2]):
-                ta, tb = rated[i][1], rated[j][1]
+    for runs in rated.values():
+        runs.sort(key=lambda e: e[3])
+        for i in range(len(runs)):
+            for j in range(i + 1, min(len(runs), i + 1 + RATED_WINDOW)):
+                a, b = (runs[i], runs[j]) if runs[i][0] > runs[j][0] else (runs[j], runs[i])
+                if a[0] == b[0] or not _same_tier(a[2], b[2]):
+                    continue
+                ta, tb = a[1], b[1]
                 x = np.array([float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in BUILD_TERMS])
                 if np.abs(x).sum() > 1e-9:
                     rows.append(dict(x=x, y=1.0, kind=kind, o=sum(float(tb.get(k, 0.0)) - float(ta.get(k, 0.0))
                                                                 for k in set(ta) | set(tb) if k not in BUILD_TERMS),
-                                     group=rated[i][3], label=f"{rated[i][4]} {rated[j][4]}", job=rated[i][3],
-                                     job_b=rated[j][3], part="", d=float(np.abs(x).sum())))
-    return rows, len(rated)
+                                     group=a[3], label=f"{a[4]} {b[4]}", job=a[3], job_b=b[3], part="",
+                                     d=float(np.abs(x).sum())))
+    return rows, n
 
 
 def _edit_pair(r):
@@ -869,7 +922,7 @@ def _edit_pair(r):
     ta, tb = a.get("terms_raw"), b.get("terms_raw")
     if not ta or not tb or not a.get("tiers") or not b.get("tiers"):
         return None
-    tier = lambda o: (float(o["tiers"].get("J0") or 0.0), float(o["tiers"].get("J1") or 0.0))
+    tier = lambda o: (float(o["tiers"].get("J0") or 0.0), float(o["tiers"].get("J1_raw", o["tiers"].get("J1")) or 0.0))
     if not _same_tier(tier(a), tier(b)):
         return None
     x = np.array([float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in BUILD_TERMS])
@@ -878,6 +931,16 @@ def _edit_pair(r):
     o = sum(float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in set(ta) | set(tb) if k not in BUILD_TERMS)
     return dict(x=x, y=1.0, kind="edit", o=o, group=str(r.get("job")), label=str(r.get("id")), job=str(r.get("job")),
                 job_b=str(r.get("job")), part="", d=float(np.abs(x).sum()))
+
+
+def _newest_edits(labels):
+    """(job, source) -> its newest layout_edit label: a run edited and saved again counts once, with its newest edit,
+    and an edit without moves (the Result step's reset to the packed layout) withdraws the earlier ones"""
+    out = {}
+    for r in labels:
+        if r.get("kind") == "layout_edit":
+            out[(str(r.get("job")), str(r.get("source")))] = r
+    return out
 
 
 def _newest(labels, kind, rated=False):
@@ -899,9 +962,32 @@ def _build_rows(store, labels=None):
     r1, n1 = _rated_rows(store, _newest(lab, "build"), "build", recs)
     r2, n2 = _rated_rows(store, _newest(lab, "run_flag", rated=True), "flag", recs)
     edits = [r for r in lab if r.get("kind") == "layout_edit"]
-    r3 = [p for p in map(_edit_pair, edits) if p is not None]
+    r3 = _finite_rows([p for p in map(_edit_pair, _newest_edits(edits).values()) if p is not None])
+    r1, r2 = _finite_rows(r1), _finite_rows(r2)
+    _job_groups(r1 + r2 + r3)
     return r1 + r2 + r3, dict(rated_builds=n1, rated_runs=n2, edits=len(edits), edit_pairs=len(r3),
                               units=n1 + n2 + len(r3))
+
+
+def _job_groups(rows):
+    """the cross-validation group of every build pair: the jobs linked by build pairs (a union-find over job and
+    job_b), named by the smallest job id among them - so every pair that shares a job with a test pair is in the same
+    fold, and no job of a test fold is seen in training (in practice: one install's rated layouts, or one job's
+    edits)"""
+    up = {}
+
+    def root(j):
+        while up.setdefault(j, j) != j:
+            up[j] = up[up[j]]
+            j = up[j]
+        return j
+    for r in rows:
+        a, b = root(r["job"]), root(r.get("job_b") or r["job"])
+        if a != b:
+            up[max(a, b)] = min(a, b)
+    for r in rows:
+        r["group"] = root(r["job"])
+    return rows
 
 
 def _build_pairs(store):
@@ -925,6 +1011,21 @@ def _agree(X, y, o, m):
     return float((((X @ m + o) > 0) == (y > 0.5)).mean())
 
 
+def _leverage(X, o, q=LEVERAGE[0], k=LEVERAGE[1]):
+    """(X, o) with every pair whose largest |x_k| exceeds k x the q-quantile of the pairs' largest |x_k| scaled down to
+    that cap - x and the offset together, so the pair still says which side is better and agrees or disagrees with
+    any multipliers as before, but cannot outweigh the rest (in a logistic fit one pair pulls with |x|: a single
+    label with terms 100 times the real ones would set a multiplier to its bound)"""
+    r = np.abs(X).max(1) if X.size else np.zeros(len(o))
+    if not len(r):
+        return X, o
+    cap = k * float(np.quantile(r, q))
+    if not cap > 0:
+        return X, o
+    f = np.minimum(1.0, cap / np.maximum(r, 1e-300))
+    return X * f[:, None], o * f
+
+
 def _bt_fit(X, y, o, l2=L2_PRIOR, bounds=BOUNDS, beta_min=BETA_MIN["orient"]):
     """P(a better) = sigma(beta (x . m + offset)), m = exp(theta): first the scale beta with every multiplier 1 (the
     rule book; at least beta_min), then theta with beta fixed, bounded and pulled towards 0 by l2 |theta|^2. (Fitted
@@ -932,6 +1033,7 @@ def _bt_fit(X, y, o, l2=L2_PRIOR, bounds=BOUNDS, beta_min=BETA_MIN["orient"]):
     Returns (theta, beta, used terms)."""
     from scipy.optimize import minimize, minimize_scalar
     from scipy.special import expit
+    X, o = _leverage(X, o)
     used = np.abs(X).sum(0) > 1e-12
     lo, hi = math.log(bounds[0]), math.log(bounds[1])
 
@@ -974,7 +1076,8 @@ class TrainingData:
     """the training pairs of a store per model kind: 'orient' (features over ORIENT_TERMS: w_k (term_b,k -
     term_a,k)) and 'build' (over BUILD_TERMS: term_b,k - term_a,k); a pair says 'a is better than b' when y = 1. Each
     row is a dict: x (numpy array), y, kind (pair, print | build, flag, edit), o (the fixed, unscaled part of the score
-    difference), group (cross-validation group: the part's mesh / the better build's job), label (label ids), job,
+    difference), group (cross-validation group: the part's mesh / the jobs linked by build pairs), label (label
+    ids), job,
     part, d. A score difference is s = x . m + o with the multipliers m (1 = the rule book): s > 0 means a scores
     better. store: the Store, for plugins that want more features (dataset(data.store))."""
     KINDS = ("orient", "build")
@@ -987,8 +1090,8 @@ class TrainingData:
         self.terms = dict(self.TERMS)
 
     @classmethod
-    def from_store(cls, store):
-        lab = store.labels()
+    def from_store(cls, store, labels=None):
+        lab = store.labels() if labels is None else labels
         brows, counts = _build_rows(store, lab)
         return cls(dict(orient=_orient_rows(store, lab), build=brows), store, counts)
 
@@ -1114,8 +1217,8 @@ def _fitted(make, data):
 
 def bounded(pred):
     """the multipliers of a prediction the packer may use: learnable terms only, finite, within BOUNDS"""
-    pred = pred or {}
-    pick = lambda d, names: {k: round(_clip(v), 3) for k, v in (d or {}).items() if k in names and _finite(v)}
+    pred = _dict(pred)
+    pick = lambda d, names: {k: round(_clip(v), 3) for k, v in _dict(d).items() if k in names and _finite(v)}
     return dict(orient=pick(pred.get("orient"), ORIENT_TERMS), build=pick(pred.get("build"), BUILD_TERMS))
 
 
@@ -1126,8 +1229,9 @@ def _mvec(mult, names):
 def evaluate(store=None, model=None, folds=CV_FOLDS, seed=0, data=None, min_cv=CV_MIN):
     """how well a model plugin agrees with the labels, against the plain rule book: per kind (orient, build) the
     number of pairs, the agreement of the rule book (every multiplier 1), of the model fitted on all pairs, and
-    cross-validated (folds by group - a part's pairs / a build's pairs stay together; with fewer groups than folds by
-    pair) - overall and per source of the pairs. Agreement = share of pairs in which the better one also scores better
+    cross-validated (folds by group - a part's pairs stay together, and every build pair of the jobs linked by build
+    pairs, so no job of a test fold is in a training fold; with fewer groups than folds by pair) - overall and per
+    source of the pairs. Agreement = share of pairs in which the better one also scores better
     with the bounded multipliers, i.e. as the packer would use them. Cross-validation from min_cv pairs."""
     make = model_factory(model)
     data = data if data is not None else TrainingData.from_store(as_store(store))
@@ -1243,7 +1347,13 @@ def train(store, log=print, model=None):
     kinds = [k for k, ok in (("orient", n_o >= MIN_PAIRS), ("build", units >= MIN_BUILDS and data.n("build"))) if ok]
     sub = data.only(*kinds)
     mdl = _fitted(make, sub)
-    pred = bounded(mdl.predict(sub))
+    raw = mdl.predict(sub)
+    pred = bounded(raw)
+    lost = [f"{kind}.{k}" for kind in kinds for k, v in _dict(_dict(raw).get(kind)).items()
+            if k in sub.terms[kind] and k not in pred[kind]]
+    if lost:                                                     # learnable terms whose value is no finite number
+        log(f"learn: the model plugin predicted no usable number for {', '.join(lost)} - those multipliers stay 1 "
+            f"(predict must return numbers)")
     ev = evaluate(model=make, data=sub)
     for kind in kinds:
         e = ev[kind]
@@ -1313,7 +1423,7 @@ TABLES = ("jobs", "parts", "candidates", "copies", "labels", "pairs", "flags", "
 # column, type, unit, meaning. '<term>' columns repeat for every term of the list named in the meaning.
 TABLE_DOC = {
     "jobs": [
-        ("job_id", "str", "", "id of the job record (jobs/<id>.json): local time of logging + a hash"),
+        ("job_id", "str", "", "id of the job record (jobs/<id>.json): local time of logging + a random hash"),
         ("time", "str", "ISO 8601 local time", "when the job was logged"),
         ("name", "str", "", "job name (the output name; 'parts' for a parts-only record)"),
         ("install", "str", "", "random id of the install the record came from ('' = this computer; set by merge)"),
@@ -1421,7 +1531,8 @@ TABLE_DOC = {
         ("label_id", "str", "", "label id(s), space separated"),
         ("job_a", "str", "", "job of the better side"), ("job_b", "str", "", "job of the worse side"),
         ("part", "str", "", "part key (orientation pairs)"),
-        ("group", "str", "", "cross-validation group (the part's mesh / the better build's job)"),
+        ("group", "str", "", "cross-validation group (orientation pairs: the part's mesh; build pairs: the jobs linked "
+                             "by build pairs, named by the smallest job id - a job is in one group only)"),
         ("y", "float", "", "1 = a is better (orientation labels can say b: 0)"),
         ("offset", "float", "", "fixed part of the score difference (L1 terms, unscaled J terms)"),
         ("d", "float", "", "sum of |term differences|"),
@@ -1447,7 +1558,8 @@ TABLE_DOC = {
         ("dJ", "float", "J units", "J_edit - J_orig"),
         ("J0_orig", "float", "J units", "J0 of the packer's layout"), ("J0_edit", "float", "J units", "J0 edited"),
         ("J1_orig", "float", "J units", "J1 of the packer's layout"), ("J1_edit", "float", "J units", "J1 edited"),
-        ("pair", "bool", "", "usable as a build pair (raw terms, same J0 and J1, a difference in BUILD_TERMS)"),
+        ("pair", "bool", "", "a build pair in training: the newest edit of its job and source (a later one, or a reset "
+                             "without moves, replaces it), raw terms, the same J0 and J1, a difference in BUILD_TERMS"),
         ("dterm_<k>", "float", "J units", "raw build-score term k, edited - original (objective.terms_raw)"),
     ],
 }
@@ -1531,7 +1643,7 @@ class Dataset:
 
     def __init__(self, store):
         self.store = as_store(store)
-        self._rows, self._loaded = {}, False
+        self._rows, self._loaded, self._data = {}, False, None
 
     def _load(self):
         if self._loaded:
@@ -1539,10 +1651,17 @@ class Dataset:
         st = self.store
         self.recs = [r for r in (st.job(f.stem) for f in st.job_files()) if r is not None]
         self.labels = st.labels()
-        self.data = TrainingData.from_store(st)
         pdir = st._p("parts")
         self.meshes = {f.stem for f in pdir.glob("*.stl")} if pdir.exists() else set()
         self._loaded = True
+
+    @property
+    def data(self):
+        """the training pairs (TrainingData) - built only for the 'pairs' table"""
+        if self._data is None:
+            self._load()
+            self._data = TrainingData.from_store(self.store, self.labels)
+        return self._data
 
     # ---- row builders
     def _jobs(self):
@@ -1696,6 +1815,7 @@ class Dataset:
 
     def _edits(self):
         rows = []
+        newest = {id(r) for r in _newest_edits(self.labels).values()}
         for r in self.labels:
             if r.get("kind") != "layout_edit":
                 continue
@@ -1709,7 +1829,7 @@ class Dataset:
                        J_orig=jb, J_edit=ja, dJ=ja - jb if ja is not None and jb is not None else None,
                        J0_orig=_f((b.get("tiers") or {}).get("J0")), J0_edit=_f((a.get("tiers") or {}).get("J0")),
                        J1_orig=_f((b.get("tiers") or {}).get("J1")), J1_edit=_f((a.get("tiers") or {}).get("J1")),
-                       pair=_edit_pair(r) is not None)
+                       pair=id(r) in newest and _edit_pair(r) is not None)
             for k in sorted(set(ta) | set(tb)):
                 row[f"dterm_{k}"] = _f(float(ta.get(k, 0.0)) - float(tb.get(k, 0.0)))
             rows.append(row)
@@ -1785,13 +1905,58 @@ def export_tables(store, out, fmt="csv", names=None):
                     fh.write(json.dumps(r, default=str) + "\n")
         else:
             nr = _normalize(rows)
-            tbl = pa.Table.from_pylist([{c: r.get(c) for c in cols} for r in nr]) if nr else \
-                pa.table({c: pa.array([], pa.string()) for c in cols})
+            types = {c: _doc_type(n, c) or _data_type(nr, c) for c in cols}
+            schema = pa.schema([(c, ARROW_TYPES[types[c]](pa)) for c in cols])
+            tbl = pa.Table.from_pylist([{c: _as_type(r.get(c), types[c]) for c in cols} for r in nr], schema=schema)
             pq.write_table(tbl, f)
         paths[n] = str(f)
     (out / "schema.json").write_text(json.dumps({n: [dict(column=c, type=t, unit=u, meaning=m)
                                                      for c, t, u, m in TABLE_DOC[n]] for n in names}, indent=1))
     return paths
+
+
+ARROW_TYPES = dict(str=lambda pa: pa.string(), int=lambda pa: pa.int64(), float=lambda pa: pa.float64(),
+                   bool=lambda pa: pa.bool_())
+
+
+def _doc_type(name, col):
+    """the documented type of a column (TABLE_DOC; a '<term>' column by its prefix), or None"""
+    doc = TABLE_DOC.get(name, [])
+    for c, t, *_ in doc:
+        if c == col:
+            return t
+    for c, t, *_ in doc:
+        if "<" in c and col.startswith(c.split("<")[0]):
+            return t
+    return None
+
+
+def _data_type(rows, col):
+    """the type of an undocumented column from its values (after _normalize: one type per column), 'str' when every
+    value is None"""
+    for r in rows:
+        v = r.get(col)
+        if v is not None:
+            return "bool" if isinstance(v, bool) else "int" if isinstance(v, int) else "float" if isinstance(v, float) \
+                else "str"
+    return "str"
+
+
+def _as_type(v, t):
+    """v as a value of column type t (Parquet: the documented type, whatever the data): None when it is none - e.g.
+    an integer beyond 64 bits"""
+    if v is None:
+        return None
+    if t == "str":
+        return v if isinstance(v, str) else json.dumps(v, default=str) if isinstance(v, (dict, list)) else str(v)
+    if t == "bool":
+        return bool(v) if isinstance(v, (bool, np.bool_, int)) else None
+    if not _finite(v) and not isinstance(v, bool):
+        return None
+    if t == "float":
+        return float(v)
+    f = float(v)
+    return int(v) if f.is_integer() and -2 ** 63 <= int(v) < 2 ** 63 else None
 
 
 def schema_markdown(names=None):

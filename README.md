@@ -229,7 +229,8 @@ installation - the environment variables `KNAPSACK_SHARE_URL` and `KNAPSACK_SHAR
 `--share-token`, `python knapsack_learn.py share config --url https://... --token ...`, or a `knapsack_share.json`
 that came with knapsack - the Rate / flag dialog shows what would be sent (the part geometry and names, the job's
 name and settings, the layout with its figures, your labels of the run and a random id of this installation; never
-a name, e-mail address, computer name or file path) and a consent box, unticked every time. Only a ticked box sends;
+a name, e-mail address, computer name or file path) and a consent box, unticked every time. Only a ticked box sends
+(a rating saved without the tick stays on this computer);
 offline the run waits in the outbox of the learning folder and is retried in the background.
 `python knapsack_learn.py share status` lists what waits and what was sent; `share off` switches sharing off. The
 server side, `knapsack_collect.py`, and how to run it behind HTTPS: [docs/LEARNING_DATA.md](docs/LEARNING_DATA.md).

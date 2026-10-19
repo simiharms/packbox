@@ -67,6 +67,73 @@ def layout_of(summary):
     return [dict(name=r["part"], template=r["source"], **{k: r[k] for k in kl.EDIT_KEYS}) for r in rows]
 
 
+class TestJobIds(unittest.TestCase):
+    def test_ids_differ_in_the_same_second(self):
+        """two installs that log the same parts in the same second (the example job) get different job ids: the server
+        keeps the first record of an id and files the second install's labels as foreign"""
+        tmp = Path(tempfile.mkdtemp(prefix="kl_ids_"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        t = pc.load_file(REPO / "test" / "F_clamp_ring.stl", 1)[0]
+        s = pc.Settings.from_dict(dict(box=[220, 180, 140], orient_level="fast", learn_log=False))
+        kl.pr.reclassify(t, s)
+        pc.Packer(s).orientations(t)
+        clock = lambda fmt, *a: "20261019-120000" if "%d-" in fmt else "2026-10-19T12:00:00"
+        with mock.patch.object(kl.time, "strftime", clock):
+            ids = [kl.job_record({"settings": {}}, [], [t], s, kl.Store(tmp / f"i{k}"), name="parts")["id"]
+                   for k in range(3)]
+        self.assertTrue(all(i.startswith("20261019-120000-") and kc.ID_RE.fullmatch(i) for i in ids), ids)
+        self.assertEqual(len(set(ids)), 3, ids)
+
+
+class TestRuleBookRecord(unittest.TestCase):
+    def test_record_of_a_job_packed_with_a_model(self):
+        """a job packed with learned orientation multipliers logs the rule book's build terms: the quality term of
+        the record is the sum of part quality x the rule-book penalty of every placed copy (what its candidates
+        store), not the penalty the packer used with the model - a model is never trained on its own output"""
+        tmp = Path(tempfile.mkdtemp(prefix="kl_rb_"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        st = kl.Store(tmp / "learning").ensure()
+        st.save_model(dict(rulebook="5.0", bounds=list(kl.BOUNDS), orient={k: 2.0 for k in kl.ORIENT_TERMS}, build={}))
+        st.set_active(True)
+        summary, placed, unplaced, lines, s = pack(st, [("F_clamp_ring.stl", 2)], [220, 180, 140], use_learned="auto")
+        self.assertEqual(summary["learned"]["orient"]["stair"], 2.0)
+        rec = st.job(summary["learning_job"])
+        part = rec["parts"][0]
+        pen = {c["i"]: c["pen"] for c in part["candidates"]}
+        q = kl.pr.part_quality(placed[0].template, s)
+        rb = sum(q * pen[c["i"]] for c in part["copies"])
+        used = sum(q * float(p.template.penalty[p.orient_index]) for p in placed)
+        self.assertGreater(used, rb + 0.1)                           # the model doubled the penalties
+        b = rec["build"]
+        self.assertEqual((len(placed), b["tiers"]["J1"]), (2, 0.0))  # no relaxed copy: quality is q x pen only
+        self.assertAlmostEqual(float(b["terms"]["quality"]), rb, places=3)
+        self.assertAlmostEqual(float(summary["objective"]["terms_raw"]["quality"]), rb, places=3)
+        r = sum(b["terms"].values()) - b["tiers"]["J0"] - b["tiers"]["J1"]
+        self.assertAlmostEqual(b["J"], b["tiers"]["J0"] + b["tiers"]["J1"] + 150 * r / (150 + r), places=3)
+        self.assertEqual(summary["objective"]["tiers"]["J1_raw"], 0.0)
+        # the layout editor reports the same rule-book terms (a layout_edit label keeps them)
+        import knapsack_edit as ke
+        tl = list({id(p.template): p.template for p in placed}.values())
+        ob = ke.EditLayout(placed, unplaced, tl, s, summary=summary).summary([])["objective"]
+        self.assertAlmostEqual(float(ob["terms_raw"]["quality"]), rb, places=3)
+        self.assertEqual(ob["tiers"]["J1_raw"], 0.0)
+        self.assertAlmostEqual(kl._objective(ob)["tiers"]["J1_raw"], 0.0)
+
+
+    def test_rulebook_penalties(self):
+        """pen - sum_k w_k (1 - 1/m_k) term_k, and the lock moves with the best penalty"""
+        import types
+        t = types.SimpleNamespace(penalty=[1.0, 2.0, 0.3], terms=[dict(stair=0.5), dict(stair=1.0, top=0.5), None],
+                                  pen_lock=1.0 + 0.2)
+        ctx = types.SimpleNamespace(part=lambda t_: dict(prio=dict(stair=2.0, top=1.0)))   # rule book 1.0 x m 2.0
+        pen, lock = pc.rulebook_penalties(t, ctx, dict(stair=2.0, top=1.0, faces=2.0))
+        self.assertEqual([round(x, 6) for x in pen], [0.5, 1.0, 0.3])            # a fixed orientation: no terms
+        self.assertAlmostEqual(lock, 1.2 - 0.3 + 0.3)
+        t.penalty, t.terms = [1.0, 2.0], t.terms[:2]
+        pen, lock = pc.rulebook_penalties(t, ctx, dict(stair=2.0))
+        self.assertAlmostEqual(lock, 1.2 - 1.0 + 0.5)
+
+
 class TestEndToEnd(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kl_e2e_"))

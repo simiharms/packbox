@@ -719,8 +719,10 @@ def edit_save(job, moves, note=""):
     summary.manual_edits now; STEP / 3MF / PNG / PDF are made again from it when their download is pressed. No moves:
     the packed layout and its summary again. Refused (409) while a part is invalid. A layout_edit label (edited >
     packed, knapsack_learn.label_layout_edit, source 'result') is stored when the learning module has it and the job
-    is logged. Returns (http code, response)."""
+    is logged; a reset after a saved edit stores one without moves, which withdraws the earlier (only the newest edit
+    of a run counts). Returns (http code, response)."""
     lay = job_layout(job)
+    had_edit = bool(job["summary"].get("manual_edits"))
     with job["export_lock"]:
         res = checked(lay, moves)
         if not res["ok"]:
@@ -762,7 +764,7 @@ def edit_save(job, moves, note=""):
         job["log"].append(f"knapsack: layout edited by hand - {len(moves)} moves, J {S['objective']['J']}, "
                           f"height {S['used_height_mm']:.1f} mm" if moves else "knapsack: the packed layout restored")
     label, label_note = None, None
-    if moves:
+    if moves or had_edit:
         try:
             pl = _learn()
             jid = S.get("learning_job")
@@ -770,8 +772,9 @@ def edit_save(job, moves, note=""):
             if not hasattr(pl, "label_layout_edit"):
                 label_note = "not stored as a learning example: this knapsack_learn has no label_layout_edit"
             elif jid and st.job(jid) is not None:
+                orig = lay.label_layout([])
                 with LEARN_LOCK:
-                    label = pl.label_layout_edit(st, jid, lay.label_layout([]), lay.label_layout(moves, S), moves,
+                    label = pl.label_layout_edit(st, jid, orig, lay.label_layout(moves, S) if moves else orig, moves,
                                                  str(note or "")[:NOTE_CAP], source="result")
             else:
                 label_note = "not stored as a learning example: the job is not in the learning data"
@@ -1379,12 +1382,16 @@ class Handler(BaseHTTPRequestHandler):
     def _flag(self, job_id):
         """POST /api/job/<id>/flag {rating?, reasons[], comment, share?, consent?} -> knapsack_learn.flag_run on the
         job's learning record (logged now if needed, learning_job), stored at once. With share and consent (and a
-        collection server set up) the run is queued for the knapsack team and sent in the background."""
+        collection server set up) the run is queued for the knapsack team and sent in the background. Saved while a
+        collection server is set up (the dialog offered to share) without consent, the label is private: it is never
+        sent, also not with a later consented share of the run."""
         job = STATE.jobs.get(job_id)
         if job is None or not job.get("summary"):
             return self._json({"error": "no result"}, 404)
         d = self._jbody()
         pl, st = _learn(), learn_store()
+        consent = bool(d.get("share")) and d.get("consent") is True
+        private = not consent and _share().config(st.root)["configured"]
         with LEARN_LOCK:
             jid = learning_job(job, pl, st)
             if jid is None:
@@ -1392,7 +1399,7 @@ class Handler(BaseHTTPRequestHandler):
                                             "again to rate it"}, 409)
             try:
                 lid = pl.flag_run(st, jid, d.get("rating"), _tags(d.get("reasons"), pl.FLAG_REASONS),
-                                  str(d.get("comment") or "")[:pl.COMMENT_CAP])
+                                  str(d.get("comment") or "")[:pl.COMMENT_CAP], private=private)
             except ValueError as ex:
                 return self._json({"error": f"not stored: {ex}"}, 400)
         share = share_now(st, [jid], consent=d.get("consent") is True) if d.get("share") else dict(state="local")
