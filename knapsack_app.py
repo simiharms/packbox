@@ -1155,6 +1155,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._flag(m.group(1))
         if p in ("/api/share/send", "/api/share/clear"):
             return self._share_post(p[len("/api/share/"):])
+        if p == "/api/share/status":                                 # as GET (no side effect)
+            return self._share_status()
         return self._json({"error": "not found"}, 404)
 
     # ---------- rate / flag a run (Result step) and sharing (web/feedback.js)
@@ -1181,7 +1183,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(dict(ok=True, id=lid, job=jid, share=share, status=learn_status(st)))
 
     def _share_status(self):
-        """GET /api/share/status -> knapsack_share.status (configured, outbox, sent, what is sent) + the flag reasons"""
+        """GET (or POST) /api/share/status -> knapsack_share.status (configured, outbox, sent, what is sent) + the flag
+        reasons"""
         st = learn_store()
         d = _share().status(st.root)
         d.update(flag_reasons=list(_learn().FLAG_REASONS))

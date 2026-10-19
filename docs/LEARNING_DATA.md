@@ -486,8 +486,9 @@ consent for each submission.
   token or address is retried, so a fixed setting sends what waited. A sent one leaves a receipt in `sent/`.
 * App endpoints: `POST /api/job/<id>/flag {rating?, reasons[], comment, share?, consent?}` (stores the label at once,
   logs the job first if it was packed with learning off; with `share` and `consent` and a server set up it queues the
-  run), `GET /api/share/status`, `POST /api/share/send {consent: true, jobs: [...] | all: true}` (`{}` sends the
-  outbox now), `POST /api/share/clear {rejected_only?}`.
+  run), `GET /api/share/status` (also as POST), `POST /api/share/send {consent: true, jobs: [...] | all: true}`
+  (`{}` sends the outbox now), `POST /api/share/clear {rejected_only?}`. The app's outbox worker looks every 2 minutes
+  and when a run is queued; `--share-url` / `--share-token` set the server for one session.
 
 ## 8. The collection server
 

@@ -574,6 +574,7 @@ class TestAppEndpoints(Env):
     def test_share(self):
         code, d = self.call("GET", "/api/share/status")
         self.assertEqual((code, d["configured"]), (200, False))
+        self.assertEqual(self.call("POST", "/api/share/status", {})[1]["configured"], False)
         self.assertTrue(d["what_is_sent"] and d["flag_reasons"])
         code, d = self.call("POST", "/api/job/run1/flag", dict(rating=2, share=True, consent=True))
         self.assertEqual((code, d["share"]["state"]), (200, "off"))  # stored, not sent: no server set up

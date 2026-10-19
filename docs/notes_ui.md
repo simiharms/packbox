@@ -228,3 +228,24 @@ labelled everywhere). The glyph icons became thin-stroke inline SVGs.
 Screenshots (1440 x 900): docs/ui_1_parts, ui_2_popup (+ _2b dark, _2c face pick), ui_3_build_goals, ui_4_run,
 ui_5_build_room (+ _5b dark), ui_6_result (+ _6b dark), ui_issues_6_result_hover_dark, ui_7_rules_weights,
 ui_7b_rules_conflicts, ui_8_menu, ui_learn_1_label, ui_learn_2_feedback, ui_learn_3_model (+ _3b dark).
+
+## v5 learning package: Rate / flag this run (Result step)
+
+* `web/feedback.js` (own module; the hook is one import and `setFlagJob(id, summary)` in `showResult` of `app.js`,
+  and one quiet text button `#flag-btn` "Rate / flag this run" under the stats of the Result card). The dialog
+  `#flag-dlg` builds its own markup: a 1-5 star rating (`#flag-stars`, keys 1-5), the reasons of
+  `knapsack_learn.FLAG_REASONS` as chips (`#flag-reasons [data-r]`), a comment (`#flag-comment`, 1000 characters),
+  Save / Cancel. Save posts `POST /api/job/<id>/flag` and stores a `run_flag` label at once (no network); the button
+  then reads "Rated ★★ · flagged – change" and the dialog opens with the earlier rating and reasons.
+* Sharing appears only when `GET /api/share/status` says a collection server is set up: the list of what is sent
+  (`knapsack_share.WHAT_IS_SENT`), the server's host name and a consent box `#flag-consent`, unticked every time; only
+  with the tick does Save become "Save and send" and queue the run. The dialog follows the submission ("Sending …",
+  "✓ Sent", "Not sent yet … tries again automatically", "refused").
+* Styles at the end of `style.css` (tokens only, so both themes work: `--muted`, `--ink`, `--line-2`, `--surface-2`,
+  `--input-line`, `--accent`); the stars and chips reuse `.lstars` and `.tagchip` of the Learning view.
+* Learning view: one line of counts in the Model tab (`#md-runs`: rated / flagged runs, layout edits and their training
+  pairs, build units, shared submissions); otherwise unchanged.
+* Self-test: the Learning flow plus the dialog (empty Save hint, key rating, reasons, comment, stored label, no outbox
+  without a server; with a local collection server: what is sent, unticked box, Save without the tick sends nothing,
+  "Save and send" -> sent, the server has the run and its three labels, Escape), 61/61, light and dark, no console
+  errors; the main flow 37/37.
