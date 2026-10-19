@@ -61,6 +61,7 @@ import importlib
 import importlib.util
 import json
 import math
+import numbers
 import os
 import random
 import re
@@ -122,7 +123,12 @@ def _id_ok(x):
 
 
 def _finite(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """v is a finite number: Python or numpy (a plugin may predict float32 / int64), never a bool"""
+    return isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_)) and math.isfinite(v)
+
+
+def _dict(d):
+    return d if isinstance(d, dict) else {}
 
 
 def _read(f):
@@ -148,7 +154,7 @@ def _clip(m):
 def _learnable(m):
     """the multipliers of a model the packer applies: the learnable terms only (a model of an older version may hold
     others, e.g. 'quality' or 'group'), within BOUNDS"""
-    pick = lambda d, names: {k: _clip(v) for k, v in (d or {}).items() if k in names and _finite(v)}
+    pick = lambda d, names: {k: _clip(v) for k, v in _dict(d).items() if k in names and _finite(v)}
     return pick(m.get("orient"), ORIENT_TERMS), pick(m.get("build"), BUILD_TERMS)
 
 
@@ -1114,8 +1120,8 @@ def _fitted(make, data):
 
 def bounded(pred):
     """the multipliers of a prediction the packer may use: learnable terms only, finite, within BOUNDS"""
-    pred = pred or {}
-    pick = lambda d, names: {k: round(_clip(v), 3) for k, v in (d or {}).items() if k in names and _finite(v)}
+    pred = _dict(pred)
+    pick = lambda d, names: {k: round(_clip(v), 3) for k, v in _dict(d).items() if k in names and _finite(v)}
     return dict(orient=pick(pred.get("orient"), ORIENT_TERMS), build=pick(pred.get("build"), BUILD_TERMS))
 
 
@@ -1243,7 +1249,13 @@ def train(store, log=print, model=None):
     kinds = [k for k, ok in (("orient", n_o >= MIN_PAIRS), ("build", units >= MIN_BUILDS and data.n("build"))) if ok]
     sub = data.only(*kinds)
     mdl = _fitted(make, sub)
-    pred = bounded(mdl.predict(sub))
+    raw = mdl.predict(sub)
+    pred = bounded(raw)
+    lost = [f"{kind}.{k}" for kind in kinds for k, v in _dict(_dict(raw).get(kind)).items()
+            if k in sub.terms[kind] and k not in pred[kind]]
+    if lost:                                                     # learnable terms whose value is no finite number
+        log(f"learn: the model plugin predicted no usable number for {', '.join(lost)} - those multipliers stay 1 "
+            f"(predict must return numbers)")
     ev = evaluate(model=make, data=sub)
     for kind in kinds:
         e = ev[kind]

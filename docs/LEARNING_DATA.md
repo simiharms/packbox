@@ -380,9 +380,10 @@ code in step.
 A model is a **plugin**: a class with `fit(data)` and `predict(data=None)`. `fit` gets a `TrainingData` (the training
 pairs per kind, `data.arrays("orient")` → `(X, y, o)` as numpy arrays, `data.terms["orient"]` the term names,
 `data.sources(kind)`, `data.groups(kind)`, `data.store` for more features via `kl.dataset(data.store)`) and returns
-self; `predict` returns the multipliers `{"orient": {term: m}, "build": {term: m}}` (terms left out stay 1). The
-framework keeps only learnable terms, finite and within `BOUNDS` (`kl.bounded`), so a plugin can never switch a rule
-off or touch an L0 / L1 term — and the packer reads nothing but these multipliers. `BradleyTerryModel` is the default
+self; `predict` returns the multipliers `{"orient": {term: m}, "build": {term: m}}` (terms left out stay 1; Python
+or numpy numbers). The framework keeps only learnable terms, finite and within `BOUNDS` (`kl.bounded`), so a plugin can
+never switch a rule off or touch an L0 / L1 term — and the packer reads nothing but these multipliers; `train` logs a
+warning for a learnable term whose predicted value is no number. `BradleyTerryModel` is the default
 (the Bradley-Terry / logistic fit: first one scale with every multiplier 1, then the log multipliers with an L2 pull
 towards the rule book); `RuleBookModel` (every multiplier 1) is the baseline.
 

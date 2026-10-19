@@ -357,6 +357,32 @@ class TestPlugins(Base):
         imp = kl.import_model(kl.Store(self.tmp / "imported"), st.root / "model.json")
         self.assertEqual((imp["version"], imp["orient"]), (1, m2["orient"]))
 
+    def test_numpy_numbers(self):
+        """a plugin may predict numpy numbers (float32, int64): they are multipliers like Python floats; a value that
+        is no number is dropped with a warning, and a model file of the wrong shape never breaks the packer"""
+        import numpy as np
+
+        class F32(kl.LearnModel):
+            name = "f32"
+
+            def fit(self, data):
+                return self
+
+            def predict(self, data=None):
+                return dict(orient=dict(stair=np.float32(1.8), top=np.int64(2), warp="0.7"), build=dict(jumps=np.float64(1.6)))
+        self.assertEqual(kl.bounded(F32().predict()), dict(orient=dict(stair=1.8, top=2.0), build=dict(jumps=1.6)))
+        st, lines = self.fresh("f32"), []
+        m = kl.train(st, log=lines.append, model=F32)
+        self.assertEqual((m["orient"], m["build"]), (dict(stair=1.8, top=2.0), dict(jumps=1.6)))
+        self.assertTrue([x for x in lines if "no usable number for orient.warp" in x], lines)
+        (st.root / "model.json").write_text(json.dumps(dict(version=9, orient=[2.0], build="x")))
+        st.set_active(True)
+
+        class S:
+            learn_dir, use_learned = str(st.root), "auto"
+        self.assertEqual(kl.learned_weights(S), dict(version=9, orient={}, build={}))
+        self.assertIsNone(st.stats()["model"]["orient"] or None)
+
     def test_not_enough_data(self):
         st = kl.Store(self.tmp / "empty")
         st.ensure()
