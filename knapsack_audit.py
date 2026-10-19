@@ -56,6 +56,11 @@ JOINT_SPINS = 8                  # most distinct Z spins tried per copy
 ALIGN_MM = 3.0                   # mm, P-NOARRAY: centres closer than this in x or y share an XY line (HP56 p17)
 STAIR_SLACK = 0.01               # ORI-lock: stair-stepping share above the best orientation's that still counts as equal
 RELAX_TOL = (0.35, 0.9)          # tolerances of the engine's relaxed searches (copies that fit in no locked orientation)
+# a layout edited by hand (summary.manual_edits, knapsack_edit): the checks of what the ENGINE chose (its orientation
+# lock and relaxed turns, levels it could have merged, parts it could have dropped, the cross-section pass's result)
+# judge the user's moves there - a FAIL of theirs becomes a WARN that says so. The L0 checks (box, gaps, count, cage,
+# detangling) stay as they are: the editor never saves a layout that breaks them.
+EDIT_SOFT = ("ORI-lock", "ORI-optimal", "U-GROUP", "GROUP", "FLOOR", "P-FLOOR", "JUMPS", "P-JUMPS")
 
 
 def orient_tol(q):
@@ -403,10 +408,16 @@ class _Audit:
         self.relaxed = set(rel) if isinstance(rel, (list, tuple, set)) else set()
         stg = (self.summ.get("objective") or {}).get("stages") if isinstance(self.summ.get("objective"), dict) else None
         self.stages = [str(x.get("stage", "")) for x in stg if isinstance(x, dict)] if isinstance(stg, list) else []
+        me = self.summ.get("manual_edits")
+        self.edited = me if isinstance(me, dict) and int(me.get("n_moves") or 0) > 0 else None
 
     # ---- rows
     def add(self, rule, part, status, value="", expected="", note=""):
         assert status in STATUSES, status
+        if status == "FAIL" and self.edited and rule in EDIT_SOFT:
+            status = "WARN"
+            note = (f"layout edited by hand ({self.edited.get('n_moves')} moves, summary.manual_edits): judged as the "
+                    f"user's choice, not the engine's - " + str(note))
         self.rows.append(dict(rule=rule, part=str(part), status=status, value=str(value), expected=str(expected),
                               note=str(note), source="; ".join(sources_of(rule))))
 
@@ -2495,6 +2506,14 @@ class _Audit:
             # floor mode 'always': the settle pass after the optimizers lowers every free part on purpose (the floor
             # wins, DESIGN 3.3) and may raise J; the guarantee holds up to the stage before it
             stages = [x for x in ((ob or {}).get("stages") or []) if isinstance(x, dict) and x.get("J") is not None]
+            J_obj = (ob or {}).get("J")
+            if self.edited:                  # edited by hand: the optimizer's guarantee is about the packed layout
+                J0 = (self.edited.get("original") or {}).get("J")
+                stages = [x for x in stages if x.get("stage") != "edited by hand"]
+                self.add("INV-summary", "manual edits", "INFO", f"{self.edited.get('n_moves')} moves, J {J0} (packed) -> "
+                         f"{J_obj} (edited)", "-", "the layout was edited by hand after packing (summary.manual_edits); "
+                         "the optimizer rows judge the packed layout")
+                J_obj = J0
             Jc = Jf
             if stages and stages[-1].get("stage") == "settle" and len(stages) > 1:
                 Jc = stages[-2]["J"]
@@ -2519,8 +2538,8 @@ class _Audit:
             key = [((-n_of(x) if n_of(x) is not None else 0), float(x[1])) for x in tr]
             if any(b[0] > a[0] or (b[0] == a[0] and b[1] > a[1] + 1e-6) for a, b in zip(key[:-1], key[1:])):
                 bad.append("the best (unplaced, J) rises in the trace")
-            if ob and ob.get("J") is not None and Jf is not None and abs(float(ob["J"]) - float(Jf)) > 1e-3 * max(1.0, abs(float(Jf))):
-                bad.append(f"J_final {Jf} != objective J {ob['J']}")
+            if J_obj is not None and Jf is not None and abs(float(J_obj) - float(Jf)) > 1e-3 * max(1.0, abs(float(Jf))):
+                bad.append(f"J_final {Jf} != objective J {J_obj}" + (" of the packed layout" if self.edited else ""))
             more = (n_g is not None and n_f > n_g)
             self.add("INV-summary", "optimizer", "FAIL" if bad else "PASS",
                      f"{op.get('method')} {op.get('chains')} chains, {op.get('evaluations')} evaluations, {op.get('runtime_s')} s, "

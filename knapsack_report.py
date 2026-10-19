@@ -581,7 +581,9 @@ class _Job:
         if after:
             A = np.array([_num(x) or 0.0 for x in after], float) * 100.0          # cm² -> mm²
             before = np.array([_num(x) or 0.0 for x in cs["before"]], float) * 100.0 if cs.get("before") and cs.get("after") else None
-            return dict(dz=dz, A=A, before=before, source="engine")
+            # an edited layout (knapsack_edit): before = the packed layout, after = the edited one
+            return dict(dz=dz, A=A, before=before, source="engine", before_label=cs.get("before_label") or "after packing",
+                        after_label=cs.get("after_label") or "final")
         if not self.placed:
             return None
         dz, fine = 1.0, 0.25
@@ -1189,6 +1191,16 @@ def page_cover(doc, job, views):
                    f"with the current clearances; split the job or reduce the quantities.", "FAIL")
     else:
         p.note_box(f"All {job.n_req} requested parts are placed.", "PASS")
+    me = job.s.get("manual_edits") if isinstance(job.s.get("manual_edits"), dict) else None
+    if me and int(_num(me.get("n_moves")) or 0) > 0:     # the layout editor (knapsack_edit): moves after packing
+        o0 = me.get("original") or {}
+        moved = [x.get("name") for x in me.get("parts") or [] if isinstance(x, dict)]
+        p.note_box(f"Layout edited by hand after packing: {int(_num(me.get('n_moves')) or 0)} moves of "
+                   f"{len(moved)} part{'s' if len(moved) != 1 else ''} ({_short_list(moved, 8)}); every move passed the "
+                   f"final check (box, gaps{', detangling' if job.s.get('nesting') is not None else ''}). J "
+                   f"{_f(_num(o0.get('J')), 1)} packed -> {_f(_num((job.s.get('objective') or {}).get('J')), 1)} edited"
+                   + (f"; turned out of the orientation lock: {_short_list(me.get('spun_out_of_lock'), 6)}"
+                      if me.get("spun_out_of_lock") else "") + ".", "INFO")
     doc.toc_y = p.y + 3.0                               # the contents go here once the page numbers are known
     p.closed = True                                     # no section flows onto the cover
     return p
@@ -1284,9 +1296,9 @@ def page_profile(doc, job):
     _style_axes(ax)
     if pr.get("before") is not None and len(pr["before"]):
         zb = (np.arange(len(pr["before"])) + 0.5) * dz
-        ax.plot(zb, pr["before"] / 100.0, color="#aab1bd", lw=1.0, label="after packing")
+        ax.plot(zb, pr["before"] / 100.0, color="#aab1bd", lw=1.0, label=pr.get("before_label") or "after packing")
     ax.fill_between(z, A / 100.0, color=ACCENT, alpha=0.10, lw=0)
-    ax.plot(z, A / 100.0, color=ACCENT, lw=1.5, label="final" if pr.get("before") is not None else "fused area",
+    ax.plot(z, A / 100.0, color=ACCENT, lw=1.5, label=(pr.get("after_label") or "final") if pr.get("before") is not None else "fused area",
             solid_joinstyle="round")
     for z0, z1 in jm.get("gaps", []):
         ax.axvspan(z0, z1, color=WARN, alpha=0.12, lw=0)
@@ -1358,7 +1370,7 @@ def page_profile(doc, job):
                    ("rss_jumps_cm2", "All jumps (RSS)", "cm²"), ("critical_height_mm", "Critical height", "mm"))
         cols = [_Col("k", "", 26)] + [_Col(key, lab, 28, "right") for key, lab, _ in metrics] + [_Col("n", "Moves", 40)]
         mrows = []
-        for lab, m in (("after packing", mb), ("final", ma)):
+        for lab, m in ((cs.get("before_label") or "after packing", mb), (cs.get("after_label") or "final", ma)):
             row = dict(k={"text": lab, "weight": doc.ty.semibold})
             for key, _, unit in metrics:
                 row[key] = _f(_d(m, key), 1, unit) if isinstance(m, dict) else "-"
