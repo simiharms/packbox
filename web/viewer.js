@@ -46,7 +46,19 @@ function palette() {
 export const viewerColor = (k) => (PAL || (PAL = palette()))[k];
 /* a part colour (hex string or number, a light step of PALETTE_REF) as the current theme shows it */
 const normHex = (c) => (typeof c === 'number' ? '#' + c.toString(16).padStart(6, '0') : c?.isColor ? '#' + c.getHexString() : String(c).toLowerCase());
-export const partColor = (c) => { const h = normHex(c); return viewerColor('parts').get(h) || h; };
+/* the palette entry of a colour: the server and the GLB writer turn the 3-decimal floats of knapsack_core.PALETTE into
+   8 bits by truncation (#2a78d5 for #2a78d6, 6 of the 8 slots), so a colour within 2 per channel of a PALETTE_REF
+   entry is that entry; any other colour is not a part colour (null) */
+const rgb8 = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const REF_RGB = PALETTE_REF.map(rgb8);
+export function paletteRef(c) {
+  const h = normHex(c);
+  if (!/^#[0-9a-f]{6}$/.test(h)) return null;
+  const v = rgb8(h), i = REF_RGB.findIndex((r) => r.every((x, k) => Math.abs(x - v[k]) <= 2));
+  return i < 0 ? null : PALETTE_REF[i];
+}
+const themeStep = (c) => { const r = paletteRef(c); return r ? viewerColor('parts').get(r) : null; };
+export const partColor = (c) => themeStep(c) || normHex(c);
 function retheme() { PAL = null; VIEWERS.forEach((v) => v.applyTheme()); }
 new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
@@ -74,7 +86,7 @@ function themeVertexColors(g) {
     let m = memo.get(k);
     if (!m) {
       c.setRGB(src[i], src[i + 1], src[i + 2], THREE.SRGBColorSpace);
-      const t = viewerColor('parts').get('#' + c.getHexString());
+      const t = themeStep('#' + c.getHexString());
       // THREE.Color(hex): sRGB in, linear working values; a colour outside the palette keeps its raw values
       m = t ? new THREE.Color(t) : new THREE.Color().setRGB(src[i], src[i + 1], src[i + 2], THREE.LinearSRGBColorSpace);
       memo.set(k, m);

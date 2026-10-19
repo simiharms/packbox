@@ -698,10 +698,20 @@ def checked(lay, moves):
 
 
 def edit_validate(job, moves):
-    """validate the layout after the moves; an invalid draft blocks the exports until it is valid again (or saved)"""
+    """validate the layout after the moves; an invalid draft blocks the exports until it is valid again, saved, or
+    the editor closes (edit_close)"""
     res = checked(job_layout(job), moves)
     job["edit_block"] = list(res["invalid"]) if not res["ok"] else None
     return res
+
+
+def edit_close(job):
+    """the editor of the Result step closed (Close, another result, the page left or loaded again): its unsaved draft
+    is dropped, so an invalid draft no longer blocks the exports of the saved layout"""
+    if job is None or not job.get("summary"):
+        raise Refused(404, "no result")
+    job["edit_block"] = None
+    return dict(ok=True)
 
 
 def edit_save(job, moves, note=""):
@@ -1008,6 +1018,9 @@ class Handler(BaseHTTPRequestHandler):
             f = job["summary"].get("files", {}).get(m.group(2))
             if not f:
                 return self._json({"error": "no such file"}, 404)
+            if job.get("edit_block") and m.group(2) != "glb":     # as _export: the 3D view keeps its file
+                return self._json({"error": "download blocked: the edited layout has invalid parts ("
+                                            + ", ".join(job["edit_block"][:6]) + ") - move them back or reset"}, 409)
             return self._file(Path(f), None if m.group(2) == "glb" else Path(f).name)
         if p.startswith("/api/learn/"):
             return self._learn_get(p[len("/api/learn/"):], qs)
@@ -1326,9 +1339,11 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/job/([\w-]+)/export/(step|3mf|png|pdf)$", p)
         if m:
             return self._export(m.group(1), m.group(2))
-        m = re.match(r"^/api/job/([\w-]+)/edit/(validate|save)$", p)   # the layout editor (knapsack_edit)
+        m = re.match(r"^/api/job/([\w-]+)/edit/(validate|save|close)$", p)   # the layout editor (knapsack_edit)
         if m:
             job, d = STATE.jobs.get(m.group(1)), self._jbody()
+            if m.group(2) == "close":
+                return self._json(edit_close(job))
             moves = _moves(d)
             if m.group(2) == "validate":
                 return self._json(edit_validate(job, moves))

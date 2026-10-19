@@ -458,7 +458,14 @@
   <div class="tbox">
     <div class="tview">
       <div id="train-viewer"></div>
-      <div id="train-label" class="vlabel"></div>
+      <div class="ttl">
+        <div id="train-tools" class="toolbar">
+          <div class="group"><button data-view="iso" title="isometric (1)">Iso</button><button data-view="top" title="top (2)">Top</button><button data-view="front" title="front (3)">Front</button><button data-view="side" title="right side (4)">Side</button><button id="train-fit" title="fit and centre (F)">⤢ Fit</button></div>
+          <div class="group"><button id="train-ortho" title="orthographic / perspective (O)">Ortho</button><button id="train-edges" title="feature edges (E)">Edges</button><button id="train-xray" title="see-through parts with their edges: a part inside another (X)">X-ray</button><button id="train-section" title="section plane: cut the build at a height (S)">Section</button></div>
+          <div id="train-secbar" class="group hidden"><input id="train-sec" type="range" min="0" max="380" step="0.5" aria-label="section height"><output id="train-sec-v"></output></div>
+        </div>
+        <div id="train-label" class="vlabel"></div>
+      </div>
       <div id="train-busy" class="busy hidden"><i></i>loading the layout …</div>
       <div id="train-pad" class="edit-pad hidden" role="toolbar" aria-label="move the selected part"></div>
     </div>

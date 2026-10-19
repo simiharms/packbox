@@ -2,6 +2,30 @@
 
 ## Progress log (newest first)
 
+* **v5 review fixes, UI lens (v5-fix-ui, 2026-10-19)** — the findings UI-1..UI-8 of the v5 review.
+  * Part colours: the server (`hex_color`) and the GLB writer truncate the palette floats (#2a78d5 for #2a78d6, 6 of 8
+    slots), so cards, swatches and 3D views missed the theme step. `viewer.js paletteRef` maps a colour within 2 per
+    channel of a `PALETTE_REF` entry to that entry (`partColor`, the GLB vertex colours, the section's cap colours).
+  * Export block: `POST /api/job/<id>/edit/close` drops the server's block; the page sends it on Close, when another
+    result replaces the editor, on pagehide (keepalive) and when it shows a result no editor of the page edits (a
+    reload). While blocked the report CSV / JSON links lose their href and tab stop; `/file/<kind>` answers 409 too
+    (not the GLB).
+  * Unsaved moves: a `beforeunload` prompt while the Result editor or the training box has unsaved moves; Execute
+    with an unsaved edit goes back to the Result step and asks for Save / Discard; the training box's close / Esc
+    says how many moves are unsaved and closes on the second press (moves unchanged).
+  * Invalid parts: the red skin is hatched with light diagonal stripes in screen space (a cue that does not depend on
+    the hue: red was close to the orange and red slots).
+  * Training box: the toolbar of the result view (`#train-tools`: Iso / Top / Front / Side, Fit, Ortho, Edges, X-ray,
+    Section with `#train-sec`) and its keys while the box is open; the build label sits under it (`.ttl`).
+  * Rate / flag: the form's buttons and the hint are a sticky bar (`.flag-foot`) at the dialog's bottom (1280 x 800
+    with the sharing section); after a saved edit the question is "How good is the packer's layout?" with a note
+    (`#flag-q`, `#flag-edited`).
+  * Self-tests (scratchpad `v5/fix-ui`, Chromium): `check_palette.py` (16 card + 14 3D colours, both themes; 14 FAIL
+    with v5-int's viewer), `check_unsaved.py` 12/12, `check_train_tools.py` 14/14, `check_invalid_cue.py` (light
+    stripe pixels 2331 vs 367 on v5-int), `check_flag_fix.py` 12/12 (3 FAIL on v5-int), `check_stale.py` /
+    `check_blocked.py` of the review (STEP downloads after a reload; Enter on a blocked link downloads nothing);
+    `test_edit_api.test_1b_close_lifts_block`.
+
 * **v5 integration (v5-int, 2026-10-19)** — v5-edit (on v5-ui) merged with v5-engine and v5-learn (no textual
   conflicts) and the packages connected where each had coded against the contract.
   * **One review card** in the Result step, *Review this run* (`#edit-card`, under the result's figures): *Edit layout*

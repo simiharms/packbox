@@ -130,6 +130,24 @@ class EditApiTest(unittest.TestCase):
             urllib.request.urlopen(req, timeout=30)
         self.assertEqual(cm.exception.code, 403)
 
+    def test_1b_close_lifts_block(self):
+        """an invalid draft blocks the exports and the report downloads (not the 3D view's file); the editor closing
+        (Close, a reload, a closed tab: POST edit/close) drops the draft, so the saved layout may be exported again"""
+        r0 = self.V([])
+        a, b = self.part(r0, "block_1"), self.part(r0, "block_2")
+        d = list((np.array(b["lo"]) + b["hi"]) / 2 - (np.array(a["lo"]) + a["hi"]) / 2)
+        self.assertFalse(self.V([dict(op="move", part="block_1", d=d)])["ok"])
+        self.call("POST", f"/api/job/{self.job}/export/3mf", None, expect=409)
+        for k in ("csv", "json"):
+            e, _ = self.call("GET", f"/api/job/{self.job}/file/{k}", expect=409)
+            self.assertIn("blocked", e["error"])
+        self.assertEqual(self.call("GET", f"/api/job/{self.job}/file/glb", raw=True)[0][:4], b"glTF")
+        d, _ = self.call("POST", f"/api/job/{self.job}/edit/close", {})
+        self.assertTrue(d["ok"])
+        self.assertIn(b"block_1", self.call("GET", f"/api/job/{self.job}/file/csv", raw=True)[0])
+        self.assertTrue(self.call("POST", f"/api/job/{self.job}/export/3mf", None)[0]["ok"])
+        self.call("POST", "/api/job/nope/edit/close", {}, expect=404)
+
     def test_2_save_and_exports(self):
         r0 = self.V([])
         # the part with the highest x moves +x: the STEP / 3MF envelope grows by the move

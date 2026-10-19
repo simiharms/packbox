@@ -407,7 +407,7 @@ pre#log, pre#res-log { font: 11.5px/1.45 var(--mono); max-height: 260px; overflo
 #tl { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 0; align-items: center; pointer-events: none; }
 .toolbar > * { pointer-events: auto; }
-#view-tools, #pd-tools { background: var(--glass); border: 1px solid var(--glass-line); border-radius: 20px; padding: 3px 8px; box-shadow: var(--shadow-sm);
+#view-tools, #pd-tools, #train-tools { background: var(--glass); border: 1px solid var(--glass-line); border-radius: 20px; padding: 3px 8px; box-shadow: var(--shadow-sm);
   -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 .toolbar .group, .seg-mini { display: flex; gap: 0; background: none; border: none; border-radius: 0; padding: 0; }
 .toolbar > .group, .toolbar > .seg-mini { position: relative; padding: 0 4px; }
@@ -874,7 +874,11 @@ a.lbtn:hover { color: var(--ink); }
 .tview { position: relative; min-height: 0; background: var(--viewer); border-radius: 6px; overflow: hidden; }
 #train-viewer { position: absolute; inset: 0; }
 #train-viewer canvas { display: block; width: 100%; height: 100%; outline: none; }
-#train-label { position: absolute; top: 12px; left: 12px; max-width: calc(100% - 24px); }
+.ttl { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none; }
+#train-label { max-width: 100%; }
+#train-secbar { align-items: center; }
+#train-secbar input { width: 140px; margin: 0 6px; }
+#train-secbar output { min-width: 58px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #train-label:empty { display: none; }
 .tview .edit-pad { bottom: 14px; }
 .tside { overflow: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; scrollbar-width: thin; }
@@ -921,5 +925,11 @@ a.lbtn:hover { color: var(--ink); }
 .flag-share ul { margin: 6px 0 4px; padding-left: 20px; color: var(--muted); }
 .flag-share ul li { margin: 2px 0; }
 .flag-btns { justify-content: flex-end; margin-top: 18px; gap: 10px; }
+/* the form's buttons (and its error line) stay at the bottom of the dialog when it scrolls (a short window with the
+   sharing section): the dialog's side and bottom padding are taken into the bar */
+.flag-foot { position: sticky; bottom: -20px; z-index: 1; margin: 18px -28px -20px; padding: 12px 28px 20px; background: var(--sheet);
+  border-top: 1px solid var(--line-2); }
+#flag-err { margin: 0 auto 0 0; }
+#flag-edited { margin: -2px 0 8px; }
 #flag-local { margin: 14px 0 0; }
 #flag-done p { margin: 14px 0 0; }

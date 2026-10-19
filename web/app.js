@@ -8,6 +8,7 @@ import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neu
 import { initRules, openRules } from './rulesview.js';
 import { initLearn, openLearn } from './learn.js';
 import { setFlagJob } from './feedback.js';
+import { trainingDirty } from './training.js';
 import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag, wayText } from './util.js';
 
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
@@ -628,6 +629,12 @@ let logLen = 0, placeT0 = null, placeRun = null, frameTimer = null, jobTemplates
 
 async function execute() {
   if (job || starting) return;
+  if (editor.active && editor.dirty) {               // a new result would close the editor and drop the unsaved draft
+    setStep('result');
+    $('edit-msg').className = 'small bad';
+    $('edit-msg').textContent = '⚠ the edited layout is not saved: Save layout or Discard changes before you pack again (a new result replaces this one).';
+    return;
+  }
   const payload = {
     settings: gatherSettings(), mesh_in_step: $('meshstep').value,
     name: 'build_' + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, ''),
@@ -815,6 +822,7 @@ async function showResult(id, s, go) {
   $('result-empty').classList.add('hidden'); $('result-body').classList.remove('hidden');
   $('res-name').textContent = id;
   if (editor.active && editJob !== id) closeEditor(true);           // another result: the editor of the old one closes
+  if (!editor.active) editClosed(id);         // no editor of this page edits it: a draft left by a reload / closed tab no longer blocks
   lastResult.view = null;
   renderPanels(s);
   renderDownloads(id, s);
@@ -913,8 +921,24 @@ function syncEdit() {
   $('replay-btn').title = on ? 'close the layout editor first' : '';
   const b = editBlock(), el = $('dl-block');
   if (el) { el.textContent = b ? `⚠ ${b}` : ''; el.classList.toggle('hidden', !b); el.className = `small${b ? ' warn' : ' hidden'}`; }
-  $('downloads').querySelectorAll('.dl').forEach((x) => { x.classList.toggle('off', !!b); x.setAttribute('aria-disabled', String(!!b)); if (x.tagName === 'BUTTON') x.disabled = !!b; });
+  $('downloads').querySelectorAll('.dl').forEach((x) => {
+    x.classList.toggle('off', !!b); x.setAttribute('aria-disabled', String(!!b));
+    if (x.tagName === 'BUTTON') x.disabled = !!b;
+    else if (b && x.hasAttribute('href')) { x.dataset.href = x.getAttribute('href'); x.removeAttribute('href'); x.tabIndex = -1; }
+    else if (!b && x.dataset.href) { x.setAttribute('href', x.dataset.href); delete x.dataset.href; x.removeAttribute('tabindex'); }
+  });                                        // a link without href: neither a click nor Enter downloads while blocked
 }
+/* the server blocks the exports while the editor's draft is invalid (edit_validate). The editor closed, so its draft
+   is gone and the saved layout may be exported again: Close, another result, the page left or loaded again */
+function editClosed(id, leaving = false) {
+  if (!id) return;
+  if (leaving) fetch(`/api/job/${id}/edit/close`, { method: 'POST', keepalive: true, headers: { 'X-Knapsack': '1', 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+  else api(`/api/job/${id}/edit/close`, { body: {} }).catch(() => {});
+}
+window.addEventListener('pagehide', () => { if (editor.active) editClosed(editJob, true); });
+/* unsaved layout edits (the Result step's editor, the training box): the browser asks before the page is left */
+window.addEventListener('beforeunload', (e) => { if ((editor.active && editor.dirty) || trainingDirty()) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('pageshow', (e) => { if (e.persisted && editor.active) editor.request(0); });   // back from the page cache: checked again
 function openEditor() {
   if (!lastResult || editor.active) return;
   if (step !== 'result') setStep('result');
@@ -926,7 +950,7 @@ function openEditor() {
 }
 function closeEditor(force) {
   if (!editor.active || (editor.dirty && !force)) return;
-  editor.close(); editJob = null;
+  editor.close(); editClosed(editJob); editJob = null;
   if (lastResult) { lastResult.view = null; renderPanels(lastResult.s); }
   $('edit-msg').textContent = '';
   syncEdit();
@@ -951,7 +975,7 @@ async function saveEdit() {
 }
 $('edit-btn').onclick = openEditor;
 $('edit-save').onclick = saveEdit;
-$('edit-discard').onclick = () => editor.discard();
+$('edit-discard').onclick = () => { editor.discard(); $('edit-msg').textContent = ''; };
 $('edit-close').onclick = () => closeEditor(false);
 
 function renderCS(s) {
