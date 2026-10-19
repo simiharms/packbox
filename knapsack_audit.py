@@ -51,6 +51,9 @@ LEVEL_TOL = 1.0                  # mm, U-GROUP: bottoms within this share one le
 # exact (FCL) distance keeps the pair's requirement rounded up to the voxel packer's dilation, ceil((need + 0.75 p) /
 # p) x p: room the packer itself can reach, not room only an exact optimiser would find
 JOINT_BUDGET = 20.0              # s per family
+JOINT_TIGHT_BUDGET = 10.0        # s per family more: when no room is found, the same test at the two level heights in the
+                                 # cavities of the other parts (inside their boxes) at the exact gap - the engine's precise
+                                 # cavities (P-NEST); room there is named in the WARN, so 'no room' means none at all
 JOINT_TRY = 6                    # exact-checked positions per copy, Z spin, anchor order and free map
 JOINT_SPINS = 8                  # most distinct Z spins tried per copy
 ALIGN_MM = 3.0                   # mm, P-NOARRAY: centres closer than this in x or y share an XY line (HP56 p17)
@@ -2027,10 +2030,37 @@ class _Audit:
             done += 1
         info = (f"{done} of {len(pairs)} level pair(s) whose copies fit one level, {n_l} height(s) "
                 f"{'within the plate limit (not above the higher level, P-LOW)' if plate else 'between the two levels'}: "
-                f"no room for them side by side")
+                f"no room for them side by side at the packer's spacing")
         if done < len(pairs):
             info += f" (budget {JOINT_BUDGET:g} s ended)"
+        # P-NEST precise cavities (the engine's tight search and level merge): in the cavity of a placed part the
+        # copies may stand closer, down to the exact gap - room there is reported, so 'no room' means none at all
+        if bool(getattr(self.s, "nest_cavities", True)):
+            t1 = time.time()
+            for a, b in pairs:
+                if time.time() - t1 > JOINT_TIGHT_BUDGET:
+                    info += f"; the cavities at the tight spacing: budget {JOINT_TIGHT_BUDGET:g} s ended"
+                    break
+                za, zb = sorted((lv[a], lv[b]))
+                zs = [za, zb]
+                mov = [k for k, l in zip(ks, lab) if l in (a, b)]
+                res = self._joint_place(mov, Rs, zs, t1, tight=True, budget=JOINT_TIGHT_BUDGET)
+                if res[0] is not None:
+                    z, put, mg = res[0]
+                    host = sorted({self.geo[j]["name"] for k, R, tr in put for j in self._hosts_of(k, R, tr)})
+                    return None, (info + f"; in the cavity of {', '.join(host[:2])} at the tight spacing (P-NEST precise "
+                                  f"cavities, every exact distance at least the gap) they fit side by side at bottom "
+                                  f"{z:.1f} mm")
+            else:
+                info += "; nor in a cavity at the tight spacing"
         return None, info
+
+    def _hosts_of(self, k, R, tr):
+        """the placements (not k) whose bounding box holds copy k at the pose (R, tr): its hosts (P-NEST cavities)"""
+        V = np.asarray(self.placed[k].template.mesh.convex_hull.vertices, float) @ np.asarray(R, float).T + tr
+        lo, hi = V.min(0), V.max(0)
+        return [j for j in range(len(self.placed)) if j != k and np.all(lo >= self.geo[j]["lo"] - TOL)
+                and np.all(hi <= self.geo[j]["hi"] + TOL)]
 
     def _jpoints(self, t):
         """points of the part's solid for the joint test's free maps (part coordinates): the vertices, surface samples
@@ -2076,14 +2106,16 @@ class _Audit:
             self._jworld[k] = W[np.argsort(W[:, 2], kind="stable")]
         return self._jworld[k]
 
-    def _joint_place(self, mov, Rs, zs, t0):
+    def _joint_place(self, mov, Rs, zs, t0, tight=False, budget=JOINT_BUDGET):
         """re-place the copies mov (placement indices) together with their bottoms at one height, trying the heights
         zs in order: ((z, [(k, R, t)], min margin) or None, heights tried). Each copy in turn: its own rotation, then
         the family's other locked Z spins (at most JOINT_SPINS distinct footprints); positions from a free map of the
         floor (the other parts' points in the copy's height band, dilated by the required distance; a stricter map one
         cell wider first), in five anchor orders (near the copy's own place, the four corners), the first JOINT_TRY
         of each exact-checked: inside the clearances, FCL distance to every other part and to the copies already
-        re-placed >= the pair's requirement rounded up to the packer's dilation, no part inside another."""
+        re-placed >= the pair's requirement rounded up to the packer's dilation, no part inside another. tight: the
+        engine's precise cavities instead - every copy inside the bounding box of another part (in its cavity), the
+        exact requirement + the packer's 0.1 mm mesh tolerance instead of the dilation. budget: s from t0."""
         c = self.pitch
         shape = tuple(int(x) for x in np.floor((self.lim_hi[:2] - self.lim_lo[:2]) / c + 1e-9))
         if min(shape) < 1:
@@ -2091,10 +2123,12 @@ class _Audit:
         mset = set(mov)
         fixed = [j for j in range(len(self.placed)) if j not in mset]
         fset = set(fixed)
-        reach = lambda nd: math.ceil((nd + 0.75 * c) / c) * c          # the packer's dilation radius (mm)
+        reach = (lambda nd: nd + 0.1) if tight else (lambda nd: math.ceil((nd + 0.75 * c) / c) * c)  # the packer's dilation (mm)
         req = {(m, j): reach(self.pair_need(m, j)) for m in mov for j in list(fixed) + mov if j != m}
         d = max(req.values()) if req else reach(self.s.gap)
-        r0 = int(math.ceil(d / c))
+        # (tight: two cells less than the distance - the map only proposes positions, the exact check decides; at the
+        # exact gap a map that rounds every cell up closes the room the cavity holds)
+        r0 = max(1, int(math.floor(d / c)) - 2) if tight else int(math.ceil(d / c))
         disk = lambda r: (lambda a: a[:, None] ** 2 + a[None, :] ** 2 <= r * r)(np.arange(-r, r + 1))
         S_loose, S_strict = disk(r0), disk(r0 + 1)
         t = self.placed[mov[0]].template
@@ -2134,6 +2168,9 @@ class _Audit:
             lo, hi = sd["vlo"] + tr, sd["vhi"] + tr
             if np.any(lo < self.lim_lo - TOL) or np.any(hi > self.lim_hi + TOL):
                 return None
+            if tight and not any(np.all(lo >= self.geo[j]["lo"] - TOL) and np.all(hi <= self.geo[j]["hi"] + TOL)
+                                 for j in fixed):
+                return None                              # precise cavities: only inside another part's box
             o = fcl.CollisionObject(self.bvh(t), fcl.Transform(sd["R"], tr))
             mg = np.inf
             others = ([(j, self.geo[j]["lo"], self.geo[j]["hi"], None) for j in fixed]
@@ -2209,14 +2246,14 @@ class _Audit:
 
         n_z = 0
         for z in zs:
-            if time.time() - t0 > JOINT_BUDGET:
+            if time.time() - t0 > budget:
                 break
             n_z += 1
             # every copy needs room on its own first: a height where one of them has none is skipped at once
             if any(not any(len(free_map(sd, z, [], False)) for sd in spins_of(m)) for m in mov):
                 continue
             for anc in (None, (-1, -1), (1, -1), (-1, 1), (1, 1)):
-                if time.time() - t0 > JOINT_BUDGET:
+                if time.time() - t0 > budget:
                     break
                 put, ok_all = [], True                       # (k, R, tr, lo, hi, fcl object, margin, points)
                 for m in mov:
