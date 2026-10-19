@@ -15,8 +15,9 @@ https:// (plain http only for 127.0.0.1 / localhost, for tests); the token is th
 A submission is a zip (knapsack_collect checks it the same way before it is queued): manifest.json (format, install
 id, consent, checksums), the job records, the part meshes and the labels of the shared jobs. It is written to
 <learning folder>/outbox and sent from there; a failed send stays in the outbox and is retried with a growing delay
-(1 min, 2, 4 ... 6 h), a send the server refuses (4xx) is kept as 'rejected' and not retried. Sent submissions leave
-a receipt in <learning folder>/sent (what was sent, the server's answer), so later submissions send only what is new.
+(1 min, 2, 4 ... 6 h); a submission the server refuses (REFUSED: bad content, too large) is kept as 'rejected' and is
+not retried. Sent submissions leave a receipt in <learning folder>/sent (what was sent, the server's answer), so later
+submissions send only what is new.
 Provenance is a random id of this install (<learning folder>/install_id); no name, e-mail or computer name is sent.
 """
 from __future__ import annotations
@@ -47,6 +48,10 @@ WHAT_IS_SENT = (
 PROGRAM_FILE = Path(__file__).resolve().parent / "knapsack_share.json"
 TIMEOUT = 60.0                   # s per send
 BACKOFF = (60.0, 6 * 3600.0)     # first retry delay, longest delay
+REFUSED = (400, 411, 413, 415, 422)   # the server refused the submission itself: kept as 'rejected', not retried.
+#                                       Other answers (401 / 403 a wrong token, 404 a wrong address, 429, 5xx) and
+#                                       network errors are retried: a fixed setting sends what waited
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _LOCK = threading.Lock()         # one flush at a time in this process (the server ignores a repeated zip anyway)
 
 
@@ -76,7 +81,7 @@ def check_url(url):
     u = urllib.parse.urlparse(str(url or "").strip())
     if u.scheme not in ("https", "http") or not u.hostname:
         raise ShareError("share_url must be an https:// address")
-    if u.scheme == "http" and u.hostname not in ("127.0.0.1", "localhost", "::1"):
+    if u.scheme == "http" and u.hostname not in LOOPBACK:
         raise ShareError("share_url must use https:// (plain http only for 127.0.0.1 / localhost)")
     path = u.path.rstrip("/")
     if not path.endswith("/submit"):
@@ -233,6 +238,11 @@ def build_submission(root, jobs=None, all_unsent=False, consent=False, app=None)
         z.writestr("manifest.json", json.dumps(manifest, indent=1))
         for n, b in files.items():
             z.writestr(n, b)
+    size = tmp.stat().st_size
+    if size > kc.LIMITS["body"]:                           # the server's default limit (serve --max-mb)
+        tmp.unlink()
+        raise ShareError(f"this run is too large to share ({size / 1e6:.0f} MB; a submission holds at most "
+                         f"{kc.LIMITS['body'] / 1e6:.0f} MB)")
     try:
         kc.load_source(tmp, strict=True)                   # the server's checks, here first
     except kc.Bad as ex:
@@ -268,7 +278,10 @@ def send_bytes(url, token, data, iid="", timeout=TIMEOUT):
     rq = urllib.request.Request(check_url(url), data=data, method="POST", headers={
         "Authorization": f"Bearer {token}", "Content-Type": "application/zip", "User-Agent": "knapsack-share/1",
         "X-Knapsack-Install": iid})
-    opener = urllib.request.build_opener(_NoRedirect)
+    handlers = [_NoRedirect]
+    if urllib.parse.urlparse(rq.full_url).hostname in LOOPBACK:   # a local server: never through a proxy
+        handlers.append(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(rq, timeout=timeout) as r:
             body = r.read(1_000_000)
@@ -326,7 +339,7 @@ def flush(root, force=False, now=None, log=None):
                 continue
             err = ans if isinstance(ans, str) else (ans or {}).get("error") or f"HTTP {code}"
             m["last_error"] = f"{code or 'network'}: {err}"[:300]
-            if code is not None and 400 <= code < 500 and code not in (408, 429):
+            if code in REFUSED:
                 m["state"] = "rejected"                     # the server refused it: retrying would not help
                 res["rejected"].append(m["id"])
             else:

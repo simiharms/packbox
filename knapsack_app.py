@@ -320,6 +320,7 @@ def run_job(job_id, payload):
         # only the 3D view and the reports now; STEP / 3MF / preview image / PDF are made when their download is pressed
         summary, placed, unplaced = pc.pack(templates, settings, out, mis, preview=False, log=log, progress=progress,
                                             cancel=lambda: job["cancel"], formats=(), **kw)
+        remember_learning_job(summary)
         tlist, ids = [], set()
         for t in list(templates) + [p.template for p in placed]:   # table order first, then e.g. the generated cage
             if id(t) not in ids:
@@ -544,6 +545,21 @@ def share_now(st, jobs=None, all_unsent=False, consent=False):
     return r
 
 
+def remember_learning_job(summary):
+    """summary.learning_job also into the job's _report.json: a run restored after a restart of the app (--work) can
+    still be rated / flagged"""
+    jid, f = summary.get("learning_job"), (summary.get("files") or {}).get("json")
+    if not jid or not f:
+        return
+    try:
+        d = json.loads(Path(f).read_text())
+        if d.get("learning_job") != jid:
+            d["learning_job"] = jid
+            Path(f).write_text(json.dumps(d, indent=1, default=float))
+    except (OSError, ValueError):
+        pass
+
+
 def learning_job(job, pl, st):
     """the learning record of a finished app job: summary.learning_job when it is in the app's learning folder, else
     the job is logged now from its placement (packed with learning off, or into another folder); None when the job
@@ -559,6 +575,7 @@ def learning_job(job, pl, st):
     jid = pl.log_job(s, job["placed"], job["templates"], settings, name=job["name"], log=job["log"].append)
     if jid:
         s["learning_job"] = jid
+        remember_learning_job(s)
     return jid
 
 

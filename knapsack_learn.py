@@ -248,7 +248,10 @@ class Store:
     # ---- labels
     def add_label(self, rec):
         rec = dict(rec, time=_now(), schema=SCHEMA)
-        rec.setdefault("id", hashlib.sha1(json.dumps(rec, sort_keys=True, default=str).encode()).hexdigest()[:12])
+        # the id: a hash of the label and a random salt - two equal labels given within one second stay two labels
+        # (merges of stores deduplicate labels by id)
+        rec.setdefault("id", hashlib.sha1(json.dumps(rec, sort_keys=True, default=str).encode()
+                                          + os.urandom(8)).hexdigest()[:12])
         self.ensure()
         with self._p("labels.jsonl").open("a") as fh:
             fh.write(json.dumps(rec, separators=(",", ":"), default=float) + "\n")
@@ -1091,6 +1094,13 @@ def model_factory(model=None):
     raise ValueError("model: a LearnModel class or instance expected")
 
 
+def _fitted(make, data):
+    """a fresh model of the factory, fitted (a plugin whose fit returns None instead of self counts too)"""
+    m = make()
+    r = m.fit(data)
+    return m if r is None else r
+
+
 def bounded(pred):
     """the multipliers of a prediction the packer may use: learnable terms only, finite, within BOUNDS"""
     pred = pred or {}
@@ -1119,7 +1129,7 @@ def evaluate(store=None, model=None, folds=CV_FOLDS, seed=0, data=None, min_cv=C
         X, y, o = data.arrays(kind)
         names = data.terms[kind]
         base_hit = ((X @ np.ones(len(names)) + o) > 0) == (y > 0.5)
-        full = make().fit(data.only(kind))
+        full = _fitted(make, data.only(kind))
         m_all = bounded(full.predict(data.only(kind)))[kind]
         res = dict(n=n, agreement_rulebook=float(base_hit.mean()), agreement_fit=_agree(X, y, o, _mvec(m_all, names)),
                    agreement_cv=None, folds=None, groups=None, grouped_by=None, by_source={}, multipliers=m_all)
@@ -1143,7 +1153,7 @@ def evaluate(store=None, model=None, folds=CV_FOLDS, seed=0, data=None, min_cv=C
                 if not te or not tr:
                     continue
                 sub = data.take(kind, tr)
-                mv = _mvec(bounded(make().fit(sub).predict(sub))[kind], names)
+                mv = _mvec(bounded(_fitted(make, sub).predict(sub))[kind], names)
                 cv_hit[te] = ((X[te] @ mv + o[te]) > 0) == (y[te] > 0.5)
             res.update(agreement_cv=float(cv_hit.mean()), folds=folds, groups=len(ug), grouped_by=by)
         for s_ in sorted(set(src)):
@@ -1219,7 +1229,7 @@ def train(store, log=print, model=None):
         return None
     kinds = [k for k, ok in (("orient", n_o >= MIN_PAIRS), ("build", units >= MIN_BUILDS and data.n("build"))) if ok]
     sub = data.only(*kinds)
-    mdl = make().fit(sub)
+    mdl = _fitted(make, sub)
     pred = bounded(mdl.predict(sub))
     ev = evaluate(model=make, data=sub)
     for kind in kinds:
@@ -1440,6 +1450,14 @@ def _i(v):
     return int(v) if _finite(v) else None
 
 
+def _d(v):
+    return v if isinstance(v, dict) else {}
+
+
+def _l(v):
+    return list(v) if isinstance(v, list) else []
+
+
 def _euler(R):
     try:
         from scipy.spatial.transform import Rotation as Rot
@@ -1518,11 +1536,11 @@ class Dataset:
             by_job.setdefault(str(r.get("job")), []).append(r)
         rows = []
         for rec in self.recs:
-            s, b = rec.get("settings") or {}, rec.get("build") or {}
-            tr, jm, dens = b.get("tiers") or {}, b.get("jumps") or {}, b.get("density")
-            box = list(s.get("box") or []) + [None] * 3
-            em = s.get("emphasis") if isinstance(s.get("emphasis"), dict) else {}
-            parts = rec.get("parts") or []
+            s, b = _d(rec.get("settings")), _d(rec.get("build"))
+            tr, jm, dens = _d(b.get("tiers")), _d(b.get("jumps")), b.get("density")
+            box = _l(s.get("box")) + [None] * 3
+            em = _d(s.get("emphasis"))
+            parts = _l(rec.get("parts"))
             lab = by_job.get(rec["id"], [])
             fl = [r for r in lab if r.get("kind") == "run_flag"]
             fr = [r for r in fl if r.get("rating") is not None]
@@ -1541,13 +1559,13 @@ class Dataset:
                        density_used=_f(dens.get("used")) if isinstance(dens, dict) else _f(dens),
                        density_box=_f(dens.get("box")) if isinstance(dens, dict) else None,
                        J=_f(b.get("J")), J0=_f(tr.get("J0")), J1=_f(tr.get("J1")), soft_cap=_f(tr.get("soft_cap")))
-            for k, v in (b.get("terms") or {}).items():
+            for k, v in _d(b.get("terms")).items():
                 row[f"term_{k}"] = _f(v)
             row.update(jump_max_1mm=_f(jm.get("max_rel_1mm_interior")), jump_max_5mm=_f(jm.get("max_rel_5mm_interior")),
                        peak_max=_f(jm.get("peak_max")), onset_max=_f(jm.get("onset_max")),
                        finish_max=_f(jm.get("finish_max")), area_ref_cm2=_f(jm.get("area_ref_cm2")),
                        jump_cost=_f(jm.get("cost")), jumps_ok=jm.get("ok") if isinstance(jm.get("ok"), bool) else None,
-                       relaxed_parts=len(b.get("relaxed") or []),
+                       relaxed_parts=len(_l(b.get("relaxed"))),
                        learned_version=_i((rec.get("learned") or {}).get("version")) if isinstance(rec.get("learned"), dict) else None,
                        n_parts=len(parts), n_copies=n_cp, n_labels=len(lab), flagged=bool(fl),
                        flag_rating=_i(fr[-1].get("rating")) if fr else None,
@@ -1559,8 +1577,8 @@ class Dataset:
         rows = []
         for rec in self.recs:
             for p in rec.get("parts") or []:
-                d = list(p.get("dims") or []) + [None] * 3
-                w = p.get("weights") or {}
+                d = _l(p.get("dims")) + [None] * 3
+                w = _d(p.get("weights"))
                 row = dict(job_id=rec["id"], install=rec.get("install") or "", part=p.get("key"), name=p.get("name"),
                            mesh=p.get("mesh"), mesh_stored=p.get("mesh") in self.meshes, qty=_i(p.get("qty")),
                            classes=" ".join(p.get("classes") or []), dim_x_mm=_f(d[0]), dim_y_mm=_f(d[1]),
@@ -1603,8 +1621,8 @@ class Dataset:
                 for c in p.get("copies") or []:
                     ca = cand.get(c.get("i")) or {}
                     R = c.get("R") or ca.get("R")
-                    lo, hi = list(c.get("lo") or []) + [None] * 3, list(c.get("hi") or []) + [None] * 3
-                    t = list(c.get("t") or []) + [None] * 3
+                    lo, hi = _l(c.get("lo")) + [None] * 3, _l(c.get("hi")) + [None] * 3
+                    t = _l(c.get("t")) + [None] * 3
                     e = _euler(R) if R is not None else [None] * 3
                     rows.append(dict(job_id=rec["id"], install=rec.get("install") or "", part=p.get("key"),
                                      mesh=p.get("mesh"), copy=_i(c.get("copy")), copy_name=f"{p.get('name')}_{c.get('copy')}",

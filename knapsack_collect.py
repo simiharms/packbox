@@ -171,6 +171,35 @@ def _strlist(v, n=64, each=80):
     return isinstance(v, list) and len(v) <= n and all(isinstance(x, str) and len(x) <= each for x in v)
 
 
+def _scalar(v, n=300):
+    return v is None or isinstance(v, bool) or _num(v) or (isinstance(v, str) and len(v) <= n)
+
+
+def _opt(d, k, test):
+    """d[k] is missing, None or passes test"""
+    return d.get(k) is None or test(d[k])
+
+
+def _tiers(t):
+    """objective tiers: numbers, and number dicts (J1_terms)"""
+    return isinstance(t, dict) and len(t) <= 40 and all(_num(v) or _numdict(v) for v in t.values())
+
+
+SETTING_LISTS = dict(box=3)      # job settings that are lists of numbers (length); emphasis is a number dict
+
+
+def check_settings(s, j):
+    """the settings of a job record: scalars, box a list of 3 numbers, emphasis a number dict"""
+    _need(isinstance(s, dict) and len(s) <= 200, f"{j}: bad settings")
+    for k, v in s.items():
+        if k in SETTING_LISTS:
+            _need(v is None or _numlist(v, SETTING_LISTS[k]), f"{j}: bad setting {k}")
+        elif k == "emphasis":
+            _need(v is None or _numdict(v, 10), f"{j}: bad setting {k}")
+        else:
+            _need(_scalar(v), f"{j}: bad setting {k}")
+
+
 def check_job(rec, file_id=None):
     """a job record of a learning store (knapsack_learn.job_record): the fields training reads are checked by type"""
     _need(isinstance(rec, dict), "job: object expected")
@@ -184,6 +213,11 @@ def check_job(rec, file_id=None):
           f"{j}: bad install id")
     for k in ("settings", "learned", "build"):
         _need(rec.get(k) is None or isinstance(rec[k], dict), f"{j}: {k} must be an object")
+    if rec.get("settings") is not None:
+        check_settings(rec["settings"], j)
+    lw = rec.get("learned")
+    _need(lw is None or (_opt(lw, "version", _int) and _opt(lw, "orient", _numdict) and _opt(lw, "build", _numdict)),
+          f"{j}: bad learned weights")
     parts = rec.get("parts", [])
     _need(isinstance(parts, list) and len(parts) <= LIMITS["parts"], f"{j}: bad parts")
     for p in parts:
@@ -210,13 +244,16 @@ def check_job(rec, file_id=None):
                   f"{j}: bad copy")
     b = rec.get("build") or {}
     _need(b.get("terms") is None or _numdict(b["terms"]), f"{j}: bad build terms")
-    tr = b.get("tiers")
-    _need(tr is None or (isinstance(tr, dict) and all(_num(v) for k, v in tr.items() if k in ("J0", "J1", "soft_cap"))),
-          f"{j}: bad tiers")
+    _need(_opt(b, "tiers", _tiers), f"{j}: bad tiers")
     for k in ("requested", "placed"):
         _need(b.get(k) is None or _int(b[k]), f"{j}: bad {k}")
     for k in ("height_mm", "J"):
         _need(b.get(k) is None or _num(b[k]), f"{j}: bad {k}")
+    _need(_opt(b, "density", lambda v: _num(v) or (isinstance(v, dict) and len(v) <= 40 and all(
+        _num(x) or _numlist(x) for x in v.values()))), f"{j}: bad density")
+    _need(_opt(b, "jumps", lambda v: isinstance(v, dict) and len(v) <= 40 and all(_scalar(x, 80) for x in v.values())),
+          f"{j}: bad fused-area figures")
+    _need(_opt(b, "relaxed", lambda v: _strlist(v, LIMITS["parts"], 300)), f"{j}: bad relaxed parts")
     return rec
 
 
@@ -258,9 +295,10 @@ def check_label(r):
                       f"label: bad {side} part")
             ob = lay.get("objective")
             _need(ob is None or (isinstance(ob, dict) and (ob.get("J") is None or _num(ob["J"]))
-                                 and all(ob.get(x) is None or _numdict(ob[x]) for x in ("terms", "terms_raw"))),
-                  f"label: bad {side} objective")
+                                 and all(ob.get(x) is None or _numdict(ob[x]) for x in ("terms", "terms_raw"))
+                                 and _opt(ob, "tiers", _tiers)), f"label: bad {side} objective")
         _need(isinstance(r.get("moves", []), list) and len(r.get("moves", [])) <= LIMITS["moves"], "label: bad moves")
+        _need(_opt(r, "n_moves", _int), "label: bad move count")
     return r
 
 
@@ -530,12 +568,24 @@ def label_ids(root):
     return out
 
 
-def merge_loaded(root, src, install=None):
-    """merge a checked source (load_source) into the store at root. Returns counts of new and duplicate records."""
+def _install_of(f):
+    try:
+        v = json.loads(f.read_text()).get("install")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if isinstance(v, str) else None
+
+
+def merge_loaded(root, src, install=None, submission=False):
+    """merge a checked source (load_source) into the store at root. Returns counts of new and duplicate records.
+    submission (the server): every record is recorded with the install id of the manifest, whatever a record says,
+    and a label may only be about a job of that install (sent now or before; labels_foreign_job otherwise) - an
+    install can neither label another install's jobs nor pass itself off as another install."""
     root = Path(root)
     iid = src.get("install") or install
     rep = dict(install=iid, jobs_new=0, jobs_dup=0, jobs_conflict=0, parts_new=0, parts_dup=0, labels_new=0,
-               labels_dup=0, labels_unknown_job=0, problems=list(src.get("problems") or []))
+               labels_dup=0, labels_unknown_job=0, labels_foreign_job=0, problems=list(src.get("problems") or []))
+    own = (lambda r: iid) if submission else (lambda r: r.get("install") or iid)
     with StoreLock(root):
         (root / "jobs").mkdir(parents=True, exist_ok=True)
         (root / "parts").mkdir(parents=True, exist_ok=True)
@@ -549,8 +599,8 @@ def merge_loaded(root, src, install=None):
         for jid, rec in src["jobs"].items():
             f = root / "jobs" / f"{jid}.json"
             rec = dict(rec)
-            if iid and not rec.get("install"):
-                rec["install"] = iid
+            if own(rec):
+                rec["install"] = own(rec)
             if f.exists():
                 try:
                     old = json.loads(f.read_text())
@@ -563,17 +613,24 @@ def merge_loaded(root, src, install=None):
             _write_atomic(f, json.dumps(rec, separators=(",", ":")).encode())
             rep["jobs_new"] += 1
         have = label_ids(root)
-        new = []
+        new, owner = [], {}
         for r in src["labels"]:
             if r["id"] in have:
                 rep["labels_dup"] += 1
                 continue
-            if r["job"] not in src["jobs"] and not (root / "jobs" / f"{r['job']}.json").exists():
+            jf = root / "jobs" / f"{r['job']}.json"
+            if r["job"] not in src["jobs"] and not jf.exists():
                 rep["labels_unknown_job"] += 1
                 continue
+            if submission:                                   # the job as stored now (this submission's, or older)
+                if r["job"] not in owner:
+                    owner[r["job"]] = _install_of(jf)
+                if owner[r["job"]] != iid:
+                    rep["labels_foreign_job"] += 1
+                    continue
             r = dict(r)
-            if iid and not r.get("install"):
-                r["install"] = iid
+            if own(r):
+                r["install"] = own(r)
             have.add(r["id"])
             new.append(json.dumps(r, separators=(",", ":")))
         if new:
@@ -749,7 +806,7 @@ class CollectHandler(BaseHTTPRequestHandler):
             except Bad as ex:
                 self._say(f"refused submission: {ex}")
                 return self._json({"error": f"submission refused: {ex}"}, 400)
-            rep = merge_loaded(self.server.root, src)
+            rep = merge_loaded(self.server.root, src, submission=True)
             m = src["manifest"]
             short = lambda d, keys: {k: d[k] for k in keys if isinstance(d, dict) and _str(d.get(k), 80)}
             receipt = dict(id=sha[:16], sha256=sha, time=time.strftime("%Y-%m-%dT%H:%M:%S"), install=m["install"],
