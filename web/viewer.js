@@ -19,21 +19,64 @@ export const CREASE_DEG = 28;                // smooth curves, sharp real edges
 const STILL_MS = 180;                        // depth shading is drawn once the camera has rested this long
 const loader = new GLTFLoader();
 
-/* colours of the viewer follow the page theme: the --viewer* tokens of style.css (light: #f7f7f7 with a light grid,
-   dark: #161616); every viewer is re-coloured when the theme changes (theme toggle or the OS setting) */
+/* colours of the viewer follow the page theme: the --viewer* tokens of style.css (navy: #0e1f39, light: #f7f7f7 with
+   a light grid); every viewer is re-coloured when the theme changes (theme toggle: data-theme on <html>) */
 const VIEWERS = new Set();
 let PAL = null;
+/* the part colours of the engine (knapsack_core.PALETTE, the dataviz categorical palette, light steps): the app, the
+   viewer files, STEP / 3MF and the report use them; on screen every slot is shown in the step of the theme
+   (--parts: the light steps on the light theme, the dark steps on navy - validated against the navy viewer) */
+export const PALETTE_REF = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948'];
 function palette() {
   const cs = getComputedStyle(document.documentElement), v = (k, d) => cs.getPropertyValue(k).trim() || d;
-  return { bg: v('--viewer', '#f7f7f7'), grid: v('--viewer-grid', '#e2e2e2'), plate: v('--viewer-plate', '#d6d6d6'),
-    box: v('--viewer-box', '#8a8a8a'), box2: v('--viewer-box-2', '#b3b3b3'), section: v('--viewer-section', '#2a78d6'),
-    xray: v('--viewer-xray', '#3d4a5c'), load: v('--viewer-load', '#b26b00'),
-    axis: v('--viewer-axis', '#c2412f, #1a7f37, #2a63b8').split(',').map((c) => c.trim()) };
+  const parts = v('--parts', PALETTE_REF.join(',')).split(',').map((c) => c.trim().toLowerCase());
+  return { bg: v('--viewer', '#0e1f39'), grid: v('--viewer-grid', '#1c2f4c'), plate: v('--viewer-plate', '#2b3e5a'),
+    box: v('--viewer-box', '#8297b4'), box2: v('--viewer-box-2', '#506483'), section: v('--viewer-section', '#6fb6ff'),
+    xray: v('--viewer-xray', '#a9c8ee'), load: v('--viewer-load', '#facc15'), cap: v('--viewer-cap', '#8f99aa'),
+    axis: v('--viewer-axis', '#ff7b72, #56d364, #79b8ff').split(',').map((c) => c.trim()),
+    mode: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+    parts: new Map(PALETTE_REF.map((h, i) => [h, parts[i] || h])) };
 }
 export const viewerColor = (k) => (PAL || (PAL = palette()))[k];
+/* a part colour (hex string or number, a light step of PALETTE_REF) as the current theme shows it */
+const normHex = (c) => (typeof c === 'number' ? '#' + c.toString(16).padStart(6, '0') : c?.isColor ? '#' + c.getHexString() : String(c).toLowerCase());
+export const partColor = (c) => { const h = normHex(c); return viewerColor('parts').get(h) || h; };
 function retheme() { PAL = null; VIEWERS.forEach((v) => v.applyTheme()); }
 new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
+
+/* vertex colours of a glTF file are the 8-bit sRGB part colours of the engine (trimesh face colours), which the
+   loader reads as linear values (they showed lighter than the part cards in v4): keep them as the source and write
+   a part colour of the palette in the working colour space, in the theme's step (as the build room shows it). Other
+   colours (face roles of the preview, the neutral part of the Learning view) are left as v4 showed them. */
+function themeVertexColors(g) {
+  const a = g.attributes.color;
+  if (!a || !a.count) return;
+  if (!g.userData.srcVC) {
+    const n = a.count, src = new Float32Array(n * 3), hist = new Map();
+    for (let i = 0; i < n; i++) { src[3 * i] = a.getX(i); src[3 * i + 1] = a.getY(i); src[3 * i + 2] = a.getZ(i); }
+    for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 4000))) {   // the dominant colour: the part colour
+      const h = new THREE.Color().setRGB(src[3 * i], src[3 * i + 1], src[3 * i + 2], THREE.SRGBColorSpace).getHexString();
+      hist.set(h, (hist.get(h) || 0) + 1);
+    }
+    g.userData.srcVC = src;
+    g.userData.baseHex = '#' + [...hist.entries()].sort((x, y) => y[1] - x[1])[0][0];
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  }
+  const src = g.userData.srcVC, out = g.attributes.color.array, c = new THREE.Color(), memo = new Map();
+  for (let i = 0; i < src.length; i += 3) {
+    const k = Math.round(src[i] * 255) * 65536 + Math.round(src[i + 1] * 255) * 256 + Math.round(src[i + 2] * 255);
+    let m = memo.get(k);
+    if (!m) {
+      c.setRGB(src[i], src[i + 1], src[i + 2], THREE.SRGBColorSpace);
+      const t = viewerColor('parts').get('#' + c.getHexString());
+      // THREE.Color(hex): sRGB in, linear working values; a colour outside the palette keeps its raw values
+      m = t ? new THREE.Color(t) : new THREE.Color().setRGB(src[i], src[i + 1], src[i + 2], THREE.LinearSRGBColorSpace);
+      memo.set(k, m);
+    }
+    out[i] = m.r; out[i + 1] = m.g; out[i + 2] = m.b;
+  }
+  g.attributes.color.needsUpdate = true;
+}
 
 /* creased normals + feature edges of a geometry (triangle order is kept: face ids of the server stay valid) */
 export function prepGeometry(src, edges = true) {
@@ -138,6 +181,13 @@ export class Viewer {
     M.secEdge.color.set(c('section')); M.secFill.color.set(c('section'));
     if (this.xray) this.edgeMat.color.set(c('xray'));
     if (this.axScene) this._axes();
+    // part colours in the theme's step: material colours and the vertex colours of the loaded files
+    const seen = new Set();
+    this.content.traverse((o) => {
+      if (!o.isMesh || !o.userData.part) return;
+      if (o.userData.srcColor != null && !o.material.vertexColors) o.material.color.set(partColor(o.userData.srcColor));
+      if (o.geometry.userData.srcVC && !seen.has(o.geometry.uuid)) { seen.add(o.geometry.uuid); themeVertexColors(o.geometry); }
+    });
     this.invalidate();
   }
   moved() { this.lastChange = performance.now(); this.dirty = true; }
@@ -311,11 +361,12 @@ export class Viewer {
   dress(o, prep, color = 0x8fa3bf) {
     o.geometry = prep.g;
     const vc = !!prep.g.attributes.color;
-    o.material = this.partMaterial(color, vc);
+    o.material = this.partMaterial(vc ? 0xffffff : partColor(color), vc);
+    o.userData.part = true; o.userData.srcColor = vc ? null : color;
     // section caps: back faces drawn unlit in the part colour, visible only where the section plane cuts
     // (plainCap: one neutral colour, e.g. for the issue map, where a cap must not look like a problem)
     const capVC = vc && !prep.plainCap;
-    const capColor = prep.plainCap ? 0x9a9ea6 : vc ? 0xd8d8d8 : new THREE.Color(color).multiplyScalar(0.82);
+    const capColor = prep.plainCap ? 0x9a9ea6 : vc ? 0xd8d8d8 : new THREE.Color(partColor(color)).multiplyScalar(0.82);
     const cap = new THREE.Mesh(prep.g, new THREE.MeshBasicMaterial({ vertexColors: capVC, color: capColor, side: THREE.BackSide,
       clippingPlanes: this.clipOn ? [this.plane] : null }));
     cap.userData.cap = true; cap.userData.noAO = true; cap.visible = !this.xray; cap.raycast = () => {};
@@ -341,7 +392,11 @@ export class Viewer {
     gltf.scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
     for (const o of meshes) {
       let c = cache.get(o.geometry.uuid);
-      if (!c) { c = fine ? prepGeometry(o.geometry) : { g: o.geometry, e: null }; cache.set(o.geometry.uuid, c); }
+      if (!c) {
+        c = fine ? prepGeometry(o.geometry) : { g: o.geometry, e: null };
+        themeVertexColors(c.g);                  // the file's sRGB part colours, in the theme's step
+        cache.set(o.geometry.uuid, c);
+      }
       this.dress(o, c);
       if (!fine) o.material.flatShading = true;
     }
@@ -554,9 +609,10 @@ export class Thumbnailer {
     this.edgeMat = new THREE.LineBasicMaterial({ color: 0x0d1015, transparent: true, opacity: 0.55 });
     this.queue = Promise.resolve();
   }
+  /* a thumbnail of a part in its colour as the current theme shows it */
   render(prep, color) {
     const job = this.queue.then(() => {
-      const mesh = new THREE.Mesh(prep.g, new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+      const mesh = new THREE.Mesh(prep.g, new THREE.MeshStandardMaterial({ color: partColor(color), roughness: 0.55, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
       if (prep.e) mesh.add(new THREE.LineSegments(prep.e, this.edgeMat));
       this.scene.add(mesh);
       const b = new THREE.Box3().setFromObject(mesh), c = b.getCenter(new THREE.Vector3());

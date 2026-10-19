@@ -1,7 +1,37 @@
 /* knapsack UI - quiet chrome after Medium: near-monochrome, one green accent, typography carries the hierarchy,
-   hairlines instead of boxes, black pill buttons, text tabs with an underline. The 3D viewer follows the theme:
-   viewer.js reads the --viewer* tokens below (light #f7f7f7 with a light grid, dark #161616). */
+   hairlines instead of boxes, pill buttons, text tabs with an underline. Two themes: navy (the default since v5, the
+   owner's "dark navy blue background") and light (v4's look), switched with the theme toggle and remembered per
+   browser (app.js, key 'ui-theme'; <html data-theme="dark"> is the navy theme, "light" the light one). The 3D viewer
+   follows the theme: viewer.js reads the --viewer* and --parts tokens below. Every colour token is defined in both
+   blocks; body text >= 4.5:1, UI parts >= 3:1, palettes checked with the dataviz validator (docs/notes_ui.md). */
 :root {
+  --font: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif;
+  --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Consolas, "Liberation Mono", monospace;
+  --radius: 4px; --side-w: 430px; --hdr-h: 57px; --pad: 32px; --ease: 160ms ease;
+}
+/* ---- navy (default): page #0a1930, 3D viewer #0e1f39, dialogs #11233d, ink #e8edf5 */
+:root {
+  --bg: #0a1930; --panel: #0a1930; --sheet: #11233d; --surface-2: #12243e; --chip: #1c2e49;
+  --ink: #e8edf5; --muted: #9aacc8; --faint: #576a86;
+  --line: #182840; --line-2: #263854; --input-line: #7184a2; --sheet-line: #24385a;
+  --accent: #3fb950; --accent-text: #4cc35e; --accent-ink: #0a1930; --accent-soft: #0d3025;
+  --primary: #e8edf5; --primary-ink: #0a1930; --primary-hover: #ffffff;
+  --ok: #4cc35e; --ok-soft: #0d3025; --warn: #eaa950; --warn-soft: #342611; --bad: #e8644e; --bad-soft: #3e1e1c;
+  --viewer: #0e1f39; --viewer-grid: #1c2f4c; --viewer-plate: #2b3e5a; --viewer-box: #8297b4; --viewer-box-2: #506483;
+  --viewer-section: #6fb6ff; --viewer-xray: #a9c8ee; --viewer-axis: #ff7b72, #56d364, #79b8ff; --viewer-load: #facc15;
+  --viewer-cap: #8792a3;   /* the neutral cap of the issue map (section look: 3:1 under the white contour) */
+  --parts: #3987e5, #d95926, #199e70, #c98500, #d55181, #008300, #9085e9, #e66767;
+  --thumb: #12243e; --switch-off: #6a7d9b; --seg-on: #2b3e5a;
+  --glass: rgba(17, 35, 61, .93); --glass-line: rgba(160, 190, 230, .12); --backdrop: rgba(2, 8, 20, .6);
+  --shadow: 0 8px 30px rgba(2, 8, 20, .55); --shadow-sm: 0 2px 12px rgba(2, 8, 20, .45);
+  --series-main: #e8edf5; --series-base: #8297b4; --series-jump: #4b93ea; --grid: #1a2b45;
+  --g-look: #3987e5; --g-accuracy: #d95926; --g-mechanical: #199e70; --l1: #9aacc8;
+  --g-mechanical-ui: #199e70;   /* the mechanical goal bar: same hue, 3:1 against the page */
+  color-scheme: dark;
+}
+/* ---- light (v4's look) */
+:root[data-theme="light"] {
   --bg: #ffffff; --panel: #ffffff; --sheet: #ffffff; --surface-2: #f9f9f9; --chip: #f2f2f2;
   --ink: #242424; --muted: #6b6b6b; --faint: #a8a8a8;
   --line: #f2f2f2; --line-2: #e6e6e6; --input-line: #8f8f8f; --sheet-line: rgba(0, 0, 0, .06);
@@ -10,46 +40,16 @@
   --ok: #167a13; --ok-soft: #eef6ee; --warn: #a35d0c; --warn-soft: #fcf4ea; --bad: #c2412f; --bad-soft: #fcefed;
   --viewer: #f7f7f7; --viewer-grid: #e2e2e2; --viewer-plate: #d6d6d6; --viewer-box: #8a8a8a; --viewer-box-2: #b3b3b3;
   --viewer-section: #2a78d6; --viewer-xray: #3d4a5c; --viewer-axis: #c2412f, #1a7f37, #2a63b8; --viewer-load: #b26b00;
+  --viewer-cap: #7d8594;
+  --parts: #2a78d6, #eb6834, #1baf7a, #eda100, #e87ba4, #008300, #6250d6, #e34948;
   --thumb: #f2f2f2; --switch-off: #8f8f8f; --seg-on: #ffffff;
-  --glass: rgba(255, 255, 255, .95); --glass-line: rgba(0, 0, 0, .06);
+  --glass: rgba(255, 255, 255, .95); --glass-line: rgba(0, 0, 0, .06); --backdrop: rgba(10, 10, 10, .42);
   --shadow: 0 8px 30px rgba(0, 0, 0, .12); --shadow-sm: 0 2px 12px rgba(0, 0, 0, .14);
   --series-main: #242424; --series-base: #8a8a8a; --series-jump: #2a78d6; --grid: #f0f0f0;
   --g-look: #2a78d6; --g-accuracy: #eb6834; --g-mechanical: #1baf7a; --l1: #6b6b6b;
-  --g-mechanical-ui: #169064;   /* the mechanical goal bar: same hue, 3:1 against the page */
-  --font: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif;
-  --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
-  --mono: ui-monospace, "SF Mono", Consolas, "Liberation Mono", monospace;
-  --radius: 4px; --side-w: 430px; --hdr-h: 57px; --pad: 32px; --ease: 160ms ease;
+  --g-mechanical-ui: #169064;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  --bg: #121212; --panel: #121212; --sheet: #1a1a1a; --surface-2: #1e1e1e; --chip: #262626;
-  --ink: #e6e6e6; --muted: #a3a3a3; --faint: #6b6b6b;
-  --line: #262626; --line-2: #333333; --input-line: #737373; --sheet-line: #2b2b2b;
-  --accent: #3fb950; --accent-text: #3fb950; --accent-ink: #0d0d0d; --accent-soft: #16261a;
-  --primary: #f2f2f2; --primary-ink: #121212; --primary-hover: #ffffff;
-  --ok: #3fb950; --ok-soft: #16261a; --warn: #e0a04a; --warn-soft: #2a2114; --bad: #e8644e; --bad-soft: #2e1a17;
-  --viewer: #161616; --viewer-grid: #2a2a2a; --viewer-plate: #333333; --viewer-box: #8c8c8c; --viewer-box-2: #5c5c5c;
-  --viewer-section: #4b93ea; --viewer-xray: #a9c8ee; --viewer-axis: #ff7b72, #56d364, #79b8ff; --viewer-load: #facc15;
-  --thumb: #1e1e1e; --switch-off: #737373; --seg-on: #333333;
-  --glass: rgba(26, 26, 26, .93); --glass-line: rgba(255, 255, 255, .08);
-  --shadow: 0 8px 30px rgba(0, 0, 0, .5); --shadow-sm: 0 2px 12px rgba(0, 0, 0, .4);
-  --series-main: #e6e6e6; --series-base: #8c8c8c; --series-jump: #4b93ea; --grid: #262626;
-  --g-look: #3987e5; --g-accuracy: #d95926; --g-mechanical: #199e70; --l1: #a3a3a3; --g-mechanical-ui: #199e70; color-scheme: dark; } }
-:root[data-theme="dark"] {
-  --bg: #121212; --panel: #121212; --sheet: #1a1a1a; --surface-2: #1e1e1e; --chip: #262626;
-  --ink: #e6e6e6; --muted: #a3a3a3; --faint: #6b6b6b;
-  --line: #262626; --line-2: #333333; --input-line: #737373; --sheet-line: #2b2b2b;
-  --accent: #3fb950; --accent-text: #3fb950; --accent-ink: #0d0d0d; --accent-soft: #16261a;
-  --primary: #f2f2f2; --primary-ink: #121212; --primary-hover: #ffffff;
-  --ok: #3fb950; --ok-soft: #16261a; --warn: #e0a04a; --warn-soft: #2a2114; --bad: #e8644e; --bad-soft: #2e1a17;
-  --viewer: #161616; --viewer-grid: #2a2a2a; --viewer-plate: #333333; --viewer-box: #8c8c8c; --viewer-box-2: #5c5c5c;
-  --viewer-section: #4b93ea; --viewer-xray: #a9c8ee; --viewer-axis: #ff7b72, #56d364, #79b8ff; --viewer-load: #facc15;
-  --thumb: #1e1e1e; --switch-off: #737373; --seg-on: #333333;
-  --glass: rgba(26, 26, 26, .93); --glass-line: rgba(255, 255, 255, .08);
-  --shadow: 0 8px 30px rgba(0, 0, 0, .5); --shadow-sm: 0 2px 12px rgba(0, 0, 0, .4);
-  --series-main: #e6e6e6; --series-base: #8c8c8c; --series-jump: #4b93ea; --grid: #262626;
-  --g-look: #3987e5; --g-accuracy: #d95926; --g-mechanical: #199e70; --l1: #a3a3a3; --g-mechanical-ui: #199e70; color-scheme: dark; }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -516,7 +516,7 @@ body:has(dialog[open]) #nav, body:has(dialog[open]) #nav-hint { visibility: hidd
 
 /* ---- dialogs: white sheet, soft shadow, serif title */
 dialog { border: 1px solid var(--sheet-line); border-radius: 8px; background: var(--sheet); color: var(--ink); padding: 0; box-shadow: var(--shadow); }
-dialog::backdrop { background: rgba(10, 10, 10, .42); }
+dialog::backdrop { background: var(--backdrop); }
 #part-dlg { width: min(1320px, 95vw); height: min(860px, 93vh); max-width: none; max-height: none; }
 #part-dlg[open] { display: flex; flex-direction: column; }
 .pd-head { display: flex; gap: 14px; align-items: flex-start; padding: 20px 32px 14px; border-bottom: 1px solid var(--line); }

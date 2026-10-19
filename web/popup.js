@@ -2,7 +2,7 @@
    in its rule-book orientation (penalty + explanation), the part's settings and its face roles: pick a face -> the
    server grows the smooth region around it up to sharp edges (knapsack_rules.segment_region) -> choose its role.
    Issues (I): the issue map of the part as imported and in the rule-book orientation, live with settings and faces. */
-import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry, viewerColor } from './viewer.js';
+import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry, viewerColor, partColor } from './viewer.js';
 import { $, esc, api, store, GOALS, fmt, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag } from './util.js';
 import { IssueLegend, issueGeometry, paint, decodeMask, faceTip, rotation4 } from './issues.js';
 
@@ -137,7 +137,7 @@ export function editPart(part, { queued = 0, fresh = false } = {}) {
       seq: 0, iseq: 0, rule: null, iss: null, obj: null, fresh };
     legend.hidden.clear(); legend.hide(); $('pd-tip').classList.add('hidden');
     const i = part.info || {};
-    $('pd-swatch').style.background = part.color;
+    $('pd-swatch').style.background = partColor(part.color);   // the part colour in the theme's step
     $('pd-name').textContent = part.name;
     $('pd-meta').textContent = `${part.source || ''} · ${(i.dims || []).join(' × ')} mm${i.volume_cm3 ? ` · ${i.volume_cm3} cm³` : ''}${i.wall_mm ? ` · wall ≈ ${i.wall_mm} mm` : ''} · ${i.triangles} triangles · ${i.brep ? 'B-rep' : 'mesh'}`;
     $('pd-badges').innerHTML = ctx.badges(part);

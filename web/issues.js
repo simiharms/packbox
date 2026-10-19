@@ -12,10 +12,8 @@ export function initIssues(rulebook) {
   ISSUES = rulebook.issues || [];
   ORDER = (rulebook.issue_precedence || []).map((k) => ISSUES.findIndex((d) => d.key === k)).filter((i) => i >= 0);
 }
-export const isDark = () => {
-  const t = document.documentElement.dataset.theme;
-  return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-};
+/* the dark colour set belongs to the navy theme (the default since v5; data-theme="light" is the light one) */
+export const isDark = () => document.documentElement.dataset.theme !== 'light';
 export const issueColor = (d, dark = isDark()) => (dark ? d.dark : d.color);
 export const neutralColor = () => NEUTRAL[isDark() ? 'dark' : 'light'];
 

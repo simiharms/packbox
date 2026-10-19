@@ -1,5 +1,5 @@
 /* knapsack app: step flow Parts -> part popup -> Build -> Run (Execute) -> Build room (live part motion) -> Result */
-import { Viewer, THREE, VIEWS, Thumbnailer } from './viewer.js';
+import { Viewer, THREE, VIEWS, Thumbnailer, partColor } from './viewer.js';
 import { Motion, Replay } from './motion.js';
 import { fusedAreaChart, densityGauge, sparkline, barRows, violText } from './charts.js';
 import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued } from './popup.js';
@@ -14,14 +14,24 @@ const STAGES = [['placing', 'Placing'], ['optimizing', 'Global optimizer'], ['co
   ['cross-section', 'Cross-section'], ['final', 'Final check & files']];
 const STAGE_ALIAS = { cage: 'placing', orienting: 'placing', prepare: 'placing', scarcity: 'placing', writing: 'final' };
 
-/* ------------------------------------------------------------------ theme */
-const applyTheme = (t) => { if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; };
-applyTheme(store.get('theme', null));
+/* ------------------------------------------------------------------ theme
+   v5: navy ("dark", the default) or light (v4's look), whatever the OS setting; the choice is remembered per browser
+   under 'ui-theme' (a v4 choice under 'theme' is not taken over: v5 opens in navy) */
+const curTheme = () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+const applyTheme = (t) => { document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark'; };
+applyTheme(store.get('ui-theme', 'dark'));
 $('theme').onclick = () => {
-  const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-  const nxt = cur === 'dark' ? 'light' : 'dark'; applyTheme(nxt); store.set('theme', nxt);
+  const nxt = curTheme() === 'dark' ? 'light' : 'dark'; applyTheme(nxt); store.set('ui-theme', nxt);
   recolorIssues();                                         // the issue colours have a light and a dark set
+  parts.forEach((p) => { if (!p.loading) p.thumb = null; }); // part colours have a step per theme: new thumbnails
+  if (parts.length) renderParts();
+  syncThemeBtn();
 };
+function syncThemeBtn() {
+  const t = curTheme() === 'dark' ? 'switch to the light theme' : 'switch to the navy theme';
+  $('theme').title = t; $('theme').setAttribute('aria-label', t);
+}
+syncThemeBtn();
 
 /* ================================================================== main 3D view */
 const view = new Viewer($('viewer'), {
@@ -475,7 +485,7 @@ function renderParts() {
     el.innerHTML = `
       <div class="thumb" title="show in the build view">${p.thumb ? `<img src="${p.thumb}" alt="">` : '<i class="spin"></i>'}</div>
       <div class="pbody">
-        <div class="pname"><i class="swatch" style="background:${p.color}"></i>${esc(p.name)}</div>
+        <div class="pname"><i class="swatch" style="background:${partColor(p.color)}"></i>${esc(p.name)}</div>
         <div class="pmeta"><span class="nowrap">${i.dims.join(' × ')} mm</span>${i.volume_cm3 ? ` · <span class="nowrap">${i.volume_cm3} cm³</span>` : ''}</div>
         <div class="badges">${badges(p)}</div>
         <div class="psum ${ownSettings(p) ? 'own' : ''}">${ruleSummary(p)}</div>
