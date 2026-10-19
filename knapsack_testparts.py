@@ -363,6 +363,32 @@ def robust_parts(out_dir):
     return out
 
 
+# =========================================================================== P-NEST: three frames linked as a set
+def frame_ring(L=120.0, S=50.0, T=6.0, w=6.0):
+    """a closed (watertight) rectangular frame centred at the origin: L along X, S along Y, T thick along Z, bars w
+    wide"""
+    a, b = L / 2.0, S / 2.0
+    ai, bi = a - w, b - w
+    ring = [(-a, -b), (a, -b), (a, b), (-a, b)] + [(-ai, -bi), (ai, -bi), (ai, bi), (-ai, bi)]
+    V = np.array([(x, y, z) for z in (-T / 2.0, T / 2.0) for (x, y) in ring], float)
+    F = []
+    for k in range(4):                     # 0-3 outer bottom, 4-7 inner bottom, 8-11 outer top, 12-15 inner top
+        n = (k + 1) % 4
+        o0, o1, i0, i1 = k, n, 4 + k, 4 + n
+        F += [(o0, i1, o1), (o0, i0, i1), (8 + o0, 8 + o1, 8 + i1), (8 + o0, 8 + i1, 8 + i0),
+              (o0, o1, 8 + o1), (o0, 8 + o1, 8 + o0), (i0, 8 + i1, i1), (i0, 8 + i0, 8 + i1)]
+    m = trimesh.Trimesh(V, np.array(F), process=True)
+    trimesh.repair.fix_normals(m)
+    return m
+
+
+# the rotations of the three frames (columns: where the frame's X, Y, Z go): A long X / thin Z, B long Y / thin X,
+# C long Z / thin Y - at one centre they hang together like Borromean rings: no two linked, the three linked
+BORROMEAN_R = dict(fA=np.eye(3),
+                   fB=np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+                   fC=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]))
+
+
 REGION_PARTS = {
     # kind: params, picked point / normal, expected region: area range (mm2) and the largest allowed normal spread
     "fillet_box":   (dict(A=60.0, B=40.0, C=30.0, r=6.0), [0, 0, 30], [0, 0, 1],

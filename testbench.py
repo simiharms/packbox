@@ -86,7 +86,8 @@ TB_CHECKS = {
     "NEST-RING": ("Cavity nesting: no ring around a peg - the ring is not threaded onto a spool's shaft, every part "
                   "placed (v4 put it there)", ["USER 2026-10-19", "P-NEST"]),
     "NEST-AUDIT": ("Hand-made layouts: the audit's P-NEST FAILs a cup trapped behind a box's lip and passes it in an "
-                   "open box; knapsack_core.detangle_ok gives a direction or None (open box / lip / ring on a shaft)",
+                   "open box; knapsack_core.detangle_ok gives a direction or None (open box / lip / ring on a shaft); "
+                   "three frames linked as a set (no two linked) fail the engine's final check and the audit",
                    ["USER 2026-10-19", "P-NEST"]),
     "QUOTA-SPIN": ("The level quota of a grouped family does not drop when its copies use a 45 deg Z spin (engine "
                    "level_quota, audit level_need)", ["PB", "HP56 p17"]),
@@ -656,6 +657,25 @@ def nest_audit(out):
                     f"{nc['trapped'] or 'none'}; audit " + "; ".join(f"{r['part']} {r['status']}" for r in st),
                     "the tube's axis (+-" + str(np.round(axis, 3).tolist()) + "), audit PASS",
                     "" if ok else "a part that comes out only along its host's own (non-lattice) axis is judged wrong"))
+    # three frames linked as a set like Borromean rings (knapsack_testparts.frame_ring): every pair comes apart, the three
+    # never do - the engine's final check (nesting_check: not ok, the three stuck) and the audit (a FAIL) must see it
+    P3, T3, c3 = [], [], np.array([75.0, 75.0, 65.0])
+    for k, R in tp.BORROMEAN_R.items():
+        t = pc.Template(name=k, source=k + ".stl", mesh=tp.frame_ring(), qty=1, uid=k)
+        pc.analyze(t)
+        T3.append(t)
+        P3.append(place(t, R, c3))
+    nc = pc.nesting_check(P3)
+    au = pa._Audit(dict(nesting=nc["nested"]), P3, [], T3, s)
+    au.c_nest()
+    st = [r for r in au.rows if r["rule"] == "P-NEST"]
+    ok = (not nc.get("ok", True) and sorted(nc["stuck"]) == ["fA_1", "fB_1", "fC_1"] and not nc["trapped"]
+          and any(r["status"] == "FAIL" and "fA_1" in r["part"] for r in st))
+    rows.append(row("static", "three frames linked as a set", "NEST-AUDIT", "PASS" if ok else "FAIL",
+                    f"nesting_check: ok {nc.get('ok')}, trapped {nc['trapped'] or 'none'}, stuck {nc['stuck'] or 'none'}; "
+                    "audit " + "; ".join(f"{r['part']} {r['status']}" for r in st),
+                    "not ok, the three stuck, no pair trapped; audit FAIL",
+                    "" if ok else "a set of parts locked together (every pair comes apart) is accepted"))
     return rows
 
 

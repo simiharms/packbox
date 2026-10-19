@@ -659,8 +659,9 @@ class _Audit:
         apart along a straight path that keeps the pair's gap requirement - the exact sampled FCL sweep of the engine
         (knapsack_core.sweep_clear) on the audit's own BVH models, over the 26 lattice directions and the axes of both
         parts, the smaller part moving (the relation is symmetric). A pair that cannot is a FAIL (a part behind a lip, a
-        ring around a peg, a closed cavity). The whole layout taken apart part by part, one straight move each, is a
-        stronger property than the rule: WARN when it does not hold. The engine's summary 'nesting' is compared with
+        ring around a peg, a closed cavity). The whole layout must also come apart part by part, one straight move each
+        keeping the gap to the parts still there (the axes of the part and of every part around it): parts that cannot
+        are locked together as a set (three rings linked, no two of them) - a FAIL too. The engine's summary 'nesting' is compared with
         the layout: every copy with NEST_SHARE of its surface inside the convex hull of a larger part
         (knapsack_core.nest_share) is listed with its host and a direction that frees it from the host, keeping the
         gap. Cage contents are enclosed by design (B-CAGE) and left out."""
@@ -694,9 +695,9 @@ class _Audit:
             return cache[key]
 
         def dirs(i, js):
-            big = max(js, key=lambda j: vol[j])
             c_o = np.mean([(G[j]["lo"] + G[j]["hi"]) / 2.0 for j in js], axis=0)
-            return extraction_dirs((G[i]["lo"] + G[i]["hi"]) / 2.0, c_o, [G[big]["R"], G[i]["R"]])
+            return extraction_dirs((G[i]["lo"] + G[i]["hi"]) / 2.0, c_o,
+                                   [G[j]["R"] for j in sorted(js, key=lambda j: (-vol[j], j))] + [G[i]["R"]])
 
         # every pair: the smaller part comes out of the larger one (the same path seen from the other part, reversed)
         trapped, way = [], {}
@@ -711,7 +712,7 @@ class _Audit:
             self.add("P-NEST", G[g]["name"], "FAIL", f"cannot be taken out of {G[h]['name']}",
                      f"a straight path keeping {self.pair_need(g, h):g} mm", "no direction of the 26 lattice directions "
                      "or of the two parts' own axes frees it: closed in, behind a lip, or interlocked")
-        # the whole layout part by part (diagnostic, stronger than the rule)
+        # the whole layout part by part: a set locked together cannot be taken apart, although each pair of it can
         remaining = {k for k in idx if nb[k]}
         while remaining:
             moved = False
@@ -721,11 +722,13 @@ class _Audit:
                     remaining.discard(i); moved = True
             if not moved:
                 break
-        if remaining and not trapped:
-            self.add("P-NEST", ", ".join(G[k]["name"] for k in sorted(remaining)[:4]), "WARN",
-                     f"{len(remaining)} parts not apart with one straight move each", "the layout comes apart part by "
-                     "part (stronger than P-NEST)", "every pair comes apart, but these parts block each other's straight "
-                     "paths: take them out in a combined move")
+        in_pair = {k for gh in trapped for k in gh}
+        if remaining - in_pair:
+            self.add("P-NEST", ", ".join(G[k]["name"] for k in sorted(remaining)[:4]), "FAIL",
+                     f"{len(remaining)} parts cannot be taken apart part by part", "the layout comes apart part by part, "
+                     "one straight move each keeping the gap", "locked together as a set: no part of it comes away from "
+                     "the others along a straight path (26 lattice directions, the parts' own axes), although "
+                     + ("each pair of them does" if not trapped else "not every one of them is trapped in a pair"))
         # nested copies: the audit's own list
         share = {}
         for g in idx:
@@ -736,9 +739,9 @@ class _Audit:
         for (g, h), sh in share.items():
             if sh >= NEST_SHARE and (g not in nested or (vol[h], h) < (vol[nested[g]], nested[g])):
                 nested[g] = h
-        if not trapped:
+        if not trapped and not remaining:
             self.add("P-NEST", "-", "PASS", f"{len(pairs)} pairs of overlapping boxes, {len(nested)} nested copies, "
-                     f"{len(cache)} sweeps", "every pair comes apart keeping its gap",
+                     f"{len(cache)} sweeps", "every pair comes apart keeping its gap, the layout part by part",
                      "; ".join(f"{G[g]['name']} out of {G[h]['name']} along {np.round(way[(g, h)], 2).tolist()}"
                                for g, h in sorted(nested.items())[:6] if (g, h) in way))
         # the engine's report
