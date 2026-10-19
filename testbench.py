@@ -660,6 +660,21 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
         else:
             rows.append(row("api", "job geometry", "API", "INFO" if lenient else "FAIL", "summary has no templates",
                             "summary templates (DESIGN 3.8)", "job geometry not testable"))
+        # the layout editor (v5, knapsack_edit): the packed layout validates with the engine's J; the first copy moved
+        # onto the second is invalid and blocks the exports (409) until the layout is valid again
+        J0 = (js(call("GET", f"/api/job/{jid}")[1]).get("summary") or {}).get("objective", {}).get("J")
+        ev = check("edit validate", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]), ok=lambda d, h: (
+            js(d)["ok"] and abs(js(d)["summary"]["objective"]["J"] - J0) < 1e-3,
+            f"J {js(d)['summary']['objective']['J']} (engine {J0}), {js(d)['timing']['total_ms']} ms"))
+        if ev and len(js(ev)["parts"]) > 1:
+            a, b = js(ev)["parts"][:2]
+            d_ = [(b["lo"][k] + b["hi"][k] - a["lo"][k] - a["hi"][k]) / 2 for k in range(3)]
+            check("edit collision", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[dict(op="move", part=a["name"], d=d_)]),
+                  ok=lambda d, h: (not js(d)["ok"] and a["name"] in js(d)["invalid"], "invalid: " + ", ".join(js(d)["invalid"])))
+            code, data, _ = call("POST", f"/api/job/{jid}/export/png")
+            rows.append(row("api", "edit export blocked", "API", "PASS" if code == 409 else "FAIL", f"export while invalid: {code}",
+                            "409", data[:120].decode("utf-8", "replace")))
+            check("edit valid again", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]), ok=lambda d, h: (js(d)["ok"], ""))
         check("export pdf", "POST", f"/api/job/{jid}/export/pdf",
               ok=lambda d, h: ("url" in js(d), js(d).get("url", "")))
     finally:

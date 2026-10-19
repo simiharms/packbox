@@ -1256,6 +1256,9 @@ class Handler(BaseHTTPRequestHandler):
         job = STATE.jobs.get(job_id)
         if job is None or not job.get("summary"):
             return self._json({"error": "no result"}, 404)
+        if job.get("edit_block"):                       # the layout editor: no export while a part is invalid
+            return self._json({"error": "export blocked: the edited layout has invalid parts ("
+                                        + ", ".join(job["edit_block"][:6]) + ") - move them back or reset"}, 409)
         files = job["summary"].setdefault("files", {})
         if files.get(kind) and Path(files[kind]).exists():
             return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=0))
@@ -1265,9 +1268,6 @@ class Handler(BaseHTTPRequestHandler):
         if not job["placed"] and kind != "pdf":
             return self._json({"error": f"no part was placed - nothing to export as {kind.upper()} "
                                         f"(the PDF report lists the unplaced parts)"}, 409)
-        if job.get("edit_block"):                       # the layout editor: no export while a part is invalid
-            return self._json({"error": "export blocked: the edited layout has invalid parts ("
-                                        + ", ".join(job["edit_block"][:6]) + ") - move them back or reset"}, 409)
         if kind == "pdf":
             try:
                 write_pdf = importlib.import_module("knapsack_report").write_report_pdf
