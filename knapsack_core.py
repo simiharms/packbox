@@ -3321,6 +3321,7 @@ def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
 MERGE_SPAN = 2                      # voxel layers beyond the two levels' own that a level merge tries
 MERGE_LAYERS = 24                   # at most this many near layers per merge (more: the layers around each level)
 MERGE_GLOBAL = 16                   # then up to this many far layers whose room map holds two copies side by side
+MERGE_FLOOR = 10.0                  # s: least budget of the level merge when a grouped family has 3 or more copies
 
 
 def _apply_conflict(M, ab, mask, u0):
@@ -4599,7 +4600,10 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     merge = None
     if placed and any(ctx.part(t)["grouped"] for t in work):
         tmg = time.time()
-        budget = float(np.clip(0.5 * t_pack, 3.0, 15.0))
+        # half the packing time, 3-15 s; at least MERGE_FLOOR for a family of 3+ copies (a merge re-places more than
+        # two copies jointly: the testbench's 12 grouped pin blocks need 4.3 s on a loaded machine, more than 3 s)
+        big = max((sum(1 for p in placed if p.template is t) for t in work if ctx.part(t)["grouped"]), default=0)
+        budget = float(np.clip(0.5 * t_pack, MERGE_FLOOR if big >= 3 else 3.0, 15.0))
         merge = merge_levels(pk, placed, unplaced, ctx, log, cancel, budget=budget)
         pk.timing["merge"] = time.time() - tmg
         if merge["families"]:
