@@ -1,6 +1,12 @@
 # REPORT workstream notes (knapsack_report.py)
 
 ## Progress log
+* v5.0 final (branch v5, the review fixes merged, 2026-10-19): docs/sample_report.pdf and docs/report_page1-16.png made
+  again with the same command (`--run-time quick --seed 0 --workers 1`, then `pdftoppm -r 80 -png`): 15 / 16 placed
+  (F_lower_leg_4 left out: the job is over-full), height 277.2 mm, 147.5 s, mean HP penalty 1.07, no copy relaxed,
+  16 pages. The audit's P-NEST row now also takes the whole layout apart part by part (a set of parts locked together
+  is a FAIL; "every pair comes apart keeping its gap, the layout part by part"); the example job has no nested parts,
+  so still no "Nested parts" page.
 * v5.0 integration (2026-10-19): docs/sample_report.pdf and docs/report_page1-16.png made again with knapsack 5.0
   (the footer and the PDF metadata say "knapsack 5.0 · rule book 5.0"):
   `python knapsack.py --job example_job.json --run-time quick --seed 0 --workers 1 -o OUT/sample_report
@@ -77,7 +83,8 @@
 ## Measured (4 shared cores, 2026-10-17, v4 engine 7d2a8e3; the sample report again on 2026-10-18)
 | job | pages | time |
 |---|---|---|
-| example_job.json, 16 parts, Quick, v5.0 (docs/sample_report.pdf; automatic budgets, 1 worker, seed 0: 14 / 16 placed, height 278 mm; 2026-10-19) | 16 | 156 s run, ~35 s more for STEP, 3MF and the report |
+| example_job.json, 16 parts, Quick, v5.0 final (docs/sample_report.pdf; automatic budgets, 1 worker, seed 0: 15 / 16 placed, height 277 mm; 2026-10-19) | 16 | 148 s run, ~55 s more for STEP, 3MF and the report |
+| the same at the v5.0 integration (before the review fixes: 14 / 16 placed, height 278 mm) | 16 | 156 s run, ~35 s more for STEP, 3MF and the report |
 | example_job.json, 16 parts, Quick, v4 (automatic budgets, 4 workers, seed 0; strict orientation lock: 15 / 16 placed, height 276 mm; 2026-10-18) | 16 | 149 s run, report included |
 | the same short pack at 7d2a8e3 (before the strict lock: 16 / 16 after the relaxed search, height 278 mm) | 16 | report ~8 s of a 150 s run |
 | 6 grouped plates, 2 brackets, debossed relief, cone in 300 x 220 x 220 | 14 | 6.7 s (build views 2.1 s) |
