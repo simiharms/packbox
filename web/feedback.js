@@ -39,7 +39,8 @@ function build() {
     <div class="row between"><h2 id="flag-title">Rate this run</h2><button type="button" id="flag-close" class="ghost">close</button></div>
     <p id="flag-meta" class="muted small"></p>
     <div id="flag-form">
-      <section><h3>How good is this packing?</h3>
+      <section><h3 id="flag-q">How good is this packing?</h3>
+        <p id="flag-edited" class="muted small hidden">You rate the layout the packer made, before your edits by hand: the learning data keeps the run as it was packed.</p>
         <div class="row"><span class="lstars" role="radiogroup" aria-label="rating" id="flag-stars">${[1, 2, 3, 4, 5].map((n) =>
           `<button type="button" data-n="${n}" role="radio" aria-checked="false" title="${n} – ${WORD[n]} (key ${n})">★</button>`).join('')}</span>
           <span id="flag-word" class="muted small"></span></div></section>
@@ -111,6 +112,10 @@ export async function openFlag() {
   $('flag-form').classList.remove('hidden'); $('flag-done').classList.add('hidden');
   $('flag-meta').textContent = `${s.placed ?? '–'}/${s.requested ?? '–'} parts placed · height ${fmt(s.used_height_mm, 0)} mm`
     + ` · density ${fmt(100 * (s.density?.used ?? s.fill_ratio ?? NaN), 1)} %${s.manual_edits?.n_moves ? ' · layout edited by hand' : ''} · job ${cur.id}`;
+  // a saved edit: the rating is stored for the packer's layout (knapsack_learn.flag_run on the logged run), say so
+  const edited = !!s.manual_edits?.n_moves;
+  $('flag-q').textContent = edited ? 'How good is the packer\'s layout?' : 'How good is this packing?';
+  $('flag-edited').classList.toggle('hidden', !edited);
   $('flag-share').classList.add('hidden');
   paint();
   dlg.showModal();

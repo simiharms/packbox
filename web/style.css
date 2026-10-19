@@ -930,5 +930,6 @@ a.lbtn:hover { color: var(--ink); }
 .flag-foot { position: sticky; bottom: -20px; z-index: 1; margin: 18px -28px -20px; padding: 12px 28px 20px; background: var(--sheet);
   border-top: 1px solid var(--line-2); }
 #flag-err { margin: 0 auto 0 0; }
+#flag-edited { margin: -2px 0 8px; }
 #flag-local { margin: 14px 0 0; }
 #flag-done p { margin: 14px 0 0; }
