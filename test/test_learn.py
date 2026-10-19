@@ -389,13 +389,20 @@ class TestMisc(Base):
             kl.demo_store(d.root, jobs=4)
 
     def test_next_pairs_prefers_flagged_orientation(self):
+        """the pairs of a run flagged for a bad orientation move up the labelling queue; other reasons change nothing"""
         st = self.fresh("np")
-        for r in st.labels("run_flag"):
-            pass
-        jid = self.job_ids(st)[-1]
+        flagged = {r["job"] for r in st.labels("run_flag") if "orientation" in (r.get("reasons") or [])}
+        before = kl.next_pairs(st, 10_000, seed=0)
+        self.assertGreater(len(before), 10)
+        rank = lambda pairs, j: min(i for i, p in enumerate(pairs) if p["job"] == j)
+        jid = next(p["job"] for p in reversed(before) if p["job"] not in flagged)     # a late, unflagged job
+        kl.flag_run(st, jid, rating=2, reasons=["density"])
+        self.assertEqual([(p["job"], p["ia"], p["ib"]) for p in kl.next_pairs(st, 10_000, seed=0)],
+                         [(p["job"], p["ia"], p["ib"]) for p in before])
         kl.flag_run(st, jid, reasons=["orientation"])
-        got = kl.next_pairs(st, 3, seed=0)
-        self.assertTrue(got)
+        after = kl.next_pairs(st, 10_000, seed=0)
+        self.assertEqual(len(after), len(before))
+        self.assertLess(rank(after, jid), rank(before, jid))
 
     def test_cli(self):
         import contextlib
