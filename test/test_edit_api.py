@@ -187,6 +187,15 @@ class EditApiTest(unittest.TestCase):
         d, _ = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=[]))
         self.assertNotIn("manual_edits", d["summary"])
         self.assertAlmostEqual(d["summary"]["objective"]["J"], self.summary["objective"]["J"], places=3)
+        # the learning data: the reset withdraws the saved edit (a newer layout_edit without moves), so the store no
+        # longer teaches that the edited layout beats the packed one
+        jid = self.summary.get("learning_job")
+        if jid and hasattr(kl, "label_layout_edit"):
+            self.assertTrue(d["label"], d.get("label_note"))
+            st = kl.Store(ka.LEARN_DIR)
+            mine = [x for x in st.labels("layout_edit") if x["job"] == jid and x["source"] == "result"]
+            self.assertEqual([x["n_moves"] for x in mine], [1, 0])
+            self.assertFalse([r for r in kl._build_rows(st)[0] if r["kind"] == "edit" and r["job"] == jid])
 
     def test_3_restored_job_cannot_be_edited(self):
         job = ka.STATE.jobs[self.job]

@@ -743,7 +743,9 @@ def label_layout_edit(store, job_id, original, edited, moves, note="", source="r
     label kind layout_edit. original / edited = {"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx",
     "ty", "tz"}, ...], "objective": summary.objective}; moves = the editor's moves (kept small). For training the
     edited layout beats the original as a build pair over BUILD_TERMS (objective.terms_raw), when both have the same
-    J0 and J1. The job must be in the store. Returns the label id."""
+    J0 and J1 - only the newest edit of a job and source counts: an edit saved again replaces the earlier one, and an
+    edit without moves (the Result step's reset to the packed layout) withdraws it. The job must be in the store.
+    Returns the label id."""
     store = as_store(store)
     rec = store.job(job_id) if _id_ok(job_id) else None
     if rec is None:
@@ -919,6 +921,16 @@ def _edit_pair(r):
                 job_b=str(r.get("job")), part="", d=float(np.abs(x).sum()))
 
 
+def _newest_edits(labels):
+    """(job, source) -> its newest layout_edit label: a run edited and saved again counts once, with its newest edit,
+    and an edit without moves (the Result step's reset to the packed layout) withdraws the earlier ones"""
+    out = {}
+    for r in labels:
+        if r.get("kind") == "layout_edit":
+            out[(str(r.get("job")), str(r.get("source")))] = r
+    return out
+
+
 def _newest(labels, kind, rated=False):
     """job -> its newest label of a kind (a build rated again counts once, with the newest rating); rated: only
     labels with a rating (a later flag without a rating keeps the earlier rating)"""
@@ -938,7 +950,7 @@ def _build_rows(store, labels=None):
     r1, n1 = _rated_rows(store, _newest(lab, "build"), "build", recs)
     r2, n2 = _rated_rows(store, _newest(lab, "run_flag", rated=True), "flag", recs)
     edits = [r for r in lab if r.get("kind") == "layout_edit"]
-    r3 = _finite_rows([p for p in map(_edit_pair, edits) if p is not None])
+    r3 = _finite_rows([p for p in map(_edit_pair, _newest_edits(edits).values()) if p is not None])
     r1, r2 = _finite_rows(r1), _finite_rows(r2)
     _job_groups(r1 + r2 + r3)
     return r1 + r2 + r3, dict(rated_builds=n1, rated_runs=n2, edits=len(edits), edit_pairs=len(r3),
@@ -1534,7 +1546,8 @@ TABLE_DOC = {
         ("dJ", "float", "J units", "J_edit - J_orig"),
         ("J0_orig", "float", "J units", "J0 of the packer's layout"), ("J0_edit", "float", "J units", "J0 edited"),
         ("J1_orig", "float", "J units", "J1 of the packer's layout"), ("J1_edit", "float", "J units", "J1 edited"),
-        ("pair", "bool", "", "usable as a build pair (raw terms, same J0 and J1, a difference in BUILD_TERMS)"),
+        ("pair", "bool", "", "a build pair in training: the newest edit of its job and source (a later one, or a reset "
+                             "without moves, replaces it), raw terms, the same J0 and J1, a difference in BUILD_TERMS"),
         ("dterm_<k>", "float", "J units", "raw build-score term k, edited - original (objective.terms_raw)"),
     ],
 }
@@ -1790,6 +1803,7 @@ class Dataset:
 
     def _edits(self):
         rows = []
+        newest = {id(r) for r in _newest_edits(self.labels).values()}
         for r in self.labels:
             if r.get("kind") != "layout_edit":
                 continue
@@ -1803,7 +1817,7 @@ class Dataset:
                        J_orig=jb, J_edit=ja, dJ=ja - jb if ja is not None and jb is not None else None,
                        J0_orig=_f((b.get("tiers") or {}).get("J0")), J0_edit=_f((a.get("tiers") or {}).get("J0")),
                        J1_orig=_f((b.get("tiers") or {}).get("J1")), J1_edit=_f((a.get("tiers") or {}).get("J1")),
-                       pair=_edit_pair(r) is not None)
+                       pair=id(r) in newest and _edit_pair(r) is not None)
             for k in sorted(set(ta) | set(tb)):
                 row[f"dterm_{k}"] = _f(float(ta.get(k, 0.0)) - float(tb.get(k, 0.0)))
             rows.append(row)

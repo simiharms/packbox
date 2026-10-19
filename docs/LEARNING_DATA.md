@@ -117,10 +117,12 @@ and in a central store `install`. Notes and comments are cut at 500 / 1000 chara
 | `print` | Learning view, *Print feedback* | `part`, `copy`, `ok`, `defects` (`DEFECTS`), `note` | within a part: a copy that printed well beats a copy in another orientation whose defects point to terms the two orientations differ in |
 | `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds of one install: the higher rating beats the lower |
 | `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment` | build pairs among the rated runs of one install (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
-| `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's |
+| `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's (the newest edit of a job and source; an edit without moves withdraws the earlier ones) |
 
 The newest rating of a job counts (a run rated again counts once; a later flag without a rating keeps the earlier
-rating). Labels are written by `label_pair`, `label_print`, `label_build`, `flag_run(store, job_id, rating=None,
+rating), and so does the newest layout edit of a job and source: a run edited and saved again counts once, and saving
+the packed layout again in the Result step (*Save* with no moves after a saved edit) stores a `layout_edit` without
+moves that withdraws the earlier edits (it forms no pair). Labels are written by `label_pair`, `label_print`, `label_build`, `flag_run(store, job_id, rating=None,
 reasons=(), comment="")` and `label_layout_edit(store, job_id, original, edited, moves, note="", source="result")`;
 each checks its input and returns the label id.
 
@@ -382,7 +384,7 @@ code in step.
 | `J0_edit` | float | J units | J0 edited |
 | `J1_orig` | float | J units | J1 of the packer's layout |
 | `J1_edit` | float | J units | J1 edited |
-| `pair` | bool |  | usable as a build pair (raw terms, same J0 and J1, a difference in BUILD_TERMS) |
+| `pair` | bool |  | a build pair in training: the newest edit of its job and source (a later one, or a reset without moves, replaces it), raw terms, the same J0 and J1, a difference in BUILD_TERMS |
 | `dterm_<k>` | float | J units | raw build-score term k, edited - original (objective.terms_raw) |
 <!-- schema:end -->
 

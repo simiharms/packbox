@@ -182,6 +182,27 @@ class TestEdit(Base):
         self.assertGreaterEqual(c["edit_pairs"], 1)
         self.assertEqual(c["units"], c["rated_builds"] + c["rated_runs"] + c["edit_pairs"])
 
+    def test_newest_edit_counts(self):
+        """a run edited and saved twice, then reset to the packed layout: only the newest edit of a job and source
+        counts - after the reset (an edit without moves) the store teaches nothing about that run"""
+        st = self.fresh("edit_newest")
+        jid = self.job_ids(st)[3]
+        n0 = len(kl._build_rows(st)[0])
+        orig = dict(layout(), objective=objective(jumps=6.0))
+        kl.label_layout_edit(st, jid, orig, dict(layout(10), objective=objective(jumps=4.0)), [dict(n=1)])
+        kl.label_layout_edit(st, jid, orig, dict(layout(20), objective=objective(jumps=3.0)), [dict(n=1), dict(n=2)])
+        rows = [r for r in kl._build_rows(st)[0] if r["kind"] == "edit" and r["job"] == jid]
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(dict(zip(kl.BUILD_TERMS, rows[0]["x"]))["jumps"], 6.0 - 3.0)   # the newest edit
+        tr = kl.label_layout_edit(st, jid, orig, dict(layout(), objective=objective(jumps=6.0)), [], source="training")
+        self.assertEqual(len([r for r in kl._build_rows(st)[0] if r["kind"] == "edit" and r["job"] == jid]), 1)
+        kl.label_layout_edit(st, jid, orig, orig, [])                    # the reset of the Result step
+        self.assertFalse([r for r in kl._build_rows(st)[0] if r["kind"] == "edit" and r["job"] == jid])
+        self.assertEqual(len(kl._build_rows(st)[0]), n0)
+        edits = [e for e in kl.dataset(st).rows("edits") if e["job_id"] == jid]
+        self.assertEqual([e["pair"] for e in edits], [False, False, False, False])
+        self.assertTrue(tr)
+
     def test_edit_without_a_pair(self):
         st = self.fresh("edit2")
         jid = self.job_ids(st)[0]

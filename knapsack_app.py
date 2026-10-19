@@ -709,8 +709,10 @@ def edit_save(job, moves, note=""):
     summary.manual_edits now; STEP / 3MF / PNG / PDF are made again from it when their download is pressed. No moves:
     the packed layout and its summary again. Refused (409) while a part is invalid. A layout_edit label (edited >
     packed, knapsack_learn.label_layout_edit, source 'result') is stored when the learning module has it and the job
-    is logged. Returns (http code, response)."""
+    is logged; a reset after a saved edit stores one without moves, which withdraws the earlier (only the newest edit
+    of a run counts). Returns (http code, response)."""
     lay = job_layout(job)
+    had_edit = bool(job["summary"].get("manual_edits"))
     with job["export_lock"]:
         res = checked(lay, moves)
         if not res["ok"]:
@@ -752,7 +754,7 @@ def edit_save(job, moves, note=""):
         job["log"].append(f"knapsack: layout edited by hand - {len(moves)} moves, J {S['objective']['J']}, "
                           f"height {S['used_height_mm']:.1f} mm" if moves else "knapsack: the packed layout restored")
     label, label_note = None, None
-    if moves:
+    if moves or had_edit:
         try:
             pl = _learn()
             jid = S.get("learning_job")
@@ -760,8 +762,9 @@ def edit_save(job, moves, note=""):
             if not hasattr(pl, "label_layout_edit"):
                 label_note = "not stored as a learning example: this knapsack_learn has no label_layout_edit"
             elif jid and st.job(jid) is not None:
+                orig = lay.label_layout([])
                 with LEARN_LOCK:
-                    label = pl.label_layout_edit(st, jid, lay.label_layout([]), lay.label_layout(moves, S), moves,
+                    label = pl.label_layout_edit(st, jid, orig, lay.label_layout(moves, S) if moves else orig, moves,
                                                  str(note or "")[:NOTE_CAP], source="result")
             else:
                 label_note = "not stored as a learning example: the job is not in the learning data"

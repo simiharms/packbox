@@ -36,7 +36,7 @@ goes over the network. A run whose layout you edited and saved is rated as the p
 the packed layout; the edit is its own `layout_edit` label). A rating trains the build-score multipliers like a rated
 print (pairs among your rated runs with the same J0 and J1, each with the next 32 in time); the orientation pairs of a run flagged for a bad
 orientation are offered for labelling first. A layout you improve by hand (the Result step's layout editor, or a
-training box of the Learning view) is stored as a `layout_edit` label: the edited layout beats the packer's.
+training box of the Learning view) is stored as a `layout_edit` label: the edited layout beats the packer's (the newest edit of a run counts; saving the packed layout again withdraws it).
 
 ## Share with the knapsack team (opt-in)
 
