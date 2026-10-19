@@ -1,0 +1,185 @@
+"""end-to-end test of the learning data platform with the real engine: two simulated installs pack their own parts
+(learning data logged), label orientation pairs (a simulated user with a hidden preference), rate / flag their runs
+and one layout edit, and share them - with consent - through knapsack_share to a local collection server
+(knapsack_collect, on a free port). The server merges them into one central store; a model is trained there with the
+default plugin, evaluated and documented by its model card; the engine packs with it (Settings.use_learned 'on' with
+the central store, and after an install imported and activated the model). About 30 s on one core.
+
+    python -m unittest discover -s test -p "test_learn_e2e.py"
+"""
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import knapsack_collect as kc  # noqa: E402
+import knapsack_core as pc  # noqa: E402
+import knapsack_learn as kl  # noqa: E402
+import knapsack_share as ks  # noqa: E402
+
+TOKEN = "e2e-token-" + "z" * 30
+TRUTH = dict(stair=2.5, top=0.6)        # the simulated users' hidden preference over the rule book
+FAST = dict(attempts=1, workers=1, orient_level="fast", optimizer_evals=20, optimizer_time=8, cs_time=1, compact_time=1,
+            run_time="quick")
+
+
+def pack(store, files, box, use_learned="off", **kw):
+    """a real packing job of (file, qty) into the install's learning store; (summary, placed, unplaced, log)"""
+    ts = []
+    for f, q in files:
+        ts += pc.load_file(REPO / "test" / f, q)
+    s = pc.Settings.from_dict(dict(FAST, box=box, learn_dir=str(store.root), use_learned=use_learned, **kw))
+    out = Path(store.root).parent / f"out_{len(list(Path(store.root).parent.glob('out_*')))}"
+    lines = []
+    summary, placed, unplaced = pc.pack(ts, s, out / "build", preview=False, formats=(), log=lines.append)
+    return summary, placed, unplaced, lines, s
+
+
+def truth_pen(w, terms):
+    return sum(float(w.get(k, 0.0)) * TRUTH.get(k, 1.0) * float(terms.get(k, 0.0)) for k in kl.ORIENT_TERMS) + \
+        3.0 * sum(float(terms.get(k, 0.0)) for k in kl.L1_TERMS)
+
+
+def label_pairs(store, n, seed):
+    """the simulated user labels n pairs of next_pairs: the orientation with the lower hidden-truth penalty wins"""
+    done = 0
+    for p in kl.next_pairs(store, n, seed=seed):
+        rec = store.job(p["job"])
+        w = next(q for q in rec["parts"] if q["key"] == p["part"])["weights"]
+        a, b = truth_pen(w, p["terms_a"]), truth_pen(w, p["terms_b"])
+        if abs(a - b) < 1e-6:
+            continue
+        kl.label_pair(store, p, "a" if a < b else "b")
+        done += 1
+    return done
+
+
+def layout_of(summary):
+    rows = [r for r in summary.get("parts") or [] if r.get("placed")]
+    return [dict(name=r["part"], template=r["source"], **{k: r[k] for k in kl.EDIT_KEYS}) for r in rows]
+
+
+class TestEndToEnd(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kl_e2e_"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = {k: v for k, v in os.environ.items() if k not in ("KNAPSACK_SHARE_URL", "KNAPSACK_SHARE_TOKEN",
+                                                                 "KNAPSACK_LEARN_DIR")}
+        p = mock.patch.dict(os.environ, env, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(ks, "PROGRAM_FILE", self.tmp / "none" / "knapsack_share.json")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_two_installs_to_engine(self):
+        central = self.tmp / "central"
+        log = []
+        srv = kc.make_server(central, TOKEN, port=0, log=log.append)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        installs = {}
+        plan = dict(
+            a=dict(files=[("F_clamp_ring.stl", 2), ("F_upper.stl", 1)], box=[220, 180, 140], quality=0.5,
+                   label_parts=["F_upper.stl"], rating=2, reasons=["orientation", "density"],
+                   comment="the upper sits badly"),
+            b=dict(files=[("F_clamp_ring.stl", 2)], box=[220, 180, 140], quality=0.8, label_parts=["F_lid_stem.stl"],
+                   rating=4, reasons=[], comment=""))
+        for name, p in plan.items():
+            st = kl.Store(self.tmp / name / "learning")
+            ks.set_config(st.root, url, TOKEN)                       # the share_url / share_token setting
+            summary, placed, unplaced, _, s = pack(st, p["files"], p["box"], quality=p["quality"])
+            jid = summary["learning_job"]
+            self.assertIsNotNone(st.job(jid), "the packing job is logged as learning data")
+            self.assertEqual(len(st.job(jid)["parts"]), len(p["files"]))
+            if p["label_parts"]:                                     # 'Label the current parts' of the Learning view
+                ts = [t for f in p["label_parts"] for t in pc.load_file(REPO / "test" / f, 1)]
+                kl.log_parts(ts, s, name="parts", store=st)
+            self.assertGreaterEqual(label_pairs(st, 16, seed=len(name)), 12)
+            # the Result step: Rate / flag this run (stored at once), with consent shared
+            kl.flag_run(st, jid, rating=p["rating"], reasons=p["reasons"], comment=p["comment"])
+            if name == "b":                                          # a layout edit of the Result step
+                summary["parts"] = pc.report_rows(placed, unplaced, s)
+                orig = dict(parts=layout_of(summary), objective=summary["objective"])
+                ed = json.loads(json.dumps(orig))
+                ed["parts"][0]["tz"] += 2.0
+                ed["objective"]["terms_raw"]["jumps"] = 0.5 * float(ed["objective"]["terms_raw"].get("jumps", 0.0))
+                kl.label_layout_edit(st, jid, orig, ed, [dict(copy=ed["parts"][0]["name"], axis="z", mm=2.0)],
+                                     note="smoother start")
+            self.assertEqual(ks.share_jobs(st.root, [jid], consent=False)["state"], "error")   # never without consent
+            r = ks.share_jobs(st.root, all_unsent=True, consent=True,
+                              app=dict(knapsack=pc.__version__, rulebook=kl.pr.RULEBOOK_VERSION))
+            self.assertEqual(r["state"], "sent", r)
+            installs[name] = (st, jid, ks.install_id(st.root))
+
+        # the central store: both installs, parts deduplicated by content, every job and label once
+        cs = kc.status(central)
+        sa, sb = installs["a"][0], installs["b"][0]
+        self.assertEqual(cs["installs"], 2)
+        self.assertEqual(cs["jobs"], sa.n_jobs() + sb.n_jobs())
+        self.assertEqual(cs["labels"], len(sa.labels()) + len(sb.labels()))
+        meshes = {f.name for st in (sa, sb) for f in st.root.joinpath("parts").glob("*.stl")}
+        self.assertEqual(cs["parts"], len(meshes))                   # the clamp ring of both installs: stored once
+        self.assertLess(cs["parts"], sum(len(list(st.root.joinpath("parts").glob("*.stl"))) for st in (sa, sb)))
+        self.assertEqual(cs["submissions"], 2)
+        self.assertEqual(cs["labels_by_kind"].get("run_flag"), 2)
+        self.assertEqual(cs["labels_by_kind"].get("layout_edit"), 1)
+        cst = kl.Store(central)
+        for name, (st, jid, iid) in installs.items():
+            self.assertEqual(cst.job(jid)["install"], iid)           # provenance: the random install id
+        self.assertFalse(any("127.0.0.1" in line for line in log))
+        # nothing new: a second share sends nothing
+        self.assertEqual(ks.share_jobs(sa.root, all_unsent=True, consent=True)["state"], "nothing")
+
+        # the data scientist's view of the merged store
+        ds = kl.dataset(cst)
+        n = ds.counts()
+        self.assertEqual(n["jobs"], cs["jobs"])
+        self.assertEqual(n["flags"], 2)
+        self.assertEqual({r["install"] for r in ds.rows("jobs")}, {i[2] for i in installs.values()})
+        flags = {r["job_id"]: r for r in ds.rows("flags")}
+        self.assertTrue(flags[installs["a"][1]]["reason_orientation"])
+        self.assertEqual(n["edits"], 1)
+
+        # train on the central store (default plugin), evaluate, model card
+        m = kl.train(cst, log=lambda s_: None)
+        self.assertIsNotNone(m, "enough labels for a model")
+        self.assertEqual(m["plugin"]["name"], "bradley_terry")
+        self.assertTrue(m["orient"])
+        self.assertTrue(all(kl.BOUNDS[0] <= v <= kl.BOUNDS[1] for v in m["orient"].values()))
+        if "stair" in m["orient"]:                                   # the users dislike stair-stepping more
+            self.assertGreaterEqual(m["orient"]["stair"], 1.0)
+        card = cst.card(m["version"])
+        self.assertEqual(card["data"]["installs"], 2)
+        self.assertIn("evaluation", card)
+        ev = m["evaluation"]["orient"]
+        self.assertGreaterEqual(ev["n"], kl.MIN_PAIRS)
+
+        # the engine reads the model: packing with the central store's newest model ...
+        summary, placed, _, lines, _ = pack(cst, [("F_clamp_ring.stl", 1)], [220, 180, 140], use_learned="on",
+                                            learn_log=False)
+        self.assertEqual(summary["learned"]["version"], m["version"])
+        self.assertEqual(summary["learned"]["orient"], m["orient"])
+        self.assertTrue(any(f"learned weight multipliers v{m['version']} in use" in x for x in lines))
+        self.assertEqual(summary["placed"], 1)
+        # ... and on an install that imported and activated it (Settings.use_learned 'auto')
+        imp = kl.import_model(sa, central / "model.json")
+        sa.set_active(True)
+        lw = kl.learned_weights(pc.Settings.from_dict(dict(learn_dir=str(sa.root), use_learned="auto")))
+        self.assertEqual((lw["version"], lw["orient"], lw["build"]), (imp["version"], m["orient"], m["build"]))
+        self.assertTrue(all(math.isfinite(v) for v in lw["orient"].values()))
+
+
+if __name__ == "__main__":
+    unittest.main()
