@@ -37,6 +37,26 @@ consent, a data platform for the knapsack team's data scientist). No tool of v4 
 * **Together** (integration): the result step has one *Review this run* card (edit layout, rate / flag); the nested
   parts are shown in the result panel, the editor and the PDF report; *Parts inside cavities* is a Build-step setting;
   knapsack and its rule book are version 5.0.
+* **After the review** (2026-10-19; three reviews - engine, UI, learning - and their fixes, merged into 5.0):
+  * engine (E1-E3): the whole layout must come apart part by part - parts locked together as a set (three frames
+    hung like Borromean rings, every pair of them comes apart) are invalid in the final check, the layout editor
+    (also its draft summary) and the audit; grouped copies and the level merge use the cavities at the tight spacing
+    (an open box with four grouped cups: one level, where 5.0 before the review made two); the optimizer's coarse
+    decoder no longer tests the way out, which had closed ways the exact test leaves open (Quick placed 14 of 16
+    more often than v4);
+  * UI (UI-1..UI-8): every part colour slot shows its theme step in the cards and the 3D views (the server's colours
+    are 8-bit truncated); closing the editor (or leaving / reloading the page) ends the export block of an unsaved
+    invalid draft, and while it holds it covers every download, also by keyboard; unsaved moves are never dropped
+    without a word; the training box has the result's view tools; an invalid part is hatched as well as red; the Rate
+    / flag dialog keeps its buttons on screen and says, after a saved edit, that it rates the packer's layout;
+  * learning (RL-1..RL-13): the collection server and every merge check value ranges, term names and 64-bit
+    integers, an orientation label must fit its job record and is scored from it, and one pair cannot outweigh the
+    rest - a hostile submission can no longer poison or wipe the central model; merges follow the server's rules
+    (install ids, conflicting job ids); rated runs pair within one install and a window in time (pairs grow with N,
+    not N²); job ids have a random part; a job packed with a model logs rule-book build terms; only the newest layout
+    edit of a run counts (a reset withdraws it); a rating saved without consent is never sent; cross-validation keeps
+    a job's build pairs in one fold; Parquet column types come from the documentation; the zip entry count, the
+    upload time and the outbox retry delay are bounded.
 
 ## What v4 changed
 
@@ -206,8 +226,13 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   test is off (2026-10-19, Quick, time mode, seeds 0 / 1 / 2, this branch and v4 back to back): 15 / 15 / 15 of 16 in
   150 / 152 / 146 s, v4 15 / 15 / 14 in 152 / 143 / 152 s; every one of these layouts passes the final detangling
   check. Earlier v4 layouts do not always: v4's 15 / 16 with 24 evaluations on seed 0, and two of its 14 / 16 runs in
-  time mode, have an F_upper that cannot be taken out of an F_lower_leg. `--optimizer-evals N` makes a run
-  reproducible; Normal is the default.
+  time mode, have an F_upper that cannot be taken out of an F_lower_leg. Final 5.0 (branch v5 with every review fix,
+  2026-10-19, time mode, 1 worker, one run after the other): Quick seeds 0 / 1 / 2 placed 15 / 15 / 14 of 16 in
+  148 / 149 / 155 s, Normal seed 0 15 / 16 in 296 s; every layout passes the final detangling check (43-51 pairs, none
+  trapped, none locked as a set), none has a nested part. Seed 2's 14 is the coarse / exact gap below: its relaxed
+  step's optimizer reached 15 / 16 on the coarse grid (20 evaluations in the first optimizer, 52 in the step), the
+  full-resolution decode did not keep it - the spread v4 shows as well (15 / 15 / 14 back to back).
+  `--optimizer-evals N` makes a run reproducible; Normal is the default.
 * Compaction can overrun its time budget by up to ~40 % (one ruin & recreate move re-places several parts).
 * The optimizer's coarse decoder (2x coarser grid, voxel check only, expected gaps) can place more copies than the
   full-resolution decode of the same solution, which tries every locked orientation of a copy before it leaves the

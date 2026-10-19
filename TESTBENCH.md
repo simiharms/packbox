@@ -17,7 +17,7 @@ python testbench.py --profile quick --api            # + smoke test of the app e
 python testbench.py --profile quick --jobs parts,issue,region   # only the checks that do not pack (~30 s; with the
                                                      # default profile standard: every class in 3 formats, minutes)
 python knapsack_testparts.py -o parts_out             # generate the test parts and verify their analysis
-python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 packages (~1.5 min, below)
+python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 packages (~2.5 min, below)
 ```
 
 **New in 5.0** (each is described below):
@@ -31,10 +31,13 @@ python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 
   tube).
 * **api**: the layout editor (validate the packed layout, a collision that blocks the exports with 409, valid again),
   rate / flag the run (`run_flag` label) and the sharing status - 17 endpoint checks.
-* **Unit tests** in `test/` (not part of `testbench.py`): `test_edit.py` (17) and `test_edit_api.py` (4) - the layout
+* **Unit tests** in `test/` (not part of `testbench.py`; 88 in all): `test_edit.py` (17) and `test_edit_api.py` (5) - the layout
   editor: the unedited layout reproduces the engine's figures, moves, turns, the cage as one part, collisions, a part
   inside a solid, the engine's detangling test and the nested parts as the engine lists them, the writers and the
-  audit on an edited layout, the app endpoints and the training box; `test_learn.py` (26) - flags, layout-edit labels,
+  audit on an edited layout, the app endpoints (closing the editor lifts the export block of an invalid draft) and the
+  training box; `test_nest.py` (5) - three frames linked as a set (every pair comes apart, the three never do) fail the
+  engine's final check, the audit and the editor's validation, with and without the engine's take-apart order;
+  `test_learn.py` (26; its Parquet test needs pyarrow) - flags, layout-edit labels,
   the dataset tables, exports, merging, model plugins, evaluation and model cards, hostile labels; `test_share_collect.py` (31) -
   the share client (consent, outbox, retries) and the collection server (token, size and time limits, zip-slip,
   schema and value checks, merging, provenance), the app's flag and share endpoints; `test_learn_e2e.py` (4) - two

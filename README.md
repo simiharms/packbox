@@ -48,25 +48,31 @@ packer - without losing any tool of 4.0.
   the direction to take them out. Build step ▸ *Parts inside cavities* (on by default).
 * **Edit layout.** After packing and before exporting, move parts by hand in the Result step: click a part, move it
   with the X / Y / Z arrow buttons or the keys, turn it 90° about Z, undo / redo, reset. Every move is checked on the
-  server like the final check (box clearances, gaps, detangling); a part that breaks one turns red with the reason,
-  and export waits until the layout is valid and saved. The figures of the result panel follow every move, the
-  exports and the PDF report (with its audit) use the edited layout.
+  server like the final check (box clearances, gaps, detangling - also of parts locked together as a set); a part
+  that breaks one turns red, hatched, with the reason, and export waits until the layout is valid and saved. The
+  figures of the result panel follow every move, the exports and the PDF report (with its audit) use the edited
+  layout. Moves you have not saved are never dropped without a word, and closing the editor ends the export block of
+  an unsaved draft.
 * **Training box.** The same editor opens a logged build of the Learning view (Print feedback ▸ a build ▸ *Open as
-  training box*): arrange it by hand and save it as a learning example (your layout counts as better than the packed
-  one).
+  training box*): arrange it by hand, with the view tools of the result (views, Fit, X-ray, Section), and save it as
+  a learning example (your layout counts as better than the packed one).
 * **Rate / flag a run.** Next to *Edit layout*, rate the run 1-5, flag what is wrong (bad orientation, bad packing
   density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other) and comment. It is
-  stored at once as learning data on your computer.
+  stored at once as learning data on your computer. After a saved layout edit the dialog says that you rate the
+  packer's layout (your edit is its own learning example).
 * **Share with the knapsack team (opt-in).** When the knapsack team has given you a collection server, the Rate /
   flag dialog offers to send the run. It says plainly what is sent (the part geometry, the job settings, the layout,
-  your labels) and sends only when you tick the consent box, every time; offline the run waits in an outbox and is
-  retried. Off by default; nothing leaves your computer without that box.
+  your labels) and sends only when you tick the consent box, every time; a rating saved without the tick stays on
+  your computer for good. Offline the run waits in an outbox and is retried. Off by default; nothing leaves your
+  computer without that box.
 * **Collection server and data platform.** `knapsack_collect.py` (standard library only) receives the submissions
-  behind HTTPS (token, size limits, safe unpacking, schema checks, a random install id as the only provenance) and
-  merges them into a central learning store. `knapsack_learn.py` is a data platform for a data scientist: dataset
-  tables (pandas DataFrames when pandas is installed), CSV / JSONL / Parquet export, merging stores, a model plugin
-  interface (the Bradley-Terry model is the default), cross-validated evaluation and a model card per version
-  ([docs/LEARNING_DATA.md](docs/LEARNING_DATA.md), [example notebook](docs/notebooks/learning_quickstart.ipynb)).
+  behind HTTPS (token, size and time limits, safe unpacking, schema and value-range checks, every orientation label
+  checked against its job record, a random install id as the only provenance) and merges them into a central
+  learning store; one hostile label cannot poison or wipe the central model. `knapsack_learn.py` is a data platform
+  for a data scientist: dataset tables (pandas DataFrames when pandas is installed), CSV / JSONL / Parquet export,
+  merging stores (with the server's checks), a model plugin interface (the Bradley-Terry model is the default),
+  cross-validated evaluation and a model card per version ([docs/LEARNING_DATA.md](docs/LEARNING_DATA.md),
+  [example notebook](docs/notebooks/learning_quickstart.ipynb)).
 
 <details><summary>Earlier versions</summary>
 
@@ -429,16 +435,19 @@ testbench contains trap jobs built so that greedy placement fails: two critical 
 
 ### Performance
 
-Measured for v5.0 (the merged branch: cavity nesting, the layout editor, the learning platform) on a shared 4-core
-machine, 2026-10-19, one worker, seed 0, so the times are upper bounds:
+Measured for v5.0 (branch v5: the integrated packages with the fixes of the three reviews) on a shared 4-core
+machine, 2026-10-19, one worker, so the times are upper bounds:
 
 | job | result | time |
 |---|---|---|
-| `example_job.json` (16 parts, 380 × 380 × 284 mm), run time Normal | 15 / 16 placed (F_lower_leg_4 left out: the job is over-full), build height 276 mm, mean HP penalty 1.07, no copy relaxed; no part nested (the parts are too large for each other's cavities): 43 pairs of overlapping boxes checked for detangling, none trapped | 294 s |
-| the same, run time Quick, three runs | 15 / 16 in the first (278 mm, mean HP penalty 1.08, one F_upper copy in a relaxed orientation), 14 / 16 in the next two (278 mm, 1.06, F_upper_3 and F_upper_4 left out: Quick's 20 s optimizer budget evaluated only 12-20 layouts on the loaded machine); 0 nested; `docs/sample_report.pdf` (16 pages) is one of the 14 / 16 runs | 143 / 156 / 158 s (+ 30-50 s for STEP, 3MF and the PDF) |
-| testbench `--profile quick --random 4 --no-files --box 300 220 220 --api` | 3525 checks, 0 FAIL, 0 ERROR, 52 of 52 rule ids judged (P-NEST new), the 5 cavity-nesting traps and NEST-AUDIT, app API 17 of 17; within it the checks without packing (`--jobs parts,issue,region`): 74, all PASS | 373 s |
-| unit tests `python -m unittest discover -s test -p "test_*.py"` (editor, learning, sharing, collection server, end to end) | 65 tests OK | 83 s |
-| layout editor, a 20-part job (rings, stems, uppers, legs, a small-parts cage) | first check of the layout 0.29 s; a 10 mm move 57 ms median, 101 ms for 90 %, 252 ms at most; in the browser 44-93 ms per check | - |
+| `example_job.json` (16 parts, 380 × 380 × 284 mm), run time Normal, seed 0 | 15 / 16 placed (F_lower_leg_4 left out: the job is over-full), build height 275 mm, mean HP penalty 1.06, no copy relaxed; no part nested (the parts are too large for each other's cavities): 44 pairs of overlapping boxes checked for detangling, none trapped, the layout comes apart part by part (1.6 s) | 296 s |
+| the same, run time Quick, seeds 0 / 1 / 2 | 15 / 16, 15 / 16 and 14 / 16 (F_lower_leg_4 left out; on seed 2 also F_lower_leg_3: the relaxed step's optimizer found a 15 / 16 layout on its coarse grid that the full-resolution decode did not keep), height 277 / 275 / 273 mm, mean HP penalty 1.07 / 1.06 / 1.04, no copy relaxed; 0 nested; 43 / 51 / 47 pairs checked, none trapped, none locked as a set; `docs/sample_report.pdf` (16 pages) is the seed-0 run | 148 / 149 / 155 s (+ ~55 s for STEP, 3MF and the PDF) |
+| testbench `--profile quick --random 4 --no-files --box 300 220 220 --api` | 3630 checks, 0 FAIL, 0 ERROR (WARN 250, AMBIG 1), 52 of 52 rule ids judged (P-NEST new), the 6 cavity-nesting traps (NEST-GROUP: the grouped cups on one level in the box) and NEST-AUDIT (three frames locked together as a set FAIL), app API 17 of 17; within it the checks without packing (`--jobs parts,issue,region`): 74, all PASS | 437 s |
+| unit tests `python -m unittest discover -s test -p "test_*.py"` (editor, nesting, learning, sharing, collection server, end to end) | 88 tests OK; the Parquet types test is skipped without pyarrow (it passes with pyarrow 26 / pandas 3.0.6) | 152 s |
+| layout editor, a 20-part job (rings, stems, uppers, legs, a small-parts cage) | first check of the layout 0.39 s; a 10 mm move 74 ms median, 195 ms for 90 %, 698 ms at most (with the test of parts locked together as a set; 57 / 101 / 252 ms before it); a turn 51 ms, a repeated move 37 ms; in the browser 44-93 ms per check (integration) | - |
+
+Before the review fixes (the integration, same machine): Normal 15 / 16 in 294 s; Quick 15 / 16 once and 14 / 16
+twice in 143 / 156 / 158 s; testbench 3525 checks, 0 FAIL, 0 ERROR in 373 s; 65 unit tests.
 
 **After the engine review (2026-10-19).** Quick placed 14 of 16 more often than v4 because the optimizer's coarse
 decoder tested the way out of every part on its coarse grid and closed ways the exact test leaves open; it no longer
@@ -496,11 +505,11 @@ takes 0.2-3 s per part type (a solid 60 mm block is the slowest case, because of
 measured independently of the engine (gaps with FCL, orientations re-scored, fused area from the meshes):
 
 ```
-python testbench.py --profile quick --random 4 --api        # ~6 min: parts, issue map, regions, single and mixed jobs, traps
+python testbench.py --profile quick --random 4 --api        # ~7 min: parts, issue map, regions, single and mixed jobs, traps
                                                              #   (cavity nesting included), app
 python testbench.py --profile standard --random 8           # ~1 h: every part class x goal x quality x material
 python knapsack_testparts.py -o testparts_out                 # generate the parametric test parts and check the analysis
-python -m unittest discover -s test -p "test_*.py"          # ~1.5 min: layout editor, learning data, sharing, collection server
+python -m unittest discover -s test -p "test_*.py"          # ~2.5 min: layout editor, nesting, learning data, sharing, collection server
 ```
 
 It writes `report.html` (rule × status matrix with sources, issues by severity), `results.csv/json` and `jobs.csv`;

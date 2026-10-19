@@ -2,6 +2,13 @@
 
 ## Progress log (newest first)
 
+* **v5.0 final (branch v5, 2026-10-19)** — v5-int with the three review branches merged (engine, UI, learning). The
+  four browser flows pass on it (flow_v5 43/43 with the palette check of UI-1, flow_edit 47/47, flow_main5 43/43,
+  flow_learn5 64/64 with the private rating of RL-12). The screenshots were made again with `shots_v5.py` and compared
+  with docs/ui_v5_*.png: the engine and learning fixes change nothing they show (the only differences are timings,
+  dates and job A's layout, which the Quick run in time mode varies from run to run), so the images of the UI review
+  are kept.
+
 * **v5 review fixes, UI lens (v5-fix-ui, 2026-10-19)** — the findings UI-1..UI-8 of the v5 review.
   * Part colours: the server (`hex_color`) and the GLB writer truncate the palette floats (#2a78d5 for #2a78d6, 6 of 8
     slots), so cards, swatches and 3D views missed the theme step. `viewer.js paletteRef` maps a colour within 2 per
