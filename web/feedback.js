@@ -3,7 +3,8 @@
    collection server is set up for this install (GET /api/share/status: configured) the dialog also offers to send
    the run to the knapsack team: it says plainly what is sent, and only a ticked consent box sends it (knapsack_share;
    offline the submission waits in the outbox and is retried). The hook into the step flow is setFlagJob(id, summary)
-   from app.js showResult and the #flag-btn button of the Result card; the dialog builds its own markup. */
+   from app.js showResult (and after a saved layout edit) and the #flag-btn button of the Result step's review card,
+   next to Edit layout; the dialog builds its own markup. */
 import { $, esc, api, fmt } from './util.js';
 
 const REASONS = {
@@ -110,7 +111,7 @@ export async function openFlag() {
   $('flag-err').textContent = '';
   $('flag-form').classList.remove('hidden'); $('flag-done').classList.add('hidden');
   $('flag-meta').textContent = `${s.placed ?? '–'}/${s.requested ?? '–'} parts placed · height ${fmt(s.used_height_mm, 0)} mm`
-    + ` · density ${fmt(100 * (s.density?.used ?? s.fill_ratio ?? NaN), 1)} % · job ${cur.id}`;
+    + ` · density ${fmt(100 * (s.density?.used ?? s.fill_ratio ?? NaN), 1)} %${s.manual_edits?.n_moves ? ' · layout edited by hand' : ''} · job ${cur.id}`;
   $('flag-share').classList.add('hidden');
   paint();
   dlg.showModal();

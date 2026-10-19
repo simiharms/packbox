@@ -8,7 +8,7 @@ import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neu
 import { initRules, openRules } from './rulesview.js';
 import { initLearn, openLearn } from './learn.js';
 import { setFlagJob } from './feedback.js';
-import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag } from './util.js';
+import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag, wayText } from './util.js';
 
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
 const STEPS = ['parts', 'build', 'run', 'room', 'result'];
@@ -280,9 +280,9 @@ document.querySelectorAll('[data-goto-step]').forEach((b) => (b.onclick = () => 
 
 /* ================================================================== settings: build and run */
 const SETTINGS_IDS = ['bx', 'by', 'bz', 'material', 'profile', 'gap', 'wxy', 'wz', 'wtop', 'dense-gap', 'priority', 'g-look', 'g-accuracy',
-  'g-mechanical', 'quality', 'cage-vol', 'cage-bar', 'cage-gap', 'dense-wall', 'big-part', 'thin-wall',
+  'g-mechanical', 'quality', 'cage-vol', 'cage-bar', 'cage-gap', 'dense-wall', 'big-part', 'thin-wall', 'nest-min',
   'orient', 'search', 'opt', 'attempts', 'workers', 'compact-time', 'csx', 'j1', 'j5', 'peakx', 'meshstep'];
-const CHECK_IDS = ['dense', 'cage', 'relax', 'compact', 'cs'];
+const CHECK_IDS = ['dense', 'cage', 'relax', 'compact', 'cs', 'nest'];
 const SEG_IDS = ['floormode', 'runtime'];
 const segVal = (id) => document.querySelector(`#${id} .on`)?.dataset.v;
 const setSegVal = (id, v) => document.querySelectorAll(`#${id} button`).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
@@ -370,6 +370,7 @@ function gatherSettings() {
     dense_gap: $('dense').checked ? +$('dense-gap').value : 0, dense_wall: +$('dense-wall').value,
     big_part_mm: +$('big-part').value, thin_wall_mm: +$('thin-wall').value,
     cage_small: $('cage').checked, cage_volume: +$('cage-vol').value, cage_bar: +$('cage-bar').value, cage_gap: +$('cage-gap').value,
+    nest_cavities: $('nest').checked, nest_min_cavity_mm: Math.max(0, +$('nest-min').value || 0),
     run_time: segVal('runtime') || 'normal', relax_orientation: $('relax').checked,
     orient_level: $('orient').value, search: $('search').value, optimizer_time: +$('opt').value,
     attempts: Math.max(1, +$('attempts').value || 1), workers: Math.max(0, +$('workers').value || 0),
@@ -442,7 +443,8 @@ function renderJobSummary() {
     ['Box', `${s.box.join(' × ')} mm · ${esc(CFG.rulebook.materials[s.material] || s.material)} · ${esc(s.print_profile)}`],
     ['Distances', `gap ${s.gap} mm · walls ${s.wall_xy} / floor ${s.wall_z} / ceiling ${s.wall_top} mm${s.dense_gap ? ` · dense ${s.dense_gap} mm` : ''}`],
     ['Goals', `${esc(CFG.priorities[s.priority])}: ${GOALS.map((g) => `${Math.round(100 * sh[g])} %`).join(' / ')} · quality ${Math.round(100 * s.quality)} %`],
-    ['Rules', `floor ${s.floor_mode} · copies ${grouped ? `grouped for ${grouped} part type${grouped > 1 ? 's' : ''}, the others scattered` : 'scattered'}`],
+    ['Rules', `floor ${s.floor_mode} · copies ${grouped ? `grouped for ${grouped} part type${grouped > 1 ? 's' : ''}, the others scattered` : 'scattered'}`
+      + ` · ${s.nest_cavities ? `parts inside cavities (openings from ${fmt(s.nest_min_cavity_mm, 0)} mm)` : 'no parts inside cavities'}`],
     ['Run', `${esc(CFG.run_times?.[s.run_time] || s.run_time)} · relaxed orientation ${s.relax_orientation ? 'when a part does not fit' : 'off'}`
       + ` · fused-area limits ${Math.round(100 * s.jump_1mm)} % / 1 mm, ${Math.round(100 * s.jump_5mm)} % / 5 mm, peak ${s.peak_x}×`],
   ];
@@ -852,6 +854,7 @@ function renderPanels(s) {
   renderCS(s);
   renderObjective(s);
   renderGroups(s);
+  renderNesting(s);
   renderConflicts(s);
   $('advice').innerHTML = (s.advice || []).map((a) => `<li>${esc(a).replace(/^(CONFLICT[^:]*:)/, '<b class="bad">$1</b>')}</li>`).join('') || '<li class="muted">–</li>';
   showDensityLabel(s);
@@ -936,6 +939,7 @@ async function saveEdit() {
     const d = await api(`/api/job/${id}/edit/save`, { body: { moves } });
     if (lastResult?.id !== id) return;
     lastResult.s = d.summary; lastResult.view = null;
+    setFlagJob(id, d.summary);                                     // the rating now refers to the saved layout
     editor.markSaved(moves);
     renderPanels(d.summary); renderDownloads(id, d.summary);
     $('edit-msg').className = 'small ok-t';
@@ -1039,6 +1043,29 @@ function renderGroups(s) {
     <p class="muted small">Copies side by side, bottoms in one plane, same orientation up to a Z rotation, not lined up on the same XY coordinates (U-GROUP, P-NOARRAY, HP56 p17).
       A further level only when one is full: each level beyond the needed ones costs a J1 unit of the objective.</p>`;
 }
+/* P-NEST: the copies in the open cavity of a larger part (summary.nesting: host, way out, distance kept on the way) -
+   the packed layout, the editor's draft or a saved edit */
+function renderNesting(s) {
+  const nc = s.nest_check, rows = Array.isArray(s.nesting) ? s.nesting.filter((r) => r && r.copy) : [];
+  $('nest-card').classList.toggle('hidden', !nc && !rows.length);
+  if (!nc && !rows.length) return;
+  const col = (n) => {                                     // the part's card colour (the cage: none)
+    const nm = String(n).replace(/_\d+$/, ''), c = s.colors?.[nm] ?? (s.templates || []).find((x) => x.name === nm)?.color;
+    return c ? `<i class="swatch" style="background:${esc(partColor(c))}"></i> ` : '';
+  };
+  const head = !nc || nc.enabled !== false
+    ? (rows.length ? `<b>${rows.length}</b> part${rows.length > 1 ? 's lie' : ' lies'} in the open cavity of a larger part; each comes out of its host along a straight path that keeps the part gap.`
+      : 'No part lies in the cavity of another.')
+    : 'Parts inside cavities are off for this run (Build step): open cavities stayed closed while packing.';
+  const chk = nc ? `<p class="muted small">${nc.edited ? 'Edited by hand: ' : ''}${nc.pairs ?? 0} pair${nc.pairs === 1 ? '' : 's'} of parts with overlapping boxes checked exactly (a sampled FCL sweep along straight paths); `
+    + `${nc.trapped?.length ? `<span class="bad">cannot come apart: ${nc.trapped.map((x) => esc(x.join(' / '))).join(', ')}</span>` : 'none trapped'}`
+    + `${nc.removed?.length ? ` · <span class="bad">left out because they could not be taken out: ${nc.removed.map(esc).join(', ')}</span>` : ''}`
+    + `${nc.enabled !== false && nc.min_cavity_mm != null ? ` · cavities behind openings narrower than ${fmt(nc.min_cavity_mm, 0)} mm count as closed` : ''}.</p>` : '';
+  $('nesting').innerHTML = `<p class="small">${head}</p>${rows.length ? `<table class="tbl"><tr><th>part</th><th>lies in</th><th>take out towards</th><th>distance on the way</th></tr>${rows.map((r) => `<tr>
+    <td class="nowrap">${col(r.copy)}${esc(r.copy)}</td><td class="nowrap">${col(r.host)}${esc(r.host)}</td>
+    <td>${r.direction ? `<b>${esc(wayText(r.direction))}</b>` : '<span class="bad">none</span>'}</td>
+    <td class="nowrap">${r.clearance_mm != null ? `${fmt(r.clearance_mm, 1)} mm` : '–'}${r.required_mm != null ? ` <span class="muted">(≥ ${fmt(r.required_mm, 1)})</span>` : ''}</td></tr>`).join('')}</table>` : ''}${chk}`;
+}
 function renderConflicts(s) {
   const list = s.conflicts_applied, byId = Object.fromEntries(CFG.rulebook.conflicts.map((c) => [c.id, c]));
   if (!Array.isArray(list)) { $('conflicts-applied').innerHTML = '<p class="muted small">This engine version does not report the conflicts it resolved. See Rules ▸ Conflicts for the resolutions.</p>'; return; }
@@ -1110,6 +1137,7 @@ async function init() {
     wtop: d.wall_top, 'dense-gap': d.dense_gap || 10, dense: d.dense_gap > 0, priority: d.priority, 'g-look': e0.look, 'g-accuracy': e0.accuracy,
     'g-mechanical': e0.mechanical, quality: Math.round(d.quality * 100), cage: d.cage_small, 'cage-vol': d.cage_volume, 'cage-bar': d.cage_bar,
     'cage-gap': d.cage_gap, 'dense-wall': d.dense_wall, 'big-part': d.big_part_mm, 'thin-wall': d.thin_wall_mm, orient: d.orient_level,
+    nest: d.nest_cavities ?? true, 'nest-min': d.nest_min_cavity_mm ?? 15,
     search: d.search, opt: d.optimizer_time, attempts: d.attempts, workers: d.workers, compact: d.compact, 'compact-time': d.compact_time,
     cs: d.cross_section, csx: d.cs_extra_height, j1: Math.round(100 * (d.jump_1mm ?? 0.4)), j5: Math.round(100 * (d.jump_5mm ?? 0.25)),
     peakx: d.peak_x ?? 1.5, relax: d.relax_orientation ?? true, runtime: d.run_time || 'normal', meshstep: 'tessellated', floormode: d.floor_mode };

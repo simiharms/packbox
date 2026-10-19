@@ -838,7 +838,8 @@ a.lbtn:hover { color: var(--ink); }
 .edit-pad .ep-busy { color: var(--muted); font-variant-numeric: tabular-nums; }
 .edit-pad .ep-keys { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .edit-panel:empty { display: none; }
-.edit-acts { gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.edit-acts { gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+.edit-acts .linkbtn { margin: 0 0 0 auto; }             /* Rate / flag: the quiet end of the review card's actions */
 #edit-msg:empty { display: none; }
 #edit-msg { margin: 10px 0 0; }
 .ok-t { color: var(--ok); }
@@ -850,6 +851,7 @@ a.lbtn:hover { color: var(--ink); }
 .ed-why, .ed-note { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }
 .ed-why { color: var(--bad); }
 .ed-note { color: var(--warn); }
+.ed-nest { margin-top: 6px; }                           /* P-NEST: where the part lies / what it holds */
 .ed-hint { margin: 10px 0 0; }
 .ed-list { list-style: none; margin: 10px 0 0; padding: 0; max-height: 260px; overflow: auto; border-top: 1px solid var(--line); scrollbar-width: thin; }
 .ed-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 8px; align-items: baseline; padding: 5px 4px;

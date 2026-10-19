@@ -68,6 +68,16 @@ export const goalFactor = (pct) => `${pct} % · ×${(pct / 100).toFixed(2)}`;
 export const penaltyWord = (p) => (p < 0.3 ? 'very good' : p < 1 ? 'compromise' : 'rules clearly violated');
 /* the Parts step scores with the learned multipliers the packer uses (X-Learned of the preview, 'learned' of the
    issue map: the model version, empty = the rule book's weights): the labels say so */
+/* an extraction direction (P-NEST) as text: +Z, -X+Y, or the unit vector when it is not a lattice direction (as the PDF
+   report and knapsack_edit.dir_text write it) */
+export function wayText(d) {
+  if (!Array.isArray(d) || d.length !== 3) return '–';
+  const v = d.map(Number), n = Math.max(...v.map(Math.abs)) || 1, u = v.map((x) => x / n);
+  if (u.every((x) => Math.abs(Math.abs(x) - Math.round(Math.abs(x))) < 1e-3)) {
+    return u.map((x, i) => (Math.abs(x) > 0.5 ? `${x > 0 ? '+' : '−'}${'XYZ'[i]}` : '')).join('') || '–';
+  }
+  return `(${v.map((x) => x.toFixed(2)).join(', ')})`;
+}
 export const learnedTag = (v) => (v ? ` · learned weights v${esc(v)}` : '');
 
 /* sliders: the filled part of the track (style.css draws it from --pct). User drags update at once; values set by

@@ -12,7 +12,7 @@
    shown red with its reasons, and the host blocks export / save while any part is invalid. The view moves at once
    (a local prediction); the server's poses replace it when the validation answers (the newest request wins). */
 import { THREE } from './viewer.js';
-import { esc, fmt, store } from './util.js';
+import { esc, fmt, store, wayText } from './util.js';
 
 const STEPS = [1, 5, 10];
 const SHIFT_X = 5;                                  // Shift: 5x the step
@@ -332,10 +332,17 @@ export class LayoutEditor {
     const selHtml = sp ? `<div class="ed-sel${sp.ok ? '' : ' bad'}"><b>${esc(sp.name)}</b>${sp.cage ? ` <span class="muted">(cage with ${sp.members.length - 1} small parts)</span>` : ''}
         <div class="muted small">lowest corner ${pos(sp)} mm${sp.moved ? ` · moved ${shift(sp)}` : ''}${sp.min_gap_mm != null ? ` · nearest part ${fmt(sp.min_gap_mm, 1)} mm${sp.nearest ? ` (${esc(sp.nearest)})` : ''}` : ''}</div>
         ${sp.reasons.length ? `<ul class="ed-why">${sp.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+        ${sp.nested_in ? `<div class="small ed-nest">lies in <b>${esc(sp.nested_in.host)}</b>${sp.nested_in.direction ? ` · comes out towards <b>${esc(wayText(sp.nested_in.direction))}</b>` : ''} <span class="muted">(P-NEST)</span></div>` : ''}
+        ${sp.holds?.length ? `<div class="small ed-nest">holds ${sp.holds.map(esc).join(', ')} in its cavity <span class="muted">(P-NEST)</span></div>` : ''}
         ${sp.notes.length ? `<ul class="ed-note">${sp.notes.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}</div>`
       : '<p class="muted small ed-hint">Select a part: click it in the 3D view or in the list below.</p>';
+    const inside = new Map((res.nested || []).map((r) => [r.copy, r]));           // P-NEST: the parts in a cavity
+    const nestBadge = (p) => {
+      const r = inside.get(p.name);
+      return r ? ` <span class="badge nestb" title="lies in ${esc(r.host)}${r.direction ? `: comes out towards ${esc(wayText(r.direction))}` : ''} (P-NEST)">in ${esc(r.host)}</span>` : '';
+    };
     const rows = res.parts.map((p) => `<li class="ed-row${p.ok ? '' : ' bad'}${p.name === this.sel ? ' on' : ''}" data-u="${esc(p.name)}" tabindex="-1">
-        <span class="ed-st" aria-label="${p.ok ? 'valid' : 'invalid'}">${p.ok ? '✓' : '⚠'}</span><span class="ed-n">${esc(p.name)}${p.out_of_lock ? ' <span class="badge warnb" title="turned out of the orientation lock">lock</span>' : ''}</span>
+        <span class="ed-st" aria-label="${p.ok ? 'valid' : 'invalid'}">${p.ok ? '✓' : '⚠'}</span><span class="ed-n">${esc(p.name)}${p.out_of_lock ? ' <span class="badge warnb" title="turned out of the orientation lock">lock</span>' : ''}${nestBadge(p)}</span>
         <span class="ed-m muted">${p.moved ? esc(shift(p)) : ''}</span>
         ${p.ok ? '' : `<span class="ed-r">${esc(p.reasons[0] || '')}${p.reasons.length > 1 ? ` (+${p.reasons.length - 1})` : ''}</span>`}</li>`).join('');
     const note = res.checks?.nesting === false && res.checks?.nesting_note ? `<p class="muted small">${esc(res.checks.nesting_note)}</p>` : '';

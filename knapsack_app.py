@@ -59,7 +59,7 @@ RUN_TIMES = {"normal": "Normal (up to ~5 min)", "quick": "Quick"}
 SETTINGS_GROUPS = {
     "build": ["box", "material", "print_profile", "gap", "wall_xy", "wall_z", "wall_top", "dense_gap", "priority",
               "emphasis", "floor_mode", "quality", "cage_small", "cage_volume", "cage_bar", "cage_gap", "dense_wall",
-              "big_part_mm", "thin_wall_mm"],
+              "big_part_mm", "thin_wall_mm", "nest_cavities", "nest_min_cavity_mm"],
     "run": ["run_time", "relax_orientation", "orient_level", "search", "attempts", "optimizer_time", "compact",
             "compact_time", "cross_section", "cs_extra_height", "cs_time", "jump_1mm", "jump_5mm", "peak_x", "workers",
             "mesh_in_step"],
@@ -591,7 +591,9 @@ def learning_job(job, pl, st):
         return None
     settings = copy.copy(job["settings"])
     settings.learn_dir = str(st.root)
-    jid = pl.log_job(s, job["placed"], job["templates"], settings, name=job["name"], log=job["log"].append)
+    base = job.get("edit_base")                                    # a saved edit: the record is the packed layout
+    s_log, placed = (base["summary"], base["placed"]) if base and s.get("manual_edits") else (s, job["placed"])
+    jid = pl.log_job(s_log, placed, job["templates"], settings, name=job["name"], log=job["log"].append)
     if jid:
         s["learning_job"] = jid
         remember_learning_job(s)
