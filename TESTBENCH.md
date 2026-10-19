@@ -34,11 +34,12 @@ python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 
 * **Unit tests** in `test/` (not part of `testbench.py`): `test_edit.py` (17) and `test_edit_api.py` (4) - the layout
   editor: the unedited layout reproduces the engine's figures, moves, turns, the cage as one part, collisions, a part
   inside a solid, the engine's detangling test and the nested parts as the engine lists them, the writers and the
-  audit on an edited layout, the app endpoints and the training box; `test_learn.py` (19) - flags, layout-edit labels,
-  the dataset tables, exports, merging, model plugins, evaluation and model cards; `test_share_collect.py` (24) -
+  audit on an edited layout, the app endpoints and the training box; `test_learn.py` (26) - flags, layout-edit labels,
+  the dataset tables, exports, merging, model plugins, evaluation and model cards, hostile labels; `test_share_collect.py` (31) -
   the share client (consent, outbox, retries) and the collection server (token, size and time limits, zip-slip,
-  schema checks, merging, provenance), the app's flag and share endpoints; `test_learn_e2e.py` (1) - two installs pack,
-  label, flag, edit and share to a local collection server, which merges them; a model is trained there and packs.
+  schema and value checks, merging, provenance), the app's flag and share endpoints; `test_learn_e2e.py` (4) - two
+  installs pack, label, flag, edit and share to a local collection server, which merges them; a model is trained there
+  and packs; job ids of one second differ; a job packed with a model logs rule-book build terms.
 
 Options: `--jobs` (comma list: parts, issue, region, single, holistic, trap, robust, random, api), `--random N`
 and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps and the scenarios that need a
