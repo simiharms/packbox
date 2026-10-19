@@ -343,7 +343,8 @@ def flush(root, force=False, now=None, log=None):
                 m["state"] = "rejected"                     # the server refused it: retrying would not help
                 res["rejected"].append(m["id"])
             else:
-                delay = min(BACKOFF[1], BACKOFF[0] * 2 ** (m["attempts"] - 1))
+                # the exponent is capped: 2 ** 1024 does not fit a float, and an outbox entry may wait for months
+                delay = min(BACKOFF[1], BACKOFF[0] * 2 ** min(m["attempts"] - 1, 30))
                 m["next_try"] = now + delay
                 res["failed"].append(m["id"])
                 res["waiting"] += 1

@@ -287,6 +287,23 @@ class TestOutbox(Env):
         self.assertEqual(r["state"], "sent")
         self.assertEqual(kc.status(central)["labels"], n_job())
 
+    def test_backoff_after_many_attempts(self):
+        """the retry delay stays at its longest after any number of attempts (2 ** 1100 is no float)"""
+        st = self.store("ob_many")
+        jid = st.job_files()[0].stem
+        ks.set_config(st.root, f"http://127.0.0.1:{free_port()}", TOKEN)     # offline
+        sid = ks.build_submission(st.root, [jid], consent=True)["id"]
+        f = st.root / "outbox" / f"{sid}.json"
+        m = json.loads(f.read_text())
+        m["attempts"] = 1100
+        f.write_text(json.dumps(m))
+        t0 = time.time()
+        r = ks.flush(st.root, force=True, now=t0)
+        self.assertEqual(r["failed"], [sid])
+        m = json.loads(f.read_text())
+        self.assertEqual(m["attempts"], 1101)
+        self.assertAlmostEqual(m["next_try"], t0 + ks.BACKOFF[1], delta=1)
+
     def test_not_configured_never_sends(self):
         st = self.store("ob1")
         jid = st.job_files()[0].stem
