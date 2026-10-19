@@ -212,6 +212,20 @@
           <div id="unplaced" class="warn hidden"></div>
           <p id="relaxed-note" class="hint small hidden"></p>
         </section>
+
+        <!-- the layout editor (web/editor.js, knapsack_edit): moves by hand after packing, before exporting -->
+        <section class="card" id="edit-card">
+          <div class="row between"><h3>Edit layout</h3><span class="muted">moves after packing</span></div>
+          <p id="edit-intro" class="hint small">Move parts by hand with X / Y / Z arrows before you export. Every move is checked like the final check (box clearances, gaps to the neighbours, detangling); a part that breaks one turns red, and export waits until the layout is valid and saved.</p>
+          <div id="edit-panel" class="edit-panel"></div>
+          <div class="row edit-acts">
+            <button id="edit-btn" class="accent-btn" type="button">Edit layout</button>
+            <button id="edit-save" class="primary hidden" type="button">Save layout</button>
+            <button id="edit-discard" class="ghost hidden" type="button">Discard changes</button>
+            <button id="edit-close" class="ghost hidden" type="button">Close editor</button>
+          </div>
+          <p id="edit-msg" class="small" role="status"></p>
+        </section>
         <section class="card">
           <h3>Downloads</h3>
           <div id="downloads"></div>
@@ -296,6 +310,7 @@
       <span class="seg-mini" id="rp-speed"><button data-v="1">1×</button><button data-v="4">4×</button><button data-v="16">16×</button><button data-v="0">fit</button></span>
       <button id="rp-close" class="icon light" title="close the replay">×</button>
     </div>
+    <div id="edit-pad" class="edit-pad hidden" role="toolbar" aria-label="move the selected part"></div>
     <div id="nav">
       <button id="nav-back" class="stage-btn">◂ Back</button>
       <button id="nav-next" class="primary next">Next ▸</button>
@@ -424,6 +439,29 @@
   <!-- c) model -->
   <section class="ltab" data-ltab="model"><div id="md-body" class="lmodel"></div></section>
   <div id="lt-tip" class="ltip hidden"></div>
+</dialog>
+<!-- ============================================================ training box (Learning > Print feedback > a build; web/training.js) -->
+<dialog id="train-dlg" aria-labelledby="train-title">
+  <div class="row between learn-head">
+    <div><h2 id="train-title">Training box</h2><span id="train-meta" class="muted"></span></div>
+    <div class="row"><button id="train-close" class="ghost" type="button">close</button></div>
+  </div>
+  <div class="tbox">
+    <div class="tview">
+      <div id="train-viewer"></div>
+      <div id="train-label" class="vlabel"></div>
+      <div id="train-busy" class="busy hidden"><i></i>loading the layout …</div>
+      <div id="train-pad" class="edit-pad hidden" role="toolbar" aria-label="move the selected part"></div>
+    </div>
+    <aside class="tside">
+      <p class="hint small">Arrange the logged build by hand until it is better than the packer's layout, then save it as a learning example: the edited layout counts as better than the packed one (a layout-edit label; it stays on this computer).</p>
+      <div id="train-panel" class="edit-panel"></div>
+      <div id="train-figs" class="tfigs"></div>
+      <input id="train-note" type="text" maxlength="500" placeholder="what makes your layout better? (optional)" aria-label="note">
+      <div class="row"><button id="train-save" class="primary" type="button" disabled>Save as learning example</button><button id="train-reset" class="ghost" type="button">Reset</button></div>
+      <p id="train-msg" class="small" role="status"></p>
+    </aside>
+  </div>
 </dialog>
 <script type="module" src="/web/app.js"></script>
 </body>

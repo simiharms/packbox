@@ -1,6 +1,7 @@
 /* knapsack app: step flow Parts -> part popup -> Build -> Run (Execute) -> Build room (live part motion) -> Result */
 import { Viewer, THREE, VIEWS, Thumbnailer, partColor } from './viewer.js';
 import { Motion, Replay } from './motion.js';
+import { LayoutEditor } from './editor.js';
 import { fusedAreaChart, densityGauge, sparkline, barRows, violText } from './charts.js';
 import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued } from './popup.js';
 import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
@@ -52,6 +53,16 @@ let motionJob = null, motionColors = {}, replay = null;
 let viewSeq = 0;
 const viewTicket = () => { const n = ++viewSeq; return () => n === viewSeq; };
 const thumbs = new Thumbnailer();
+/* the layout editor of the Result step (web/editor.js, knapsack_edit): moves by hand after packing. While it is open
+   the result panel shows the draft's figures (lastResult.view); export waits for a valid, saved layout */
+let editJob = null;
+const editor = new LayoutEditor({
+  view, pad: $('edit-pad'), panel: $('edit-panel'), blockText: 'export and save blocked',
+  validate: (moves) => api(`/api/job/${editJob}/edit/validate`, { body: { moves } }),
+  onResult: (res) => { if (lastResult && lastResult.id === editJob) { lastResult.view = res.summary; renderPanels(res.summary); } },
+  onChange: () => syncEdit(),
+  keys: () => step === 'result' && !document.querySelector('dialog[open]'),
+});
 
 function syncTools() {
   $('ortho').classList.toggle('on', view.isOrtho);
@@ -148,7 +159,7 @@ function showTip(hit, ev) {
   if (!hit) return;
   const obj = hit.object, name = obj.name || obj.parent?.name || 'part', kind = view.content.userData.kind;
   const p = partOf(name); if (p?._el) p._el.classList.add('hot');
-  const row = lastResult && kind === 'result' ? (lastResult.s.parts || []).find((x) => x.part === name) : null;
+  const row = lastResult && kind === 'result' ? ((lastResult.view || lastResult.s).parts || []).find((x) => x.part === name) : null;
   let html = `<b>${esc(name)}</b>`;
   const near = row && (row.nearest_part_mm >= 1e5 ? 'none' : `${row.nearest_part_mm} mm`);   // 1e6: the part has no neighbour
   if (row) html += `<br><span class="k">HP penalty</span> ${row.hp_penalty} · <span class="k">nearest part</span> ${near}`
@@ -167,7 +178,7 @@ function showTip(hit, ev) {
 /* ---- section plane */
 let chartCtl = null;
 function areaAt(z) {
-  const cs = lastResult?.s?.cross_section; if (!cs || view.content.userData.kind !== 'result') return null;
+  const cs = (lastResult?.view || lastResult?.s)?.cross_section; if (!cs || view.content.userData.kind !== 'result') return null;
   const k = Math.floor(z / cs.dz_mm); return k >= 0 && k < cs.after.length ? cs.after[k] : null;
 }
 function sectionUI(on, h) {
@@ -182,7 +193,7 @@ function toggleSection(force) {
   const s = view.section;
   s.pinned = force !== undefined ? force : !s.pinned;
   if (s.pinned && !s.h) {
-    const cs = lastResult?.s?.cross_section, b = view.frameBox3();
+    const cs = (lastResult?.view || lastResult?.s)?.cross_section, b = view.frameBox3();
     s.h = cs && view.content.userData.kind === 'result' && cs.metrics_after ? cs.metrics_after.critical_height_mm + 0.5 : (b.min.z + b.max.z) / 2;
   }
   view.applySection();
@@ -228,6 +239,7 @@ function setStep(s) {
   });
   document.querySelectorAll('[data-panel]').forEach((el) => el.classList.toggle('hidden', el.dataset.panel !== s));
   $('room-hud').classList.toggle('hidden', s !== 'room');
+  $('edit-pad').classList.toggle('hidden', !(s === 'result' && editor.active));     // the editor's pad: Result only
   // issue colours belong to the Parts step: the other steps show the parts in their own colours
   $('colormode-group').classList.toggle('hidden', s !== 'parts'); $('hint-i').classList.toggle('hidden', s !== 'parts');
   if (s !== 'parts') { legend.hide(); hideTip(); }
@@ -766,6 +778,7 @@ function renderRoom(d) {
 async function exportFile(id, kind, btn) {
   const label = btn.textContent;
   $('dl-err').textContent = '';
+  if (editBlock()) { $('dl-err').textContent = `⚠ ${editBlock()}`; return; }
   if (kind === 'pdf' && !CFG.pdf) {             // the server answers 501 here: say it without the failing request
     $('dl-err').textContent = '⚠ PDF report not available: the report module (knapsack_report.py) is not installed next to knapsack.';
     return;
@@ -797,6 +810,21 @@ async function showResult(id, s, go) {
   lastResult = { id, s };
   $('result-empty').classList.add('hidden'); $('result-body').classList.remove('hidden');
   $('res-name').textContent = id;
+  if (editor.active && editJob !== id) closeEditor(true);           // another result: the editor of the old one closes
+  lastResult.view = null;
+  renderPanels(s);
+  renderDownloads(id, s);
+  $('res-log').textContent = $('log').textContent;
+  replayFrames = lastFrames?.id === id ? lastFrames.frames.length : s._frames || 0;
+  $('replay-note').textContent = replayFrames ? `${replayFrames} frames recorded: replay how the engine placed and moved the parts.` : 'No part motion was recorded for this job (the engine sends no frames).';
+  syncEdit();
+  syncNav();
+  if (go) setStep('result');
+  else if (step === 'result') await loadResultModel();
+}
+let replayFrames = 0;
+/* the figures of the result panel (a packed result, a saved edit or the editor's draft) */
+function renderPanels(s) {
   const J = s.objective?.J;
   const st = [[`${s.placed}/${s.requested}`, 'parts placed'], [`${fmt(s.used_height_mm, 0)} mm`, 'used height'],
     [`${((s.density?.used ?? s.fill_ratio) * 100).toFixed(1)} %`, 'packing density', DENSITY_HELP],
@@ -815,13 +843,6 @@ async function showResult(id, s, go) {
   $('relaxed-note').classList.toggle('hidden', !rel.length);
   $('relaxed-note').innerHTML = rel.length ? `<b>Relaxed orientation:</b> ${rel.map(esc).join(', ')} – some copies fit in no rule-book orientation, `
     + 'a search with a larger orientation tolerance placed them (fit before orientation rules, L0). Their HP penalty is in the hover tip and the PDF report.' : '';
-  // downloads: STEP / 3MF / PNG / PDF are generated when pressed; the reports are ready
-  const f = s.files || {};
-  const links = [['step', 'STEP assembly', true, 1], ['3mf', '3MF', false, 1], ['pdf', 'PDF report', true, 1], ['png', 'preview PNG', false, 1], ['csv', 'report CSV'], ['json', 'report JSON']];
-  $('downloads').innerHTML = `<div class="dls">${links.map(([k, t, main, lazy]) => (lazy
-    ? `<button class="dl ${main ? 'main' : ''}" data-k="${k}" title="${f[k] ? 'download' : 'generated when pressed'}">${t}${f[k] ? '' : ' ⇣'}</button>`
-    : (f[k] ? `<a class="dl" href="/api/job/${id}/file/${k}">${t}</a>` : ''))).join('')}</div><div id="dl-err" class="bad small"></div>`;
-  $('downloads').querySelectorAll('button.dl').forEach((b) => (b.onclick = () => exportFile(id, b.dataset.k, b)));
   // density against the HP56 targets (K5)
   const strict = (s.parts || []).some((r) => /dense/.test(r.classes || ''));
   $('density').innerHTML = s.density ? `${densityGauge(s.density.used, strict)}
@@ -831,28 +852,101 @@ async function showResult(id, s, go) {
   renderGroups(s);
   renderConflicts(s);
   $('advice').innerHTML = (s.advice || []).map((a) => `<li>${esc(a).replace(/^(CONFLICT[^:]*:)/, '<b class="bad">$1</b>')}</li>`).join('') || '<li class="muted">–</li>';
-  $('res-log').textContent = $('log').textContent;
-  const nfr = lastFrames?.id === id ? lastFrames.frames.length : s._frames || 0;
-  $('replay-btn').disabled = !nfr;
-  $('replay-note').textContent = nfr ? `${nfr} frames recorded: replay how the engine placed and moved the parts.` : 'No part motion was recorded for this job (the engine sends no frames).';
   showDensityLabel(s);
-  syncNav();
-  if (go) setStep('result');
-  else if (step === 'result') await loadResultModel();
+  if (view.content.userData.kind === 'result') setLabel(resultLabel(s, !!lastResult?.view));
+}
+/* the label of the result view: a saved edit says so; the editor's draft is not saved yet */
+const resultLabel = (s, draft = false) => `<b>Result${draft ? ' — layout editor (not saved)' : s.manual_edits?.n_moves ? ' (edited by hand)' : ''}</b> — ${s.placed}/${s.requested} parts · min gap ${fmt(s.min_gap_mm, 1)} mm · height ${fmt(s.used_height_mm, 0)} mm · ${esc(s.priority_text || '')}`;
+/* downloads: STEP / 3MF / PNG / PDF are generated when pressed (from the saved layout); the reports are ready */
+function renderDownloads(id, s) {
+  const f = s.files || {};
+  const links = [['step', 'STEP assembly', true, 1], ['3mf', '3MF', false, 1], ['pdf', 'PDF report', true, 1], ['png', 'preview PNG', false, 1], ['csv', 'report CSV'], ['json', 'report JSON']];
+  $('downloads').innerHTML = `<div class="dls">${links.map(([k, t, main, lazy]) => (lazy
+    ? `<button class="dl ${main ? 'main' : ''}" data-k="${k}" title="${f[k] ? 'download' : 'generated when pressed'}">${t}${f[k] ? '' : ' ⇣'}</button>`
+    : (f[k] ? `<a class="dl" href="/api/job/${id}/file/${k}">${t}</a>` : ''))).join('')}</div><div id="dl-block" class="small hidden" role="status"></div><div id="dl-err" class="bad small"></div>`;
+  $('downloads').querySelectorAll('button.dl').forEach((b) => (b.onclick = () => exportFile(id, b.dataset.k, b)));
 }
 let loadedResult = null;
 async function loadResultModel() {
   if (!lastResult) return;
   legend.hide();
-  const { id, s } = lastResult;
+  const { id } = lastResult;
   motion.detach(); loadedResult = id;
   try {
     if (!await view.loadModel(`/api/job/${id}/file/glb`, { kind: 'result', isCurrent: viewTicket() })) return;
-    setLabel(`<b>Result</b> — ${s.placed}/${s.requested} parts · min gap ${fmt(s.min_gap_mm, 1)} mm · height ${fmt(s.used_height_mm, 0)} mm · ${esc(s.priority_text || '')}`);
+    const s = lastResult.view || lastResult.s;
+    setLabel(resultLabel(s, !!lastResult.view));
     showDensityLabel(s);
+    if (editor.active && editJob === id) editor.attach();          // the editor's draft on the reloaded copies
     requestAnimationFrame(() => view.setView(['top', 'front', 'side'].includes(view.curView) ? view.curView : 'iso'));
   } catch (e) { setLabel('⚠ ' + esc(e.message)); }
 }
+
+/* ---- the layout editor (Result step): Edit layout -> moves -> Save layout (or Discard); while the draft differs from
+   the saved layout or a part is invalid, the downloads wait */
+function editBlock() {
+  if (!editor.active) return '';
+  if (editor.invalid.length) return `export blocked: ${editor.invalid.length} part${editor.invalid.length > 1 ? 's are' : ' is'} invalid (${editor.invalid.slice(0, 3).join(', ')}) – move ${editor.invalid.length > 1 ? 'them' : 'it'} back or reset`;
+  if (editor.dirty) return 'the edited layout is not saved yet – press Save layout (or Discard changes) before you download';
+  if (editor.waiting) return 'checking the layout …';
+  return '';
+}
+function syncEdit() {
+  const on = editor.active, d = on && editor.dirty, ok = on && editor.valid;
+  $('edit-btn').classList.toggle('hidden', on);
+  $('edit-btn').disabled = !lastResult || !lastResult.s.placed;
+  $('edit-intro').classList.toggle('hidden', on);
+  for (const [k, show] of [['edit-save', on], ['edit-discard', on], ['edit-close', on]]) $(k).classList.toggle('hidden', !show);
+  $('edit-save').disabled = !d || !ok;
+  $('edit-save').title = !d ? 'nothing changed since the last save' : ok ? 'write the edited layout: 3D view, CSV / JSON now, STEP / 3MF / PDF when downloaded' : 'a part is invalid: move it back or reset';
+  $('edit-discard').disabled = !d;
+  $('edit-close').disabled = d;
+  $('edit-close').title = d ? 'save or discard the changes first' : 'close the editor';
+  $('edit-pad').classList.toggle('hidden', !(on && step === 'result'));
+  $('edit-card').classList.toggle('editing', on);
+  $('replay-btn').disabled = on || !replayFrames;
+  $('replay-btn').title = on ? 'close the layout editor first' : '';
+  const b = editBlock(), el = $('dl-block');
+  if (el) { el.textContent = b ? `⚠ ${b}` : ''; el.classList.toggle('hidden', !b); el.className = `small${b ? ' warn' : ' hidden'}`; }
+  $('downloads').querySelectorAll('.dl').forEach((x) => { x.classList.toggle('off', !!b); x.setAttribute('aria-disabled', String(!!b)); if (x.tagName === 'BUTTON') x.disabled = !!b; });
+}
+function openEditor() {
+  if (!lastResult || editor.active) return;
+  if (step !== 'result') setStep('result');
+  stopReplay();
+  if (view.content.userData.kind !== 'result') loadResultModel();
+  editJob = lastResult.id; $('edit-msg').textContent = '';
+  editor.open(lastResult.s.manual_edits?.moves || []);
+  syncEdit();
+}
+function closeEditor(force) {
+  if (!editor.active || (editor.dirty && !force)) return;
+  editor.close(); editJob = null;
+  if (lastResult) { lastResult.view = null; renderPanels(lastResult.s); }
+  $('edit-msg').textContent = '';
+  syncEdit();
+}
+async function saveEdit() {
+  if (!editor.active || !editor.valid || !editor.dirty) return;
+  const id = editJob, moves = editor.payload(), btn = $('edit-save');
+  btn.disabled = true; $('edit-msg').className = 'small muted'; $('edit-msg').textContent = 'saving …';
+  try {
+    const d = await api(`/api/job/${id}/edit/save`, { body: { moves } });
+    if (lastResult?.id !== id) return;
+    lastResult.s = d.summary; lastResult.view = null;
+    editor.markSaved(moves);
+    renderPanels(d.summary); renderDownloads(id, d.summary);
+    $('edit-msg').className = 'small ok-t';
+    $('edit-msg').textContent = moves.length ? `✓ saved: ${moves.length} move${moves.length > 1 ? 's' : ''} from the packed layout. The 3D view file and the CSV / JSON reports are written; `
+      + `STEP, 3MF, preview and PDF are made from this layout when you download them${d.label ? ' · also stored as a learning example (edited better than packed)' : ''}.`
+      : '✓ the packed layout is restored (no moves).';
+  } catch (e) { $('edit-msg').className = 'small bad'; $('edit-msg').textContent = `⚠ not saved: ${e.message}`; }
+  syncEdit();
+}
+$('edit-btn').onclick = openEditor;
+$('edit-save').onclick = saveEdit;
+$('edit-discard').onclick = () => editor.discard();
+$('edit-close').onclick = () => closeEditor(false);
 
 function renderCS(s) {
   const cs = s.cross_section;
@@ -874,8 +968,10 @@ function renderCS(s) {
     + (ends ? tile(`${fmt(Math.max(j.onset_max, j.finish_max), 1)}×`, `start ${fmt(j.onset_max, 1)}× · end ${fmt(j.finish_max, 1)}× the reference area (first / last 3 mm) · limit ${fmt(endLim, 1)}×`,
       Math.max(j.onset_max, j.finish_max) > endLim ? 'badt' : 'okt') : '')
     + `<div class="vlist">${jc.viol.length ? `<b class="bad">⚠ ${jc.viol.length} violation${jc.viol.length > 1 ? 's' : ''} of the fused-area limits</b><ul>${jc.viol.slice(0, 6).map((v) => `<li>${esc(violText(v))}</li>`).join('')}${jc.viol.length > 6 ? `<li>… ${jc.viol.length - 6} more</li>` : ''}</ul>`
-      : '<span class="ok">✓ within the fused-area limits</span>'}<div class="muted small">limits: knapsack defaults, HP gives no number (K24)${jc.taper.length ? '; jumps against the empty powder below and above the build are judged by the first / last 3 mm instead (K25)' : ''}</div>${mb ? `<div class="muted small">optimizer: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm² in ${cs.runtime_s ?? '–'} s · height limit ${fmt(cs.height_limit_mm, 0)} mm</div>` : ''}</div>`;
-  $('cs-legend').innerHTML = (mb ? '<span><i class="base"></i>after packing</span><span><i class="now"></i>after optimizer</span>' : '<span><i class="now"></i>fused area</span>')
+      : '<span class="ok">✓ within the fused-area limits</span>'}<div class="muted small">limits: knapsack defaults, HP gives no number (K24)${jc.taper.length ? '; jumps against the empty powder below and above the build are judged by the first / last 3 mm instead (K25)' : ''}</div>${mb ? (cs.edited ? `<div class="muted small">edited by hand: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm², peak ${fmt(mb.peak_cm2, 0)} → ${fmt(ma.peak_cm2, 0)} cm² (packed → edited)</div>`
+      : `<div class="muted small">optimizer: largest jump ${fmt(mb.max_jump_cm2, 0)} → ${fmt(ma.max_jump_cm2, 0)} cm² in ${cs.runtime_s ?? '–'} s · height limit ${fmt(cs.height_limit_mm, 0)} mm</div>`) : ''}</div>`;
+  const lb = esc(cs.before_label || 'after packing'), la = esc(cs.after_label || 'after optimizer');   // an edit: packed / edited
+  $('cs-legend').innerHTML = (mb ? `<span><i class="base"></i>${lb}</span><span><i class="now"></i>${la}</span>` : '<span><i class="now"></i>fused area</span>')
     + '<span><i class="r1"></i>change / 1 mm</span><span><i class="r5"></i>/ 5 mm</span><span><i class="lim"></i>jump limits</span>'
     + (jc.ref ? '<span><i class="limp"></i>peak limit</span>' : '');
   const rows = [], top = s.used_height_mm, dz = cs.dz_mm, n = cs.after.length;
@@ -883,7 +979,7 @@ function renderCS(s) {
     const k = Math.min(Math.floor((z + 2.5) / dz), n - 1);
     rows.push(`<tr><td>${z.toFixed(0)}–${(z + 5).toFixed(0)}</td>${cs.before ? `<td>${cs.before[k].toFixed(1)}</td>` : ''}<td>${cs.after[k].toFixed(1)}</td></tr>`);
   }
-  $('cs-table').innerHTML = `<table><tr><th>height mm</th>${cs.before ? '<th>after packing cm²</th>' : ''}<th>${cs.before ? 'after optimizer' : 'fused area'} cm²</th></tr>${rows.join('')}</table>`;
+  $('cs-table').innerHTML = `<table><tr><th>height mm</th>${cs.before ? `<th>${lb} cm²</th>` : ''}<th>${cs.before ? la : 'fused area'} cm²</th></tr>${rows.join('')}</table>`;
 }
 
 /* the tiered objective (knapsack_core.objective): J = J0 + J1 + Js. objective.terms are contributions to J (they add

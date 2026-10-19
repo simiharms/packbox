@@ -8,6 +8,7 @@
      (bounded 0.5-2x the rule-book weights), the switch "Use learned weights in packing" and the data export. */
 import { Viewer, THREE } from './viewer.js';
 import { $, store, esc, api, fmt, penaltyWord } from './util.js';
+import { openTraining } from './training.js';
 
 let CFG = null, ctx = null, tab = store.get('learnTab', 'label'), ST = null;
 let views = null, curView = 'iso', queue = [], cur = null, focusJob = null, labelling = false, fetching = null;
@@ -341,7 +342,8 @@ function renderJob() {
   $('fb-job').innerHTML = `
     <div class="ljhead"><div><h2>${esc(d.name || 'build')}</h2>
       <span class="muted">${esc(when(d.time))} · box ${box.map((x) => fmt(x, 0)).join(' × ')} mm · ${b.placed ?? '–'} copies placed${b.requested && b.requested !== b.placed ? ` of ${b.requested}` : ''}
-      · height ${fmt(b.height_mm, 0)} mm · density ${dens === null || dens === undefined ? '–' : fmt(100 * dens, 1)} %${d.learned ? ` · learned weights v${esc(d.learned.version)}` : ''}</span></div></div>
+      · height ${fmt(b.height_mm, 0)} mm · density ${dens === null || dens === undefined ? '–' : fmt(100 * dens, 1)} %${d.learned ? ` · learned weights v${esc(d.learned.version)}` : ''}</span></div>
+      <button class="accent-btn" data-act="training" title="arrange this build by hand in the layout editor and save it as a learning example (web/training.js)">Open as training box</button></div>
     <div class="ljtop">
       <div class="llayout" aria-label="layout: top and front view; hover a copy to find it">${layoutSvg(d)}</div>
       <section class="card lbuild"><h3>The build</h3>
@@ -428,6 +430,7 @@ function onFeedbackClick(e) {
   else if (act === 'bdef') { const d = b.dataset.d; if (buildEdit.defects.has(d)) buildEdit.defects.delete(d); else buildEdit.defects.add(d); buildEdit.dirty = true; renderJob(); }
   else if (act === 'savebuild') saveBuild(b);
   else if (act === 'saveprints') savePrints(b);
+  else if (act === 'training') openTraining(job.id, () => refreshStatus().catch(() => {}));   // web/training.js
 }
 
 function onFeedbackInput(e) {

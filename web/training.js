@@ -1,0 +1,90 @@
+/* the training box (knapsack 5, feature 4: "also for the training box to optimize manually"): a logged build of the
+   Learning view opened in the layout editor (web/editor.js). The user improves the layout by hand - every move checked
+   on the server like the final check (knapsack_edit.training_layout) - and saves it as a learning label: the edited
+   layout counts as better than the packed one (knapsack_learn.label_layout_edit, source 'training'; it stays local).
+   Entry: Learning > Print feedback > a build > "Open as training box". */
+import { Viewer } from './viewer.js';
+import { LayoutEditor } from './editor.js';
+import { $, esc, fmt, api } from './util.js';
+
+let view = null, editor = null, cur = null, base = null, onSaved = null;
+
+function ensure() {
+  if (view) return;
+  view = new Viewer($('train-viewer'), { ortho: true, edges: true, ao: false, frameMode: 'parts', axesSize: 72 });
+  editor = new LayoutEditor({
+    view, pad: $('train-pad'), panel: $('train-panel'), blockText: 'saving blocked',
+    validate: (moves) => api(`/api/learn/job/${encodeURIComponent(cur)}/edit/validate`, { body: { moves } }),
+    onResult: (res) => figures(res.summary),
+    onChange: () => sync(),
+    keys: () => $('train-dlg').open,
+  });
+  $('train-close').onclick = () => $('train-dlg').close();
+  $('train-dlg').addEventListener('close', () => { editor.close(); cur = null; });
+  $('train-save').onclick = save;
+  $('train-reset').onclick = () => editor.reset();
+}
+
+/* jid: the logged job; saved(): called after a label was stored (the Learning view refreshes its counts) */
+export async function openTraining(jid, saved) {
+  ensure();
+  onSaved = saved || null;
+  if (!$('train-dlg').open) $('train-dlg').showModal();
+  if (editor.active) editor.close();
+  cur = jid; base = null;
+  $('train-msg').textContent = ''; $('train-note').value = ''; $('train-figs').innerHTML = '';
+  $('train-busy').classList.remove('hidden');
+  $('train-label').textContent = 'loading …';
+  try {
+    const d = await api(`/api/learn/job/${encodeURIComponent(jid)}/layout`);
+    if (cur !== jid) return;
+    base = d.summary;
+    $('train-meta').innerHTML = `${esc(d.name || 'build')} · ${esc(String(d.time || '').replace('T', ' ').slice(0, 16))} · box ${d.box.map((x) => fmt(x, 0)).join(' × ')} mm`
+      + (d.label_available ? '' : ' · <span class="bad">saving a label needs the learning module of knapsack 5</span>');
+    view.drawBox(d.box, { xy: d.walls.xy, floor: d.walls.floor, top: d.walls.top });
+    await view.loadModel(d.glb, { kind: 'training' });
+    view.setView('iso', true);
+    $('train-label').innerHTML = `<b>${esc(d.name || 'build')}</b> — ${d.parts.length} parts · height ${fmt(base.used_height_mm, 0)} mm · J ${fmt(base.objective?.J, 1)}`;
+    editor.open([]);
+    figures(base);
+  } catch (e) {
+    $('train-label').textContent = '';
+    $('train-msg').className = 'small bad'; $('train-msg').textContent = `⚠ ${e.message}`;
+  } finally { $('train-busy').classList.add('hidden'); }
+  sync();
+}
+
+/* packed -> edited: the figures a learning label compares */
+function figures(s) {
+  if (!s || !base) return;
+  const row = (k, a, b, dec, unit = '', lowerBetter = true) => {
+    const d = b - a, cls = Math.abs(d) < 10 ** -dec / 2 ? '' : (d < 0) === lowerBetter ? 'ok-t' : 'bad';
+    return `<tr><td>${k}</td><td>${fmt(a, dec)}${unit}</td><td>${fmt(b, dec)}${unit}</td><td class="${cls}">${d > 0 ? '+' : ''}${fmt(d, dec)}${unit}</td></tr>`;
+  };
+  const o0 = base.objective || {}, o1 = s.objective || {};
+  $('train-figs').innerHTML = `<table class="tbl tfig"><tr><th></th><th>packed</th><th>edited</th><th>change</th></tr>
+    ${row('objective J', o0.J, o1.J, 1)}${row('J soft (Js)', o0.tiers?.Js, o1.tiers?.Js, 1)}
+    ${row('build height', base.used_height_mm, s.used_height_mm, 0, ' mm')}${row('density', 100 * (base.density?.used || 0), 100 * (s.density?.used || 0), 1, ' %', false)}
+    ${row('fused-area jumps', base.jumps?.cost, s.jumps?.cost, 2)}</table>`;
+}
+
+function sync() {
+  const ok = editor?.active && editor.valid && editor.moves.length > 0;
+  $('train-save').disabled = !ok;
+  $('train-save').title = !editor?.moves.length ? 'move a part first' : ok ? 'store the edited layout as a learning example' : 'a part is invalid: move it back or reset';
+  $('train-reset').disabled = !editor?.moves.length;
+}
+
+async function save() {
+  if (!editor.valid || !editor.moves.length) return;
+  const moves = editor.payload();
+  $('train-save').disabled = true; $('train-msg').className = 'small muted'; $('train-msg').textContent = 'saving …';
+  try {
+    const d = await api(`/api/learn/job/${encodeURIComponent(cur)}/edit`, { body: { moves, note: $('train-note').value } });
+    editor.markSaved(moves);
+    $('train-msg').className = 'small ok-t';
+    $('train-msg').textContent = `✓ saved as a learning example (label ${d.id}): ${moves.length} move${moves.length > 1 ? 's' : ''}, J ${fmt(base.objective?.J, 1)} → ${fmt(d.summary?.objective?.J, 1)}.`;
+    onSaved?.(d);
+  } catch (e) { $('train-msg').className = 'small bad'; $('train-msg').textContent = `⚠ not saved: ${e.message}`; }
+  sync();
+}

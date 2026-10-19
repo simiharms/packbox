@@ -6,14 +6,15 @@ knapsack app - local browser interface for knapsack.
     python knapsack_app.py --port 9000 --no-browser
     python knapsack_app.py --learn-dir DIR     -> learning data folder (default KNAPSACK_LEARN_DIR or ~/.knapsack/learning)
 
+Layout editor (knapsack_edit, web/editor.js): the Result step's "Edit layout" moves parts by hand after packing; every
+move is checked like the final check, the summary follows, export waits while a part is invalid, "Save layout" writes
+the edited outputs. The same editor opens a logged job of the Learning view as a training box.
+
 Step flow: drop STEP / STL / 3MF files (each part opens its settings popup), set up the build, press Execute. While the
 engine packs, the build room shows the parts moving (live frames); the result has the downloads incl. the PDF report.
 Everything runs locally on this PC; uploaded parts and results live in a temporary work folder (shown in the console).
 The menu (☰) opens the rule book and the Learning view (knapsack_learn): orientation labels, print feedback, training -
 apart from the step flow; every packing job is logged there as learning data.
-The Result step's "Edit layout" moves parts by hand after packing (knapsack_edit, web/editor.js): every move is
-validated with the checks of the final check, the summary follows, export stays blocked while a part is invalid, and
-"Save layout" writes the edited outputs; the same editor opens a logged job of the Learning view as a training box.
 """
 from __future__ import annotations
 
