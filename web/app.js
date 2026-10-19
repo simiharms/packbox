@@ -8,6 +8,7 @@ import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neu
 import { initRules, openRules } from './rulesview.js';
 import { initLearn, openLearn } from './learn.js';
 import { setFlagJob } from './feedback.js';
+import { trainingDirty } from './training.js';
 import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag, wayText } from './util.js';
 
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
@@ -628,6 +629,12 @@ let logLen = 0, placeT0 = null, placeRun = null, frameTimer = null, jobTemplates
 
 async function execute() {
   if (job || starting) return;
+  if (editor.active && editor.dirty) {               // a new result would close the editor and drop the unsaved draft
+    setStep('result');
+    $('edit-msg').className = 'small bad';
+    $('edit-msg').textContent = '⚠ the edited layout is not saved: Save layout or Discard changes before you pack again (a new result replaces this one).';
+    return;
+  }
   const payload = {
     settings: gatherSettings(), mesh_in_step: $('meshstep').value,
     name: 'build_' + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, ''),
@@ -929,6 +936,8 @@ function editClosed(id, leaving = false) {
   else api(`/api/job/${id}/edit/close`, { body: {} }).catch(() => {});
 }
 window.addEventListener('pagehide', () => { if (editor.active) editClosed(editJob, true); });
+/* unsaved layout edits (the Result step's editor, the training box): the browser asks before the page is left */
+window.addEventListener('beforeunload', (e) => { if ((editor.active && editor.dirty) || trainingDirty()) { e.preventDefault(); e.returnValue = ''; } });
 window.addEventListener('pageshow', (e) => { if (e.persisted && editor.active) editor.request(0); });   // back from the page cache: checked again
 function openEditor() {
   if (!lastResult || editor.active) return;
@@ -966,7 +975,7 @@ async function saveEdit() {
 }
 $('edit-btn').onclick = openEditor;
 $('edit-save').onclick = saveEdit;
-$('edit-discard').onclick = () => editor.discard();
+$('edit-discard').onclick = () => { editor.discard(); $('edit-msg').textContent = ''; };
 $('edit-close').onclick = () => closeEditor(false);
 
 function renderCS(s) {

@@ -7,7 +7,20 @@ import { Viewer } from './viewer.js';
 import { LayoutEditor } from './editor.js';
 import { $, esc, fmt, api } from './util.js';
 
-let view = null, editor = null, cur = null, base = null, onSaved = null;
+let view = null, editor = null, cur = null, base = null, onSaved = null, leaveArmed = null;
+
+/* moves not stored as a learning example yet (the page asks before it is left: web/app.js) */
+export const trainingDirty = () => !!(editor?.active && editor.dirty && editor.moves.length);
+/* close / Escape with unsaved moves: the first one says so, a second one (the moves unchanged) drops them */
+function mayClose() {
+  const sig = JSON.stringify(editor?.payload() || []);
+  if (!trainingDirty() || leaveArmed === sig) return true;
+  leaveArmed = sig;
+  const n = editor.payload().length;
+  $('train-msg').className = 'small warn';
+  $('train-msg').textContent = `⚠ ${n} unsaved move${n > 1 ? 's' : ''}: Save as learning example keeps ${n > 1 ? 'them' : 'it'}; close (or Esc) again drops ${n > 1 ? 'them' : 'it'}.`;
+  return false;
+}
 
 function ensure() {
   if (view) return;
@@ -19,8 +32,9 @@ function ensure() {
     onChange: () => sync(),
     keys: () => $('train-dlg').open,
   });
-  $('train-close').onclick = () => $('train-dlg').close();
-  $('train-dlg').addEventListener('close', () => { editor.close(); cur = null; });
+  $('train-close').onclick = () => { if (mayClose()) $('train-dlg').close(); };
+  $('train-dlg').addEventListener('cancel', (e) => { if (!mayClose()) e.preventDefault(); });     // Escape
+  $('train-dlg').addEventListener('close', () => { editor.close(); cur = null; leaveArmed = null; });
   $('train-save').onclick = save;
   $('train-reset').onclick = () => editor.reset();
 }
@@ -31,7 +45,7 @@ export async function openTraining(jid, saved) {
   onSaved = saved || null;
   if (!$('train-dlg').open) $('train-dlg').showModal();
   if (editor.active) editor.close();
-  cur = jid; base = null;
+  cur = jid; base = null; leaveArmed = null;
   $('train-msg').textContent = ''; $('train-note').value = ''; $('train-figs').innerHTML = '';
   $('train-busy').classList.remove('hidden');
   $('train-label').textContent = 'loading …';
@@ -69,6 +83,9 @@ function figures(s) {
 }
 
 function sync() {
+  if (leaveArmed && leaveArmed !== JSON.stringify(editor.payload())) {        // moved on after the warning: it is void
+    leaveArmed = null; $('train-msg').className = 'small'; $('train-msg').textContent = '';
+  }
   const ok = editor?.active && editor.valid && editor.moves.length > 0;
   $('train-save').disabled = !ok;
   $('train-save').title = !editor?.moves.length ? 'move a part first' : ok ? 'store the edited layout as a learning example' : 'a part is invalid: move it back or reset';
