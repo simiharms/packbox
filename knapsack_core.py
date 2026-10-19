@@ -449,7 +449,8 @@ class Cancelled(Exception):
 #     further test; free at the gap radius: swept with FCL (sweep_clear) in check(); blocked everywhere: the copy
 #     would be trapped (with a small pitch the voxel overlap itself proves that), unless an axis of a turned part
 #     frees it in the FCL sweep. Every stage that moves parts (compaction, level merge and snap, cross-section pass,
-#     settle) goes through _try / check.
+#     settle) goes through _try / check. The optimizer's coarse decoder does not test the way out (NEST_COARSE): its
+#     grid closes too many; every layout it proposes is decoded exactly before it counts.
 #   final check (nesting_check, also the audit's test): every pair with overlapping boxes is swept exactly with FCL;
 #     a pair that cannot come apart is a broken L0 rule, and so is a set of parts that cannot be taken apart part by
 #     part (take_apart: three rings linked as a set, no two of them linked). detangle_ok() is the pair test for two
@@ -470,6 +471,7 @@ NEST_TIGHT = True        # precise cavities: a copy that fits nowhere at the pac
 NEST_TIGHT_VERIFY = 24   # ... its best positions there (the fallback: all orientations together; a grouped copy: per
                          # orientation) that are checked exactly
 NEST_TIGHT_SLACK = 0.5   # ... the tight radius: ceil(gap / pitch - NEST_TIGHT_SLACK) voxels (the packer's: + 0.75)
+NEST_COARSE = False      # the way-out test in the coarse decoder too (Packer._try, exact=False): off - see _try
 NEST_PROBES = 256        # ... voxels of the copy that first test whether it can lie in a host's box at all (_room_probe)
 NEST_PROBE_ANCHORS = 200000  # ... most anchors for that test (more: the exact correlation right away)
 
@@ -2420,8 +2422,12 @@ class Packer:
     def _try(self, t, i, abc, placed, lim_lo, lim_hi, g_t, exact=True):
         """placement of orientation i at voxel position abc: (R, t, nearest distance, FCL object, lo, hi, kernel), or
         None if it breaks a limit or a gap, or a part around it would trap it (P-NEST; self.fail says which: box, gap,
-        trap, and self.fail_by names the trapping part). exact=False (coarse decoder): limits and the voxel extraction
-        test only, the voxels did the rest."""
+        trap, and self.fail_by names the trapping part). exact=False (the coarse decoder, the scarcity pre-pack): the
+        limits only, the voxels did the rest - no way-out test (NEST_COARSE): on the coarse grid the pooled kernels at
+        the decoder's expected gaps close the ways out of a dense layout (even without the gap), and the optimizer
+        steered away from layouts the exact test accepts (the example job, Quick, 24 evaluations, seeds 0 / 1 / 2:
+        14 / 14 / 14 of 16 placed with the test, 14 / 15 / 15 without, v4 15 / 15 / 15 - its 15 on seed 0 with an
+        F_upper trapped in an F_lower_leg). Every layout that counts is decoded exactly: there the full test decides."""
         self.fail = self.fail_by = None
         K, o, cen, _h, _p = self.kernel(t, i)
         R = t.orients[i]
@@ -2433,7 +2439,7 @@ class Packer:
             self.fail = "box"
             return None
         nest = None
-        nb = self._neighbours(t, i, abc, placed)
+        nb = self._neighbours(t, i, abc, placed) if exact or NEST_COARSE else None
         if nb:
             tv = time.time()
             nest, by = self._extraction(t, i, abc, nb, g_t, exact, float(np.abs(tr - tr0).max()))
@@ -2532,7 +2538,8 @@ class Packer:
         the gap exactly: no sweep; only while the meshes sit within one voxel of their kernels, d_p + q's offset), else
         the unit directions for check()'s FCL sweep: the free ones; if none is free, those whose voxels do not meet q
         at all (a voxel overlap proves a blocked path when sqrt(3) pitch + the offsets < the gap) and the axes of a
-        turned copy or q (frame_dirs). exact=False (decoder grids): a direction free at the gap radius suffices."""
+        turned copy or q (frame_dirs). exact=False (a coarse grid, only with NEST_COARSE): a direction free at the gap
+        radius suffices."""
         r0 = self.dil_of(g_t)
         a = tuple(int(x) for x in abc)
         ks = np.array(self.kernel(t, i)[0].shape)
