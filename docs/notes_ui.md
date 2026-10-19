@@ -2,6 +2,57 @@
 
 ## Progress log (newest first)
 
+* **v5 ui (v5-ui, 2026-10-19)** — the owner's v5 points (i) "a dark navy blue background color" and (ii) "larger edges
+  in the cross section ... a bright version of the cross section color of the specific part and a pale color
+  equivalent for the lower body with edge lines".
+  * **Navy theme, the default** (`web/style.css`): one token block per theme, `:root` = navy, `:root[data-theme="light"]`
+    = v4's light look; the OS setting no longer picks the theme. Page / panels `--bg` #0a1930, 3D viewer `--viewer`
+    #0e1f39, dialogs `--sheet` #11233d, ink #e8edf5, muted #9aacc8, hairlines #182840 / #263854, green accent #3fb950
+    (text #4cc35e), white pill buttons with navy ink. Structure unchanged (quiet chrome, hairlines, pill buttons, serif
+    headings, text tabs). The theme toggle switches navy <-> light; the choice is stored per browser under
+    `knapsack.ui-theme` (a v4 choice under `theme` is not taken over, so v5 opens in navy); an inline script in
+    `index.html` applies a stored light theme before the first paint, `<html data-theme="dark">` is the default.
+    `data-theme="dark"` now means navy (flows and `issues.isDark` keep working); v4's grey dark theme is gone.
+  * **Part colours per theme**: the engine's palette (`knapsack_core.PALETTE`, the dataviz light steps) fails the
+    dark lightness band on navy (orange 0.671, yellow 0.764, magenta 0.716 > 0.67), so on navy every part is shown in
+    the dark step of its slot (`--parts`, `viewer.partColor`; cards, thumbnails, popup swatch, preview, build room,
+    result). Exports, the PDF and the PNG keep the light steps. The GLB vertex colours of the result / preview files
+    (8-bit sRGB from trimesh, read as linear by GLTFLoader, so v4 showed them lighter than the cards) are now shown as
+    the part colours of the cards and the build room; colours outside the palette (face roles in the preview, the
+    neutral part of the Learning view) stay as v4 showed them.
+  * **Section look** (`web/section.js`, `web/viewer.js`): with the section on (S, the section bar, the chart hover /
+    pin) every part is sliced at the cut on the CPU (triangle / plane intersection in world coordinates, segments
+    chained into loops, holes by nesting depth, ear-cut fill): the cap is a real polygon in the cutting plane, opaque
+    and unlit, in a bright, saturated version of the part colour (OKLCH: the part's hue at full chroma, lightness set
+    to relative luminance 0.20 light / 0.295 navy), outlined by a 3.2 px screen-space contour (three r160
+    `LineSegments2` / `LineMaterial`, vendored under `web/vendor/jsm/lines/`) in near-black #141c2b (light) or white
+    (navy). The bodies below the cut turn pale (mixed 62 % / 50 % towards white in the part shader) and see-through
+    (opacity 0.42 light / 0.2 navy; with X-ray 0.18 / 0.09), with their feature edges always drawn, in a darker
+    (light) or lighter (navy) shade of the part's hue. Above the cut stays hidden. Issue maps keep a neutral cap
+    (`--viewer-cap`). Depth shading pauses while the section is on (see-through bodies, as in X-ray). The caps follow
+    every height change at once (one rebuild per frame at most) and moving parts (build room, replay) at most every
+    90 ms. The v4 back-face caps are gone. The chart <-> section link, the section slider, the cursor-following chart
+    tip and the pinned section are unchanged. The viewer element carries `data-section-h / -caps / -segments` (what
+    the section shows; used by the flows).
+  * Contrast (flows/contrast5.py of the run, every pair of v4's list plus the neutral cap): 0 FAIL in both themes; navy
+    body text 14.95:1, captions 7.62:1 (5.93:1 on chips), accent text 6.32-7.76:1, bad text 4.52:1 on bad-soft,
+    input underline 4.10:1, switch off 4.20:1, build box outline 5.52:1, section plane outline 7.70:1. Section look
+    (computed by section.js): cap on the viewer 3.9:1 light / 5.4:1 navy, contour on the cap 4.0:1 / 3.0:1, contour on
+    the viewer 15.9:1 / 16.5:1, edges on the pale body 5.2-6.0:1 / 3.3-3.7:1, cap on the pale body 3.5-3.7:1 light,
+    1.8-2.0:1 navy (there the cap is told apart by its full chroma, opacity and the white contour).
+  * Palettes (dataviz validate_palette.js): part / issue colours, dark steps on the navy viewer #0e1f39 and page
+    #0a1930: ALL PASS (worst adjacent CVD ΔE 8.4, normal-vision 19.3, all >= 3:1); light steps on #f7f7f7: PASS with the
+    v4 contrast WARN (labelled); face roles on navy: CVD WARN 6.9 (labelled in the face list), contrast PASS; chart
+    jump + limit on navy #4b93ea / #e8644e: PASS (ΔE 22.7 / 29.6), the first navy picks #6fb6ff / #f17264 failed the
+    band; goals on navy page and dialogs: PASS.
+  * Slicing cost (Chromium, swiftshader, shared CPU): a 1.2 M-triangle torus knot 22-46 ms per height, a 4 k-triangle
+    tube 31 ms on the first call (JIT); fill areas exact (tube 2199.1 = π(40² - 30²); a plate with 9 holes 6291.2 vs
+    6290.4 of the true circles).
+  * Self-tests: flow_main (adapted: navy by default, light remembered after a reload, build-room section in navy with
+    caps and contours, section off clears them, the caps follow the chart hover height, pinned section caps) 43/43;
+    flow_learn (navy by default) 44/44; no console errors; `testbench --profile quick --jobs api` 11/11 PASS.
+    Screenshots before (v4) / after at 1440x900 and 1920x1080, both themes: Parts with the popup, Build, Run, Build
+    room while packing (+ section), Result (+ section pinned, close-up, chart hover), Rules, Learning.
 * **v4f-docs (2026-10-18)** — the result step for the tiered objective (J = J0 + J1 + Js, `knapsack_core.objective`).
   * Objective card: the header reads "J = … = J0 + J1 + Js"; three tiles J0 fit, J1 requirements, Js soft (< cap),
     each with a hover tip (the units, the J1 split into grouped families / relaxed copies, r and the soft cap); the
@@ -151,8 +202,8 @@
 | Rules (menu ☰) | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts (HP56 / other HP and partner documents / knapsack), catalogue |
 | Learning (menu ☰) | `web/learn.js` | label orientation pairs (A / B / equal / both bad), print feedback per copy and build, model: train, multipliers, "Use learned weights in packing", export |
 
-Viewer: views 1-4, ortho O, fit F, section S (caps, arrow keys), edges E, X-ray X (edges stay visible), outline B,
-depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only), hover tooltip, double-click focus, dark mode.
+Viewer: views 1-4, ortho O, fit F, section S (bright caps with a thick contour, pale see-through bodies below, arrow keys), edges E, X-ray X (edges stay visible), outline B,
+depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only), hover tooltip, double-click focus, navy (default) and light theme.
 
 ## Issue map (owner's UX requirement)
 

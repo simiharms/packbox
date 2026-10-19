@@ -127,9 +127,11 @@ here is the one the packer uses. **Confirm** closes the popup; *Defaults for the
 | **5 Build room** | The parts glide to their places while the engine packs (*show part motion* switches it off), with the stage list and the remaining time. |
 | **6 Result** | Build height, parts placed, density against the HP targets, the fused area per mm of height against the limits with peaks, start and finish (hover a point to see that section), grouped families with their levels, relaxed orientations, the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**) and a replay of the packing. |
 
-Viewer keys: **1-4** views, **O** orthographic, **F** fit, **S** section (with caps), **E** edges, **X** X-ray,
+Viewer keys: **1-4** views, **O** orthographic, **F** fit, **S** section, **E** edges, **X** X-ray,
 **B** outline, **A** depth shading, **I** print-risk colours (Parts step only); hover shows the part and its HP penalty, double-click
-focuses a part. Light and dark mode follow the system or the toggle.
+focuses a part. With the section on, every cut face is filled in a bright version of its part colour with a thick
+outline, and the parts below the cut are pale and see-through with their edges. The app opens in a dark navy theme;
+the toggle next to the status chip switches to the light theme (remembered by the browser).
 
 **Print-risk colours.** Faces that cost penalty in the shown orientation, one colour per problem; a face with
 several problems shows the most specific one. Click a legend entry to hide a problem, double-click to show only

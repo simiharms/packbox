@@ -50,6 +50,9 @@ changed" below).
   in X-ray mode (key **A** switches it). Feature edges stay visible in X-ray.
 * **Very large result files** (over 2.5 million triangles) are drawn flat-shaded without feature edges: creased
   normals and edge extraction cost too much there.
+* **Section (v5):** the cut faces are computed in the browser for every height you show (20-40 ms per million
+  triangles of the parts the plane crosses, once per frame at most; while parts move in the build room at most every
+  90 ms). Depth shading pauses while the section is on, because the bodies below the cut are see-through.
 * **Issue colours:** only in the Parts step (upload popup and part cards). The build room and the result show
   the layout without them; the PDF report keeps its print-risk section.
 * **Issue maps of big jobs:** one mask per distinct orientation of a part (about 76 kB per 28 000-face variant,
