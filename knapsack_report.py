@@ -1603,7 +1603,8 @@ def page_nesting(doc, job):
     it comes out and the smallest distance to the host along that path"""
     rows_s = job.s.get("nesting")
     chk = job.s.get("nest_check") if isinstance(job.s.get("nest_check"), dict) else {}
-    if not isinstance(rows_s, list) or not rows_s:
+    rows_s = rows_s if isinstance(rows_s, list) else []
+    if not rows_s and not chk.get("removed"):
         return
     doc.need(40)
     doc.cur.h2("Nested parts", "P-NEST  ·  USER 2026-10-19, L0")
@@ -1630,7 +1631,8 @@ def page_nesting(doc, job):
                             "color": INK if ok else FAIL},
                          k=(f"{cl:.1f} (>= {rq:g})" if cl is not None and rq is not None else _f(cl, 1)),
                          p=_f(r.get("path_mm"), 0)))
-    table(doc, cols, rows)
+    if rows:
+        table(doc, cols, rows)
     if chk.get("removed"):
         doc.cur.note_box("Left out because they could not be taken out of the parts around them: "
                          + ", ".join(str(x) for x in chk["removed"]), status="FAIL", size=7.0)

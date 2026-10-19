@@ -39,7 +39,7 @@ test keeps its learning folder in OUT/api_work/learning.
 """
 from __future__ import annotations
 
-import argparse, csv, html, importlib.util, json, os, socket, sys, threading, time, traceback
+import argparse, csv, html, importlib.util, json, math, os, socket, sys, threading, time, traceback
 import urllib.error, urllib.request
 from pathlib import Path
 
@@ -576,9 +576,9 @@ def nest_audit(out):
     spool, ring = load("spool_D60_d20_L120.stl", "spool"), load("ring_OD50_ID40_H20.stl", "ring")
     I = np.eye(3)
 
-    def place(t, R, tr):
+    def place(t, R, tr):                                 # the gap the engine would require (dense parts: dense_gap)
         V = np.asarray(t.mesh.vertices, float) @ R.T + tr
-        return pc.Placement(t, 1, R, np.asarray(tr, float), 0.0, None, 0, V.min(0), V.max(0), 5.0, None, 0)
+        return pc.Placement(t, 1, R, np.asarray(tr, float), 0.0, None, 0, V.min(0), V.max(0), pc.part_gap(t, s), None, 0)
 
     def world(p):
         m = p.template.mesh.copy()
@@ -615,10 +615,35 @@ def nest_audit(out):
     rc = ring.mesh.bounds.mean(0) @ Ry.T
     cases.append(("ring around the spool's shaft", place(ring, Ry, c_shaft - rc), sp, False))
     for lab, inner, host, free in cases:
-        d = pc.detangle_ok(world(inner), world(host), 5.0)
-        ok = (d is not None) == free
-        rows.append(row("static", lab, "NEST-AUDIT", "PASS" if ok else "FAIL", f"detangle_ok -> {d}",
-                        "a direction" if free else "None (trapped)", "" if ok else "knapsack_core.detangle_ok is wrong"))
+        for fr in (None, [host.R, inner.R]):             # principal axes / the placements' frames (the final check's)
+            d = pc.detangle_ok(world(inner), world(host), 5.0, frames=fr)
+            ok = (d is not None) == free
+            rows.append(row("static", lab + ("" if fr is None else ", frames"), "NEST-AUDIT", "PASS" if ok else "FAIL",
+                            f"detangle_ok -> {d}", "a direction" if free else "None (trapped)",
+                            "" if ok else "knapsack_core.detangle_ok is wrong"))
+    # a rod D16 x 180 in a tube D50 / 42 x 200, both tilted 30 deg about Y: no lattice direction frees the rod (13 mm
+    # radial room), only the tube's own axis - the frames path of the final check, of detangle_ok and of the audit
+    tube, rod = load("tube_D50_H200.stl", "tube"), load("rod_D16_L180.stl", "rod")
+    a = math.radians(30.0)
+    Rt = np.array([[math.cos(a), 0.0, math.sin(a)], [0.0, 1.0, 0.0], [-math.sin(a), 0.0, math.cos(a)]])
+    c0 = np.array([75.0, 75.0, 100.0])
+    pt = place(tube, Rt, c0 - tube.mesh.bounds.mean(0) @ Rt.T)
+    pr_ = place(rod, Rt, c0 - rod.mesh.bounds.mean(0) @ Rt.T)
+    axis = Rt[:, 2]
+    para = lambda d: d is not None and abs(abs(float(np.dot(np.asarray(d, float), axis))) - 1.0) < 1e-3
+    d0, d1 = pc.detangle_ok(world(pr_), world(pt), 5.0), pc.detangle_ok(world(pr_), world(pt), 5.0, frames=[pt.R, pr_.R])
+    nc = pc.nesting_check([pt, pr_])
+    au = pa._Audit(dict(nesting=nc["nested"]), [pt, pr_], [], [tube, rod], s)
+    au.c_nest()
+    st = [r for r in au.rows if r["rule"] == "P-NEST"]
+    nd = [r["direction"] for r in nc["nested"] if r["copy"] == "rod_1" and r["host"] == "tube_1"]
+    ok = (para(d0) and para(d1) and not nc["trapped"] and len(nd) == 1 and para(nd[0])
+          and not any(r["status"] == "FAIL" for r in st))
+    rows.append(row("static", "rod in a tube tilted 30 deg", "NEST-AUDIT", "PASS" if ok else "FAIL",
+                    f"detangle_ok -> {d0} / with frames {d1}; nesting_check: {nd or 'not listed'}, trapped "
+                    f"{nc['trapped'] or 'none'}; audit " + "; ".join(f"{r['part']} {r['status']}" for r in st),
+                    "the tube's axis (+-" + str(np.round(axis, 3).tolist()) + "), audit PASS",
+                    "" if ok else "a part that comes out only along its host's own (non-lattice) axis is judged wrong"))
     return rows
 
 

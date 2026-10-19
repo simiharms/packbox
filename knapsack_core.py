@@ -550,21 +550,26 @@ def pair_way(bvh_a, R_a, t_a, lo_a, hi_a, obj_b, lo_b, hi_b, c, frames=(), cache
     return None
 
 
-def detangle_ok(inner_mesh_world, host_mesh_world, clearance):
+def detangle_ok(inner_mesh_world, host_mesh_world, clearance, frames=None):
     """P-NEST, the exact test of the final check (contract of knapsack 5): a unit direction [dx, dy, dz] along which
     the inner part, moved in a straight line, leaves the host's bounding box without coming closer than clearance (mm)
     to the host (sweep_clear: every sample at least clearance + NEST_STEP, steps short enough that the path in between
     keeps the clearance), or None when no direction frees it. Meshes in world coordinates (trimesh). Directions: the 26
-    lattice directions and the axes of both parts' principal frames, away from the host first. Bounding boxes that do
-    not overlap: the axis that separates them."""
+    lattice directions and the axes of both parts' own frames, away from the host first. frames: the two placements'
+    rotations [R_host, R_inner] (3 x 3, the columns are the part axes) - then the directions are exactly those of the
+    final check (nesting_check) and of the audit; without them the principal axes of the two meshes stand in for the
+    part axes. Bounding boxes that do not overlap: the axis that separates them."""
     lo, hi = np.asarray(inner_mesh_world.bounds, float)
     lo_h, hi_h = np.asarray(host_mesh_world.bounds, float)
-    frames = []
-    for m in (host_mesh_world, inner_mesh_world):
-        try:
-            frames.append(np.asarray(m.principal_inertia_vectors, float).T)
-        except Exception:
-            pass
+    if frames is not None:
+        frames = [np.asarray(F, float) for F in frames if F is not None]
+    else:
+        frames = []
+        for m in (host_mesh_world, inner_mesh_world):
+            try:
+                frames.append(np.asarray(m.principal_inertia_vectors, float).T)
+            except Exception:
+                pass
     if not _box_overlap(lo, hi, lo_h, hi_h):
         d = pair_way(None, None, None, lo, hi, None, lo_h, hi_h, float(clearance))[0]
         return [float(x) for x in d]

@@ -327,6 +327,11 @@ def _box_dist(lo1, hi1, lo2, hi2):
     return float(np.linalg.norm(np.maximum(np.maximum(lo1 - hi2, lo2 - hi1), 0.0)))
 
 
+def _boxes_overlap(lo1, hi1, lo2, hi2, tol=1e-6):
+    """the two bounding boxes overlap (P-NEST: only such a pair can be locked into each other)"""
+    return bool(np.all(np.minimum(hi1, hi2) - np.maximum(lo1, lo2) > tol))
+
+
 def _f(x, n=2):
     return f"{x:.{n}f}" if isinstance(x, (float, int, np.floating)) and np.isfinite(x) else str(x)
 
@@ -758,6 +763,25 @@ class _Audit:
                  f"{float(getattr(self.s, 'nest_min_cavity_mm', 0.0) or 0.0):g} mm", "-",
                  "off: everything a part encloses along a straight line is closed for other parts" if not on else
                  "cavities behind narrower openings are closed for other parts")
+
+    def _nest_free(self, t, R, tr, lo, hi, others):
+        """P-NEST for a trial pose of the audit's own searches (the joint test of U-GROUP, the drop test of FLOOR): True
+        when a copy of t at (R, tr) with the bounds lo / hi comes apart from every part of others [(fcl object, lo, hi,
+        R, required gap)] whose bounding box overlaps its own, along one straight path (the engine's sweep_clear over
+        extraction_dirs, as c_nest). Room the engine may not use (behind a lip, around a peg) is no room."""
+        try:
+            from knapsack_core import sweep_clear, extraction_dirs
+        except Exception:                                  # an engine before 5.0: no detangling rule to keep
+            return True
+        lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+        for obj, olo, ohi, oR, need in others:
+            olo, ohi = np.asarray(olo, float), np.asarray(ohi, float)
+            if not _boxes_overlap(lo, hi, olo, ohi):
+                continue
+            if not any(sweep_clear(self.bvh(t), R, tr, lo, hi, obj, olo, ohi, d, need)[0]
+                       for d in extraction_dirs((lo + hi) / 2.0, (olo + ohi) / 2.0, [oR, R])):
+                return False
+        return True
 
     def _inside(self, i, j):
         """part i lies completely inside the solid of part j (FCL only measures surfaces)"""
@@ -2052,6 +2076,7 @@ class _Audit:
             return None, 0
         mset = set(mov)
         fixed = [j for j in range(len(self.placed)) if j not in mset]
+        fset = set(fixed)
         reach = lambda nd: math.ceil((nd + 0.75 * c) / c) * c          # the packer's dilation radius (mm)
         req = {(m, j): reach(self.pair_need(m, j)) for m in mov for j in list(fixed) + mov if j != m}
         d = max(req.values()) if req else reach(self.s.gap)
@@ -2120,6 +2145,20 @@ class _Audit:
                         if _inside_solid(np.asarray(tj.mesh.vertices, float), np.asarray(tj.mesh.faces), (v - gj["t"]) @ gj["R"]):
                             return None
                 mg = min(mg, dd - nd)
+            # P-NEST (L0): room the engine may use only where the copy can be taken out of every part around it
+            # (the free map is a projection of a height band: it shows the inside of a part below a lip as free)
+            near = []
+            for j, olo, ohi, po in others:
+                if not _boxes_overlap(lo, hi, olo, ohi):
+                    continue
+                if po is None:
+                    if j not in objs:
+                        objs[j] = self.obj(j)
+                    po = objs[j]
+                Rj = self.geo[j]["R"] if j in fset else next(x[1] for x in put if x[0] == j)
+                near.append((po, olo, ohi, Rj, self.pair_need(m, j)))
+            if near and not self._nest_free(t, sd["R"], tr, lo, hi, near):
+                return None
             return o, mg
 
         base, fmaps = {}, {}
@@ -2379,7 +2418,8 @@ class _Audit:
 
     def _vertical_drop(self, ks, others):
         """largest drop (mm, in 2 mm steps) of the placements ks as one rigid move straight down at the same XY that
-        keeps every gap requirement to the others (exact FCL distances), None if there is none"""
+        keeps every gap requirement to the others (exact FCL distances) and P-NEST (the copies can still be taken out
+        of the parts around them: a drop through a lip is no drop), None if there is none"""
         G = {k: self.geo[k] for k in ks}
         z0 = min(float(g["lo"][2]) for g in G.values())
         need = {(k, j): self.pair_need(k, j) for k in ks for j in others}
@@ -2403,6 +2443,15 @@ class _Audit:
                         break
                 if not ok:
                     break
+            if ok:
+                for k, g in G.items():
+                    lo, hi = g["lo"] - [0, 0, dz], g["hi"] - [0, 0, dz]
+                    near = [(objs[j] if j in objs else objs.setdefault(j, self.obj(j)), self.geo[j]["lo"],
+                             self.geo[j]["hi"], self.geo[j]["R"], need[(k, j)])
+                            for j in others if _boxes_overlap(lo, hi, self.geo[j]["lo"], self.geo[j]["hi"])]
+                    if near and not self._nest_free(self.placed[k].template, g["R"], g["t"] - [0, 0, dz], lo, hi, near):
+                        ok = False
+                        break
             if ok:
                 return float(dz)
         return None
