@@ -512,7 +512,8 @@ async function renderModel() {
     return `<tr><td>${name}</td><td>${x.n}${k === 'build' ? ` (${x.builds} builds)` : ''}</td><td>${pct(x.agreement_rulebook)}</td><td><b>${pct(x.agreement_fit)}</b></td>
       <td>${x.agreement_cv === null || x.agreement_cv === undefined ? '<span class="muted">– (from 30 pairs)</span>' : `<b>${pct(x.agreement_cv)}</b>`}</td></tr>`;
   };
-  const enough = s.pairs_train >= s.min_pairs || s.rated_builds >= s.min_builds;
+  const enough = s.pairs_train >= s.min_pairs || (s.build_units ?? s.rated_builds) >= s.min_builds;
+  const sh = s.share, pl = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   body.innerHTML = `
     <div class="lstats">
       ${tile(s.jobs, 'jobs logged', 'packed builds and parts-only records')}
@@ -520,13 +521,16 @@ async function renderModel() {
       ${tile(s.prints, 'copies with print feedback', `${s.pairs_print} training pairs`)}
       ${tile(s.rated_builds, `rated build${s.rated_builds === 1 ? '' : 's'}`, `${s.min_builds} needed for build weights`)}
     </div>
+    ${s.flags != null ? `<p class="muted small" id="md-runs">Runs rated or flagged in the Result step: <b>${s.flags}</b> (${s.rated_runs} rated) ·
+      layout edits: <b>${s.edits}</b> (${pl(s.pairs_edit, 'training pair')}) · build weights from ${s.build_units} of ${s.min_builds} rated builds, runs and edits${
+      sh && (sh.configured || sh.sent) ? ` · shared with the knapsack team: ${pl(sh.sent, 'submission')}${sh.waiting ? `, ${sh.waiting} waiting` : ''}` : ''}</p>` : ''}
     <div class="lmcols">
       <section class="card"><h3>Training</h3>
         <p class="small">A model needs <b>${s.min_pairs}</b> decisive orientation pairs (A or B better; a copy that printed well also beats a copy of
           the same part in another orientation that showed defects) or <b>${s.min_builds}</b> rated builds. Now: <b>${s.pairs_train}</b> pair${s.pairs_train === 1 ? '' : 's'},
           <b>${s.rated_builds}</b> rated build${s.rated_builds === 1 ? '' : 's'}.</p>
         <div class="row"><button class="primary" data-act="train" id="md-train">Train</button>
-          <span class="muted small">${enough ? 'enough data for a model' : `${Math.max(0, s.min_pairs - s.pairs_train)} more pairs or ${Math.max(0, s.min_builds - s.rated_builds)} more rated builds`}</span></div>
+          <span class="muted small">${enough ? 'enough data for a model' : `${Math.max(0, s.min_pairs - s.pairs_train)} more pairs or ${Math.max(0, s.min_builds - (s.build_units ?? s.rated_builds))} more rated builds`}</span></div>
         ${lastTrain ? `<div class="${lastTrain.ok ? 'ltrain ok-box' : 'warn'}" id="md-msg">${lastTrain.ok ? `model v${esc(lastTrain.model.version)} trained` : 'Not enough data yet – no model trained.'}</div>
           <pre class="llog" id="md-log">${lastTrain.log.map(esc).join('\n')}</pre>` : ''}
         ${m ? `<table class="tbl lmet"><thead><tr><th>agreement with the labels</th><th>pairs</th><th>rule book</th><th>learned</th><th>cross-validated</th></tr></thead>

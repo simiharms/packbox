@@ -1,0 +1,413 @@
+"""unit tests of the learning data platform (knapsack_learn): rated / flagged runs, layout-edit labels and their
+training pairs, the dataset tables and their documentation, export formats, merge of stores (dedupe, provenance), the
+model plugin interface, evaluate and model cards, the command line. No packing: a synthetic store (demo_store) and
+hand-made records.
+
+    python -m unittest discover -s test -p "test_learn*.py"
+"""
+import importlib.util
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import knapsack_learn as kl  # noqa: E402
+
+HAVE_PANDAS = importlib.util.find_spec("pandas") is not None
+HAVE_PYARROW = importlib.util.find_spec("pyarrow") is not None
+
+
+def objective(J0=0.0, J1=0.0, **terms):
+    t = dict(unplaced=J0, quality=2.0, height=40.0, jumps=5.0, homog=1.0, center=0.5, low=0.5, group=0.0)
+    t.update(terms)
+    return dict(J=sum(t.values()), terms_raw=t, tiers=dict(J0=J0, J1=J1, soft_cap=150.0), stages=[{"stage": "x"}])
+
+
+def layout(dz=0.0):
+    return dict(parts=[dict(name="a_1", template="a", rx_deg=0, ry_deg=0, rz_deg=90, tx=10, ty=20, tz=5 + dz),
+                       dict(name="a_2", template="a", rx_deg=0, ry_deg=0, rz_deg=0, tx=60, ty=20, tz=5, ok=True)])
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="kl_test_"))
+        cls.demo = kl.demo_store(cls.tmp / "demo", seed=1, jobs=14)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def fresh(self, name):
+        """a copy of the demo store to change"""
+        d = self.tmp / name
+        if d.exists():
+            shutil.rmtree(d)
+        shutil.copytree(self.demo.root, d)
+        return kl.Store(d)
+
+    def job_ids(self, st):
+        return [f.stem for f in st.job_files()]
+
+
+class TestFlag(Base):
+    def test_flag_run_stores_label(self):
+        st = self.fresh("flag")
+        jid = self.job_ids(st)[0]
+        n0 = len(st.labels("run_flag"))
+        lid = kl.flag_run(st, jid, rating=2, reasons=["density", "thermal", "nonsense", "density"], comment="x" * 2000)
+        r = [x for x in st.labels("run_flag") if x["id"] == lid][0]
+        self.assertEqual(r["job"], jid)
+        self.assertEqual(r["rating"], 2)
+        self.assertEqual(r["reasons"], ["density", "thermal"])          # unknown dropped, no duplicates
+        self.assertEqual(len(r["comment"]), kl.COMMENT_CAP)
+        self.assertEqual(r["schema"], kl.SCHEMA)
+        self.assertEqual(len(st.labels("run_flag")), n0 + 1)
+        lid2 = kl.flag_run(st, jid, reasons="orientation")                 # a single reason as a string
+        self.assertEqual([x for x in st.labels("run_flag") if x["id"] == lid2][0]["reasons"], ["orientation"])
+
+    def test_flag_run_validates(self):
+        st = self.fresh("flag_bad")
+        jid = self.job_ids(st)[0]
+        for bad in (0, 6, 2.5, True, "x"):
+            with self.assertRaises(ValueError):
+                kl.flag_run(st, jid, rating=bad)
+        with self.assertRaises(ValueError):
+            kl.flag_run(st, jid)                                         # nothing to store
+        with self.assertRaises(ValueError):
+            kl.flag_run(st, "no-such-job", rating=3)
+        with self.assertRaises(ValueError):
+            kl.flag_run(st, "../jobs/x", rating=3)                       # never a path
+        self.assertIsNotNone(kl.flag_run(st, jid, rating="4"))
+        self.assertIsNotNone(kl.flag_run(st, jid, comment="only a comment"))
+
+    def test_flag_ratings_train_build_pairs(self):
+        st = kl.Store(self.tmp / "flagpairs")
+        ids = []
+        for k, (h, j) in enumerate(((40, 2), (60, 6), (50, 4))):
+            rec = self.demo.job(self.job_ids(self.demo)[k])
+            rec["build"]["terms"] = dict(objective(height=h, jumps=j)["terms_raw"])
+            rec["build"]["tiers"] = dict(J0=0.0, J1=0.0, soft_cap=150.0)
+            st.log_job(rec)
+            ids.append(rec["id"])
+        kl.flag_run(st, ids[0], rating=5)
+        kl.flag_run(st, ids[1], rating=1)
+        kl.flag_run(st, ids[2], reasons=["slow"])                        # no rating: no pair
+        kl.label_build(st, ids[2], 3)                                    # a printed build: its own pool
+        rows, c = kl._build_rows(st)
+        self.assertEqual((c["rated_runs"], c["rated_builds"]), (2, 1))
+        flag_rows = [r for r in rows if r["kind"] == "flag"]
+        self.assertEqual(len(flag_rows), 1)
+        r = flag_rows[0]
+        self.assertEqual((r["job"], r["job_b"]), (ids[0], ids[1]))       # the 5 beats the 1
+        x = dict(zip(kl.BUILD_TERMS, r["x"]))
+        self.assertAlmostEqual(x["height"], 60 - 40)
+        self.assertAlmostEqual(x["jumps"], 6 - 2)
+        self.assertFalse([r for r in rows if r["kind"] == "build"])      # one printed build: no pair, never mixed
+        s = st.stats()
+        self.assertEqual((s["flags"], s["flagged_jobs"], s["rated_runs"]), (3, 3, 2))
+
+
+class TestEdit(Base):
+    def test_label_layout_edit_and_pair(self):
+        st = self.fresh("edit")
+        jid = self.job_ids(st)[1]
+        lid = kl.label_layout_edit(st, jid, dict(layout(), objective=objective(jumps=6.0)),
+                                   dict(layout(10), objective=objective(jumps=3.0, height=42.0)),
+                                   moves=[dict(copy="a_1", axis="z", mm=10, junk=object())], note="smoother",
+                                   source="training")
+        r = [x for x in st.labels("layout_edit") if x["id"] == lid][0]
+        self.assertEqual((r["source"], r["n_moves"], r["note"]), ("training", 1, "smoother"))
+        self.assertEqual(r["edited"]["parts"][0]["tz"], 15.0)
+        self.assertTrue(r["edited"]["parts"][1]["ok"])                    # the editor's small extras are kept
+        self.assertNotIn("stages", r["edited"]["objective"])             # the objective is kept small
+        self.assertIsNone(r["moves"][0]["junk"])                         # non-JSON values dropped
+        p = kl._edit_pair(r)
+        x = dict(zip(kl.BUILD_TERMS, p["x"]))                            # edited (a) beats original (b): x = b - a
+        self.assertAlmostEqual(x["jumps"], 6.0 - 3.0)
+        self.assertAlmostEqual(x["height"], 40.0 - 42.0)
+        self.assertEqual(p["y"], 1.0)
+        rows, c = kl._build_rows(st)
+        self.assertIn(lid, [r_["label"] for r_ in rows if r_["kind"] == "edit"])
+        self.assertGreaterEqual(c["edit_pairs"], 1)
+        self.assertEqual(c["units"], c["rated_builds"] + c["rated_runs"] + c["edit_pairs"])
+
+    def test_edit_without_a_pair(self):
+        st = self.fresh("edit2")
+        jid = self.job_ids(st)[0]
+        lid = kl.label_layout_edit(st, jid, dict(layout(), objective=objective(J1=200.0)),
+                                   dict(layout(5), objective=objective(jumps=1.0)), [])
+        r = [x for x in st.labels("layout_edit") if x["id"] == lid][0]
+        self.assertIsNone(kl._edit_pair(r))                              # a J1 unit apart: teaches the soft terms nothing
+        lid = kl.label_layout_edit(st, jid, dict(layout()), dict(layout(5)), None)   # no objective: no pair
+        self.assertIsNone(kl._edit_pair([x for x in st.labels("layout_edit") if x["id"] == lid][0]))
+        edits = {e["label_id"]: e for e in kl.dataset(st).rows("edits")}
+        self.assertFalse(edits[lid]["pair"])
+
+    def test_edit_validates(self):
+        st = self.fresh("edit3")
+        jid = self.job_ids(st)[0]
+        ok = dict(layout(), objective=objective())
+        with self.assertRaises(ValueError):
+            kl.label_layout_edit(st, "nope", ok, ok, [])
+        with self.assertRaises(ValueError):
+            kl.label_layout_edit(st, jid, ok, ok, [], source="elsewhere")
+        with self.assertRaises(ValueError):
+            kl.label_layout_edit(st, jid, {"parts": [dict(name="a_1", tx="x")]}, ok, [])
+        with self.assertRaises(ValueError):
+            kl.label_layout_edit(st, jid, {"parts": [dict(name="a_1", rx_deg=0, ry_deg=0, rz_deg=0, tx=float("nan"),
+                                                          ty=0, tz=0)]}, ok, [])
+        with self.assertRaises(ValueError):
+            kl.label_layout_edit(st, jid, ok, "not a layout", [])
+        with self.assertRaises(ValueError):
+            kl.label_layout_edit(st, jid, ok, ok, "not a list")
+
+
+class TestTables(Base):
+    def documented(self, name, col):
+        for c, *_ in kl.TABLE_DOC[name]:
+            if c == col or ("<" in c and col.startswith(c.split("<")[0])):
+                return True
+        return False
+
+    def test_every_column_documented(self):
+        ds = kl.dataset(self.demo)
+        counts = ds.counts()
+        for name in kl.TABLES:
+            self.assertGreater(counts[name], 0, name)
+            for r in ds.rows(name):
+                for col in r:
+                    self.assertTrue(self.documented(name, col), f"{name}.{col} is not in TABLE_DOC")
+        md = kl.schema_markdown()
+        for name in kl.TABLES:
+            self.assertIn(f"### {name}", md)
+
+    def test_table_contents(self):
+        ds = kl.dataset(self.demo)
+        jobs = {r["job_id"]: r for r in ds.rows("jobs")}
+        self.assertEqual(len(jobs), 14)
+        flags = ds.rows("flags")
+        self.assertTrue(all(jobs[f["job_id"]]["flagged"] for f in flags))
+        self.assertEqual(sum(1 for r in ds.rows("labels") if r["kind"] == "run_flag"), len(flags))
+        cands = ds.rows("candidates")
+        best = [c for c in cands if c["best"]]
+        self.assertTrue(best and all(abs(c["up_x"] ** 2 + c["up_y"] ** 2 + c["up_z"] ** 2 - 1) < 1e-6 for c in cands))
+        cp = ds.rows("copies")[0]
+        self.assertIsNotNone(cp["tx"])
+        self.assertIsNotNone(cp["rx_deg"])
+        pairs = ds.rows("pairs")
+        self.assertEqual({p["model"] for p in pairs}, {"orient", "build"})
+        self.assertTrue({"orient_pair", "run_flag", "layout_edit"} <= {p["source"] for p in pairs})
+        self.assertEqual(len([p for p in pairs if p["model"] == "orient"]), self.demo.stats()["pairs_train"])
+        self.assertEqual(len({r["install"] for r in jobs.values()}), 2)
+
+    def test_lists_without_pandas_frames_with(self):
+        ds = kl.dataset(self.demo.root)                                  # a folder works too
+        self.assertIsInstance(ds.table("jobs", as_frame=False), list)
+        if HAVE_PANDAS:
+            df = ds.table("candidates")
+            self.assertEqual(len(df), len(ds.rows("candidates")))
+            self.assertIn("t_stair", df.columns)
+        else:
+            self.assertIsInstance(ds.table("jobs"), list)
+            with self.assertRaises(ImportError):
+                ds.table("jobs", as_frame=True)
+
+    def test_export_formats(self):
+        ds = kl.dataset(self.demo)
+        n = ds.counts()
+        for fmt in ("csv", "jsonl"):
+            out = self.tmp / f"exp_{fmt}"
+            paths = kl.export_tables(ds, out, fmt)
+            self.assertEqual(set(paths), set(kl.TABLES))
+            schema = json.loads((out / "schema.json").read_text())
+            self.assertEqual(set(schema), set(kl.TABLES))
+            for name, p in paths.items():
+                lines = Path(p).read_text(encoding="utf-8").splitlines()
+                if fmt == "csv":
+                    import csv
+                    with open(p, newline="", encoding="utf-8") as fh:
+                        self.assertEqual(sum(1 for _ in csv.DictReader(fh)), n[name], name)
+                else:
+                    self.assertEqual(len(lines), n[name], name)
+                    json.loads(lines[0])
+        out = self.tmp / "exp_parquet"
+        if HAVE_PYARROW:
+            import pyarrow.parquet as pq
+            paths = kl.export_tables(ds, out, "parquet", ["jobs", "pairs", "flags"])
+            self.assertEqual(pq.read_table(paths["pairs"]).num_rows, n["pairs"])
+            self.assertEqual(pq.read_table(paths["flags"]).num_rows, n["flags"])
+        else:
+            with self.assertRaises(RuntimeError):
+                kl.export_tables(ds, out, "parquet")
+        with self.assertRaises(ValueError):
+            kl.export_tables(ds, out, "xlsx")
+
+
+class TestMerge(Base):
+    def test_merge_dedupe_and_provenance(self):
+        a, b = self.fresh("m_a"), kl.Store(self.tmp / "m_b")
+        for f in list(a.job_files())[:3]:                                # b: three of a's jobs ...
+            rec = json.loads(f.read_text())
+            rec.pop("install", None)
+            rec["id"] = rec["id"] + "-b"                                 # ... as its own jobs, the same meshes
+            b.log_job(rec)
+            kl.flag_run(b, rec["id"], rating=3)
+        for p in a.root.joinpath("parts").glob("*.stl"):
+            b.ensure(); shutil.copy(p, b.root / "parts" / p.name)
+        (b.root / "install_id").write_text("ab" * 16 + "\n")
+        c = self.tmp / "m_central"
+        rep = kl.merge_stores(c, a, b.root, log=None)
+        self.assertEqual(len(rep), 2)
+        self.assertTrue(all("error" not in r for r in rep))
+        central = kl.Store(c)
+        n_mesh = len(list(a.root.joinpath("parts").glob("*.stl")))
+        self.assertEqual(len(list(c.joinpath("parts").glob("*.stl"))), n_mesh)        # deduplicated by content
+        self.assertEqual(rep[1]["parts_dup"], n_mesh)
+        self.assertEqual(central.n_jobs(), a.n_jobs() + 3)
+        self.assertEqual(len(central.labels()), len(a.labels()) + 3)
+        again = kl.merge_stores(c, a, b, log=None)                       # merging again adds nothing
+        self.assertEqual(sum(r["jobs_new"] + r["labels_new"] + r["parts_new"] for r in again), 0)
+        self.assertEqual(len(central.labels()), len(a.labels()) + 3)
+        b_jobs = [central.job(j) for j in [f.stem for f in central.job_files()] if j.endswith("-b")]
+        self.assertTrue(b_jobs and all(r["install"] == "ab" * 16 for r in b_jobs))     # provenance per record
+        self.assertTrue(all(r.get("install") for r in central.labels()))
+        # a label whose job is in neither store is not merged; a conflicting job id keeps the first record
+        d = kl.Store(self.tmp / "m_d")
+        rec = central.job(b_jobs[0]["id"]); rec["name"] = "changed"; rec.pop("install")
+        d.log_job(rec)
+        d.add_label(dict(kind="run_flag", job="20990101-000000-nojob", rating=2, reasons=[], comment=""))
+        r = kl.merge_stores(c, d, install="cd" * 16, log=None)[0]
+        self.assertEqual((r["jobs_conflict"], r["labels_unknown_job"]), (1, 1))
+        self.assertEqual(central.job(b_jobs[0]["id"])["name"], b_jobs[0]["name"])
+
+    def test_export_zip_merges_and_leaves_out_sharing(self):
+        st = self.fresh("zip")
+        (st.root / "share.json").write_text(json.dumps(dict(share_url="https://x.example", share_token="secret-token")))
+        (st.root / "outbox").mkdir()
+        (st.root / "outbox" / "x.zip").write_bytes(b"PK")
+        z = kl.export_zip(st, self.tmp / "exp.zip")
+        names = zipfile.ZipFile(z).namelist()
+        self.assertFalse([n for n in names if "share.json" in n or n.startswith("outbox")])
+        self.assertIn("labels.jsonl", names)
+        rep = kl.merge_stores(self.tmp / "zip_central", z, install="ef" * 16, log=None)[0]
+        self.assertEqual(rep["jobs_new"], st.n_jobs())
+
+
+class Fixed(kl.LearnModel):
+    """a test plugin: fixed multipliers, some out of bounds or not learnable"""
+    name = "fixed"
+
+    def fit(self, data):
+        self.n = {k: data.n(k) for k in data.KINDS}
+        return self
+
+    def predict(self, data=None):
+        return dict(orient=dict(stair=5.0, warp=0.1, top=1.3, faces=2.0, nope=1.5, xsec=float("nan")),
+                    build=dict(jumps=1.5, unplaced=0.5, group=2.0))
+
+
+class TestPlugins(Base):
+    def test_plugin_round_trip(self):
+        st = self.fresh("plugin")
+        m = kl.train(st, log=lambda s: None, model=Fixed)
+        self.assertEqual(m["orient"], dict(stair=2.0, warp=0.5, top=1.3))   # bounded, learnable terms only
+        self.assertEqual(m["build"], dict(jumps=1.5))
+        self.assertEqual(m["plugin"]["name"], "fixed")
+        card = st.card()
+        self.assertEqual(card["version"], m["version"])
+        self.assertEqual(card["multipliers"]["orient"], m["orient"])
+        self.assertIn("never_changed", card)
+        st.set_active(True)
+
+        class S:                                                         # what the packer passes in
+            learn_dir, use_learned = str(st.root), "auto"
+        lw = kl.learned_weights(S)
+        self.assertEqual((lw["version"], lw["orient"], lw["build"]), (m["version"], m["orient"], m["build"]))
+        kl.register_model(Fixed)
+        self.assertIs(kl.model_factory("fixed"), Fixed)
+        self.assertIs(kl.model_factory("knapsack_learn:RuleBookModel"), kl.RuleBookModel)
+        inst = kl.model_factory(Fixed())()
+        self.assertIsInstance(inst, Fixed)
+        with self.assertRaises(ValueError):
+            kl.model_factory("unknown-model")
+        m2 = kl.train(st, log=lambda s: None)                            # the default plugin: a second version
+        self.assertEqual(m2["version"], m["version"] + 1)
+        self.assertEqual(m2["plugin"]["name"], "bradley_terry")
+        self.assertEqual(st.versions()[-2:], [m["version"], m2["version"]])
+        self.assertTrue(all(kl.BOUNDS[0] <= v <= kl.BOUNDS[1] for d in (m2["orient"], m2["build"]) for v in d.values()))
+        imp = kl.import_model(kl.Store(self.tmp / "imported"), st.root / "model.json")
+        self.assertEqual((imp["version"], imp["orient"]), (1, m2["orient"]))
+
+    def test_not_enough_data(self):
+        st = kl.Store(self.tmp / "empty")
+        st.ensure()
+        lines = []
+        self.assertIsNone(kl.train(st, log=lines.append))
+        self.assertIn("20 needed", lines[0])
+        self.assertIn("no model trained", lines[0])
+
+    def test_evaluate(self):
+        ev = kl.evaluate(self.demo, kl.RuleBookModel)
+        for kind in ("orient", "build"):
+            e = ev[kind]
+            self.assertGreaterEqual(e["n"], kl.CV_MIN)
+            self.assertEqual(e["agreement_fit"], e["agreement_rulebook"])
+            self.assertEqual(e["agreement_cv"], e["agreement_rulebook"])
+            self.assertEqual(e["folds"], kl.CV_FOLDS)
+        bt = kl.evaluate(self.demo)
+        self.assertEqual(bt["model"], "bradley_terry")
+        o = bt["orient"]
+        self.assertIsNotNone(o["agreement_cv"])
+        self.assertIn(o["grouped_by"], ("group", "pair"))
+        self.assertIn("orient_pair", o["by_source"])
+        self.assertTrue({"run_flag", "layout_edit"} <= set(bt["build"]["by_source"]))
+        self.assertGreaterEqual(o["agreement_fit"], o["agreement_rulebook"] - 0.05)
+        self.assertEqual(kl.evaluate(self.demo), bt)                     # deterministic
+
+
+class TestMisc(Base):
+    def test_demo_store_refuses_other_data(self):
+        st = self.fresh("notdemo")
+        (st.root / "DEMO").unlink()
+        with self.assertRaises(ValueError):
+            kl.demo_store(st.root, overwrite=True)
+        d = kl.demo_store(self.tmp / "demo2", jobs=4)
+        kl.demo_store(d.root, jobs=4, overwrite=True)                    # an earlier demo store may be replaced
+        with self.assertRaises(ValueError):
+            kl.demo_store(d.root, jobs=4)
+
+    def test_next_pairs_prefers_flagged_orientation(self):
+        st = self.fresh("np")
+        for r in st.labels("run_flag"):
+            pass
+        jid = self.job_ids(st)[-1]
+        kl.flag_run(st, jid, reasons=["orientation"])
+        got = kl.next_pairs(st, 3, seed=0)
+        self.assertTrue(got)
+
+    def test_cli(self):
+        import contextlib
+        import io
+        for argv in (["--dir", str(self.demo.root), "tables"], ["tables", "--dir", str(self.demo.root)]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(kl.main(argv), 0)
+            self.assertEqual(json.loads(buf.getvalue())["jobs"], 14)
+        st = self.fresh("cli")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            kl.main(["flag", self.job_ids(st)[0], "--rating", "2", "--reason", "thermal", "--dir", str(st.root)])
+            kl.main(["share", "status", "--dir", str(st.root)])
+            rc = kl.main(["share", "send", "--dir", str(st.root)])       # no --yes: nothing sent
+        self.assertEqual(rc, 2)
+        self.assertIn("nothing sent", buf.getvalue())
+        self.assertFalse((st.root / "outbox").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
