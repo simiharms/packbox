@@ -998,6 +998,12 @@ class Handler(BaseHTTPRequestHandler):
                                    log=lines, log_len=log_len, summary=job.get("summary"),
                                    error=job.get("error"), elapsed=round(time.time() - job["t0"], 1), name=job["name"],
                                    templates=job["tmeta"], frames=job["fseq"], frames_supported=FRAMES))
+        m = re.match(r"^/api/job/([\w-]+)/flag$", p)
+        if m:                                                # the run's last rating this session (web/feedback.js)
+            job = STATE.jobs.get(m.group(1))
+            if job is None:
+                return self._json({"error": "unknown job"}, 404)
+            return self._json(dict(flag=job.get("flag")))
         m = re.match(r"^/api/job/([\w-]+)/frames$", p)
         if m:
             return self._frames(m.group(1), qs)
@@ -1397,11 +1403,15 @@ class Handler(BaseHTTPRequestHandler):
             if jid is None:
                 return self._json({"error": "this result is not in the learning data and no longer in memory - pack "
                                             "again to rate it"}, 409)
+            reasons = _tags(d.get("reasons"), pl.FLAG_REASONS)
             try:
-                lid = pl.flag_run(st, jid, d.get("rating"), _tags(d.get("reasons"), pl.FLAG_REASONS),
+                lid = pl.flag_run(st, jid, d.get("rating"), reasons,
                                   str(d.get("comment") or "")[:pl.COMMENT_CAP], private=private)
             except ValueError as ex:
                 return self._json({"error": f"not stored: {ex}"}, 400)
+            r = d.get("rating")                                  # for GET /api/job/<id>/flag after a page reload
+            job["flag"] = dict(rating=r if isinstance(r, int) and not isinstance(r, bool) else None,
+                               reasons=list(reasons), shared=consent)
         share = share_now(st, [jid], consent=d.get("consent") is True) if d.get("share") else dict(state="local")
         return self._json(dict(ok=True, id=lid, job=jid, share=share, status=learn_status(st)))
 

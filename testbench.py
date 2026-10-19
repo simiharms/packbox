@@ -905,6 +905,9 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
         # learning off, is logged first) - never sent: share is not asked for
         check("flag run", "POST", f"/api/job/{jid}/flag", dict(rating=3, reasons=["density"], comment="testbench"),
               ok=lambda d, h: (bool(js(d).get("id")) and js(d)["share"]["state"] == "local", f"label {js(d).get('id')}"))
+        check("flag kept", "GET", f"/api/job/{jid}/flag", ok=lambda d, h: (
+            (js(d).get("flag") or {}).get("rating") == 3 and (js(d).get("flag") or {}).get("reasons") == ["density"],
+            f"after a reload the button shows {js(d).get('flag')}"))
         check("share status", "GET", "/api/share/status", ok=lambda d, h: (
             "configured" in js(d) and bool(js(d).get("what_is_sent")), "set up" if js(d).get("configured") else "off"))
     finally:

@@ -1197,7 +1197,8 @@ def page_cover(doc, job, views):
     if me and int(_num(me.get("n_moves")) or 0) > 0:     # the layout editor (knapsack_edit): moves after packing
         o0 = me.get("original") or {}
         moved = [x.get("name") for x in me.get("parts") or [] if isinstance(x, dict)]
-        p.note_box(f"Layout edited by hand after packing: {int(_num(me.get('n_moves')) or 0)} moves of "
+        n_mv = int(_num(me.get('n_moves')) or 0)
+        p.note_box(f"Layout edited by hand after packing: {n_mv} move{'s' if n_mv != 1 else ''} of "
                    f"{len(moved)} part{'s' if len(moved) != 1 else ''} ({_short_list(moved, 8)}); every move passed the "
                    f"final check (box, gaps{', detangling' if job.s.get('nesting') is not None else ''}). J "
                    f"{_f(_num(o0.get('J')), 1)} packed -> {_f(_num((job.s.get('objective') or {}).get('J')), 1)} edited"

@@ -20,6 +20,14 @@ let dlg = null, SH = null, form = null, pollT = null;
 export function setFlagJob(id, s) {
   cur = id ? { id, s } : null;
   syncButton();
+  if (id && !saved.has(id)) {                           // after a page reload: the rating the server kept for this run
+    api(`/api/job/${encodeURIComponent(id)}/flag`).then((d) => {
+      const f = d && d.flag;
+      if (!f || saved.has(id)) return;
+      saved.set(id, { rating: f.rating || 0, reasons: Array.isArray(f.reasons) ? f.reasons : [], shared: !!f.shared });
+      if (cur && cur.id === id) syncButton();
+    }).catch(() => {});
+  }
 }
 
 function syncButton() {

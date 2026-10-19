@@ -306,7 +306,7 @@ function renderJobs() {
   $('fb-jobs').innerHTML = jobs.map((j) => `<button class="ljrow${j.id === jobSel ? ' on' : ''}" data-id="${esc(j.id)}">
       <b>${esc(j.name || 'build')}</b><span class="muted">${esc(when(j.time))}</span>
       <span class="muted">${j.placed}${j.requested && j.requested !== j.placed ? ` / ${j.requested}` : ''} copies · ${j.parts} part type${j.parts === 1 ? '' : 's'}</span>
-      <span class="ljfb">${j.feedback ? `<span class="ok">${j.feedback} copies checked</span>` : '<span class="muted">no feedback yet</span>'}${j.rating ? ` · ${stars(j.rating)}` : ''}</span>
+      <span class="ljfb">${j.feedback ? `<span class="ok">${j.feedback} copies checked</span>` : '<span class="muted">no print feedback yet</span>'}${j.rating ? ` · ${stars(j.rating)}` : ''}</span>
     </button>`).join('');
   $('fb-jobs').querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => openJob(b.dataset.id)));
 }
