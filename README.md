@@ -41,9 +41,10 @@ packer - without losing any tool of 4.0.
   cursor over the fused-area chart, the pinned section and the slider work as before.
 * **Parts inside cavities (P-NEST).** Smaller parts may now lie in the open cavities of larger ones (bowls, boxes,
   tubes, frames), only where each can be taken out of its host after unpacking along a straight path that keeps the
-  part gap. It is a hard rule: checked while placing and again exactly at the final check; a cavity behind an opening
-  narrower than 15 mm counts as closed. A copy that fits nowhere else also searches the cavities of the placed parts at
-  a tighter spacing. The result panel, the layout editor and the PDF report list the nested parts with their host and
+  part gap, and the whole layout must come apart part by part. It is a hard rule: checked while placing and again
+  exactly at the final check; a cavity behind an opening narrower than 15 mm counts as closed. A copy that fits nowhere
+  else, and every copy of a grouped family, also searches the cavities of the placed parts at a tighter spacing, and so
+  does the level merge. The result panel, the layout editor and the PDF report list the nested parts with their host and
   the direction to take them out. Build step ▸ *Parts inside cavities* (on by default).
 * **Edit layout.** After packing and before exporting, move parts by hand in the Result step: click a part, move it
   with the X / Y / Z arrow buttons or the keys, turn it 90° about Z, undo / redo, reset. Every move is checked on the
@@ -197,7 +198,8 @@ parts by hand: click a part in the 3D view or in the list, then move it with the
 the keys (← → X, ↑ ↓ Y, PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it 90° about Z
 (R), undo / redo (Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout; the small-parts cage moves as one part. Every
 move is checked on the server like the final check - the box clearances, the gap to every neighbour (exact mesh
-distance) and the detangling check (P-NEST): a part that breaks one turns red with the reason, and the downloads and
+distance) and the detangling check (P-NEST: every pair, and parts locked together as a set): a part that breaks one
+turns red with the reason, and the downloads and
 *Save layout* wait until every part passes. The list marks the parts that lie in another part's cavity ("in obox_1");
 a selected part says where it lies and in which direction it comes out. The result panel (height, density, fused-area
 chart, J and its tiers, grouped parts and their levels) follows every move. A turn that leaves a part's orientation
@@ -360,7 +362,9 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 8. With floor mode *always* a final **settle** pass.
 9. **Final check** of every distance and limit and the **detangling check** (P-NEST): every pair of parts whose
    bounding boxes overlap must come apart along a straight path that keeps the pair's gap (exact FCL sweep along the
-   26 lattice directions and the parts' own axes); then the outputs and the advice.
+   26 lattice directions and the parts' own axes), and the whole layout must come apart part by part, one straight
+   move each (three parts can be locked together as a set although every pair of them comes apart); then the outputs
+   and the advice.
 
 **Cavity nesting (P-NEST, the owner's requirement 2026-10-19).** A smaller part may lie in the open cavity of a
 larger one (a bowl, a box, a tube, a frame) only where it can be taken out after unpacking: a straight path along
@@ -369,14 +373,18 @@ open cavities free, fills closed voids and closes a cavity behind an opening nar
 (default 15 mm). The packer's voxel spacing is conservative (about 1.5-2 x the gap), which closed every cavity with
 less room than that in v4; so a copy that fits nowhere at that spacing also searches the cavities of the placed parts
 at a tight spacing (the voxel dilation about one voxel smaller), each position confirmed by the exact gap check (two solid pins D16 in a
-tube D50 / 42: 13 mm around them, 10 mm needed - placed inside, where v4 left the tube out). Every placement and move
+tube D50 / 42: 13 mm around them, 10 mm needed - placed inside, where v4 left the tube out). A copy of a grouped family
+always weighs those positions against its others, and the level merge tries them too (four grouped cups 46 mm wide fit
+side by side in a box 120 mm wide, 6 mm apart: one level, where 5.0 made two). Every placement and move
 tests the way out on the voxel grid (26 directions; with a margin of 4 voxels no further test, otherwise an exact FCL
 sweep), so a part behind a lip or a ring around a peg is never placed; the final check repeats it exactly for every
-pair. The report lists the nested copies with the direction to take them out.
+pair and takes the whole layout apart part by part (parts locked together as a set are invalid as well). The report
+lists the nested copies with the direction to take them out.
 `knapsack_core.detangle_ok(inner_mesh, host_mesh, clearance, frames=None)` is the same exact test for two meshes in
 world coordinates (a direction or None; pass the two placements' rotations `[R_host, R_inner]` as `frames` to try
 exactly the directions of the final check, else the meshes' principal axes stand in for the part axes);
-`knapsack_core.nesting_check(placed)` checks a whole layout.
+`knapsack_core.nesting_check(placed)` checks a whole layout (`ok`, the trapped pairs, the parts that cannot be taken
+apart part by part, and the order in which they came out).
 
 **The build score J** (lower is better; one function for every stage) is tiered by the rule hierarchy:
 **J = J0 + J1 + Js**.
@@ -423,6 +431,16 @@ machine, 2026-10-19, one worker, seed 0, so the times are upper bounds:
 | testbench `--profile quick --random 4 --no-files --box 300 220 220 --api` | 3525 checks, 0 FAIL, 0 ERROR, 52 of 52 rule ids judged (P-NEST new), the 5 cavity-nesting traps and NEST-AUDIT, app API 17 of 17; within it the checks without packing (`--jobs parts,issue,region`): 74, all PASS | 373 s |
 | unit tests `python -m unittest discover -s test -p "test_*.py"` (editor, learning, sharing, collection server, end to end) | 65 tests OK | 83 s |
 | layout editor, a 20-part job (rings, stems, uppers, legs, a small-parts cage) | first check of the layout 0.29 s; a 10 mm move 57 ms median, 101 ms for 90 %, 252 ms at most; in the browser 44-93 ms per check | - |
+
+**After the engine review (2026-10-19).** Quick placed 14 of 16 more often than v4 because the optimizer's coarse
+decoder tested the way out of every part on its coarse grid and closed ways the exact test leaves open; it no longer
+does (every layout it proposes is still decoded exactly). Example job, run time Quick, one worker, seeds 0 / 1 / 2,
+this version and v4 back to back: 15 / 15 / 15 of 16 placed in 150 / 152 / 146 s, v4 15 / 15 / 14 in 152 / 143 /
+152 s (STEP, 3MF and preview not written); every one of these layouts passes the final detangling check (v4's do not
+always: its 15 / 16 with 24 evaluations on seed 0 keeps an F_upper that cannot be taken out of an F_lower_leg). With
+24 evaluations (reproducible): 14 / 15 / 15, v5.0 14 / 14 / 14. The cavity search costs 0.6-1.5 s of such a run (a host
+is probed with 256 voxels before it is correlated). The layout editor's check of three or more entangled parts (the
+part-by-part test) on the 20-part job: a 10 mm move 66 ms median, 202 ms for 90 %, 576 ms at most.
 
 Run time against v4 (the engine package, both versions back to back on the same loaded machine, one worker, seed 0):
 Quick v4 166 / 203 s, v5 170 / 172 s; Normal v4 307 / 313 s, v5 312 / 315 s - cavity nesting costs a few seconds
