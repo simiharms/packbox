@@ -11,6 +11,9 @@ engine packs, the build room shows the parts moving (live frames); the result ha
 Everything runs locally on this PC; uploaded parts and results live in a temporary work folder (shown in the console).
 The menu (☰) opens the rule book and the Learning view (knapsack_learn): orientation labels, print feedback, training -
 apart from the step flow; every packing job is logged there as learning data.
+The Result step's "Edit layout" moves parts by hand after packing (knapsack_edit, web/editor.js): every move is
+validated with the checks of the final check, the summary follows, export stays blocked while a part is invalid, and
+"Save layout" writes the edited outputs; the same editor opens a logged job of the Learning view as a training box.
 """
 from __future__ import annotations
 
@@ -272,7 +275,7 @@ def evict_old_jobs():
     done = sorted((j for j in list(STATE.jobs.values()) if j["status"] != "running"), key=lambda j: j["t0"])
     for j in done[:-KEEP_JOBS]:
         with j.get("export_lock") or threading.Lock():      # an export being made finishes first
-            for k in ("placed", "unplaced", "templates", "out"):
+            for k in ("placed", "unplaced", "templates", "out", "edit_layout", "edit_base"):
                 j.pop(k, None)
             j["tmap"], j["geom"] = {}, {}
         with j["flock"]:
@@ -539,6 +542,146 @@ def learn_job_json(st, jid):
                 parts=parts, feedback_build=build)
 
 
+# ---------- layout editor (knapsack_edit): manual moves after packing in the Result step, and the training box of the
+# Learning view. Moves are always relative to the packed layout (undo / redo / reset are the client's list); every
+# request validates the whole list with the checks of the final check.
+LEARN_EDIT: dict = {}            # (learning folder, job id) -> EditLayout of its training box (a few)
+
+
+def _edit():
+    try:
+        return importlib.import_module("knapsack_edit")
+    except Exception as ex:
+        raise Refused(501, f"layout editor not available: knapsack_edit could not be loaded ({type(ex).__name__}: {ex})")
+
+
+def _moves(d):
+    try:
+        return _edit().clean_moves(d.get("moves"))
+    except ValueError as ex:
+        raise Refused(400, str(ex))
+
+
+def job_layout(job):
+    """the EditLayout of a finished app job (404 no result, 409 still running, 410 no longer in memory)"""
+    if job is None or not job.get("summary"):
+        raise Refused(404, "no result")
+    if job.get("status") != "done":
+        raise Refused(409, "the job is not finished")
+    try:
+        return _edit().layout_of(job)
+    except LookupError as ex:
+        raise Refused(410, str(ex))
+
+
+def checked(lay, moves):
+    """EditLayout.validate; a move the layout cannot apply (an unknown part) answers 400"""
+    try:
+        return lay.validate(moves)
+    except ValueError as ex:
+        raise Refused(400, str(ex))
+
+
+def edit_validate(job, moves):
+    """validate the layout after the moves; an invalid draft blocks the exports until it is valid again (or saved)"""
+    res = checked(job_layout(job), moves)
+    job["edit_block"] = list(res["invalid"]) if not res["ok"] else None
+    return res
+
+
+def edit_save(job, moves, note=""):
+    """write the layout after the moves as the job's result: the viewer GLB, the CSV / JSON report with
+    summary.manual_edits now; STEP / 3MF / PNG / PDF are made again from it when their download is pressed. No moves:
+    the packed layout and its summary again. Refused (409) while a part is invalid. A layout_edit label (edited >
+    packed, knapsack_learn.label_layout_edit, source 'result') is stored when the learning module has it and the job
+    is logged. Returns (http code, response)."""
+    lay = job_layout(job)
+    with job["export_lock"]:
+        res = checked(lay, moves)
+        if not res["ok"]:
+            job["edit_block"] = list(res["invalid"])
+            return 409, dict(error="the layout has invalid parts: " + ", ".join(res["invalid"][:6]) + " - move them "
+                             "back or reset before saving", invalid=res["invalid"], parts=res["parts"])
+        base = job["edit_base"]
+        if moves:
+            S, placed, _ = lay.build(moves, final=True)
+            trapped = S.pop("_trapped", None)
+            if trapped:
+                return 409, dict(error="the final check finds parts that cannot be taken out: "
+                                 + ", ".join(f"{a} / {b}" for a, b in trapped[:4]) + " (P-NEST)", invalid=[a for a, _ in trapped])
+        else:                                                     # reset: the packed layout and its own summary
+            S, placed = json.loads(json.dumps(clean(base["summary"]), default=float)), list(base["placed"])
+            S.pop("manual_edits", None)
+        out = Path(job["out"])
+        files = dict(job["summary"].get("files") or {})
+        keep = out.parent / (out.stem + "_packed_report.json")
+        if moves and not keep.exists() and files.get("json") and Path(files["json"]).exists() \
+                and not job["summary"].get("manual_edits"):
+            shutil.copyfile(files["json"], keep)                  # the packer's report, once, before the first edit
+        for k in ("step", "3mf", "png", "pdf"):                   # made again from the edited layout when pressed
+            f = files.pop(k, None)
+            if f:
+                Path(f).unlink(missing_ok=True)
+        log = lambda m: job["log"].append(m)
+        new = pc.write_outputs(placed, lay.unplaced, job["templates"], job["settings"], out, S, job["mesh_in_step"],
+                               preview=False, log=log, formats=())
+        if keep.exists():
+            new["packed_json"] = str(keep)
+        S["files"] = new
+        for k in ("colors", "templates", "learning_job", "timing"):    # what run_job / pack added stays
+            if k in job["summary"] and k not in S:
+                S[k] = job["summary"][k]
+        job["placed"] = placed
+        job["summary"] = json.loads(json.dumps(clean(S), default=float))
+        job["edit_block"] = None
+        job["log"].append(f"knapsack: layout edited by hand - {len(moves)} moves, J {S['objective']['J']}, "
+                          f"height {S['used_height_mm']:.1f} mm" if moves else "knapsack: the packed layout restored")
+    label, label_note = None, None
+    if moves:
+        try:
+            pl = _learn()
+            jid = S.get("learning_job")
+            st = learn_store()
+            if not hasattr(pl, "label_layout_edit"):
+                label_note = "not stored as a learning example: this knapsack_learn has no label_layout_edit"
+            elif jid and st.job(jid) is not None:
+                with LEARN_LOCK:
+                    label = pl.label_layout_edit(st, jid, lay.label_layout([]), lay.label_layout(moves, S), moves,
+                                                 str(note or "")[:NOTE_CAP], source="result")
+            else:
+                label_note = "not stored as a learning example: the job is not in the learning data"
+        except Refused as ex:
+            label_note = str(ex)
+        except Exception as ex:                                   # the saved layout stands; the label is optional
+            label_note = f"learning example not stored ({type(ex).__name__}: {ex})"
+    return 200, dict(ok=True, summary=job["summary"], label=label, label_note=label_note)
+
+
+def training_box(jid):
+    """the EditLayout of a logged learning job (training box), kept for the last two opened"""
+    st = learn_store()
+    key = (str(st.root), jid)
+    lay = LEARN_EDIT.get(key)
+    if lay is None:
+        try:
+            lay = _edit().training_layout(st, jid)
+        except LookupError as ex:
+            raise Refused(404, str(ex))
+        _lru(LEARN_EDIT, key, lambda: lay, 2)
+    return lay
+
+
+def training_json(jid, lay):
+    """GET /api/learn/job/<id>/layout: the logged layout, the validation of the unedited layout and its summary"""
+    rec, s = lay.record, lay.s
+    res = lay.validate([])
+    cols = pc.template_colors(lay.templates)
+    return dict(res, job=jid, name=rec.get("name", ""), time=rec.get("time"), box=list(s.box),
+                walls=dict(xy=s.wall_xy, floor=s.wall_z, top=s.wall_top), settings=rec.get("settings") or {},
+                templates=[dict(key=t.uid or t.name, name=t.name, color=hex_color(cols[id(t)])) for t in lay.templates],
+                glb=f"/api/learn/job/{jid}/layout.glb", label_available=hasattr(_learn(), "label_layout_edit"))
+
+
 class Refused(Exception):
     """a request answered with an HTTP error code (bad Host / origin, body too large ...) instead of a 500"""
     def __init__(self, code, msg):
@@ -686,7 +829,9 @@ class Handler(BaseHTTPRequestHandler):
                                    face_role_colors=FACE_ROLE_COLORS, floor_modes=FLOOR_MODES,
                                    run_times=RUN_TIMES, frames=FRAMES, upload_cap=UPLOAD_CAP,
                                    pdf=importlib.util.find_spec("knapsack_report") is not None,
-                                   learn=importlib.util.find_spec("knapsack_learn") is not None))
+                                   learn=importlib.util.find_spec("knapsack_learn") is not None,
+                                   edit=importlib.util.find_spec("knapsack_edit") is not None,
+                                   nesting_check=hasattr(pc, "detangle_ok")))
         if p == "/api/parts":
             return self._json([STATE.part_json(STATE.parts[u_]) for u_ in STATE.order])
         m = re.match(r"^/api/part/([\w-]+)/mesh\.glb$", p)
@@ -798,6 +943,14 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             d = learn_job_json(st, m.group(1))
             return self._json(d) if d else self._json({"error": "unknown job"}, 404)
+        m = re.match(r"^job/([\w-]+)/layout(\.glb)?$", p)        # the training box (knapsack_edit.training_layout)
+        if m:
+            lay = training_box(m.group(1))
+            if m.group(2):
+                if getattr(lay, "glb", None) is None:
+                    lay.glb = _edit().layout_glb(lay)
+                return self._send(lay.glb, "model/gltf-binary")
+            return self._json(training_json(m.group(1), lay))
         if p == "export.zip":
             path = STATE.work / "learning_export.zip"
             with LEARN_LOCK:
@@ -880,6 +1033,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "no trained model yet - train first"}, 409)
                 st.set_active(bool(d.get("on")))
             return self._json(dict(ok=True, active=st.active(), status=learn_status(st)))
+        m = re.match(r"^job/([\w-]+)/edit(/validate)?$", p)     # the training box: validate, save as a label
+        if m:
+            jid, moves = m.group(1), _moves(d)
+            lay = training_box(jid)
+            res = checked(lay, moves)
+            if m.group(2):
+                return self._json(res)
+            if not moves:
+                return self._json({"error": "nothing moved yet: the label needs an edited layout"}, 400)
+            if not res["ok"]:
+                return self._json(dict(error="the layout has invalid parts: " + ", ".join(res["invalid"][:6]),
+                                       invalid=res["invalid"], parts=res["parts"]), 409)
+            if not hasattr(pl, "label_layout_edit"):
+                return self._json({"error": "not stored: this knapsack_learn has no label_layout_edit (the learning "
+                                            "module of knapsack 5 adds it)"}, 501)
+            with LEARN_LOCK:
+                try:
+                    lid = pl.label_layout_edit(st, jid, lay.label_layout([]), lay.label_layout(moves, res["summary"]),
+                                               moves, note, source="training")
+                except ValueError as ex:
+                    return self._json({"error": f"label not stored: {ex}"}, 400)
+            return self._json(dict(ok=True, id=lid, summary=res["summary"], status=learn_status(st)))
         return self._json({"error": "not found"}, 404)
 
     def _part_preview(self, uid, qs):
@@ -1032,6 +1207,14 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/job/([\w-]+)/export/(step|3mf|png|pdf)$", p)
         if m:
             return self._export(m.group(1), m.group(2))
+        m = re.match(r"^/api/job/([\w-]+)/edit/(validate|save)$", p)   # the layout editor (knapsack_edit)
+        if m:
+            job, d = STATE.jobs.get(m.group(1)), self._jbody()
+            moves = _moves(d)
+            if m.group(2) == "validate":
+                return self._json(edit_validate(job, moves))
+            code, res = edit_save(job, moves, d.get("note"))
+            return self._json(res, code)
         m = re.match(r"^/api/part/([\w-]+)/rules$", p)
         if m and m.group(1) in STATE.parts:                     # {rule keys..., qty?}: the part's settings
             d = self._jbody()
@@ -1081,6 +1264,9 @@ class Handler(BaseHTTPRequestHandler):
         if not job["placed"] and kind != "pdf":
             return self._json({"error": f"no part was placed - nothing to export as {kind.upper()} "
                                         f"(the PDF report lists the unplaced parts)"}, 409)
+        if job.get("edit_block"):                       # the layout editor: no export while a part is invalid
+            return self._json({"error": "export blocked: the edited layout has invalid parts ("
+                                        + ", ".join(job["edit_block"][:6]) + ") - move them back or reset"}, 409)
         if kind == "pdf":
             try:
                 write_pdf = importlib.import_module("knapsack_report").write_report_pdf
