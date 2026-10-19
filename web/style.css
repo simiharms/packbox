@@ -900,3 +900,24 @@ a.lbtn:hover { color: var(--ink); }
   .menu button:focus-visible { outline: 2px solid Highlight; }
   #nav .next.execute.running { forced-color-adjust: none; }
 }
+
+/* ---- "Rate / flag this run" (web/feedback.js): a quiet text button in the Result card and a small dialog */
+.linkbtn { display: inline-block; margin-top: 12px; padding: 0; border: none; background: none; font: inherit; font-size: 13px;
+  color: var(--muted); text-decoration: underline; text-decoration-color: var(--input-line); text-underline-offset: 3px; cursor: pointer; }
+.linkbtn:hover { color: var(--ink); text-decoration-color: currentColor; }
+.linkbtn[hidden] { display: none; }
+#flag-dlg { width: min(580px, 94vw); max-height: 92vh; padding: 24px 28px 20px; overflow: auto; }
+#flag-dlg section { margin-top: 18px; }
+#flag-dlg h3 { font-size: 16.5px; margin-bottom: 8px; }
+#flag-dlg .lstars button { min-width: 36px; min-height: 36px; font-size: 26px; cursor: pointer; }
+#flag-dlg .chips { margin-top: 0; gap: 6px; }
+#flag-dlg .tagchip { font-size: 12.5px; padding: 4px 12px; cursor: pointer; }
+#flag-dlg textarea { width: 100%; margin-top: 4px; padding: 8px 10px; font: inherit; font-size: 14px; color: var(--ink); resize: vertical;
+  background: var(--surface-2); border: 1px solid var(--line-2); border-bottom-color: var(--input-line); border-radius: var(--radius); }
+#flag-dlg textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.flag-share { border-top: 1px solid var(--line-2); padding-top: 14px; }
+.flag-share ul { margin: 6px 0 4px; padding-left: 20px; color: var(--muted); }
+.flag-share ul li { margin: 2px 0; }
+.flag-btns { justify-content: flex-end; margin-top: 18px; gap: 10px; }
+#flag-local { margin: 14px 0 0; }
+#flag-done p { margin: 14px 0 0; }

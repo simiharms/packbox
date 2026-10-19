@@ -7,6 +7,7 @@ import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued 
 import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
 import { initRules, openRules } from './rulesview.js';
 import { initLearn, openLearn } from './learn.js';
+import { setFlagJob } from './feedback.js';
 import { $, store, esc, GOALS, api, fmt, mmss, goalShares, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag } from './util.js';
 
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
@@ -808,6 +809,7 @@ function showDensityLabel(s) {
 
 async function showResult(id, s, go) {
   lastResult = { id, s };
+  setFlagJob(id, s);                                       // "Rate / flag this run" (web/feedback.js)
   $('result-empty').classList.add('hidden'); $('result-body').classList.remove('hidden');
   $('res-name').textContent = id;
   if (editor.active && editJob !== id) closeEditor(true);           // another result: the editor of the old one closes

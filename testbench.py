@@ -865,6 +865,12 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
             check("edit valid again", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]), ok=lambda d, h: (js(d)["ok"], ""))
         check("export pdf", "POST", f"/api/job/{jid}/export/pdf",
               ok=lambda d, h: ("url" in js(d), js(d).get("url", "")))
+        # Rate / flag this run (v5): a label in the app's learning folder (inside the output; the job, packed with
+        # learning off, is logged first) - never sent: share is not asked for
+        check("flag run", "POST", f"/api/job/{jid}/flag", dict(rating=3, reasons=["density"], comment="testbench"),
+              ok=lambda d, h: (bool(js(d).get("id")) and js(d)["share"]["state"] == "local", f"label {js(d).get('id')}"))
+        check("share status", "GET", "/api/share/status", ok=lambda d, h: (
+            "configured" in js(d) and bool(js(d).get("what_is_sent")), "set up" if js(d).get("configured") else "off"))
     finally:
         srv.shutdown()
     log(f"  api: {len(rows)} checks, {sum(1 for r in rows if r['status'] in ('FAIL', 'ERROR'))} FAIL/ERROR")

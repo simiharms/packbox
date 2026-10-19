@@ -14,12 +14,15 @@ Step flow: drop STEP / STL / 3MF files (each part opens its settings popup), set
 engine packs, the build room shows the parts moving (live frames); the result has the downloads incl. the PDF report.
 Everything runs locally on this PC; uploaded parts and results live in a temporary work folder (shown in the console).
 The menu (☰) opens the rule book and the Learning view (knapsack_learn): orientation labels, print feedback, training -
-apart from the step flow; every packing job is logged there as learning data.
+apart from the step flow; every packing job is logged there as learning data. The Result step's "Rate / flag this run"
+stores a rating / flag as a label at once (no network); with the user's consent and a collection server set up
+(knapsack_share: KNAPSACK_SHARE_URL / KNAPSACK_SHARE_TOKEN, --share-url / --share-token) the run is also sent to the
+knapsack team from an outbox that retries in the background.
 """
 from __future__ import annotations
 
-import argparse, base64, bisect, dataclasses, errno, importlib, importlib.util, inspect, ipaddress, json, math, mimetypes, re, \
-    shutil, tempfile, threading, time, traceback, uuid, webbrowser
+import argparse, base64, bisect, copy, dataclasses, errno, importlib, importlib.util, inspect, ipaddress, json, math, mimetypes, \
+    os, re, shutil, tempfile, threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -321,6 +324,7 @@ def run_job(job_id, payload):
         # only the 3D view and the reports now; STEP / 3MF / preview image / PDF are made when their download is pressed
         summary, placed, unplaced = pc.pack(templates, settings, out, mis, preview=False, log=log, progress=progress,
                                             cancel=lambda: job["cancel"], formats=(), **kw)
+        remember_learning_job(summary)
         tlist, ids = [], set()
         for t in list(templates) + [p.template for p in placed]:   # table order first, then e.g. the generated cage
             if id(t) not in ids:
@@ -475,15 +479,108 @@ def _tags(v, allowed):
 
 def learn_status(st):
     """Store.stats() - the counts training uses: decisive orientation pairs (a / b with a learnable difference), pairs
-    from print feedback, rated builds (one per job, the newest rating counts; unreadable jobs are skipped) - plus the
-    orientation labels that do not train (equal, both bad) and the copies with print feedback"""
+    from print feedback, rated builds (one per job, the newest rating counts; unreadable jobs are skipped), rated /
+    flagged runs and layout edits - plus the orientation labels that do not train (equal, both bad), the copies with
+    print feedback and the sharing queue (share: configured, waiting, sent)"""
     pl = _learn()
     d = st.stats()
     lab = st.labels()
     d.update(pairs_other=sum(1 for r in lab if r.get("kind") == "orient_pair") - d["pairs_decisive"],
              prints=sum(1 for r in lab if r.get("kind") == "print"), orient_terms=list(pl.ORIENT_TERMS),
              build_terms=list(pl.BUILD_TERMS), app_dir=bool(LEARN_DIR))
+    try:
+        sh = _share().status(st.root)
+        d["share"] = {k: sh[k] for k in ("configured", "waiting", "rejected", "sent", "last_sent")}
+    except Exception:
+        d["share"] = None
     return d
+
+
+# ---------- sharing with the knapsack team (knapsack_share): opt-in, consent per submission, outbox retried here
+SHARE_WAKE = threading.Event()   # set: the outbox worker sends now
+SHARE_POLL = 120.0               # s between the worker's looks at the outbox (due retries)
+SHARE_WORKER = None
+
+
+def _share():
+    try:
+        return importlib.import_module("knapsack_share")
+    except Exception as ex:
+        raise Refused(501, f"sharing not available: knapsack_share could not be loaded ({type(ex).__name__}: {ex})")
+
+
+def share_worker():
+    """sends the outbox of the app's learning folder when woken (a new consented submission) and every SHARE_POLL s
+    (retries that are due); without a configured collection server it never touches the network"""
+    while True:
+        SHARE_WAKE.wait(SHARE_POLL)
+        SHARE_WAKE.clear()
+        try:
+            root = learn_store().root
+            if (root / "outbox").exists():
+                _share().flush(root, log=print)
+        except Exception as ex:                                    # never let the worker die
+            print(f"knapsack: sharing worker: {type(ex).__name__}: {ex}")
+
+
+def start_share_worker():
+    global SHARE_WORKER
+    if SHARE_WORKER is None or not SHARE_WORKER.is_alive():
+        SHARE_WORKER = threading.Thread(target=share_worker, daemon=True, name="knapsack-share")
+        SHARE_WORKER.start()
+    SHARE_WAKE.set()                                               # a start sends what an earlier session queued
+
+
+def share_now(st, jobs=None, all_unsent=False, consent=False):
+    """queue a submission of the given learning jobs (or of every label not sent yet) - only with the user's consent
+    and a configured collection server - and wake the worker. Returns dict(state off | no_consent | queued | nothing |
+    error, submission, error)"""
+    ks = _share()
+    cfg = ks.config(st.root)
+    if not cfg["configured"]:
+        return dict(state="off", submission=None, error=cfg["error"] or "sharing is not set up on this computer")
+    if consent is not True:
+        return dict(state="no_consent", submission=None, error="nothing is sent without your consent")
+    with LEARN_LOCK:                                               # labels are not appended while the zip is made
+        r = ks.share_jobs(st.root, jobs, all_unsent, consent=True, send=False,
+                          app=dict(knapsack=VERSION, rulebook=pr.RULEBOOK_VERSION))
+    if r["state"] == "queued":
+        SHARE_WAKE.set()
+    return r
+
+
+def remember_learning_job(summary):
+    """summary.learning_job also into the job's _report.json: a run restored after a restart of the app (--work) can
+    still be rated / flagged"""
+    jid, f = summary.get("learning_job"), (summary.get("files") or {}).get("json")
+    if not jid or not f:
+        return
+    try:
+        d = json.loads(Path(f).read_text())
+        if d.get("learning_job") != jid:
+            d["learning_job"] = jid
+            Path(f).write_text(json.dumps(d, indent=1, default=float))
+    except (OSError, ValueError):
+        pass
+
+
+def learning_job(job, pl, st):
+    """the learning record of a finished app job: summary.learning_job when it is in the app's learning folder, else
+    the job is logged now from its placement (packed with learning off, or into another folder); None when the job
+    is no longer in memory. Call with LEARN_LOCK held."""
+    s = job["summary"]
+    jid = s.get("learning_job")
+    if jid and st.job(jid) is not None:
+        return jid
+    if "placed" not in job or not job.get("templates") or job.get("settings") is None:
+        return None
+    settings = copy.copy(job["settings"])
+    settings.learn_dir = str(st.root)
+    jid = pl.log_job(s, job["placed"], job["templates"], settings, name=job["name"], log=job["log"].append)
+    if jid:
+        s["learning_job"] = jid
+        remember_learning_job(s)
+    return jid
 
 
 def learn_pair_json(st, p, cache):
@@ -897,6 +994,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(Path(f), None if m.group(2) == "glb" else Path(f).name)
         if p.startswith("/api/learn/"):
             return self._learn_get(p[len("/api/learn/"):], qs)
+        if p == "/api/share/status":
+            return self._share_status()
         return self._json({"error": "not found"}, 404)
 
     # ---------- learning view (menu > Learning)
@@ -929,16 +1028,18 @@ class Handler(BaseHTTPRequestHandler):
         if p == "jobs":
             per = {}
             for r in st.labels():
-                if r.get("kind") in ("print", "build"):
-                    e = per.setdefault(r.get("job"), dict(prints=set(), rating=None))
+                if r.get("kind") in ("print", "build", "run_flag"):
+                    e = per.setdefault(r.get("job"), dict(prints=set(), rating=None, flag=None))
                     if r["kind"] == "print":
                         e["prints"].add((r.get("part"), r.get("copy")))
-                    else:
+                    elif r["kind"] == "build":
                         e["rating"] = r.get("rating")
+                    else:                                          # the newest rating / flag of the Result step
+                        e["flag"] = dict(rating=r.get("rating"), reasons=r.get("reasons") or [], time=r.get("time"))
             out = []
             for j in reversed(st.jobs()):                          # newest first (the ids start with the time)
                 e = per.get(j["id"], {})
-                out.append(dict(j, feedback=len(e.get("prints", ())), rating=e.get("rating")))
+                out.append(dict(j, feedback=len(e.get("prints", ())), rating=e.get("rating"), flag=e.get("flag")))
             return self._json(dict(jobs=out, dir=str(st.root)))
         m = re.match(r"^job/([\w-]+)$", p)
         if m:
@@ -1233,7 +1334,63 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(dict(ok=True))
         if p.startswith("/api/learn/"):
             return self._learn_post(p[len("/api/learn/"):])
+        m = re.match(r"^/api/job/([\w-]+)/flag$", p)
+        if m:
+            return self._flag(m.group(1))
+        if p in ("/api/share/send", "/api/share/clear"):
+            return self._share_post(p[len("/api/share/"):])
+        if p == "/api/share/status":                                 # as GET (no side effect)
+            return self._share_status()
         return self._json({"error": "not found"}, 404)
+
+    # ---------- rate / flag a run (Result step) and sharing (web/feedback.js)
+    def _flag(self, job_id):
+        """POST /api/job/<id>/flag {rating?, reasons[], comment, share?, consent?} -> knapsack_learn.flag_run on the
+        job's learning record (logged now if needed, learning_job), stored at once. With share and consent (and a
+        collection server set up) the run is queued for the knapsack team and sent in the background."""
+        job = STATE.jobs.get(job_id)
+        if job is None or not job.get("summary"):
+            return self._json({"error": "no result"}, 404)
+        d = self._jbody()
+        pl, st = _learn(), learn_store()
+        with LEARN_LOCK:
+            jid = learning_job(job, pl, st)
+            if jid is None:
+                return self._json({"error": "this result is not in the learning data and no longer in memory - pack "
+                                            "again to rate it"}, 409)
+            try:
+                lid = pl.flag_run(st, jid, d.get("rating"), _tags(d.get("reasons"), pl.FLAG_REASONS),
+                                  str(d.get("comment") or "")[:pl.COMMENT_CAP])
+            except ValueError as ex:
+                return self._json({"error": f"not stored: {ex}"}, 400)
+        share = share_now(st, [jid], consent=d.get("consent") is True) if d.get("share") else dict(state="local")
+        return self._json(dict(ok=True, id=lid, job=jid, share=share, status=learn_status(st)))
+
+    def _share_status(self):
+        """GET (or POST) /api/share/status -> knapsack_share.status (configured, outbox, sent, what is sent) + the flag
+        reasons"""
+        st = learn_store()
+        d = _share().status(st.root)
+        d.update(flag_reasons=list(_learn().FLAG_REASONS))
+        return self._json(d)
+
+    def _share_post(self, p):
+        """POST /api/share/send {consent: true, jobs: [learning job ids] | all: true}: queue a submission and send;
+        {} sends the outbox now (consented submissions only). POST /api/share/clear {rejected_only?}: empty the outbox"""
+        ks, st = _share(), learn_store()
+        d = self._jbody()
+        if p == "clear":
+            return self._json(dict(ok=True, removed=ks.clear(st.root, bool(d.get("rejected_only"))),
+                                   status=ks.status(st.root)))
+        res = None
+        jobs = [j for j in (d.get("jobs") if isinstance(d.get("jobs"), list) else []) if _job_id(j)][:200]
+        if jobs or d.get("all"):
+            res = share_now(st, jobs or None, all_unsent=bool(d.get("all")) and not jobs, consent=d.get("consent") is True)
+            if res["state"] in ("off", "no_consent", "error"):
+                return self._json(dict(ok=False, error=res["error"], share=res, status=ks.status(st.root)),
+                                  409 if res["state"] == "off" else 400)
+        fl = ks.flush(st.root, force=True, log=print) if ks.config(st.root)["configured"] else None
+        return self._json(dict(ok=True, share=res, flush=fl, status=ks.status(st.root)))
 
     def _region(self, uid):
         """POST /api/part/<uid>/region {point, normal, crease_deg?, drift_deg?} -> {face_ids, info}: the smooth surface
@@ -1355,6 +1512,7 @@ def serve(work=None, host="127.0.0.1", port=8765):
     else:
         srv, port = bind(host, port)
     SERVER = srv
+    start_share_worker()
     return srv, port
 
 
@@ -1365,7 +1523,14 @@ def main():
     ap.add_argument("--work", help="work folder for uploads and results (default: a temp folder)")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--learn-dir", help="learning data folder (default: KNAPSACK_LEARN_DIR or ~/.knapsack/learning)")
+    ap.add_argument("--share-url", help="collection server for opt-in sharing (default: KNAPSACK_SHARE_URL, the learning "
+                                        "folder's share.json or knapsack_share.json; off when none is set)")
+    ap.add_argument("--share-token", help="its submission token (default: KNAPSACK_SHARE_TOKEN)")
     a = ap.parse_args()
+    if a.share_url:                                    # this session's sharing settings (knapsack_share reads them first)
+        os.environ["KNAPSACK_SHARE_URL"] = a.share_url
+    if a.share_token:
+        os.environ["KNAPSACK_SHARE_TOKEN"] = a.share_token
     global LEARN_DIR
     LEARN_DIR = a.learn_dir or ""
     srv, port = serve(a.work, a.host, a.port)

@@ -118,7 +118,8 @@ judges every rule id at least once.
 * **random** - `--random N` parts of random kinds, sizes, orientations in the file and formats: analysis check plus
   one audited holistic job.
 * **api** - in-process app server on a free port: config, upload, part mesh / preview, region, rules, pack, job,
-  frames, job geometry, PDF export. An endpoint answering 404 / 501 is a FAIL; `--lenient` makes it INFO "not
+  frames, job geometry, PDF export, rate / flag the run (a label in a learning folder inside the output; nothing is
+  sent) and the sharing status. An endpoint answering 404 / 501 is a FAIL; `--lenient` makes it INFO "not
   implemented: skipped" for a partial app. The config check FAILs without the `rulebook` key.
   The layout editor (v5): the packed layout validates with the engine's J, the first copy moved onto the second is
   invalid and blocks the exports (409), the packed layout validates again (`test/test_edit*.py` test the editor fully).
