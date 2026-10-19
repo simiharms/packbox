@@ -335,6 +335,13 @@ class Store:
                     build_defects=list(BUILD_DEFECTS), flag_reasons=list(FLAG_REASONS), bounds=list(BOUNDS))
 
 
+def as_store(x):
+    """a Store from a Store, a folder (str / Path, '~' expanded) or None (the default learning folder)"""
+    if isinstance(x, Store):
+        return x
+    return Store(Path(x).expanduser() if x is not None else None)
+
+
 # =========================================================================== logging a job (called by pack)
 def _terms_vec(tm):
     tm = tm or {}
@@ -562,6 +569,7 @@ def next_pairs(store, n=1, seed=None, job=None):
     current scores (rule-book weights x the newest model's multipliers, plus the L1 terms) are close - the model is
     least sure there. One pair per mesh and two orientations over all jobs (from the newest job); pairs already
     labelled are skipped. Pairs of runs flagged for a bad orientation come first among equals."""
+    store = as_store(store)
     rng = random.Random(seed)
     mult = (store.model() or {}).get("orient") or {}
     mv = np.array([_clip(mult.get(k, 1.0)) for k in ORIENT_TERMS])
@@ -636,6 +644,7 @@ def flag_run(store, job_id, rating=None, reasons=(), comment=""):
     store. A rating trains the build-score multipliers like a printed build's (pairs among the rated runs with the same
     J0 and J1); reasons and comment are kept for review (flags table, the training box) and pairs of runs flagged for
     a bad orientation are offered for labelling first. Returns the label id."""
+    store = as_store(store)
     rec = store.job(job_id) if _id_ok(job_id) else None
     if rec is None:
         raise ValueError("unknown job")
@@ -722,6 +731,7 @@ def label_layout_edit(store, job_id, original, edited, moves, note="", source="r
     "ty", "tz"}, ...], "objective": summary.objective}; moves = the editor's moves (kept small). For training the
     edited layout beats the original as a build pair over BUILD_TERMS (objective.terms_raw), when both have the same
     J0 and J1. The job must be in the store. Returns the label id."""
+    store = as_store(store)
     rec = store.job(job_id) if _id_ok(job_id) else None
     if rec is None:
         raise ValueError("unknown job")
@@ -1119,7 +1129,7 @@ def evaluate(store=None, model=None, folds=CV_FOLDS, seed=0, data=None, min_cv=C
     pair) - overall and per source of the pairs. Agreement = share of pairs in which the better one also scores better
     with the bounded multipliers, i.e. as the packer would use them. Cross-validation from min_cv pairs."""
     make = model_factory(model)
-    data = data if data is not None else TrainingData.from_store(store)
+    data = data if data is not None else TrainingData.from_store(as_store(store))
     out = dict(model=getattr(make(), "name", "?"), folds=folds, seed=seed, min_cv=min_cv)
     for kind in data.KINDS:
         n = data.n(kind)
@@ -1174,6 +1184,7 @@ NEVER_LEARNED = ("L0 hard constraints: box, gaps, detangling - and the cost of a
 def model_card(m, store=None, ev=None, counts=None):
     """the model card of a trained model: the plugin, the data it learned from (counts per source, installs, time
     range), the evaluation (evaluate), the bounded multipliers, what it may and may never change"""
+    store = as_store(store) if store is not None else None
     labels = store.labels() if store is not None else []
     installs = {r.get("install") for r in labels if r.get("install")}
     if store is not None:
@@ -1213,6 +1224,7 @@ def train(store, log=print, model=None):
     """trains the orientation multipliers (from MIN_PAIRS pairs) and the build-score multipliers (from MIN_BUILDS
     rated builds, rated runs and layout-edit pairs) with a model plugin (default BradleyTerryModel); saves a new model
     version with its evaluation and model card. Returns the model, or None when there is not enough data."""
+    store = as_store(store)
     make = model_factory(model)
     data = TrainingData.from_store(store)
     c = data.counts
@@ -1261,6 +1273,7 @@ def train(store, log=print, model=None):
 def import_model(store, path):
     """a model file trained elsewhere (e.g. on the central store) as a new version of this store: only its bounded
     learnable multipliers are taken over. Returns the saved model (activate it to pack with it)."""
+    store = as_store(store)
     m = _read(Path(path))
     if m is None:
         raise ValueError("not a model file")
@@ -1283,6 +1296,7 @@ def store_card_of(m):
 def export_zip(store, path):
     """the learning folder as a zip (job records, part meshes, labels, models) - without the sharing settings and
     queue (share.json holds the submission token)"""
+    store = as_store(store)
     skip = ("share.json", ".merge.lock")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for f in store.root.rglob("*"):
@@ -1515,7 +1529,7 @@ class Dataset:
     The records are read once per Dataset (make a new one after new jobs or labels)."""
 
     def __init__(self, store):
-        self.store = store if isinstance(store, Store) else Store(Path(store).expanduser())
+        self.store = as_store(store)
         self._rows, self._loaded = {}, False
 
     def _load(self):
@@ -1730,7 +1744,7 @@ class Dataset:
 
 def dataset(store=None):
     """the Dataset of a store (a Store or a folder; default: the learning folder)"""
-    return Dataset(store if store is not None else Store())
+    return Dataset(as_store(store))
 
 
 def table(store, name, as_frame=None):
@@ -1782,9 +1796,10 @@ def export_tables(store, out, fmt="csv", names=None):
 def schema_markdown(names=None):
     """the column documentation of the tables as Markdown (docs/LEARNING_DATA.md embeds it)"""
     out = []
+    md = lambda x: str(x).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "\\|")
     for n in names or TABLES:
         out += [f"### {n}", "", "| column | type | unit | meaning |", "|---|---|---|---|"]
-        out += [f"| `{c}` | {t} | {u} | {m} |" for c, t, u, m in TABLE_DOC[n]]
+        out += [f"| `{c}` | {t} | {md(u)} | {md(m)} |" for c, t, u, m in TABLE_DOC[n]]
         out.append("")
     return "\n".join(out)
 
