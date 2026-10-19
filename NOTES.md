@@ -123,6 +123,10 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   in exact decodes: the optimizer's coarse decoder does not see that room, so a job where nesting needs a different
   order of the parts (hosts first) finds it only when a full-resolution decode uses that order (4 tubes and 8 pins in
   150 x 150 x 225: the greedy places a tube in the centre, the optimizer then prefers 3 tubes and 8 pins outside).
+  Run time (example job, time mode, 1 worker, seed 0, 2026-10-19, a shared machine under load, v4 and v5 back to
+  back): Quick v4 166 / 203 s, v5 170 / 172 s; Normal v4 307 / 313 s, v5 312 / 315 s; 14-15 of 16 placed either way.
+  P-NEST's share of a run: voxel way-out tests 3-4 s, FCL sweeps 1-3 s, the tight search 1-2 s, the final check
+  0.6-1.6 s - inside the automatic budgets, which end on the clock.
 * Compaction can overrun its time budget by up to ~40 % (one ruin & recreate move re-places several parts).
 * The optimizer's coarse decoder (2x coarser grid, voxel check only, expected gaps) can place more copies than the
   full-resolution decode of the same solution, which tries every locked orientation of a copy before it leaves the

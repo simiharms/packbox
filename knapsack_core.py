@@ -2081,7 +2081,7 @@ class Packer:
                         pl.turn = self._turn(t, searched, placed, "decode", vlo)
                     placed.append(pl); ok = True
                     if i in tight["feas"] and bool((tight["feas"][i] == np.asarray(abc)).all(axis=1).any()):
-                        self.timing["nest_tight_placed"] = self.timing.get("nest_tight_placed", 0) + 1
+                        self.timing["nest_tight_placed_n"] = self.timing.get("nest_tight_placed_n", 0) + 1
                     top_cur = max(top_cur, int(abc[2]) + K.shape[2])
                     top_occ = max(top_occ, int(abc[2]) + K.shape[2] + r_t)
                     self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {pl.name:28s} gap {min(d, 9999):6.1f} mm"
@@ -4914,7 +4914,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                                                   sweeps=int(pk.timing.get("nest_sweep_n", 0)),
                                                   trapped_positions=int(pk.timing.get("nest_trapped_n", 0)),
                                                   tight_searches=int(pk.timing.get("nest_tight_n", 0)),
-                                                  tight_placements=int(pk.timing.get("nest_tight_placed", 0))),
+                                                  tight_placements=int(pk.timing.get("nest_tight_placed_n", 0))),
                                    method="every pair with overlapping boxes: FCL sampled sweep along the 26 lattice "
                                           "directions and the parts' own axes, clearance = the pair's gap"),
                    conflicts_applied=conflicts_applied(placed, settings, advice),
