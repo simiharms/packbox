@@ -82,6 +82,8 @@ LIMITS = dict(
     ratio=200,                  # uncompressed / compressed size of an entry above 1 MB
     min_rate=20_000,            # bytes / s: a body that arrives slower on average than this ...
     min_time=120.0,             # ... and takes longer than this (s) is dropped
+    max_time=900.0,             # s: every body is dropped after this, however large it is declared (a 100 MB body
+    #                             needs 111 kB/s): four slow uploads hold the four upload slots for 15 min at most
     triangles=3_000_000,        # per mesh
     coord=1e5,                  # mm: |coordinate| of a mesh vertex
     depth=12,                   # JSON nesting
@@ -879,7 +881,7 @@ class CollectHandler(BaseHTTPRequestHandler):
         tmp.append(f)
         h = hashlib.sha256()
         # a body that trickles in (or stalls) is dropped at its deadline: it never holds an upload slot for long
-        deadline = time.monotonic() + max(LIMITS["min_time"], n / LIMITS["min_rate"])
+        deadline = time.monotonic() + min(LIMITS["max_time"], max(LIMITS["min_time"], n / LIMITS["min_rate"]))
         try:
             with os.fdopen(fd, "wb") as fh:
                 left = n

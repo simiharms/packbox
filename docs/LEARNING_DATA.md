@@ -565,8 +565,12 @@ mesh must be a binary STL whose size matches its triangle count (at most 3 milli
 record the user's consent. One bad entry refuses the whole submission, and its temporary file is gone before the
 answer. At most four uploads are received at a time (written to disk), and one submission at a time is checked and
 merged, so the memory of the checks stays that of one submission; a merge holds a lock file per store. A body that
-arrives slower than 20 kB/s on average and takes longer than 2 minutes is dropped (408), so a trickling upload never
-holds a slot for long. A busy server answers 503 (Retry-After); the client tries again later after either.
+arrives slower than 20 kB/s on average and takes longer than 2 minutes is dropped (408), and every body is dropped
+after 15 minutes however large it is declared (`max_time`; a 100 MB submission needs 111 kB/s), so a trickling upload
+holds a slot for 15 minutes at most. A busy server answers 503 (Retry-After); the client tries again later after
+either. The server cannot tell two clients apart (it stores no address, and the install id is in the zip), so a
+token holder who keeps four slow uploads going can still keep others waiting: limit that in the reverse proxy
+(nginx `client_body_timeout`, `limit_conn`; Caddy `request_body` / `timeouts`).
 
 **Provenance** is the random per-install id of the manifest: every job and label of a submission is recorded with it,
 whatever a record claims, and a label may only be about a job of the same install (`labels_foreign_job` otherwise).

@@ -496,6 +496,37 @@ class TestServer(Env):
         self.assertEqual(list((root / "incoming").iterdir()), [])
         self.assertEqual(self.post(base, data)[0], 200)                         # a normal upload still works
 
+    def test_slow_body_deadline_capped(self):
+        """a large declared body earns no longer deadline than max_time: four slow uploads cannot hold every upload
+        slot for Content-Length / min_rate seconds (a 100 MB body: 83 min)"""
+        self.assertLessEqual(kc.LIMITS["max_time"], 900)
+        srv, base, root, _ = self.server("c_slow_cap")
+        data, _ = self.valid()
+        with mock.patch.dict(kc.LIMITS, min_time=0.3, min_rate=len(data) / 10, max_time=1.0):   # uncapped: 10 s
+            with socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=30) as s:
+                s.sendall((f"POST /submit HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
+                           f"Content-Type: application/zip\r\nContent-Length: {len(data)}\r\n\r\n").encode())
+                t0, step = time.monotonic(), max(1, len(data) // 60)
+                s.settimeout(0.05)
+                answer = b""
+                for i in range(0, len(data), step):                 # the whole body in about 6 s
+                    try:
+                        s.sendall(data[i:i + step])
+                        answer = s.recv(4096)
+                    except socket.timeout:
+                        pass
+                    except OSError:
+                        break
+                    if answer:
+                        break
+                    time.sleep(0.1)
+                s.settimeout(30)
+                answer = (answer or s.recv(4096)).decode("latin-1")
+                waited = time.monotonic() - t0
+        self.assertIn(" 408 ", answer.splitlines()[0])
+        self.assertLess(waited, 4)
+        self.assertEqual(kc.status(root)["jobs"], 0)
+
     def test_one_check_at_a_time(self):
         """submissions are received side by side, but checked and merged one at a time"""
         srv, base, root, _ = self.server("c_serial")
