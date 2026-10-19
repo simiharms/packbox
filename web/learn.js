@@ -521,7 +521,7 @@ async function renderModel() {
       ${tile(s.prints, 'copies with print feedback', `${s.pairs_print} training pairs`)}
       ${tile(s.rated_builds, `rated build${s.rated_builds === 1 ? '' : 's'}`, `${s.min_builds} needed for build weights`)}
     </div>
-    ${s.flags != null ? `<p class="muted small" id="md-runs">Runs rated or flagged in the Result step: <b>${s.flags}</b> (${s.rated_runs} rated) ·
+    ${s.flags != null ? `<p class="muted small" id="md-runs">Runs rated or flagged in the Result step: <b>${s.flagged_jobs}</b> (${s.rated_runs} rated${s.flags > s.flagged_jobs ? `; ${s.flags} ratings and flags` : ''}) ·
       layout edits: <b>${s.edits}</b> (${pl(s.pairs_edit, 'training pair')}) · build weights from ${s.build_units} of ${s.min_builds} rated builds, runs and edits${
       sh && (sh.configured || sh.sent) ? ` · shared with the knapsack team: ${pl(sh.sent, 'submission')}${sh.waiting ? `, ${sh.waiting} waiting` : ''}` : ''}</p>` : ''}
     <div class="lmcols">
