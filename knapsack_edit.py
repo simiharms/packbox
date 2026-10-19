@@ -1,0 +1,867 @@
+"""
+knapsack_edit - manual moves after packing: the layout editor of the Result step and the training box of the
+Learning view (knapsack 5, the owner's feature 4: "after packing / slicing and before exporting, I would like to be
+able to move parts within the box by x-, y-, z-arrows (also for the training box to optimize manually)").
+
+A layout is edited as a list of moves from the packed layout (never from an earlier edit), so undo / redo / reset are
+the client's list operations and every request is self-contained:
+
+    {"op": "move",   "part": "<copy name>", "d": [dx, dy, dz]}      translation in mm
+    {"op": "rotate", "part": "<copy name>", "deg": 90}               a turn about Z (90, 180, 270 or -90) about the
+                                                                    centre of the part's bounding box (its bottom stays)
+
+The small-parts cage and its contents move as one part (any of their names selects the cage).
+
+validate_layout(job, moves) (EditLayout.validate) applies the moves and checks the result with the checks of the
+final check, exactly:
+  * box clearances: every part inside the side walls, the floor and the ceiling clearance (+ the tessellation
+    tolerance TESS_TOL the packer keeps, Packer.lim_lo / lim_hi);
+  * gaps: every pair at least max(gap_i, gap_j) + 2 TESS_TOL apart (the packer's own check, Packer.check): exact FCL
+    distance of the meshes for every pair whose bounding boxes are closer than that (knapsack_core.dist on the parts'
+    BVH models), a part inside another's solid (ray parity, the audit's test) is a collision too;
+  * nesting extraction (P-NEST, knapsack 5): every pair whose bounding boxes overlap must come apart along a straight
+    path that keeps the pair's gap - knapsack_core.detangle_ok, the exact test of the engine's final check. Guarded:
+    an engine without it (knapsack 4) reports 'not checked' and never blocks.
+A part that breaks one of them is invalid (the client shows it red with the reasons); export and save stay blocked
+while any part is invalid. A Z turn that leaves the part's orientation lock (penalty above pen_lock) is allowed but
+marked; it counts as a relaxed copy in J (an L1 unit), as in the packer.
+
+The summary figures of the result panel are recomputed after every move with the engine's own functions and the
+job's context (scarcity, reference area, learned multipliers): build height, density, the fused-area profile and its
+jumps, J with its tiers J0 / J1 / Js and terms, grouped families and levels, nearest parts, process advice, conflicts.
+The unedited layout gives the engine's numbers again (the cage is judged as the block the engine packed).
+
+save (EditLayout.placements + summary(final=True)) gives Placement objects for the existing writers (GLB, CSV, JSON,
+STEP, 3MF, PNG, PDF) and the summary of the edited layout with summary.manual_edits (the moves, per part the shift and
+turn, the copies turned out of the lock, the packed layout's figures). training_layout(store, job_id) builds the same
+editor from a logged learning job (the training box).
+"""
+from __future__ import annotations
+
+import math
+import threading
+import time
+import warnings
+from collections import OrderedDict
+from dataclasses import asdict
+
+import numpy as np
+import fcl
+from scipy.spatial.transform import Rotation as Rot
+
+import knapsack_core as pc
+
+MAX_MOVES = 5000                    # moves per request
+MAX_SHIFT_MM = 5000.0               # largest translation of one move
+NEAR_MM = 25.0                      # nearest-part distances measured exactly up to this (knapsack_core.final_check)
+CACHE_N = 50000                     # exact distances / extraction tests kept per layout (by pose)
+TOL = 1e-6
+ROT_Z = {90: np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+         180: np.array([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]),
+         270: np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])}
+
+
+def _inside_fn():
+    """the audit's point-in-solid test (ray parity, majority of three rays), else a local copy of it"""
+    try:
+        from knapsack_audit import _inside_solid
+        return _inside_solid
+    except Exception:                                     # pragma: no cover - the audit is part of knapsack
+        return None
+
+
+_INSIDE = _inside_fn()
+
+
+def nesting_available():
+    """the engine's exact extraction test (knapsack 5 engine: knapsack_core.detangle_ok), or None"""
+    return getattr(pc, "detangle_ok", None)
+
+
+def _detangle(inner_world, host_world, clearance, frames):
+    f = nesting_available()
+    if f is None:
+        return "na"
+    try:
+        return f(inner_world, host_world, clearance, frames=frames)
+    except TypeError:                                     # the contract's three-argument form
+        return f(inner_world, host_world, clearance)
+
+
+def _rot_deg(v):
+    try:
+        d = int(round(float(v))) % 360
+    except (TypeError, ValueError):
+        raise ValueError("rotate: deg must be 90, 180, 270 or -90")
+    if d not in ROT_Z:
+        raise ValueError("rotate: deg must be 90, 180, 270 or -90")
+    return d
+
+
+def clean_moves(moves):
+    """the moves of a request, checked: [{op: move, part, d: [dx, dy, dz]} | {op: rotate, part, deg}] (ValueError)"""
+    if moves is None:
+        return []
+    if not isinstance(moves, (list, tuple)):
+        raise ValueError("moves: a list expected")
+    if len(moves) > MAX_MOVES:
+        raise ValueError(f"moves: at most {MAX_MOVES}")
+    out = []
+    for k, m in enumerate(moves):
+        if not isinstance(m, dict) or not isinstance(m.get("part"), str) or not m["part"]:
+            raise ValueError(f"move {k + 1}: {{op, part, ...}} expected")
+        op = m.get("op") or ("rotate" if "deg" in m else "move")
+        if op == "move":
+            try:
+                d = [float(x) for x in m.get("d")]
+            except (TypeError, ValueError):
+                raise ValueError(f"move {k + 1}: d = [dx, dy, dz] in mm expected")
+            if len(d) != 3 or not all(math.isfinite(x) and abs(x) <= MAX_SHIFT_MM for x in d):
+                raise ValueError(f"move {k + 1}: d = [dx, dy, dz], each finite and at most {MAX_SHIFT_MM:g} mm")
+            out.append(dict(op="move", part=m["part"][:300], d=[round(x, 4) for x in d]))
+        elif op == "rotate":
+            out.append(dict(op="rotate", part=m["part"][:300], deg=_rot_deg(m.get("deg", 90))))
+        else:
+            raise ValueError(f"move {k + 1}: op must be 'move' or 'rotate'")
+    return out
+
+
+def euler_row(name, template, R, t):
+    """a part of a layout-edit label (knapsack_learn.label_layout_edit): name, template, xyz Euler degrees, translation"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        e = Rot.from_matrix(np.asarray(R, float)).as_euler("xyz", degrees=True)
+    return dict(name=name, template=template, rx_deg=round(float(e[0]), 4), ry_deg=round(float(e[1]), 4),
+                rz_deg=round(float(e[2]), 4), tx=round(float(t[0]), 4), ty=round(float(t[1]), 4), tz=round(float(t[2]), 4))
+
+
+def _pose_key(R, t):
+    return tuple(np.round(np.asarray(R, float), 6).ravel().tolist()) + tuple(np.round(np.asarray(t, float), 4).tolist())
+
+
+def _box_dist(lo1, hi1, lo2, hi2):
+    return float(np.linalg.norm(np.maximum(np.maximum(lo1 - hi2, lo2 - hi1), 0.0)))
+
+
+def _box_overlap(lo1, hi1, lo2, hi2, tol=1e-6):
+    return bool(np.all(np.minimum(hi1, hi2) - np.maximum(lo1, lo2) > tol))
+
+
+def context_of(settings, scarcity=None):
+    """the JobContext of a packed job from its summary.scarcity (the unrounded values in scarcity.exact, else the
+    rounded ones) - the context every J of the job was computed with"""
+    s = settings
+    sc = scarcity if isinstance(scarcity, dict) else {}
+    ex = sc.get("exact") if isinstance(sc.get("exact"), dict) else {}
+    g = lambda k, k2, d: float(ex[k]) if ex.get(k) is not None else (float(sc[k2]) if sc.get(k2) is not None else d)
+    if not sc:
+        return pc.JobContext.default(s)
+    return pc.JobContext(s, sc=g("sc", "sc", 1.0), s=g("s", "s", 1.0), H_min=g("H_min", "H_min_mm", 0.0),
+                         pre_unplaced=int(ex.get("pre_unplaced", sc.get("pre_unplaced", 0)) or 0),
+                         floor_weight=g("floor_weight", "floor_weight", float(s.floor_weight)),
+                         allowance=g("allowance", "allowance_mm", 0.0),
+                         A_ref=g("A_ref", "area_ref_cm2", 0.0) * (1.0 if ex.get("A_ref") is not None else 100.0))
+
+
+class EditLayout:
+    """an editable layout: the packed placements (knapsack_core.Placement, the cage expanded as pack() returns them),
+    the unplaced copies, the job's templates, settings and context. Thread-safe; caches the exact distances and
+    extraction tests by pose, so a validation after a move measures only the pairs of the moved part."""
+
+    def __init__(self, placed, unplaced, templates, settings, ctx=None, summary=None, name="build", kind="result"):
+        self.s = settings
+        self.summary0 = summary or {}
+        self.ctx = ctx or context_of(settings, self.summary0.get("scarcity"))
+        self.name, self.kind = name, kind
+        self.templates = list(templates)
+        self.unplaced = list(unplaced)
+        self.lock = threading.RLock()
+        self.pk = None                                   # a Packer for kernels of new orientations (lazy)
+        self.dcache, self.ncache = OrderedDict(), OrderedDict()
+        self._ext_cache = {}
+        self.nest_on = nesting_available() is not None
+        b = []
+        for p in placed:
+            b.append(dict(p=p, name=p.name, t=p.template, copy=p.copy, R=np.asarray(p.R, float).copy(),
+                          tr=np.asarray(p.t, float).copy(), oi=int(p.orient_index),
+                          gap_req=float(p.gap_req or pc.part_gap(p.template, settings))))
+        self.base = b
+        self.index = {e["name"]: k for k, e in enumerate(b)}
+        # units: a part, or the small-parts cage with its contents (moved as one; judged as the block the engine packed)
+        cage = [k for k, e in enumerate(b) if e["t"].source == pc.CAGE_SRC]
+        inside = [k for k, e in enumerate(b) if (e["t"].info or {}).get("in_cage") and e["t"].source != pc.CAGE_SRC]
+        self.units, self.unit_of = [], {}
+        for k, e in enumerate(b):
+            if k in inside and cage:
+                continue
+            members = [k] + (inside if k in cage else [])
+            u = dict(name=e["name"], members=members, cage=k in cage, block=None)
+            if k in cage:
+                blk = getattr(e["t"], "block", None)
+                if blk is not None:
+                    u["block"] = (blk, int(getattr(e["t"], "block_index", 0)))
+            for m in members:
+                self.unit_of[b[m]["name"]] = len(self.units)
+            self.units.append(u)
+        for k in inside:                                 # contents without a cage (should not happen): own units
+            if b[k]["name"] not in self.unit_of:
+                self.unit_of[b[k]["name"]] = len(self.units)
+                self.units.append(dict(name=b[k]["name"], members=[k], cage=False, block=None))
+        # gap requirement of a unit towards the others: its part gap; the cage: the build gap (the block's part gap)
+        for u in self.units:
+            if u["cage"]:
+                u["req"] = max(float(settings.gap), pc.GAP_MIN)
+            else:
+                u["req"] = b[u["members"][0]]["gap_req"]
+        self.vol = {}
+        self._intra = None                               # nearest distances inside the cage (rigid, measured once)
+        self._last = None
+
+    # ------------------------------------------------------------------ poses
+    def _orient_index(self, t, R, oi0):
+        """the index of rotation R in t.orients (the packed copy's own first); a new one (a Z turn the packer did not
+        list) is appended with its penalty and terms - O-XSEC only depends on the z row, so it is the turned
+        orientation's (as Packer._add_spins); the engine's lists keep their indices"""
+        if t.orients is not None and oi0 < len(t.orients) and np.abs(np.asarray(t.orients[oi0]) - R).max() < 1e-6:
+            return oi0
+        if t.orients:
+            d = np.abs(np.asarray(t.orients, float) - R).max(axis=(1, 2))
+            j = int(np.argmin(d))
+            if d[j] < 1e-6:
+                return j
+        mode = (t.rules or {}).get("orientation", "auto")
+        base_terms = (t.terms[oi0] if t.terms and oi0 < len(t.terms) else None) or {}
+        if mode == "auto" and t.source != pc.CAGE_SRC and t.penalty is not None:
+            prio = pc.part_weights(t, self.s)
+            p, tm = pc.hp_penalty(t, R, prio)
+            xs = float(base_terms.get("xsec", 0.0))
+            pen, tm = p + float(prio.get("xsec", 0.0)) * xs, dict(tm, xsec=xs)
+        else:
+            pen, tm = 0.0, None
+        if t.orients is None:
+            t.orients, t.penalty, t.terms = [], np.zeros(0), []
+        t.orients.append(np.asarray(R, float).copy())
+        t.penalty = np.r_[np.asarray(t.penalty if t.penalty is not None else [], float), pen]
+        if t.terms is None:
+            t.terms = [None] * (len(t.orients) - 1)
+        t.terms.append(tm)
+        return len(t.orients) - 1
+
+    def _ext(self, t, oi):
+        return pc.orient_ext(t, oi)
+
+    def _ensure_kernel(self, t, oi):
+        """the XY column map of a new orientation (P-HOMOG of J), at the packer's pitch, when the part has its samples"""
+        if ("col", oi) in t.kernels or t.pts is None:
+            return
+        try:
+            if self.pk is None:
+                self.pk = pc.Packer(self.s, log=None)
+            self.pk.kernel(t, oi)
+        except Exception:
+            pass
+
+    def poses(self, moves):
+        """the layout after the moves: per base placement (R, t, orientation index) and per unit (shift, turn)"""
+        R = [e["R"].copy() for e in self.base]
+        T = [e["tr"].copy() for e in self.base]
+        shift = [np.zeros(3) for _ in self.units]
+        turn = [0 for _ in self.units]
+        for k, m in enumerate(moves):
+            ui = self.unit_of.get(m["part"])
+            if ui is None:
+                raise ValueError(f"move {k + 1}: unknown part {m['part']!r}")
+            u = self.units[ui]
+            if m["op"] == "move":
+                d = np.asarray(m["d"], float)
+                for j in u["members"]:
+                    T[j] = T[j] + d
+                shift[ui] = shift[ui] + d
+            else:
+                Rz = ROT_Z[m["deg"]]
+                lo, hi = self._unit_box(u, R, T)
+                c = np.array([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, 0.0])
+                for j in u["members"]:
+                    R[j] = Rz @ R[j]
+                    T[j] = Rz @ (T[j] - c) + c
+                turn[ui] = (turn[ui] + m["deg"]) % 360
+        OI = []
+        for j, e in enumerate(self.base):
+            # unchanged, or a member of the cage (its orientation index is the cage packing's, not of its world R:
+            # J judges the cage as its block, placements() turns that)
+            if np.abs(R[j] - e["R"]).max() < 1e-9 or self.units[self.unit_of[e["name"]]]["cage"]:
+                OI.append(e["oi"])
+            else:
+                oi = self._orient_index(e["t"], R[j], e["oi"])
+                self._ensure_kernel(e["t"], oi)
+                OI.append(oi)
+        return R, T, OI, shift, turn
+
+    def _member_box(self, j, R, T, OI=None):
+        """bounds of a placement from its rotation (the extremes of the hull's vertices, as orient_ext) - not from its
+        orientation index: the engine indexes the cage and its contents by the cage packing"""
+        t = self.base[j]["t"]
+        key = (id(t), _pose_key(R[j], np.zeros(3)))
+        hit = self._ext_cache.get(key)
+        if hit is None:
+            V = self._hull(t) @ np.asarray(R[j], float).T
+            hit = self._ext_cache[key] = (V.min(0), V.max(0))
+            if len(self._ext_cache) > 4096:
+                self._ext_cache.pop(next(iter(self._ext_cache)))
+        return hit[0] + T[j], hit[1] + T[j]
+
+    def _hull(self, t):
+        h = getattr(t, "_edit_hull", None)
+        if h is None:
+            h = np.asarray(t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices, float)
+            t._edit_hull = h
+        return h
+
+    def _unit_box(self, u, R, T, OI=None):
+        los, his = zip(*(self._member_box(j, R, T, OI) for j in u["members"]))
+        return np.min(los, axis=0), np.max(his, axis=0)
+
+    def _bodies(self, u, R, T, OI):
+        """the meshes a unit is judged by: its template; the cage: the block the engine packed (one body), else the
+        cage and its contents"""
+        if u["block"] is not None:                       # the block's pose is the cage's (expand_cage)
+            j = u["members"][0]
+            return [(u["block"][0], R[j], T[j])]
+        return [(self.base[j]["t"], R[j], T[j]) for j in u["members"]]
+
+    # ------------------------------------------------------------------ exact measures (cached by pose)
+    def _bvh(self, t):
+        if t.bvh is None:
+            t.bvh = pc.make_bvh(t.mesh)
+        return t.bvh
+
+    def _cache_put(self, c, key, v):
+        c[key] = v
+        while len(c) > CACHE_N:
+            c.popitem(last=False)
+
+    def _pair_dist(self, bi, bj):
+        """exact distance of two bodies (template, R, t): FCL on the BVH models (0 or less: they touch or overlap)"""
+        (ti, Ri, Ti), (tj, Rj, Tj) = bi, bj
+        key = (id(ti), _pose_key(Ri, Ti), id(tj), _pose_key(Rj, Tj))
+        hit = self.dcache.get(key)
+        if hit is None:
+            key2 = (id(tj), _pose_key(Rj, Tj), id(ti), _pose_key(Ri, Ti))
+            hit = self.dcache.get(key2)
+        if hit is None:
+            oa = fcl.CollisionObject(self._bvh(ti), fcl.Transform(np.asarray(Ri, float), np.asarray(Ti, float)))
+            ob = fcl.CollisionObject(self._bvh(tj), fcl.Transform(np.asarray(Rj, float), np.asarray(Tj, float)))
+            hit = float(pc.dist(oa, ob))
+            self._cache_put(self.dcache, key, hit)
+        return hit
+
+    def _inside(self, bi, bj):
+        """body bi lies inside the solid of body bj (FCL measures surfaces only)"""
+        if _INSIDE is None:
+            return False
+        (ti, Ri, Ti), (tj, Rj, Tj) = bi, bj
+        if not tj.mesh.is_watertight:
+            return False
+        v = np.asarray(ti.mesh.vertices[0], float) @ np.asarray(Ri).T + Ti
+        return bool(_INSIDE(np.asarray(tj.mesh.vertices, float), np.asarray(tj.mesh.faces), (v - Tj) @ np.asarray(Rj)))
+
+    def _world(self, bodies):
+        import trimesh
+        ms = []
+        for t, R, T in bodies:
+            m = t.mesh.copy()
+            M = np.eye(4); M[:3, :3] = R; M[:3, 3] = T
+            m.apply_transform(M)
+            ms.append(m)
+        return ms[0] if len(ms) == 1 else trimesh.util.concatenate(ms)
+
+    def _unit_volume(self, u):
+        key = u["name"]
+        if key not in self.vol:
+            if u["block"] is not None:
+                self.vol[key] = float(pc.hull_volume(u["block"][0])) if hasattr(pc, "hull_volume") else \
+                    float(u["block"][0].mesh.convex_hull.volume)
+            else:
+                self.vol[key] = sum(float(self.base[j]["t"].mesh.convex_hull.volume) for j in u["members"])
+        return self.vol[key]
+
+    def _extract(self, ui, uj, bodies, need):
+        """P-NEST: the pair comes apart along a straight path keeping the gap (detangle_ok, the smaller part moves):
+        (ok, direction, the inner unit's index); ok None when the engine has no extraction test"""
+        vi, vj = self._unit_volume(self.units[ui]), self._unit_volume(self.units[uj])
+        g, h = (ui, uj) if (vi, ui) <= (vj, uj) else (uj, ui)
+        key = (g, h) + tuple(x for b in bodies[g] + bodies[h] for x in _pose_key(b[1], b[2])) + (round(need, 4),)
+        hit = self.ncache.get(key)
+        if hit is None:
+            frames = [np.asarray(bodies[h][0][1], float), np.asarray(bodies[g][0][1], float)]
+            d = _detangle(self._world(bodies[g]), self._world(bodies[h]), float(need), frames)
+            hit = (None, None, g) if isinstance(d, str) else ((d is not None), d, g)
+            self._cache_put(self.ncache, key, hit)
+        return hit
+
+    # ------------------------------------------------------------------ validation
+    def validate(self, moves, summary=True):
+        """the checks of the final check on the layout after the moves: {ok, parts: [{name, ok, min_gap_mm, reasons,
+        notes, moved, shift_mm, turn_deg, out_of_lock, members, poses}], invalid, summary, checks, timing}"""
+        moves = clean_moves(moves)
+        with self.lock:
+            t0 = time.time()
+            R, T, OI, shift, turn = self.poses(moves)
+            s = self.s
+            lim_lo = np.array([s.wall_xy, s.wall_xy, s.wall_z], float) + pc.TESS_TOL
+            lim_hi = np.asarray(s.box, float) - np.array([s.wall_xy, s.wall_xy, s.wall_top], float) - pc.TESS_TOL
+            n = len(self.units)
+            boxes = [self._unit_box(u, R, T, OI) for u in self.units]
+            bodies = [self._bodies(u, R, T, OI) for u in self.units]
+            reasons = [[] for _ in range(n)]
+            notes = [[] for _ in range(n)]
+            near = [float("inf")] * n
+            nearest = [None] * n
+            # box clearances (Packer.lim_lo / lim_hi: the walls + the tessellation tolerance)
+            for i, (lo, hi) in enumerate(boxes):
+                for ax, nm in ((0, "x"), (1, "y")):
+                    if lo[ax] < lim_lo[ax] - TOL:
+                        reasons[i].append(f"side wall clearance {lo[ax]:.2f} mm at {nm} = 0, needs {s.wall_xy:g} mm")
+                    if hi[ax] > lim_hi[ax] + TOL:
+                        reasons[i].append(f"side wall clearance {s.box[ax] - hi[ax]:.2f} mm at {nm} = {s.box[ax]:g}, "
+                                          f"needs {s.wall_xy:g} mm")
+                if lo[2] < lim_lo[2] - TOL:
+                    reasons[i].append(f"floor clearance {lo[2]:.2f} mm, needs {s.wall_z:g} mm")
+                if hi[2] > lim_hi[2] + TOL:
+                    reasons[i].append(f"ceiling clearance {s.box[2] - hi[2]:.2f} mm, needs {s.wall_top:g} mm")
+            # gaps (Packer.check: max(gap_i, gap_j) + 2 TESS_TOL), nearest parts (final_check: exact up to NEAR_MM)
+            near_mm = max(NEAR_MM, max((u["req"] for u in self.units), default=0.0) + 5.0)
+            n_exact = n_nest = 0
+            nest_rows = []
+            for i in range(n):
+                for j in range(i + 1, n):
+                    need = max(self.units[i]["req"], self.units[j]["req"])
+                    req = need + 2 * pc.TESS_TOL
+                    bd = _box_dist(boxes[i][0], boxes[i][1], boxes[j][0], boxes[j][1])
+                    if bd >= max(near_mm, req):
+                        d = bd
+                    else:
+                        d = min(self._pair_dist(a, b) for a in bodies[i] for b in bodies[j])
+                        n_exact += 1
+                        if d > 0 and bd <= 0:                     # one inside the other's solid?
+                            for (x, y) in ((i, j), (j, i)):
+                                bx, by_ = boxes[x], boxes[y]
+                                if np.all(bx[0] >= by_[0] - 1e-6) and np.all(bx[1] <= by_[1] + 1e-6) and any(
+                                        self._inside(a, b) for a in bodies[x][:1] for b in bodies[y]):
+                                    d = -1.0
+                                    reasons[x].append(f"inside {self.units[y]['name']}")
+                                    reasons[y].append(f"{self.units[x]['name']} lies inside it")
+                    for a, b in ((i, j), (j, i)):
+                        if d < near[a]:
+                            near[a], nearest[a] = d, self.units[b]["name"]
+                    if d < req - 1e-9:
+                        if d <= 0:
+                            txt = "touches or overlaps"
+                        else:
+                            txt = f"gap {d:.2f} mm to"
+                        tail = f" (needs {need:g} mm" + (" + 0.1 mm mesh tolerance)" if d >= need - 1e-9 else ")")
+                        if d > -0.5:                               # 'inside' is already said
+                            reasons[i].append(f"{txt} {self.units[j]['name']}{tail if d > 0 else ''}")
+                            reasons[j].append(f"{txt} {self.units[i]['name']}{tail if d > 0 else ''}")
+                    elif self.nest_on and _box_overlap(boxes[i][0], boxes[i][1], boxes[j][0], boxes[j][1]):
+                        ok, dirn, g = self._extract(i, j, bodies, need)
+                        n_nest += 1
+                        h = j if g == i else i
+                        if ok is False:
+                            reasons[g].append(f"cannot be taken out of {self.units[h]['name']}: no straight way out "
+                                              f"keeping {need:g} mm (P-NEST)")
+                            reasons[h].append(f"traps {self.units[g]['name']} (P-NEST)")
+                        elif ok:
+                            nest_rows.append(dict(copy=self.units[g]["name"], host=self.units[h]["name"],
+                                                  direction=[round(float(x), 4) for x in dirn]))
+            # orientation: a Z turn out of the lock is allowed but marked
+            out_lock = [False] * n
+            for i, u in enumerate(self.units):
+                if not turn[i]:
+                    continue
+                for j in u["members"]:
+                    e = self.base[j]
+                    t = e["t"]
+                    if t.source == pc.CAGE_SRC or (t.info or {}).get("in_cage"):
+                        continue
+                    if pc.in_lock(t, e["oi"]) and not pc.in_lock(t, OI[j]):
+                        out_lock[i] = True
+                        dp = float(t.penalty[OI[j]]) - float(t.penalty[e["oi"]])
+                        notes[i].append(f"turned out of the orientation lock (HP penalty {float(t.penalty[e['oi']]):.2f}"
+                                        f" -> {float(t.penalty[OI[j]]):.2f}, +{dp:.2f}): counts as a relaxed copy")
+                    mode = (t.rules or {}).get("orientation", "auto")
+                    if mode == "fixed" or not pc.allowed_orientation(R[j], t.rules or {}):
+                        notes[i].append(f"turned although the part's orientation is '{mode}'")
+            parts = []
+            for i, u in enumerate(self.units):
+                members = [self.base[j]["name"] for j in u["members"]]
+                poses = {}
+                for j in u["members"]:
+                    M = np.eye(4); M[:3, :3] = R[j]; M[:3, 3] = T[j]
+                    poses[self.base[j]["name"]] = [round(float(x), 6) for x in M.ravel()]
+                parts.append(dict(name=u["name"], ok=not reasons[i], reasons=reasons[i], notes=notes[i],
+                                  min_gap_mm=round(near[i], 3) if math.isfinite(near[i]) and near[i] < 1e5 else None,
+                                  nearest=nearest[i] if math.isfinite(near[i]) else None,
+                                  moved=bool(np.abs(shift[i]).max() > 1e-9 or turn[i]),
+                                  shift_mm=[round(float(x), 4) for x in shift[i]], turn_deg=int(turn[i]),
+                                  out_of_lock=out_lock[i], cage=u["cage"], members=members, poses=poses,
+                                  lo=[round(float(x), 3) for x in boxes[i][0]], hi=[round(float(x), 3) for x in boxes[i][1]]))
+            invalid = [p["name"] for p in parts if not p["ok"]]
+            res = dict(ok=not invalid, invalid=invalid, parts=parts, moves=moves, n_moves=len(moves),
+                       checks=dict(box=True, gaps=True, nesting=self.nest_on,
+                                   nesting_note=None if self.nest_on else
+                                   "nesting extraction not checked: this engine has no knapsack_core.detangle_ok"),
+                       nested=nest_rows,
+                       timing=dict(checks_ms=round(1000 * (time.time() - t0), 1), exact_pairs=n_exact, extraction_pairs=n_nest))
+            self._last = (moves, R, T, OI, shift, turn, near, nearest, res)
+            if summary:
+                t1 = time.time()
+                res["summary"] = self.summary(moves, _state=self._last)
+                res["timing"]["summary_ms"] = round(1000 * (time.time() - t1), 1)
+            res["timing"]["total_ms"] = round(1000 * (time.time() - t0), 1)
+            return res
+
+    # ------------------------------------------------------------------ placements and summary
+    def placements(self, moves, _state=None):
+        """(expanded placements as pack() returns them, the packing view: the cage as the block the engine packed)
+        after the moves - knapsack_core.Placement objects for the writers, the audit and the report"""
+        moves = clean_moves(moves) if _state is None else _state[0]
+        with self.lock:
+            if _state is None:
+                R, T, OI, *_ = self.poses(moves)
+                near = None
+            else:
+                _, R, T, OI, _, _, near, _, _ = _state
+            out = []
+            for j, e in enumerate(self.base):
+                t = e["t"]
+                lo, hi = self._member_box(j, R, T, OI)
+                obj = fcl.CollisionObject(self._bvh(t), fcl.Transform(np.asarray(R[j], float), np.asarray(T[j], float)))
+                p = pc.Placement(t, e["copy"], np.asarray(R[j], float), np.asarray(T[j], float), float("inf"), obj, OI[j],
+                                 lo, hi, e["gap_req"])
+                p.turn = getattr(e["p"], "turn", None)
+                out.append(p)
+            view = []
+            for u in self.units:
+                if u["block"] is None:
+                    view += [out[j] for j in u["members"]]
+                    continue
+                blk, bi = u["block"]
+                j = u["members"][0]
+                dR = R[j] @ self.base[j]["R"].T                 # the cage's turn since packing
+                Rb = dR @ np.asarray(blk.orients[bi], float)
+                oi = self._orient_index(blk, Rb, bi)
+                self._ensure_kernel(blk, oi)
+                elo, ehi = pc.orient_ext(blk, oi)
+                pb = pc.Placement(blk, 1, Rb, np.asarray(T[j], float), float("inf"), None, oi, elo + T[j], ehi + T[j],
+                                  u["req"])
+                view.append(pb)
+            return out, view
+
+    def _intra_cage(self):
+        """nearest distances inside the cage (contents and bars; rigid, so measured once): {name: (d, other)}"""
+        if self._intra is None:
+            self._intra = {}
+            for u in self.units:
+                if not u["cage"] or len(u["members"]) < 2:
+                    continue
+                ps = []
+                for j in u["members"]:
+                    e = self.base[j]
+                    ps.append(e)
+                for a in range(len(ps)):
+                    for b in range(a + 1, len(ps)):
+                        ea, eb = ps[a], ps[b]
+                        la, ha = self._member_box(self.index[ea["name"]], [x["R"] for x in self.base],
+                                                  [x["tr"] for x in self.base])
+                        lb, hb = self._member_box(self.index[eb["name"]], [x["R"] for x in self.base],
+                                                  [x["tr"] for x in self.base])
+                        bd = _box_dist(la, ha, lb, hb)
+                        d = bd if bd >= NEAR_MM else self._pair_dist((ea["t"], ea["R"], ea["tr"]), (eb["t"], eb["R"], eb["tr"]))
+                        for x, y in ((ea["name"], eb["name"]), (eb["name"], ea["name"])):
+                            if d < self._intra.get(x, (float("inf"), None))[0]:
+                                self._intra[x] = (d, y)
+        return self._intra
+
+    def summary(self, moves, final=False, _state=None):
+        """the summary of the edited layout: the packed summary with every figure of the result panel recomputed
+        (knapsack_core's own functions, the job's context) and manual_edits; final=True (save): also the exact
+        nesting list of the engine's final check (knapsack_core.nesting_check, when it exists)"""
+        return self.build(moves, final, _state)[0]
+
+    def build(self, moves, final=False, _state=None):
+        """(summary, placements, packing view) of the layout after the moves - the placements carry their nearest-part
+        distance (p.gap) as final_check sets it, for the report rows of the writers"""
+        with self.lock:
+            if _state is None or _state[0] != clean_moves(moves):
+                self.validate(moves, summary=False)
+                _state = self._last
+            mv, R, T, OI, shift, turn, near, nearest, vres = _state
+            placed, view = self.placements(mv, _state=_state)
+            s, ctx, S0 = self.s, self.ctx, self.summary0
+            unplaced = self.unplaced
+            # nearest parts: between units (validate), inside the cage (rigid)
+            intra = self._intra_cage()
+            dmin, pair = float("inf"), None
+            for i, u in enumerate(self.units):
+                for j in u["members"]:
+                    p = placed[j]
+                    d, other = near[i], nearest[i]
+                    if p.name in intra and intra[p.name][0] < d:
+                        d, other = intra[p.name]
+                    p.gap = d
+                    if d < dmin:
+                        dmin, pair = d, (p.name, other)
+            lo = np.min([p.lo for p in placed], axis=0) if placed else None
+            hi = np.max([p.hi for p in placed], axis=0) if placed else None
+            is_cage = lambda p: p.template.source == pc.CAGE_SRC
+            vol = sum(abs(p.template.mesh.volume) for p in placed)
+            used_h = float(hi[2]) if placed else 0.0
+            bx, by, bz = s.box
+            density = dict(used=vol / (bx * by * used_h) if used_h > 0 else 0.0, box=vol / (bx * by * bz))
+            A = pc.build_profile(view, ctx.nz) if view else np.zeros(ctx.nz)
+            cs0 = S0.get("cross_section") or {}
+            cs = dict(cs0)
+            if view:
+                cs.update(after=[round(float(x) / 100, 3) for x in A[:ctx.nz]], metrics_after=pc.cs_metrics(A, used_h),
+                          dz_mm=pc.CS_DZ)
+                # the chart compares the packed layout (dashed) with the edited one
+                cs.update(before=cs0.get("after"), metrics_before=cs0.get("metrics_after"), before_label="packed",
+                          after_label="edited", edited=True)
+                Aw = A * pc.CS_DZ
+                zz = (np.arange(len(Aw)) + 0.5) * pc.CS_DZ
+                tot = Aw.sum() + 1e-9
+                thirds = [float(Aw[(zz >= k * bz / 3) & (zz < (k + 1) * bz / 3)].sum()) for k in range(3)]
+                density.update(thirds_share=[x / tot for x in thirds], thirds_density=[x / (bx * by * bz / 3) for x in thirds])
+            J, J_terms, J_det = pc.objective(view, unplaced, ctx, detail=True)
+            J_tiers = dict(J0=round(J_det["U"], 3), J1=round(J_det["J1"], 3), Js=round(J_det["Js"], 3), r=round(J_det["r"], 3),
+                           soft_cap=pc.SOFT_CAP, slope=round(J_det["slope"], 6),
+                           J1_terms={k: round(v, 3) for k, v in J_det["J1_terms"].items()})
+            J_raw = pc.objective(view, unplaced, ctx, learned=False, detail=True)[2]["raw"] if s.learned_weights \
+                else dict(J_det["raw"])
+            ob0 = S0.get("objective") or {}
+            stages = [x for x in (ob0.get("stages") or []) if x.get("stage") != "edited by hand"]
+            if mv:
+                stages = stages + [dict(stage="edited by hand", J=round(J, 3))]
+            relaxed = sorted({p.template.name for p in view if p.template.source != pc.CAGE_SRC
+                              and not pc.in_lock(p.template, p.orient_index)})
+            templates_user = [t for t in self.templates if t.source != pc.CAGE_SRC]
+            advice = pc.process_advice(templates_user, placed, s, density.get("used"))
+            rows = pc.report_rows(placed, unplaced, s)
+            out = dict(S0)
+            out.update(placed=sum(1 for p in placed if not is_cage(p)), unplaced=[f"{t.name}_{c}" for t, c in unplaced],
+                       min_gap_mm=float(dmin) if math.isfinite(dmin) else float("inf"), closest_pair=pair,
+                       envelope_mm=[lo.tolist(), hi.tolist()] if placed else None, used_height_mm=used_h,
+                       part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(s.box)), density=density,
+                       relaxed_orientation=relaxed,
+                       mean_hp_penalty=float(np.mean([p.template.penalty[p.orient_index] for p in placed])) if placed else None,
+                       advice=advice, cross_section=cs if view else S0.get("cross_section"),
+                       groups=pc.groups_summary(view, ctx),
+                       objective=dict(ob0, J=round(J, 3), terms=J_terms, terms_raw=J_raw, tiers=J_tiers, stages=stages),
+                       jumps=pc.jumps_summary(A, ctx.L1, **ctx.jt_kw) if view else None,
+                       conflicts_applied=pc.conflicts_applied(placed, s, advice), parts=rows)
+            # the relaxed copies' turns (strict D5, the audit's ORI-lock): unmoved only while the copy and every copy
+            # placed before it still stand where they stood at its turn
+            rs = S0.get("relaxed_search")
+            if isinstance(rs, dict) and isinstance(rs.get("turns"), dict):
+                lo_now = {p.name: np.asarray(p.lo, float) for p in placed}
+                same = lambda nm, l: nm in lo_now and float(np.abs(lo_now[nm] - np.asarray(l, float)).max()) < 1e-6
+                turns = {}
+                for nm, tr in rs["turns"].items():
+                    j = self.index.get(nm)
+                    pt = getattr(self.base[j]["p"], "turn", None) if j is not None else None
+                    if isinstance(tr, dict) and isinstance(pt, dict) and pt.get("lo") is not None:
+                        tr = dict(tr, unmoved=bool(same(nm, pt["lo"]) and all(same(n_, l_) for n_, l_ in pt.get("before") or [])))
+                    turns[nm] = tr
+                out["relaxed_search"] = dict(rs, turns=turns)
+            if vres.get("nested") is not None and self.nest_on:
+                out["nesting"] = vres["nested"]
+            if final and hasattr(pc, "nesting_check") and view:
+                try:
+                    nest = pc.nesting_check(view)
+                    out["nesting"] = list(nest["nested"])
+                    out["_trapped"] = [list(x) for x in nest.get("trapped") or []]
+                except Exception as ex:                       # never break a save; the validation above judged it
+                    out["nesting_error"] = f"{type(ex).__name__}: {ex}"
+            out["manual_edits"] = self.edits_record(mv, shift, turn, vres)
+            return out, placed, view
+
+    def edits_record(self, moves, shift, turn, vres):
+        """summary.manual_edits: the moves from the packed layout, per moved part its shift and turn, the copies
+        turned out of the orientation lock and the packed layout's figures"""
+        S0 = self.summary0
+        o0 = S0.get("objective") or {}
+        prev = S0.get("manual_edits") if isinstance(S0.get("manual_edits"), dict) else None
+        orig = (prev or {}).get("original") or dict(
+            J=o0.get("J"), tiers=o0.get("tiers"), used_height_mm=S0.get("used_height_mm"),
+            density_used=(S0.get("density") or {}).get("used"), min_gap_mm=S0.get("min_gap_mm"))
+        parts = []
+        for i, u in enumerate(self.units):
+            if np.abs(shift[i]).max() > 1e-9 or turn[i]:
+                e = self.base[u["members"][0]]
+                parts.append(dict(name=u["name"], members=[self.base[j]["name"] for j in u["members"]],
+                                  shift_mm=[round(float(x), 4) for x in shift[i]], turn_deg=int(turn[i]),
+                                  from_t=[round(float(x), 4) for x in e["tr"]]))
+        return dict(moves=list(moves), n_moves=len(moves), parts=parts,
+                    spun_out_of_lock=[p["name"] for p in vres["parts"] if p.get("out_of_lock")],
+                    original=orig, source=self.kind, time=time.strftime("%Y-%m-%dT%H:%M:%S"))
+
+    def label_layout(self, moves, summary=None):
+        """{parts: [{name, template, rx_deg ... tz}], objective} of the layout after the moves (the copies, the cage
+        contents included) - original / edited of knapsack_learn.label_layout_edit"""
+        placed, _ = self.placements(moves)
+        if summary is None:
+            summary = self.summary(moves)
+        rows = []
+        for p in placed:
+            r = euler_row(p.name, p.template.name, p.R, p.t)
+            r["copy"] = int(p.copy)
+            rows.append(r)
+        return dict(parts=rows, objective=summary.get("objective"))
+
+
+# =========================================================================== the app's jobs
+def validate_layout(job, moves):
+    """the contract of knapsack 5: the validation of a packed app job (its EditLayout, made on first use) after the
+    moves -> {"parts": [{name, ok, min_gap_mm, reasons[]}, ...], "summary": {...}, ...}"""
+    return layout_of(job).validate(moves)
+
+
+def layout_of(job):
+    """the EditLayout of an app job (knapsack_app: placed, unplaced, templates, settings, summary); the base is the
+    packed layout even after edits were saved (job['edit_base'])"""
+    lay = job.get("edit_layout")
+    if lay is None:
+        if "placed" not in job:
+            raise LookupError("this result is no longer in memory (restored from disk or an older job) - pack again to edit")
+        base = job.get("edit_base")
+        if base is None:
+            base = job["edit_base"] = dict(placed=list(job["placed"]), unplaced=list(job["unplaced"]),
+                                           summary=job["summary"])
+        lay = job["edit_layout"] = EditLayout(base["placed"], base["unplaced"], job["templates"], job["settings"],
+                                              summary=base["summary"], name=job.get("name", "build"), kind="result")
+    return lay
+
+
+# =========================================================================== the training box (Learning view)
+_TRAIN_INFO = {}
+
+
+def _info_of(t, settings, key):
+    """the analysis of a stored part mesh (knapsack_rules.analyze, once per mesh in this process)"""
+    hit = _TRAIN_INFO.get(key)
+    if hit is None:
+        pc.analyze(t)
+        hit = _TRAIN_INFO[key] = dict(t.info)
+        while len(_TRAIN_INFO) > 64:
+            _TRAIN_INFO.pop(next(iter(_TRAIN_INFO)))
+    t.info = dict(hit)
+    pc.reclassify(t, settings)
+    return t
+
+
+def training_layout(store, job_id):
+    """an EditLayout of a logged learning job (knapsack_learn.Store record) for the training box: the stored part
+    meshes in the logged orientations and positions (schema 3: R and t of every copy; older records: the candidate's
+    R and the bounding box's corner), the job's settings (the clearances a record does not keep: the defaults, lowered
+    to what the logged layout keeps), the candidates' rule-book penalties and the lock (best + the quality filter's
+    tolerance), and a context from the record (reference area of its fused-area figures, scarcity from its height
+    term). Parts in the small-parts cage are not logged, so the box shows the other parts."""
+    import trimesh
+    rec = store.job(job_id)
+    if rec is None:
+        raise LookupError("unknown job")
+    sd = dict(rec.get("settings") or {})
+    s = pc.Settings.from_dict({k: v for k, v in sd.items() if v is not None})
+    s.learn_log, s.use_learned, s.learned_weights = False, "off", None
+    templates, placed, unplaced = [], [], []
+    reserve_i = 1000
+    for k, part in enumerate(rec.get("parts") or []):
+        cands = part.get("candidates") or []
+        if not cands or not part.get("copies"):
+            continue
+        f = store.mesh_path(part.get("mesh"))
+        if f is None:
+            raise LookupError(f"the mesh of {part.get('name')} is not stored")
+        mesh = trimesh.load(str(f), file_type="stl", force="mesh")
+        t = pc.Template(name=str(part.get("name") or f"part{k}"), source=str(part.get("name") or ""), mesh=mesh,
+                        qty=int(part.get("qty") or len(part["copies"])), rules=dict(part.get("rules") or {}),
+                        uid=str(part.get("key") or part.get("name")))
+        _info_of(t, s, part.get("mesh"))
+        t.info["color"] = pc.PALETTE[k % len(pc.PALETTE)]
+        t.orients = [np.asarray(c["R"], float) for c in cands]
+        t.penalty = np.asarray([float(c.get("pen") or 0.0) for c in cands], float)
+        t.terms = [dict(c.get("terms") or {}) for c in cands]
+        locked = [float(c.get("pen") or 0.0) for c in cands if int(c.get("i", 0)) < reserve_i]
+        mode = (t.rules or {}).get("orientation", "auto")
+        q = float(part.get("quality") if part.get("quality") is not None else pc.part_quality(t, s))
+        t.pen_lock = (min(locked) + pc.orient_delta(q)) if (locked and mode == "auto") else float("inf")
+        t.n_free = len(cands)
+        t.bvh = pc.make_bvh(mesh)
+        by_i = {int(c["i"]): n for n, c in enumerate(cands)}
+        V = np.asarray(mesh.vertices, float)
+        done = set()
+        for c in part["copies"]:
+            i = by_i.get(int(c.get("i", -1)))
+            R = np.asarray(c["R"], float) if c.get("R") is not None else (t.orients[i] if i is not None else None)
+            if R is None:
+                continue
+            if c.get("t") is not None:
+                tr = np.asarray(c["t"], float)
+            else:                                         # schema 2: the bounding box's corner (0.01 mm)
+                tr = np.asarray(c["lo"], float) - (V @ R.T).min(0)
+            if i is None or np.abs(t.orients[i] - R).max() > 1e-5:
+                d = np.abs(np.asarray(t.orients) - R).max(axis=(1, 2))
+                i = int(np.argmin(d)) if d.min() < 1e-5 else None
+            if i is None:
+                prio = pc.part_weights(t, s)
+                pen, tm = pc.hp_penalty(t, R, prio, with_xsec=True)
+                t.orients.append(R); t.penalty = np.r_[t.penalty, float(pen)]; t.terms.append(tm)
+                i = len(t.orients) - 1
+            elo, ehi = pc.orient_ext(t, i)
+            g = pc.part_gap(t, s)
+            placed.append(pc.Placement(t, int(c["copy"]), R, tr, float("inf"), None, i, elo + tr, ehi + tr, g))
+            done.add(int(c["copy"]))
+        for cp in range(1, t.qty + 1):
+            if cp not in done:
+                unplaced.append((t, cp))
+        templates.append(t)
+    if not placed:
+        raise LookupError("this job has no placed copies to arrange (a parts-only record)")
+    # clearances a record does not keep: the defaults, lowered to what the logged layout keeps
+    lo = np.min([p.lo for p in placed], axis=0); hi = np.max([p.hi for p in placed], axis=0)
+    box = np.asarray(s.box, float)
+    s.wall_xy = float(max(0.0, min(s.wall_xy, lo[0] - pc.TESS_TOL, lo[1] - pc.TESS_TOL, box[0] - hi[0] - pc.TESS_TOL,
+                                   box[1] - hi[1] - pc.TESS_TOL)))
+    s.wall_z = float(max(0.0, min(s.wall_z, lo[2] - pc.TESS_TOL)))
+    s.wall_top = float(max(0.0, min(s.wall_top, box[2] - hi[2] - pc.TESS_TOL)))
+    s.wall_xy, s.wall_z, s.wall_top = (math.floor(x * 100) / 100 for x in (s.wall_xy, s.wall_z, s.wall_top))
+    # the context: reference area from the logged fused-area figures, scarcity from the logged height term
+    b = rec.get("build") or {}
+    jm = b.get("jumps") or {}
+    Hu = max(1.0, float(box[2]) - s.wall_z - s.wall_top)
+    H = float(hi[2]) - s.wall_z
+    h_term = (b.get("terms") or {}).get("height")
+    sc = 1.0
+    if h_term is not None and H > 0:
+        sc = float(np.clip((float(h_term) * Hu / (pc.OBJ_W["height"] * H) - 0.2) / 0.8, 0.0, 1.0))
+    vol = sum(t.qty * abs(float(t.mesh.volume)) for t in templates)
+    A_ref = float(jm["area_ref_cm2"]) * 100.0 if jm.get("area_ref_cm2") else vol / max(H, 1.0)
+    fw = {"auto": float(s.floor_weight) * max(sc, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
+    ctx = pc.JobContext(s, sc=sc, s=1.0, H_min=0.0, floor_weight=fw, allowance=0.0, A_ref=A_ref)
+    summary0 = dict(settings=asdict(s), requested=int(b.get("requested") or sum(t.qty for t in templates)),
+                    objective=dict(stages=[]), scarcity=None, cross_section=None, learning_job=rec["id"])
+    lay = EditLayout(placed, unplaced, templates, s, ctx=ctx, summary=summary0, name=rec.get("name") or "build",
+                     kind="training")
+    base = lay.summary([])                                # the logged layout's figures, as this box computes them
+    base.pop("manual_edits", None)
+    lay.summary0 = dict(base, cross_section=base.get("cross_section"))
+    lay.record = rec
+    return lay
+
+
+def layout_glb(lay, moves=()):
+    """the layout as a viewer file (knapsack_core.placed_scene: one node per copy, named as the copy)"""
+    placed, _ = lay.placements(list(moves))
+    scene, _ = pc.placed_scene(placed, lay.templates)
+    return scene.export(file_type="glb")
