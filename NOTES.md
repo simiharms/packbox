@@ -78,6 +78,8 @@ changed" below).
 | Soft block (2026-10-18) | SOFT_CAP 150 (Js = 150 r / (150 + r)), J1 units 200 / 500, a part 1000, the placement's thermal term capped at 2.5 points (under a grouped copy's 9-point level step). Learned build multipliers act inside r only. `objective.terms_raw` stays uncompressed (learning records read it); the P-JUMPS limits, the report's thermal figures and the cross-section pass use the raw jump terms | `SOFT_CAP`, `TH_CAP`, `knapsack_learn` |
 | Orientation lock, strict (2026-10-18) | From quality 0.5 every copy keeps the rule-book best orientation (Z spins only); a copy takes a relaxed orientation only as a fallback, when it fits in no locked orientation at its turn. No count-level variant for over-full jobs and no move that re-places locked copies to make room for a leftover: the example job stays at 15 / 16 (see Open questions) | `Packer.run`, D5 |
 | Level quota (2026-10-18) | Copies per level from the bounding-box grid (2 rings around the centre per level), the best over the family's locked Z spins; the reference copy is the one whose up axis most copies share | `level_quota`, `family_ref` |
+| Merge budget (2026-10-19) | The level merge gets half the packing time, 3-15 s, and at least 10 s (`MERGE_FLOOR`) when a grouped family has 3 or more copies: the testbench's group_levels job (12 grouped pin blocks) needs 4.3 s for its two merges and hit the 3 s floor on a loaded machine (v4 too: 5 levels, 2 needed). It only costs time while a merge is still searching | `merge_levels`, `MERGE_FLOOR` |
+| Cavity nesting (P-NEST, 2026-10-19) | Your requirement: smaller parts in the open cavities of larger ones only where each can be taken out after unpacking. knapsack reads it as an L0 rule on every PAIR of parts whose bounding boxes overlap: a straight path (the 26 lattice directions, or an axis of either part) along which one leaves the other's bounding box keeping the pair's gap; the relation is symmetric, so it is the same test for the part inside and for the host. Closed voids are solid; a cavity behind an opening narrower than 15 mm (`nest_min_cavity_mm`, a knapsack default; HP56 p11 only says small cavities collect powder that must be bead-blasted out) counts as closed. Nesting only adds room: no orientation, grouping or term of J changes | `P-NEST`, `nesting_check`, `detangle_ok` |
 | Level merge (2026-10-18) | Always keeps the hard plate limit: a plate or long thin part goes no higher than the higher of the two levels unless it stays in the lowest quarter of the build (P-LOW, as compaction and the cross-section pass); no switch | `merge_levels` |
 
 ## Local vs. global optimum
@@ -99,6 +101,15 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
 * The exact packer keeps about 8-10 mm between parts for a 5 mm gap (conservative voxel dilation, as in v2). A
   tighter dilation with the exact check as the guarantee would pack denser; not changed, because it needs more
   exact checks per part.
+* **Cavity nesting** (P-NEST): v4 already left open cavities free in its voxel model (the hole fill closes only
+  enclosed voids), but it had no way-out test, so it also put parts behind lips and rings around shafts (the trap
+  jobs nest_lip and nest_ring), and its own seed-0 greedy of the example job left two F_lower_leg copies that could
+  not come apart. Limits of v5's test: a part that comes out only along a direction that is neither a lattice
+  direction nor an axis of one of the two parts counts as trapped; the voxel stage is conservative (a free way that
+  the gap dilation hides is swept with FCL only when no lattice direction is free at all); the whole layout coming
+  apart with one straight move per part is checked but not required (a combined move may be needed in rare
+  three-part locks: summary `nest_check.order_ok`, an audit WARN). Parts in tight cavities cost exact sweeps (a few
+  ms to 0.1 s each).
 * Compaction can overrun its time budget by up to ~40 % (one ruin & recreate move re-places several parts).
 * The optimizer's coarse decoder (2x coarser grid, voxel check only, expected gaps) can place more copies than the
   full-resolution decode of the same solution, which tries every locked orientation of a copy before it leaves the
@@ -142,5 +153,3 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   capacity?
 * **Closeness in Z for quota-1 families:** a family whose copies cannot share a level (quota 1, e.g. job2's
   F_lower_leg on 4 levels at 5 / 41 / 122 / 160 mm) has no term that keeps its levels close together. Add one?
-* **Merge budget:** the level merge gets half the packing time, 3-15 s. A 6-copy merge (testbench group_plane) took
-  2.6 s; a bigger family could hit the 3 s floor. A 10 s floor for merges that re-place more than 2 copies?
