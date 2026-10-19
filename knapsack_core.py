@@ -317,6 +317,32 @@ def _irfftn(a, s):
     return scipy.fft.irfftn(a, s, workers=FFT_WORKERS)
 
 
+def _room_probe(D, K):
+    """P-NEST precise cavities, a fast exact 'no': False when kernel K meets D (the host kernel dilated by the tight
+    radius) at every anchor inside D's box - tested with up to NEST_PROBES of K's voxels spread over it, so that a part
+    which cannot lie in a host (the usual case: no part of a job fits in another's cavity) costs no correlation; True:
+    maybe room (the caller correlates exactly) - also when more than NEST_PROBE_ANCHORS anchors, or half of them, are
+    still free after a quarter of the probes (room is likely: the correlation is cheaper than probing on)."""
+    v = np.array(D.shape) - np.array(K.shape) + 1
+    if np.any(v < 1):
+        return False
+    n0 = int(np.prod(v))
+    if n0 > NEST_PROBE_ANCHORS:
+        return True
+    O = np.stack(np.meshgrid(*[np.arange(int(n)) for n in v], indexing="ij"), -1).reshape(-1, 3)
+    P = np.argwhere(K)
+    if len(P) > NEST_PROBES:
+        P = P[np.linspace(0, len(P) - 1, NEST_PROBES).astype(int)]
+    for k, p in enumerate(P):
+        Q = O + p
+        O = O[~D[Q[:, 0], Q[:, 1], Q[:, 2]]]
+        if not len(O):
+            return False
+        if k == len(P) // 4 and 2 * len(O) > n0:
+            return True
+    return True
+
+
 def corr_valid(A, K):
     """C[a] = sum_k A[a + k] K[k] for every anchor a with K inside A (shape A.shape - K.shape + 1), by a circular FFT
     correlation of A's own size: no index wraps for these anchors, so it needs no padding to A + K (several times
@@ -442,7 +468,8 @@ NEST_TIGHT = True        # precise cavities: a copy that fits nowhere at the pac
                          # placed parts at the tight spacing (Packer.tight_r; exact-checked decodes, locked orientations)
 NEST_TIGHT_VERIFY = 24   # ... its best positions there (all orientations together) that are checked exactly
 NEST_TIGHT_SLACK = 0.5   # ... the tight radius: ceil(gap / pitch - NEST_TIGHT_SLACK) voxels (the packer's: + 0.75)
-
+NEST_PROBES = 256        # ... voxels of the copy that first test whether it can lie in a host's box at all (_room_probe)
+NEST_PROBE_ANCHORS = 200000  # ... most anchors for that test (more: the exact correlation right away)
 
 _LFAM = {d: line_family(d)[0] for d in LATTICE_DIRS}                   # lattice direction -> its line family
 _LNORM = {d: math.sqrt(abs(d[0]) + abs(d[1]) + abs(d[2])) for d in LATTICE_DIRS}
@@ -639,8 +666,8 @@ def take_apart(idx, nb, vol, lo, hi, frames, free, seq=None, plan=None):
     the pairs alone cannot see. idx: the parts; nb[i]: the parts whose boxes overlap part i's; vol[i]: its size (the
     smallest part goes first); lo / hi: the boxes; frames[i]: the part's rotation (3 x 3, its own axes); free(i, j, d):
     part i moved along the unit direction d comes away from part j keeping their gap (sweep_clear). The directions of
-    part i: extraction_dirs - the 26 lattice directions and the axes of i and of every part around it, away from them
-    first; with one neighbour exactly the directions of the pair test (pair_way), so a pair alone passes here when it
+    part i: extraction_dirs - the 26 lattice directions and the axes of i and of the largest part around it, away from
+    them first; with one neighbour exactly the directions of the pair test (pair_way), so a pair alone passes here when it
     passes there. Taking a part out never blocks another, so the greedy order decides. seq: a list that receives
     (part, direction) in the order the parts came out (direction None: nothing around it any more). plan: such a
     sequence of an earlier arrangement in which the planned parts stood as they stand now (the layout editor: the parts
@@ -654,8 +681,8 @@ def take_apart(idx, nb, vol, lo, hi, frames, free, seq=None, plan=None):
 
     def dirs(i, js):
         c_o = np.mean([(np.asarray(lo[j], float) + np.asarray(hi[j], float)) / 2.0 for j in js], axis=0)
-        fr = [frames[j] for j in sorted(js, key=lambda j: (-vol[j], j))] + [frames[i]]
-        return extraction_dirs((np.asarray(lo[i], float) + np.asarray(hi[i], float)) / 2.0, c_o, fr)
+        big = max(js, key=lambda j: (vol[j], -j))
+        return extraction_dirs((np.asarray(lo[i], float) + np.asarray(hi[i], float)) / 2.0, c_o, [frames[big], frames[i]])
 
     def out(i, d):
         remaining.discard(i)
@@ -1494,7 +1521,7 @@ class Packer:
                 t.kernels[key] = np.zeros((0, 3), int)
             else:
                 D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
-                t.kernels[key] = np.argwhere(corr_valid(D, K) < 0.5)
+                t.kernels[key] = np.argwhere(corr_valid(D, K) < 0.5) if _room_probe(D, K) else np.zeros((0, 3), int)
         return t.kernels[key]
 
     def prepare(self, t: Template):

@@ -660,7 +660,7 @@ class _Audit:
         (knapsack_core.sweep_clear) on the audit's own BVH models, over the 26 lattice directions and the axes of both
         parts, the smaller part moving (the relation is symmetric). A pair that cannot is a FAIL (a part behind a lip, a
         ring around a peg, a closed cavity). The whole layout must also come apart part by part, one straight move each
-        keeping the gap to the parts still there (the axes of the part and of every part around it): parts that cannot
+        keeping the gap to the parts still there (the axes of the part and of the largest part around it): parts that cannot
         are locked together as a set (three rings linked, no two of them) - a FAIL too. The engine's summary 'nesting' is compared with
         the layout: every copy with NEST_SHARE of its surface inside the convex hull of a larger part
         (knapsack_core.nest_share) is listed with its host and a direction that frees it from the host, keeping the
@@ -695,9 +695,9 @@ class _Audit:
             return cache[key]
 
         def dirs(i, js):
+            big = max(js, key=lambda j: vol[j])
             c_o = np.mean([(G[j]["lo"] + G[j]["hi"]) / 2.0 for j in js], axis=0)
-            return extraction_dirs((G[i]["lo"] + G[i]["hi"]) / 2.0, c_o,
-                                   [G[j]["R"] for j in sorted(js, key=lambda j: (-vol[j], j))] + [G[i]["R"]])
+            return extraction_dirs((G[i]["lo"] + G[i]["hi"]) / 2.0, c_o, [G[big]["R"], G[i]["R"]])
 
         # every pair: the smaller part comes out of the larger one (the same path seen from the other part, reversed)
         trapped, way = [], {}
