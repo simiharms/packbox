@@ -815,6 +815,7 @@ async function showResult(id, s, go) {
   $('result-empty').classList.add('hidden'); $('result-body').classList.remove('hidden');
   $('res-name').textContent = id;
   if (editor.active && editJob !== id) closeEditor(true);           // another result: the editor of the old one closes
+  if (!editor.active) editClosed(id);         // no editor of this page edits it: a draft left by a reload / closed tab no longer blocks
   lastResult.view = null;
   renderPanels(s);
   renderDownloads(id, s);
@@ -913,8 +914,22 @@ function syncEdit() {
   $('replay-btn').title = on ? 'close the layout editor first' : '';
   const b = editBlock(), el = $('dl-block');
   if (el) { el.textContent = b ? `⚠ ${b}` : ''; el.classList.toggle('hidden', !b); el.className = `small${b ? ' warn' : ' hidden'}`; }
-  $('downloads').querySelectorAll('.dl').forEach((x) => { x.classList.toggle('off', !!b); x.setAttribute('aria-disabled', String(!!b)); if (x.tagName === 'BUTTON') x.disabled = !!b; });
+  $('downloads').querySelectorAll('.dl').forEach((x) => {
+    x.classList.toggle('off', !!b); x.setAttribute('aria-disabled', String(!!b));
+    if (x.tagName === 'BUTTON') x.disabled = !!b;
+    else if (b && x.hasAttribute('href')) { x.dataset.href = x.getAttribute('href'); x.removeAttribute('href'); x.tabIndex = -1; }
+    else if (!b && x.dataset.href) { x.setAttribute('href', x.dataset.href); delete x.dataset.href; x.removeAttribute('tabindex'); }
+  });                                        // a link without href: neither a click nor Enter downloads while blocked
 }
+/* the server blocks the exports while the editor's draft is invalid (edit_validate). The editor closed, so its draft
+   is gone and the saved layout may be exported again: Close, another result, the page left or loaded again */
+function editClosed(id, leaving = false) {
+  if (!id) return;
+  if (leaving) fetch(`/api/job/${id}/edit/close`, { method: 'POST', keepalive: true, headers: { 'X-Knapsack': '1', 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+  else api(`/api/job/${id}/edit/close`, { body: {} }).catch(() => {});
+}
+window.addEventListener('pagehide', () => { if (editor.active) editClosed(editJob, true); });
+window.addEventListener('pageshow', (e) => { if (e.persisted && editor.active) editor.request(0); });   // back from the page cache: checked again
 function openEditor() {
   if (!lastResult || editor.active) return;
   if (step !== 'result') setStep('result');
@@ -926,7 +941,7 @@ function openEditor() {
 }
 function closeEditor(force) {
   if (!editor.active || (editor.dirty && !force)) return;
-  editor.close(); editJob = null;
+  editor.close(); editClosed(editJob); editJob = null;
   if (lastResult) { lastResult.view = null; renderPanels(lastResult.s); }
   $('edit-msg').textContent = '';
   syncEdit();
