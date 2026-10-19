@@ -563,7 +563,10 @@ or an encrypted entry refuses the whole submission); only stored or deflated ent
 (the central directory is counted header by header before zipfile parses it), each entry, the total (400 MB uncompressed), the JSON
 (64 MB: manifest, job records and labels together - parsed JSON takes several times its size in memory) and the
 compression ratio are capped (`LIMITS`). JSON is parsed as UTF-8 with finite numbers only (no NaN / Infinity / 1e999), nesting and string lengths
-capped, and checked field by field: every field the dataset API, training and the Learning view read has its type. A
+capped, and checked field by field: every field the dataset API, training and the Learning view read has its type,
+and the numbers training reads lie in the range of what knapsack writes, with a wide margin (`RANGES`: orientation
+terms 0-10, goal weights 0-20, candidate penalties up to 10 000, the raw J terms, J and its tiers 0-10⁹, multipliers
+0-10; integers within 64 bits); a term dict may hold only term names (`ORIENT_TERMS`, `L1_TERMS`, the terms of J). A
 mesh must be a binary STL whose size matches its triangle count (at most 3 million), with finite coordinates within
 ±100 m, and whose SHA-1 is its file name. Every entry must match the SHA-256 of the manifest, and the manifest must
 record the user's consent. One bad entry refuses the whole submission, and its temporary file is gone before the
@@ -578,6 +581,8 @@ token holder who keeps four slow uploads going can still keep others waiting: li
 
 **Provenance** is the random per-install id of the manifest: every job and label of a submission is recorded with it,
 whatever a record claims, and a label may only be about a job of the same install (`labels_foreign_job` otherwise).
+An orientation label must name a part and two different candidates of its job record (`labels_bad_part` otherwise):
+training reads the terms and weights of a pair from the job record, not the numbers the label carries.
 The server never stores an IP address or an e-mail address; its log has neither (`submissions/<sha256>.json` holds the
 install id, the app and rule-book versions, the consent version and time, the job ids and the merge counts).
 

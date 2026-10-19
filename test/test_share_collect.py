@@ -599,6 +599,65 @@ class TestServer(Env):
             with self.subTest(what):
                 self.refused(base, submission({"jobs/j1.json": job, "labels.jsonl": json.dumps(lab).encode()}), root)
 
+    def test_hostile_values(self):
+        """well-typed records whose values no knapsack writes: out of range, term names that are none, integers beyond
+        int64 - refused; an orientation label must name a part and two candidates of its job record"""
+        self.assertEqual(kc.ORIENT_TERMS, kl.ORIENT_TERMS)              # the stdlib copies of the term names
+        self.assertEqual(kc.L1_TERMS, kl.L1_TERMS)
+        import knapsack_core as pc
+        self.assertEqual(set(kc.J_TERMS), set(pc.OBJ_W))
+        cand = lambda **t: dict(i=0, R=[[1, 0, 0], [0, 1, 0], [0, 0, 1]], terms=t, pen=0.5)
+        part = lambda **kw: dict(dict(key="a", mesh="0123456789abcdef", candidates=[cand(stair=0.2)]), **kw)
+        jobs = {
+            "candidate term 1e308": dict(parts=[part(candidates=[cand(stair=1e308)])]),
+            "candidate term name": dict(parts=[part(candidates=[cand(zz_junk=0.1)])]),
+            "weight 1e6": dict(parts=[part(weights=dict(stair=1e6))]),
+            "weight name": dict(parts=[part(weights=dict(faces=1.0))]),
+            "pen": dict(parts=[part(candidates=[dict(cand(stair=0.2), pen=1e9)])]),
+            "build terms 1e308": dict(parts=[], build=dict(terms=dict(height=1e308))),
+            "build term names": dict(parts=[], build=dict(terms={f"zz_{k:03d}": 0.0 for k in range(390)})),
+            "negative term": dict(parts=[], build=dict(terms=dict(jumps=-5.0))),
+            "tiers": dict(parts=[], build=dict(tiers=dict(J0=0.0, J1=-1e300))),
+            "learned": dict(parts=[], learned=dict(version=1, orient=dict(stair=1e9))),
+        }
+        for what, rec in jobs.items():
+            with self.subTest(what):
+                with self.assertRaises(kc.Bad):
+                    kc.check_job(dict(rec, id="j1"))
+        with self.assertRaises(kc.Bad):
+            kc.loads(json.dumps(dict(id="l1", kind="print", job="j1", part="a", copy=2 ** 63, ok=True)).encode())
+        kc.loads(json.dumps(dict(copy=2 ** 63 - 1)).encode())
+        ok_pair = dict(kind="orient_pair", id="l1", job="j1", part="a", ia=0, ib=1, winner="b")
+        edit = lambda **raw: dict(kind="layout_edit", id="l1", job="j1", source="result", original=dict(parts=[]),
+                                  edited=dict(parts=[], objective=dict(J=1.0, terms_raw=raw, tiers=dict(J0=0, J1=0))))
+        labels = {
+            "terms 1e6": dict(ok_pair, terms_a=dict(stair=0.0), terms_b=dict(stair=1e6), weights=dict(stair=1.0)),
+            "weights 50": dict(ok_pair, weights=dict(stair=50.0)),
+            "term name": dict(ok_pair, terms_a=dict(zz=0.1)),
+            "edit terms_raw 1e308": edit(height=1e308, jumps=-1e308),
+            "edit term name": edit(zz_junk=0.0),
+        }
+        for what, lab in labels.items():
+            with self.subTest(what):
+                with self.assertRaises(kc.Bad):
+                    kc.check_label(lab)
+        st = self.store("values_ok")                                    # everything knapsack writes passes
+        src = kc.load_source(st.root)
+        self.assertEqual(src["problems"], [])
+        self.assertEqual(len(src["labels"]), len(st.labels()))
+        # through the server: an orientation label about a part its job record does not hold is not merged
+        srv, base, root, _ = self.server("c_values")
+        J = "20261019-120000-cccccc"
+        rec = dict(id=J, schema=3, name="j", parts=[part(candidates=[cand(stair=0.0), dict(cand(stair=1.0), i=1)])])
+        good = dict(ok_pair, id="l1goodpair01", job=J, part="a", ia=0, ib=1)
+        bad = [dict(good, id="l1badpart001", part="p"), dict(good, id="l1badcand001", ib=7),
+               dict(good, id="l1samecand01", ib=0)]
+        code, d = self.post(base, submission({f"jobs/{J}.json": json.dumps(rec).encode(), "labels.jsonl": "".join(
+            json.dumps(x) + "\n" for x in [good] + bad).encode()}))
+        self.assertEqual(code, 200, d)
+        self.assertEqual((d["merged"]["labels_new"], d["merged"]["labels_bad_part"]), (1, 3))
+        self.assertEqual([x["id"] for x in kl.Store(root).labels()], ["l1goodpair01"])
+
     def test_hostile_meshes(self):
         srv, base, root, _ = self.server("c_mesh")
         tri = [[0, 0, 0], [10, 0, 0], [0, 10, 0]]
