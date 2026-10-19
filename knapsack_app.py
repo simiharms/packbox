@@ -498,6 +498,7 @@ def learn_status(st):
 
 # ---------- sharing with the knapsack team (knapsack_share): opt-in, consent per submission, outbox retried here
 SHARE_WAKE = threading.Event()   # set: the outbox worker sends now
+SHARE_STOP = threading.Event()   # set: the outbox worker ends (stop_share_worker)
 SHARE_POLL = 120.0               # s between the worker's looks at the outbox (due retries)
 SHARE_WORKER = None
 
@@ -512,9 +513,11 @@ def _share():
 def share_worker():
     """sends the outbox of the app's learning folder when woken (a new consented submission) and every SHARE_POLL s
     (retries that are due); without a configured collection server it never touches the network"""
-    while True:
+    while not SHARE_STOP.is_set():
         SHARE_WAKE.wait(SHARE_POLL)
         SHARE_WAKE.clear()
+        if SHARE_STOP.is_set():
+            break
         try:
             root = learn_store().root
             if (root / "outbox").exists():
@@ -525,10 +528,22 @@ def share_worker():
 
 def start_share_worker():
     global SHARE_WORKER
+    SHARE_STOP.clear()
     if SHARE_WORKER is None or not SHARE_WORKER.is_alive():
         SHARE_WORKER = threading.Thread(target=share_worker, daemon=True, name="knapsack-share")
         SHARE_WORKER.start()
     SHARE_WAKE.set()                                               # a start sends what an earlier session queued
+
+
+def stop_share_worker(timeout=10.0):
+    """end the outbox worker (an in-process server that is shut down - tests, the testbench, the flows - so that a
+    later server of the same process, with another learning folder, has no worker of the old one sending its outbox)"""
+    global SHARE_WORKER
+    w, SHARE_WORKER = SHARE_WORKER, None
+    SHARE_STOP.set()
+    SHARE_WAKE.set()
+    if w is not None and w is not threading.current_thread():
+        w.join(timeout)
 
 
 def share_now(st, jobs=None, all_unsent=False, consent=False):

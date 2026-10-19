@@ -595,6 +595,7 @@ class TestAppEndpoints(Env):
         super().setUp()
         import knapsack_app as app
         self.app = app
+        app.stop_share_worker()           # no outbox worker of an earlier in-process server: the test sends itself
         self.st = self.store("app_store")
         self._saved = (app.STATE, app.LEARN_DIR)
         app.STATE = app.State(self.tmp / "app_work")
