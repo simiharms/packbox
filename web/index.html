@@ -133,9 +133,7 @@
       <section class="card">
         <div class="row between"><h3>Parts inside cavities</h3><label class="switch" title="on / off"><input id="nest" type="checkbox" aria-label="parts inside cavities"><span></span></label></div>
         <p class="hint">Smaller parts may lie in the open cavities of larger ones (bowls, boxes, tubes, frames), only where each comes out of its host after unpacking along a straight path that keeps the part gap <span class="nowrap">(<a href="#" class="muted" data-rule="P-NEST">P-NEST</a>, a hard rule)</span>. Closed cavities and positions behind a lip or around a peg are never used.</p>
-        <div class="row three">
-          <label title="a cavity behind an opening narrower than this counts as closed (0 = any opening)">smallest opening (mm) <input id="nest-min" type="number" min="0" max="200" step="1"></label>
-        </div>
+        <label class="check" id="nest-min-wrap" title="a cavity behind an opening narrower than this counts as closed (0 = any opening)">smallest opening <input id="nest-min" type="number" min="0" max="200" step="1" class="tiny"> mm <span class="muted">(narrower: closed)</span></label>
       </section>
 
       <details class="card adv-card">
