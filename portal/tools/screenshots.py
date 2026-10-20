@@ -1,12 +1,15 @@
-"""screenshots of the main pages of a running portal with the demo data (seed.py), 1440 x 900, navy theme.
+"""screenshots of the main pages of a running portal with the demo data (seed.py), 1440 x 900, navy theme, plus a
+phone width and a browser without WebGL.
 
-    python portal/run_portal.py --no-browser &          (demo data on first start)
+    python portal/run_portal.py --no-browser &          (demo data on the first start)
     python portal/tools/screenshots.py [--base http://127.0.0.1:8770] [--out portal/docs/screenshots]
 
-Also prints every browser console error and failed request (a page with one is reported)."""
+Also prints every browser console error and failed request (a page with one is reported). Start the portal with
+PORTAL_RATE_LIMITS=0: the tool logs in more often than the login limit allows."""
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 from pathlib import Path
@@ -15,6 +18,7 @@ from playwright.sync_api import sync_playwright
 
 CHROMIUM = "/opt/pw-browsers/chromium"
 REPO = Path(__file__).resolve().parents[2]
+GL = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
 
 
 def until(pred, timeout=60):
@@ -33,15 +37,18 @@ def main(argv=None):
     a = ap.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    for f in out.glob("*.png"):                       # the set of pictures changes between versions
+        f.unlink()
     B = a.base
     problems = []
     with sync_playwright() as p:
-        br = p.chromium.launch(executable_path=CHROMIUM if Path(CHROMIUM).exists() else None,
-                               args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+        exe = CHROMIUM if Path(CHROMIUM).exists() else None
+        br = p.chromium.launch(executable_path=exe, args=GL)
 
-        def ctx():
-            # bypass_csp only to pin the header for full-page pictures (the e2e test runs under the real CSP)
-            c = br.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1, bypass_csp=True)
+        def ctx(width=1440, height=900, browser=None):
+            # bypass_csp only to pin the header for full-page pictures (the e2e tests run under the real CSP)
+            c = (browser or br).new_context(viewport={"width": width, "height": height}, device_scale_factor=1,
+                                            bypass_csp=True, accept_downloads=True)
             pg = c.new_page()
             pg.set_default_timeout(60_000)
             pg.on("console", lambda m: m.type == "error" and problems.append(f"{pg.url}: console {m.text}"))
@@ -65,6 +72,12 @@ def main(argv=None):
                 return
             while pg.locator("#popup-ok").count() and pg.locator("#popup-ok").is_visible():
                 pg.click("#popup-ok"); time.sleep(0.8)
+
+        def link(pg, path, text):
+            """the href of the first link to `path...` whose text matches"""
+            pg.goto(f"{B}{path}")
+            loc = pg.locator("a", has_text=re.compile(text)).first
+            return loc.get_attribute("href")
 
         c, pg = ctx()
         pg.goto(f"{B}/"); shot(pg, "01_home")
@@ -103,50 +116,76 @@ def main(argv=None):
         shot(pg, "07_new_order_3d_lock_issues")
         br_card.screenshot(path=str(out / "08_part_card_orientation_locked.png")); print("shot 08")
         pg.goto(f"{B}/design-check")
+        pg.set_input_files("#file", [str(REPO / "test" / "rules" / "tube_60x40.step")])
         until(lambda: pg.locator("article.part .stage.ready").count() >= 1, 120)
         time.sleep(1.5)
         shot(pg, "09_design_check")
-        while pg.locator("button.link", has_text="Remove").count():
-            pg.locator("button.link", has_text="Remove").first.click(); time.sleep(0.6)
-        pg.goto(f"{B}/orders")
-        pg.locator("a", has_text="P-2026-00002").first.click()
+        pg.once("dialog", lambda d: d.accept())
+        pg.click("#clear-all"); time.sleep(0.8)
+        pg.goto(f"{B}/orders/new")
+        pg.once("dialog", lambda d: d.accept())
+        pg.click("#clear-all"); time.sleep(0.8)
+        pg.goto(f"{B}{link(pg, '/orders', 'P-2026-00001')}")
         until(lambda: pg.locator(".pv.ready").count() >= 1, 60)
         shot(pg, "10_order_ready_3d_chat_report", wait=1.5)
         pg.goto(f"{B}/reports"); shot(pg, "11_qm_reports")
         c.close()
-        # operator / admin backend
+        # Ben: his order is split over two print jobs - the print dates on his order page
+        c, pg = ctx()
+        login(pg, "ben@pdl.example.org", "demo-portal-2026")
+        pg.goto(f"{B}{link(pg, '/orders', 'P-2026-00004')}")
+        until(lambda: pg.locator(".pv.ready").count() >= 1, 60)
+        shot(pg, "12_customer_order_print_dates", wait=1.2)
+        c.close()
+        # the operator: Production, Orders, Plan print, print jobs, an order with its steps
         c, pg = ctx()
         login(pg, "operator@print.example.org", "demo-staff-2026!")
-        pg.goto(f"{B}/admin"); shot(pg, "12_admin_dashboard")
-        pg.goto(f"{B}/admin/orders?status=packed")
-        pg.locator("a", has_text="P-2026-00003").first.click()
-        until(lambda: pg.locator(".pv.ready").count() >= 1, 60)
-        shot(pg, "13_admin_order_handover_chat_3d", wait=1.5)
-        pg.goto(f"{B}/admin/builds"); shot(pg, "14_builds_queue")
-        pg.goto(f"{B}/admin/builds?status=review")
-        pg.locator("a[href^='/admin/builds/']").last.click(); pg.wait_for_load_state("networkidle")
-        pg.wait_for_selector("#viewer canvas", timeout=30_000); time.sleep(2.5)
-        btn = pg.locator("#plist button").first
-        if btn.count():
-            btn.click(); pg.click("[data-mv='1,0,0']"); time.sleep(2.5)
-        shot(pg, "15_build_review_editor", full=False)
-        pg.goto(f"{B}/admin/builds?status=qm")
-        pg.locator("a[href^='/admin/builds/']").last.click(); pg.wait_for_load_state("networkidle"); time.sleep(2.5)
-        pg.locator("#qm").scroll_into_view_if_needed()
-        shot(pg, "16_build_qm_measurement_plan")
+        pg.goto(f"{B}/admin"); shot(pg, "13_production_overview")
+        pg.goto(f"{B}/admin/orders"); shot(pg, "14_orders_open_and_history")
+        pg.goto(f"{B}/admin/plan")
+        form = pg.locator("form.planform").first
+        form.locator("button[data-sel=all]").click(); time.sleep(0.4)
+        shot(pg, "15_plan_print_netfabb")
+        pg.goto(f"{B}/admin/builds"); shot(pg, "16_print_jobs")
+        pg.goto(f"{B}{link(pg, '/admin/builds', 'PA12-2026-00003')}")
+        pg.locator("table.parts input.ncopies").first.fill("2")
+        shot(pg, "17_print_job_planned_did_not_fit")
+        pg.goto(f"{B}{link(pg, '/admin/builds?status=done', 'PA12-2026-00001')}")
+        shot(pg, "18_print_job_done_steps_qm")
+        pg.goto(f"{B}{link(pg, '/admin/orders', 'P-2026-00004')}")
+        shot(pg, "19_admin_order_steps_history")
         c.close()
         c, pg = ctx()
         login(pg, "admin@print.example.org", "demo-staff-2026!")
-        for path, name, full in [("/admin/costcenters", "17_kostenstellen_registry", True),
-                                 ("/admin/emails", "18_automatic_emails", False),
-                                 ("/admin/settings", "19_settings", False),
-                                 ("/admin/orders", "20_admin_orders", True), ("/admin/groups", "21_groups", True),
-                                 ("/admin/popups", "22_popups", True), ("/admin/prices", "23_prices", False),
-                                 ("/admin/materials", "24_materials_finishes", False),
-                                 ("/admin/accounting", "25_accounting", True), ("/admin/users", "26_users", True)]:
+        for path, name, full in [("/admin/costcenters", "20_kostenstellen_registry", True),
+                                 ("/admin/emails", "21_automatic_emails", False),
+                                 ("/admin/settings", "22_settings", False),
+                                 ("/admin/groups", "23_groups", True), ("/admin/popups", "24_popups", True),
+                                 ("/admin/prices", "25_prices", False),
+                                 ("/admin/materials", "26_materials_finishes", False),
+                                 ("/admin/accounting", "27_accounting", True), ("/admin/users", "28_users", True)]:
             pg.goto(f"{B}{path}"); shot(pg, name, full=full)
         c.close()
+        # a phone: the operator's overview and a customer's order page
+        c, pg = ctx(390, 844)
+        login(pg, "operator@print.example.org", "demo-staff-2026!")
+        pg.goto(f"{B}/admin"); shot(pg, "29_phone_production", full=False)
+        c.close()
         br.close()
+        # a browser without WebGL: the part's picture instead of the 3D view, ordering works
+        br2 = p.chromium.launch(executable_path=exe, args=["--disable-webgl", "--disable-3d-apis"])
+        c, pg = ctx(browser=br2)
+        login(pg, "eva@space.example.org", "demo-portal-2026")
+        pg.goto(f"{B}/orders/new")
+        pg.set_input_files("#file", [str(REPO / "test" / "rules" / "block_60.stl")])
+        until(lambda: pg.locator("article.part .pv.still").count() >= 1, 120)
+        time.sleep(1)
+        shot(pg, "30_upload_without_webgl", full=False)
+        pg.once("dialog", lambda d: d.accept())
+        pg.click("#clear-all"); time.sleep(0.8)
+        c.close()
+        br2.close()
+    problems = [x for x in problems if "WebGL" not in x]
     for pr in problems:
         print("PROBLEM", pr)
     return 1 if problems else 0

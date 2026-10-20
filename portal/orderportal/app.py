@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -28,12 +29,11 @@ HERE = Path(__file__).parent
 IDLE = timedelta(hours=8)
 ABSOLUTE = timedelta(days=7)
 ANON_CSRF = "pcsrf"
-# three.js (knapsack's vendored copy) is loaded as ES modules; the import map is the only inline script, allowed by
-# its hash in the Content-Security-Policy
-IMPORTMAP = ('<script type="importmap">{"imports": {"three": "/vendor/three.module.min.js", '
-             '"three/addons/": "/vendor/jsm/"}}</script>')
-IMPORTMAP_HASH = "'sha256-" + base64.b64encode(__import__("hashlib").sha256(
-    IMPORTMAP[len('<script type="importmap">'):-len("</script>")].encode()).digest()).decode() + "'"
+# three.js (knapsack's vendored copy) is loaded as plain ES modules: the add-ons' bare 'three' imports are rewritten to
+# the file's URL when they are served (see vendor_file), so no import map (an inline script) is needed - it failed in
+# some browsers and blocked the upload page
+VENDOR_THREE = "/vendor/three.module.min.js"
+_BARE = re.compile(r"""(\bfrom\s*|\bimport\s*\(?\s*)(['"])three\2""")
 FLASH = "pflash"
 
 
@@ -117,7 +117,7 @@ class Headers(BaseHTTPMiddleware):
                             secure=cfg.secure_cookies, path="/")
         h = resp.headers
         h.setdefault("Content-Security-Policy",
-                     "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self' " + IMPORTMAP_HASH + "; "
+                     "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; "
                      "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
                      + (" https://*.payrexx.com" if cfg.payment_provider == "payrexx" else "") + "; "
                      "frame-ancestors 'none'")
@@ -219,8 +219,9 @@ def render(ctx: Ctx, name, code=200, **kw):
     except Exception:
         nxt = None
     data = dict(request=ctx.request, user=ctx.user, csrf=ctx.csrf, flash=fl, cfg=ctx.portal.cfg, next_print=nxt,
-                popups=active_popups(ctx.db, ctx.user) if ctx.user else [], STATE=STATE_LABELS,
-                PAYMENT=PAYMENT_LABELS, BUILD=BUILD_LABELS, path=ctx.request.url.path, importmap=IMPORTMAP)
+                popups=active_popups(ctx.db, ctx.user) if ctx.user and ctx.request.url.path != "/tutorial" else [],
+                STATE=STATE_LABELS,
+                PAYMENT=PAYMENT_LABELS, BUILD=BUILD_LABELS, path=ctx.request.url.path)
     data.update(kw)
     resp = tpl.TemplateResponse(ctx.request, name, data, status_code=code)
     if raw:
@@ -249,6 +250,17 @@ def to_utc(v):
 
 def fmt_dt(v, f="%d.%m.%Y %H:%M"):
     return local(v).strftime(f) if v else "–"
+
+
+def fmt_stamp(st, by=True, f="%d.%m. %H:%M"):
+    """a step's stamp {by, at (ISO, UTC)} as 'dd.mm. HH:MM · name' in local time"""
+    if not st or not st.get("at"):
+        return ""
+    try:
+        t = datetime.fromisoformat(str(st["at"])[:19])
+    except ValueError:
+        return ""
+    return fmt_dt(t, f) + (f" · {st.get('by')}" if by and st.get("by") else "")
 
 
 def fmt_chf(v):
@@ -284,13 +296,29 @@ def create_app(portal: Portal | None = None, start_worker=None):
     tpl.env.filters["chf"] = fmt_chf
     tpl.env.filters["d"] = lambda v: fmt_dt(v, "%d.%m.%Y")
     tpl.env.filters["local"] = local
+    tpl.env.filters["stamp"] = fmt_stamp
     tpl.env.globals["now"] = now
     tpl.env.globals["item_sugs"] = item_sugs
     app.state.templates = tpl
     app.add_middleware(Headers)
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
     from . import config as _c
-    app.mount("/vendor", StaticFiles(directory=str(_c.REPO_DIR / "web" / "vendor")), name="vendor")
+    vendor_dir = (_c.REPO_DIR / "web" / "vendor").resolve()
+    vendor_cache = {}
+
+    @app.get("/vendor/{rel:path}", include_in_schema=False)
+    def vendor_file(rel: str):
+        """knapsack's vendored three.js; the add-ons' bare 'three' imports point at the file itself"""
+        f = (vendor_dir / rel).resolve()
+        if vendor_dir not in f.parents or not f.is_file() or f.suffix not in (".js", ".txt"):
+            raise HTTPError(404, "not found")
+        if f not in vendor_cache:
+            text = f.read_text(encoding="utf-8")
+            if f.suffix == ".js":
+                text = _BARE.sub(lambda m: f"{m.group(1)}{m.group(2)}{VENDOR_THREE}{m.group(2)}", text)
+            vendor_cache[f] = text.encode("utf-8")
+        media = "text/javascript; charset=utf-8" if f.suffix == ".js" else "text/plain; charset=utf-8"
+        return Response(vendor_cache[f], media_type=media, headers={"Cache-Control": "public, max-age=3600"})
 
     @app.exception_handler(HTTPError)
     async def _http_error(request: Request, ex: HTTPError):

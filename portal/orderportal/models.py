@@ -21,18 +21,20 @@ ROLES = ("customer", "operator", "admin")
 ORDER_STATES = ("received", "checked", "queued", "packed", "printing", "cooling", "post_processing", "qm", "ready",
                 "shipped")
 END_STATES = ("rejected", "cancelled")
-STATE_LABELS = {"received": "Received", "checked": "Checked", "queued": "Queued", "packed": "Packed into a build",
-                "printing": "Printing", "cooling": "Cooling / unpacking", "post_processing": "Post-processing",
-                "qm": "Quality check", "ready": "Ready for pickup", "shipped": "Picked up / shipped", "rejected": "Rejected",
-                "cancelled": "Cancelled"}
-BUILD_STATES = ("packing", "review", "released", "printing", "cooling", "post_processing", "qm", "done")
-BUILD_END = ("failed", "cancelled")
-BUILD_LABELS = {"packing": "Packing", "review": "Review", "released": "Released", "printing": "Printing",
-                "cooling": "Cooling / unpacking", "post_processing": "Post-processing", "qm": "Quality check",
-                "done": "Done", "failed": "Packing failed", "cancelled": "Cancelled"}
-# the order state a copy has while its build is in this state
-BUILD_TO_ORDER = {"packing": "queued", "review": "packed", "released": "packed", "printing": "printing",
-                  "cooling": "cooling", "post_processing": "post_processing", "qm": "qm", "done": "qm"}
+STATE_LABELS = {"received": "Received", "checked": "Checked", "queued": "Accepted · waiting for print",
+                "packed": "Planned for printing", "printing": "Printing", "cooling": "Cooling / unpacking",
+                "post_processing": "Post-processing", "qm": "Quality check", "ready": "Ready for pickup",
+                "shipped": "Picked up", "rejected": "Rejected", "cancelled": "Cancelled"}
+# a print job (table builds): made by an operator from the waiting parts after packing them in netfabb (v0.3)
+BUILD_STATES = ("planned", "printing", "cooling", "post_processing", "qm", "done")
+BUILD_END = ("cancelled",)
+BUILD_LABELS = {"planned": "Planned", "printing": "Printing", "cooling": "Cooling / unpacking",
+                "post_processing": "Post-processing", "qm": "Quality check", "done": "Done", "cancelled": "Cancelled"}
+# the order state a copy has while its print job is in this state
+BUILD_TO_ORDER = {"planned": "packed", "printing": "printing", "cooling": "cooling",
+                  "post_processing": "post_processing", "qm": "qm", "done": "qm"}
+# v0.2 build states of the automatic packing, mapped when an old database is opened
+OLD_BUILD_STATES = {"packing": "cancelled", "failed": "cancelled", "review": "planned", "released": "planned"}
 PAYMENT_LABELS = {"pending": "Payment pending", "paid": "Paid (TWINT)", "approved": "Approved (Kostenstelle)",
                   "awaiting_approval": "Waiting for approval", "rejected": "Approval rejected", "failed": "Payment failed",
                   "not_required": "No payment"}
@@ -135,6 +137,7 @@ class Upload(Base):
     parts: Mapped[list] = mapped_column(JSON, default=list)                     # per part: analysis + suggestions
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), nullable=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(10), default="order")        # order | check (Design check, v0.3)
 
 
 class Order(Base):
@@ -206,6 +209,7 @@ class OrderItem(Base):
     qm_notes: Mapped[str] = mapped_column(Text, default="")
     critical_dims: Mapped[list] = mapped_column(JSON, default=list)          # the customer's: [{text, nominal, tol}]
     orientation: Mapped[dict] = mapped_column(JSON, default=dict)           # locked by the customer: {R, locked}
+    steps: Mapped[dict] = mapped_column(JSON, default=dict)                 # steps done: {key: {by, by_id, at}}
     order: Mapped[Order] = relationship(back_populates="items")
     upload: Mapped[Upload] = relationship()
     copies: Mapped[list["BuildCopy"]] = relationship(back_populates="item", order_by="BuildCopy.copy_no")
@@ -244,12 +248,13 @@ class PaymentEvent(Base):
 
 
 class Build(Base):
+    """a print job: copies of order items printed together in one build unit"""
     __tablename__ = "builds"
     id: Mapped[int] = mapped_column(primary_key=True)
     number: Mapped[str] = mapped_column(String(30), unique=True)
     material: Mapped[str] = mapped_column(String(10), index=True)
-    status: Mapped[str] = mapped_column(String(20), default="packing", index=True)
-    reason: Mapped[str] = mapped_column(String(20), default="manual")           # full | due | manual
+    status: Mapped[str] = mapped_column(String(20), default="planned", index=True)
+    reason: Mapped[str] = mapped_column(String(20), default="manual")           # manual | overflow
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     height_mm: Mapped[float] = mapped_column(Float, default=0.0)
@@ -271,7 +276,26 @@ class Build(Base):
     post_processing_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     qm_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    stamps: Mapped[dict] = mapped_column(JSON, default=dict)                   # per state: {by, by_id, at} (v0.3)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     copies: Mapped[list["BuildCopy"]] = relationship(back_populates="build", order_by="BuildCopy.id")
+    creator: Mapped["User | None"] = relationship(foreign_keys=[created_by])
+
+    @property
+    def live(self):
+        return self.status not in BUILD_END
+
+    @property
+    def placed_copies(self):
+        return [c for c in self.copies if c.placed]
+
+    @property
+    def volume_cm3(self):
+        return sum(c.item.volume_cm3 for c in self.copies if c.placed)
+
+    @property
+    def order_ids(self):
+        return sorted({c.item.order_id for c in self.copies if c.placed})
 
 
 class BuildCopy(Base):

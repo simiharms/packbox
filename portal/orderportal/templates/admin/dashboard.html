@@ -1,28 +1,79 @@
-{% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip %}
-{% block title %}Backend{% endblock %}
+{% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip, pipeline_banner, fill_meter, flags, build_chip, csrf_field %}
+{% block title %}Production{% endblock %}
 {% block main %}
-<h1>Dashboard</h1>
-<div class="tiles">
-{% for s in ['received','queued','packed','printing','post_processing','qm','ready'] %}<a class="tile" href="/admin/orders?status={{ s }}"><div class="k">{{ STATE[s] }}</div><div class="v">{{ counts.get(s, 0) }}</div><div class="s">orders</div></a>{% endfor %}
+<div class="row headrow"><div><div class="kicker">Backend</div><h1>Production</h1></div>
+<div class="auto"><form method="get" action="/admin/orders" class="search" role="search"><label class="sr" for="oq">Find an order</label><input id="oq" type="search" name="q" placeholder="Order number or customer"><button class="small">Find</button></form></div></div>
+
+{{ pipeline_banner(pipe) }}
+<p class="muted small-note">Every box is a process step: the number of orders in it, their parts and print jobs. Click a step for its orders - open ones on top, the history below.</p>
+
+<div class="grid2 dash">
+<section class="card needs" aria-labelledby="nh"><h2 id="nh">Needs you</h2>
+{% set nothing = not (to_check or unread or overdue or finishing or qm_jobs or ready or soon) %}
+{% if nothing %}<p class="ok-line">✓ Nothing waits for an operator right now.</p>{% endif %}
+<ul class="todo">
+{% if to_check %}<li><a href="/admin/orders?step=new"><b>{{ to_check|length }}</b> order{{ 's' if to_check|length != 1 }} to check by hand</a> <span class="muted">{{ to_check|map(attribute='number')|join(', ')|truncate(60) }}</span></li>{% endif %}
+{% if unread %}<li><a href="/admin/orders?unread=1"><b>{{ unread|length }}</b> unread customer message{{ 's' if unread|length != 1 }}</a></li>{% endif %}
+{% if overdue %}<li class="bad"><a href="/admin/orders"><b>{{ overdue|length }}</b> order{{ 's' if overdue|length != 1 }} past the due date</a> <span class="muted">{{ overdue|map(attribute='number')|join(', ')|truncate(60) }}</span></li>{% endif %}
+{% if soon %}<li class="warn"><a href="/admin/plan"><b>{{ soon|length }}</b> waiting order{{ 's' if soon|length != 1 }} due within 3 days</a> - plan a print</li>{% endif %}
+{% for b in finishing %}<li><a href="/admin/builds/{{ b.id }}#parts">Post-processing <b>{{ b.number }}</b></a>: {{ P.open_steps_count(b) }} finishing step{{ 's' if P.open_steps_count(b) != 1 }} to tick</li>{% endfor %}
+{% for b in qm_jobs %}<li><a href="/admin/builds/{{ b.id }}#qm">Quality check <b>{{ b.number }}</b></a>: measure and pass / fail</li>{% endfor %}
+{% if ready %}<li><a href="/admin/orders?step=ready"><b>{{ ready|length }}</b> order{{ 's' if ready|length != 1 }} ready for pickup</a> - hand over and mark picked up</li>{% endif %}
+</ul>
+{% if failed_jobs %}<p class="bad-line">{{ failed_jobs }} background job(s) failed - see the worker jobs below.</p>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="wh"><h2 id="wh">Waiting for print</h2>
+<p class="muted"><small>We print when a build is worth it: the meter compares the waiting parts' volume with {{ (waiting.values()|first).worth_cm3 }} cm³ (Settings ▸ packing: fill target).</small></p>
+{% for m, d in waiting.items() %}
+<div class="wait-mat">
+  <div class="row"><div><h3>{{ m }}</h3></div><div class="auto"><a class="btn small {{ 'go' if d.fill >= 1 else '' }}" href="/admin/plan#{{ m }}">Plan print ›</a></div></div>
+  {{ fill_meter(d.fill, m) }}
+  <p class="facts">{% if d.parts %}<b>{{ d.parts }}</b> parts · {{ d.orders }} order{{ 's' if d.orders != 1 }} · {{ '%.0f'|format(d.volume_cm3) }} cm³ · oldest waits {{ '%.0f'|format(d.waiting_days) }} d · earliest due {{ d.earliest_due|d }}{% else %}No {{ m }} part waits.{% endif %}</p>
+  {% if d.planned_jobs %}<p class="muted"><small>Planned: {% for b in d.planned_jobs %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a>{{ ' ' ~ P.fmt_day(b.planned_start) if b.planned_start }} ({{ b.n_copies }} parts){{ ', ' if not loop.last }}{% endfor %}</small></p>{% endif %}
 </div>
-<div class="grid2">
-<div class="card handover"><h2>My orders</h2>
-{% if not mine %}<p class="muted">No open order is assigned to you. <a href="/admin/orders">All orders</a></p>{% endif %}
-<table>{% for o in mine %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ status_chip(o.status, STATE) }}</td><td class="muted">{{ o.next_step|truncate(70) or '–' }}</td><td>due {{ o.due_date|d }}</td></tr>{% endfor %}</table></div>
-<div class="card"><h2>Unread messages</h2>
-{% if not unread %}<p class="muted">No unread customer messages.</p>{% endif %}
-<table>{% for o in unread %}<tr><td><a href="/admin/orders/{{ o.id }}#chat">{{ o.number }}</a></td><td>{{ o.user.name }}</td><td>{{ o.assignee.name if o.assignee else 'not assigned' }}</td></tr>{% endfor %}</table></div>
-<div class="card"><h2>To check by hand</h2>
-{% if not to_check %}<p class="muted">Nothing - every received order passed the automatic check or waits for payment.</p>{% endif %}
-<table>{% for o in to_check %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td class="muted">{{ o.check_notes|truncate(80) }}</td></tr>{% endfor %}</table></div>
-<div class="card"><h2>Builds</h2>
-<div class="tiles">{% for s in ['packing','review','released','printing','cooling','post_processing','qm'] %}<a class="tile" href="/admin/builds?status={{ s }}"><div class="k">{{ BUILD[s] }}</div><div class="v">{{ bcounts.get(s, 0) }}</div></a>{% endfor %}</div>
-<p><a class="btn" href="/admin/builds">Builds and queue</a></p></div>
-<div class="card"><h2>Workload</h2>
-<table><thead><tr><th>Material</th><th class="num">Parts queued</th><th class="num">Next build</th><th class="num">Builds planned</th><th class="num">Lead time</th></tr></thead><tbody>
-{% for m, d in w.materials.items() %}<tr><td>{{ m }}</td><td class="num">{{ d.queued_copies }}</td><td class="num">{{ '%.0f'|format(d.fill_share * 100) }} %</td><td class="num">{{ d.builds_planned + d.builds_queue }}</td><td class="num">{{ d.lead_time_workdays }} wd</td></tr>{% endfor %}
-</tbody></table></div>
-<div class="card"><h2>Worker jobs</h2>
-<table><tbody>{% for j in jobs %}<tr class="{{ 'dim' if j.status == 'done' }}"><td>{{ j.kind }}</td><td class="mono">{{ j.ref|truncate(22) }}</td><td><span class="chip {{ {'done':'ok','failed':'bad','running':'info'}.get(j.status, 'warn') }}">{{ j.status }}</span></td><td>{{ j.created_at|dt }}</td></tr>{% if j.status == 'failed' %}<tr><td colspan="4" class="muted mono">{{ j.error|truncate(200) }}</td></tr>{% endif %}{% endfor %}</tbody></table></div>
+{% endfor %}
+</section>
+</div>
+
+<section aria-labelledby="jh"><div class="row"><div><h2 id="jh">Print jobs in progress</h2></div><div class="auto"><a class="btn small" href="/admin/builds">All print jobs</a></div></div>
+{% if not jobs %}<p class="muted">No print job is planned or running. <a href="/admin/plan">Plan a print</a> when enough parts wait.</p>{% endif %}
+<div class="jobs">
+{% for b in jobs %}
+<a class="jobcard" href="/admin/builds/{{ b.id }}">
+  <span class="jc-top"><b>{{ b.number }}</b> {{ build_chip(b.status, BUILD) }}</span>
+  <span class="jc-steps">{% for s in ['planned','printing','cooling','post_processing','qm','done'] %}<i class="{{ 'd' if loop.index0 < ['planned','printing','cooling','post_processing','qm','done'].index(b.status) }}{{ ' c' if s == b.status }}" title="{{ BUILD[s] }}"></i>{% endfor %}</span>
+  <span class="jc-meta">{{ b.n_copies }} parts · {{ b.order_ids|length }} order{{ 's' if b.order_ids|length != 1 }}{% if b.status == 'planned' %} · {{ ('print ' ~ P.fmt_day(b.planned_start)) if b.planned_start else 'no print date yet' }}{% elif (b.stamps or {}).get(b.status) %} · since {{ b.stamps[b.status]|stamp }}{% endif %}</span>
+</a>
+{% endfor %}
+</div></section>
+
+<section aria-labelledby="bh"><h2 id="bh">Board: open orders by step</h2>
+<p class="muted"><small>Each card is an order: its customer, parts, due date, who has it and what comes next. Flags: <span class="chip info">✉ unread</span> <span class="chip bad">overdue</span> <span class="chip warn">split</span> (parts in more than one print job, or some still waiting).</small></p>
+<div class="board" role="list">
+{% for key, label, _ in P.PIPELINE if key != 'done' %}
+<div class="bcol" role="listitem"><h3>{{ label }} <span class="muted">{{ board[key]|length }}</span></h3>
+{% set unread_ids = unread|map(attribute='id')|list %}
+{% for o in board[key][:12] %}{% set na = P.card_line(o) %}
+<a class="bcard {{ na[1] }}" href="/admin/orders/{{ o.id }}" title="{{ P.next_action(o)[0] }}">
+  <span class="bc-top"><b>{{ o.number }}</b>{{ flags(o, P, unread_ids) }}</span>
+  <span class="bc-who">{{ o.user.name }}</span>
+  <span class="bc-parts">{{ o.items|sum(attribute='qty') }} × {{ o.items|map(attribute='material')|unique|join('+') }} · due {{ o.due_date|dt('%d.%m.') }}</span>
+  <span class="bc-next">{{ '→ ' if na[1] == 'you' }}{{ na[0] }}</span>
+  {% if o.assignee %}<span class="bc-as">{{ o.assignee.name }}</span>{% endif %}
+</a>{% endfor %}
+{% if board[key]|length > 12 %}<a class="more" href="/admin/orders?step={{ key }}">… {{ board[key]|length - 12 }} more</a>{% endif %}
+{% if not board[key] %}<p class="faint">–</p>{% endif %}
+</div>
+{% endfor %}
+</div></section>
+
+<div class="grid2 top">
+<section class="card handover" aria-labelledby="mh"><h2 id="mh">Assigned to me</h2>
+{% if not mine %}<p class="muted">No open order is assigned to you. Use "Take it myself" on an order page.</p>{% endif %}
+<table>{% for o in mine %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ status_chip(o.status, STATE) }}</td><td class="muted">{{ o.next_step|truncate(70) or P.next_action(o)[0] }}</td><td>due {{ o.due_date|d }}</td></tr>{% endfor %}</table></section>
+<section class="card" aria-labelledby="wj"><h2 id="wj">Background jobs</h2>
+<p class="muted"><small>Part analysis, the QM report and the emails run in the background.</small></p>
+<table><tbody>{% for j in recent_jobs %}<tr class="{{ 'dim' if j.status == 'done' }}"><td>{{ j.kind }}</td><td><span class="chip {{ {'done':'ok','failed':'bad','running':'info'}.get(j.status, 'warn') }}">{{ j.status }}</span></td><td>{{ j.created_at|dt }}</td></tr>{% if j.status == 'failed' %}<tr><td colspan="3" class="muted mono">{{ j.error|truncate(200) }}</td></tr>{% endif %}{% endfor %}</tbody></table></section>
 </div>
 {% endblock %}

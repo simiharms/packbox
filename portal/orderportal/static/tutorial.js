@@ -13,7 +13,7 @@ const STEPS = [
   { sel: '[data-tour=issues]', title: '8 · Possible issues', text: 'If something could go wrong in print (e.g. thin walls, flat panels warping) you see it here, with a tip. It is optional reading - for a full analysis use the Design check page.' },
   { sel: '#pay', title: '9 · Payment', text: 'TWINT for everyone with an ETH address. Or your ETH Kostenstelle: we check the number against ETH\'s list - a valid one is accepted at once, no waiting for an approval.' },
   { sel: '#place', title: '10 · Place the order', text: 'Press it - in the tutorial nothing is ordered, you see what happens next.', action: 'place' },
-  { sel: '#sim-order', title: '11 · After ordering', text: 'Your order page shows the status from received to ready for pickup. You get an email when the order is accepted and when it is ready, and you can chat with the print service on the order page.' },
+  { sel: '#sim-order', title: '11 · After ordering', text: 'Your order page shows the status from received to ready for pickup. You get an email when the order is accepted, when its print date is planned and when it is ready, and you can chat with the print service on the order page.' },
   { sel: '#countdown, .brand', title: '12 · The next print', text: 'The countdown in the menu shows when the next build starts printing. Under "QM reports" you find the report of every finished order. That\'s it - enjoy printing!' },
 ];
 

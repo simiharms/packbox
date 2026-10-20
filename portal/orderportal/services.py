@@ -1,5 +1,5 @@
-"""the order life cycle (SPEC section 6): placing, check, approval, payment, queueing, state roll-up from the builds,
-QM, shipping - with the audit log and the customer emails."""
+"""the order life cycle (SPEC section 6): placing, check, approval, payment, waiting for print, state roll-up from
+the print jobs (production.py), QM, pickup - with the audit log and the customer emails."""
 from __future__ import annotations
 
 import logging
@@ -9,8 +9,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 
 from . import catalog
-from .models import (STATE_LABELS, AuditLog, Build, BuildCopy, Group, Job, Membership, Order, OrderItem, Upload,
-                     User, now, ORDER_STATES, BUILD_TO_ORDER)
+from .models import (STATE_LABELS, AuditLog, Group, Job, Membership, Order, OrderItem, Upload, User, now,
+                     ORDER_STATES, BUILD_TO_ORDER)
 
 log = logging.getLogger("portal.services")
 
@@ -284,8 +284,7 @@ def maybe_queue(db, o):
         if o.accepted_at is None:
             o.accepted_at = now()
             notify(db, "accepted", o)
-            system_message(db, o, "Status: Accepted - waiting for the next build")
-        enqueue(db, "plan", ref="auto", delay_s=2)
+            system_message(db, o, "Status: Accepted · waiting for print")
         return True
     return False
 
@@ -293,8 +292,8 @@ def maybe_queue(db, o):
 def cancel(db, o, by, reason="", ip=""):
     if o.status not in ("received", "checked", "queued") or (not by.staff and o.status == "queued"):
         raise Refused("This order can no longer be cancelled here; please contact us.")
-    if any(c.build.status not in ("failed", "cancelled") for it in o.items for c in it.copies):
-        raise Refused("Parts of this order are already in a build.")
+    if any(c.placed and c.build.status != "cancelled" for it in o.items for c in it.copies):
+        raise Refused("Parts of this order are in a print job - take them out of the job first.")
     o.status, o.cancelled_at = "cancelled", now()
     o.rejected_reason = reason[:2000]
     for it in o.items:
@@ -303,29 +302,25 @@ def cancel(db, o, by, reason="", ip=""):
     notify(db, "cancelled", o)
 
 
-# ------------------------------------------------------------------ state roll-up from the builds
+# ------------------------------------------------------------------ state roll-up from the print jobs
 RANK = {s: i for i, s in enumerate(ORDER_STATES)}
 
 
 def item_state(it):
-    """least advanced state of an item's copies (copies not yet in a build: queued)"""
+    """least advanced state of an item's copies (copies in no print job: queued)"""
     if it.status in ("rejected", "cancelled", "ready", "shipped"):
         return it.status
     if RANK.get(it.status, 0) < RANK["queued"]:
         return it.status
-    states = []
-    live = [c for c in it.copies if c.build.status not in ("failed", "cancelled") and (c.placed or c.build.status == "packing")]
-    n_in = sum(1 for c in live if c.placed)
-    for c in live:
-        states.append(BUILD_TO_ORDER.get(c.build.status, "queued") if c.placed else "queued")
-    if n_in < it.qty:
+    live = [c for c in it.copies if c.placed and c.build.status != "cancelled"]
+    states = [BUILD_TO_ORDER.get(c.build.status, "queued") for c in live]
+    if len(live) < it.qty:
         states.append("queued")
-    st = min(states, key=lambda s: RANK[s]) if states else "queued"
-    return st
+    return min(states, key=lambda s: RANK[s]) if states else "queued"
 
 
 def roll_up(db, o):
-    """recompute the order's state from its items (after a build changed state)"""
+    """recompute the order's state from its items (after a print job changed)"""
     if o.status in ("rejected", "cancelled", "ready", "shipped", "received", "checked"):
         return o.status
     old = o.status
@@ -337,42 +332,6 @@ def roll_up(db, o):
         audit(db, None, "order.state", o.number, old=old, new=st)
         system_message(db, o, f"Status: {STATE_LABELS.get(st, st)}")
     return st
-
-
-def orders_of_build(db, b):
-    ids = {c.item.order_id for c in b.copies}
-    return [db.get(Order, i) for i in sorted(ids)]
-
-
-BUILD_NEXT = {"review": "released", "released": "printing", "printing": "cooling", "cooling": "post_processing",
-              "post_processing": "qm", "qm": "done"}
-
-
-def set_build_status(db, b, new, by=None, ip=""):
-    old = b.status
-    if new == "cancelled":
-        if old not in ("review", "released", "failed"):
-            raise Refused("only builds in review or released can be cancelled")
-    elif BUILD_NEXT.get(old) != new:
-        raise Refused(f"a build in {old} cannot go to {new}")
-    b.status = new
-    if hasattr(b, f"{new}_at"):
-        setattr(b, f"{new}_at", now())
-    audit(db, by, "build.state", b.number, ip, old=old, new=new)
-    db.flush()
-    for o in orders_of_build(db, b):
-        if new == "cancelled":
-            for it in o.items:
-                if RANK.get(it.status, 0) >= RANK["queued"]:
-                    it.status = "queued"
-            o.status = "queued" if o.status not in ("rejected", "cancelled") else o.status
-        roll_up(db, o)
-    if new == "cancelled":
-        enqueue(db, "plan", ref="auto", delay_s=2)
-    if new in ("post_processing", "qm"):
-        from . import qm
-        for it in {c.item.id: c.item for c in b.copies if c.placed}.values():
-            qm.make_plan(db, it)
 
 
 def qm_item(db, it, ok, by, note="", ip=""):

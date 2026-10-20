@@ -56,6 +56,24 @@ if (cd) {
   }, 300000);
 }
 
+// dropdown menus (Our workflow ▾, Admin ▾): they open on hover and keyboard focus; on touch screens the first tap
+// opens the menu instead of following the link
+const touch = () => window.matchMedia && window.matchMedia('(hover: none)').matches;
+document.querySelectorAll('.navmenu > a[aria-haspopup]').forEach((a) => {
+  a.setAttribute('aria-expanded', 'false');
+  a.addEventListener('click', (e) => {
+    const m = a.parentElement;
+    if (touch() && !m.classList.contains('open')) {
+      e.preventDefault();
+      document.querySelectorAll('.navmenu.open').forEach((x) => { x.classList.remove('open'); x.firstElementChild.setAttribute('aria-expanded', 'false'); });
+      m.classList.add('open'); a.setAttribute('aria-expanded', 'true');
+    }
+  });
+});
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.navmenu')) document.querySelectorAll('.navmenu.open').forEach((x) => { x.classList.remove('open'); x.firstElementChild.setAttribute('aria-expanded', 'false'); });
+});
+
 // the tutorial offer for first-time users
 const ft = document.getElementById('first-tut-no');
 if (ft) ft.addEventListener('click', async () => {

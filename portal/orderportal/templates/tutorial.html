@@ -31,10 +31,10 @@
 <section class="card sim" id="sim-order" hidden>
   <div class="kicker">Simulated - your order page</div>
   <h2>Order P-2026-DEMO</h2>
-  <ol class="steps" aria-label="Order progress">{% for s in ['Received','Checked','Queued','Packed','Printing','Cooling / unpacking','Post-processing','QM','Ready for pickup','Picked up'] %}<li>{{ s }}</li>{% endfor %}</ol>
+  <ol class="steps" aria-label="Order progress">{% for s in ['Received','Checked','Accepted','Planned','Printing','Cooling / unpacking','Post-processing','Quality check','Ready for pickup','Picked up'] %}<li>{{ s }}</li>{% endfor %}</ol>
   <p id="sim-pay"></p>
   <div class="grid2">
-    <div><h3>Emails you get automatically</h3><ul><li>Order received</li><li>Order accepted - with the expected date</li><li>Ready for pickup - where and when, with the QM report</li><li>A new message from the print service</li></ul></div>
+    <div><h3>Emails you get automatically</h3><ul><li>Order received</li><li>Order accepted - with the expected date</li><li>Printing planned - the day your parts are printed (and a new date if they move to the next build)</li><li>Ready for pickup - where and when, with the QM report</li><li>A new message from the print service</li></ul></div>
     <div><h3>Messages</h3><div class="msgs"><div class="msg customer"><div class="meta">You · 10:02</div><div class="body">Can the logo side face down?</div></div>
       <div class="msg staff"><div class="meta">Print service · 10:15</div><div class="body">Yes - we turned it, it is locked now.</div></div></div></div>
   </div>

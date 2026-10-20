@@ -1,16 +1,19 @@
 # knapsack order portal
 
-**Version 0.2** (2026-10-20): ETH-address accounts, Kostenstelle check against ETH's list, chat and handover, QM
-measurement plan, 3D part views with finish preview and orientation lock, Design check, interactive tutorial, 3D
-workflow tour and the countdown to the next print - see [SPEC.md, section 16](SPEC.md#16-version-02--the-owners-requests-of-2026-10-20).
-Security and going live: **[SECURITY.md](SECURITY.md)**.
+**Version 0.3** (2026-10-21): the operator's overview (orders and parts per process step, a board, open orders on
+top and the history below), print jobs made by hand with every step stamped (who, when), the **Plan print** page
+for netfabb (zip download, the print job, parts that did not fit moved into the next job with an email to the
+customer), and fixes for uploading, the tutorial and the overlapping buttons. **knapsack's packing is not
+integrated** for now (the owner's decision) - see [SPEC.md, section 17](SPEC.md#17-version-03--the-owners-review-of-v02-2026-10-21).
+Version 0.2: [section 16](SPEC.md#16-version-02--the-owners-requests-of-2026-10-20). Security and going live:
+**[SECURITY.md](SECURITY.md)**.
 
-A web order management system for our HP Multi Jet Fusion 5600 print service, built on knapsack 5.0 (the packer in
-this repository, used as a library and not changed). Customers upload STEP / STL / 3MF files and get design
-suggestions from knapsack's rule book, a quote, and payment by ETH Kostenstelle (approved by the group admin) or
-TWINT. Paid and approved orders are packed into builds automatically. Operators review and edit the layout, release
-it to the printer, run QM, and the customer gets a QM report. The full specification, with every decision you can
-overrule, is in **[SPEC.md](SPEC.md)**.
+A web order management system for our HP Multi Jet Fusion 5600 print service, in the knapsack 5.0 repository.
+Customers upload STEP / STL / 3MF files, get design feedback (knapsack's rule book, used read-only, with knapsack
+unchanged), a quote, and pay by ETH Kostenstelle (checked against ETH's list) or TWINT. Accepted orders wait for
+print. When enough parts justify a build, an operator ticks them on Plan print, downloads them for netfabb, makes
+the print job and takes it through printing, cooling, post-processing and QM, and the customer gets a QM report.
+The full specification, with every decision you can overrule, is in **[SPEC.md](SPEC.md)**.
 
 ## Start (one command)
 
@@ -22,11 +25,15 @@ overrule, is in **[SPEC.md](SPEC.md)**.
 
 The launcher uses knapsack's Python environment (`~/.knapsack/venv`, Windows `%LOCALAPPDATA%\knapsack\venv`),
 installs knapsack's and the portal's packages on the first start, and opens **http://127.0.0.1:8770**. The first
-start also creates demo data (groups, users, orders, two builds packed by knapsack, one of them through QM with its
-report). Creating it takes about a minute.
+start also creates demo data: groups, users, orders in every step, print jobs (one done with QM and its report, one
+printing, two planned, with two parts that did not fit moved into the next job), parts waiting for print, and a
+popup. Creating it takes about 30 seconds.
 
 Manual start: `python portal/run_portal.py` (options: `--port`, `--host`, `--no-seed`, `--seed-only`,
-`--pack-profile normal|quick|test`, `--no-browser`).
+`--no-browser`).
+
+**Updating from 0.2:** the portal changes its database on start (new columns; v0.2 builds in review / released become
+planned print jobs, unfinished packings are cancelled). To start fresh with the new demo data, delete `portal/data`.
 
 **Demo logins.** Customers use the password `demo-portal-2026`, staff use `demo-staff-2026!`. The demo addresses
 are on example.org, which only the development default allows. Demo customers are offered the tutorial once.
@@ -34,7 +41,7 @@ are on example.org, which only the development default allows. Demo customers ar
 | login | role |
 |---|---|
 | `admin@print.example.org` | admin (everything) |
-| `operator@print.example.org` | operator (orders, builds, QM) |
+| `operator@print.example.org`, `olga@print.example.org` | operators (orders, Plan print, print jobs, QM) |
 | `anna@pdl.example.org` | group admin of an ETH Kostenstelle group (approvals) |
 | `ben@pdl.example.org`, `eva@space.example.org` | ETH members (Kostenstelle) |
 | `clara@alpine.example.org`, `dana@flexgrip.example.org` | startups (TWINT, mock provider) |
@@ -46,25 +53,31 @@ are found there. The data folder is `portal/data`; delete it to start over.
 ## Pages
 
 * Customers:
-  * **New order:** the parts as a list with their 3D views; orientation with lock; material and finish with a
-    preview; quantity; critical dimensions; the possible issues; a live quote; payment by TWINT or a Kostenstelle
-    (checked live).
-  * **Design check:** the full design feedback, without ordering.
-  * **Orders:** status timeline, payment, the parts in 3D, chat with the print service, QM report.
+  * **New order:** the parts as a list with their 3D views (or their picture where a browser cannot show 3D);
+    orientation with lock; material and finish with a preview; quantity; critical dimensions; the possible issues;
+    a live quote; payment by TWINT or a Kostenstelle (checked live). *Remove all* clears the list.
+  * **Design check:** the full design feedback, without ordering; *Order these parts* moves them to New order.
+  * **Orders:** the steps, payment, the print date(s) and the expected pickup date, the parts in 3D, chat with the
+    print service, QM report.
   * **QM reports**, and **Approvals** (only for groups in group-admin mode).
-  * **Workload:** queue, builds and estimated lead time per material.
+  * **Workload:** waiting parts, print jobs and estimated lead time per material.
   * **Our workflow ▸ Production site tour (3D)** and **▸ Tutorial: how to order**.
   * The account page, and the **countdown to the next print** in the menu.
-* Backend (`/admin`):
-  * **Dashboard:** my orders, unread messages, orders to check, builds, workload, worker jobs.
-  * **Orders:** handover (assigned operator, next step, status set by hand with a reason), chat with internal notes,
-    the parts in 3D, check / reject, QM done, picked up.
-  * **Builds & QM:** queues per material, *Plan a build now*, the 3D layout with knapsack's editor, planned print
-    start, release, the build states, exports (3MF / STEP / knapsack PDF), and per item the **measurement plan**,
-    notes and photos.
-  * Admins also get: groups, users, **Kostenstellen** (CSV import / SQL sync), prices, materials & finishes,
-    **emails**, settings (pickup, Kostenstelle policy, QM, packing, durations, room, workflow tour and its 3D model),
-    popup messages, the accounting CSV and the audit log.
+* Backend (`/admin`), the bar under the menu:
+  * **Production:** the process banner (orders, parts and print jobs per step - a step is a link to its orders),
+    *Needs you*, *Waiting for print* per material with a fill meter, the print jobs in progress, the board of open
+    orders, *Assigned to me*, the background jobs.
+  * **Orders:** open orders first (by step, new on top), the history below; search and filters. The order page: its
+    steps with date and operator, the next step, its print jobs, the finishing steps per item, handover, chat with
+    internal notes, the history.
+  * **Plan print:** tick waiting parts, **Download for netfabb** (zip), **Create the print job** (with the print date
+    and an email to the customers) or add to a planned one.
+  * **Print jobs:** in progress and history. A job's page: the steps with who and when, one button for the next step
+    with what to do, undo, the print date, *Did not fit → Move to the next print job*, the finishing steps, QM with
+    the measurement plan, notes.
+  * **Admin ▾** (admins): groups, users, **Kostenstellen** (CSV import / SQL sync), prices, materials & finishes,
+    **emails**, settings (pickup, Kostenstelle policy, QM, packing fill, durations, room, workflow tour and its 3D
+    model), popup messages, the accounting CSV and the audit log.
 
 Screenshots (1440 × 900, navy theme): [docs/screenshots](docs/screenshots).
 
@@ -84,8 +97,7 @@ Screenshots (1440 × 900, navy theme): [docs/screenshots](docs/screenshots).
 | `PAYREXX_INSTANCE`, `PAYREXX_API_SECRET` | – | Payrexx credentials (owner adds them) |
 | `PORTAL_PAYMENT_WEBHOOK_SECRET` | dev value | signs the mock provider's webhooks |
 | `PORTAL_WORKER` | `thread` | `thread` (inside the web process), `external` (run `python -m orderportal.worker` from `portal/`), `off` |
-| `PORTAL_PACK_PROFILE` | `normal` | knapsack run time for builds: `normal` (up to ~5 min, best layouts), `quick`, `test` (seconds; demos and tests) |
-| `PORTAL_PLAN_INTERVAL_S` | 300 | how often the worker checks whether a build is full or due |
+| `PORTAL_RATE_LIMITS` | on | login, registration and upload limits per address (switch off only for local tests) |
 | `PORTAL_MAX_UPLOAD_MB` | 100 | largest upload |
 | `PORTAL_ALLOWED_EMAIL_DOMAINS` | `ethz.ch,student.ethz.ch` (development: also `example.org`) | who may register and order (subdomains count); `*` = everyone |
 | `PORTAL_KS_SQL_URL`, `PORTAL_KS_SQL_QUERY` | – | optional read-only connection to ETH's Kostenstellen database for the sync (Admin ▸ Kostenstellen) |
@@ -164,8 +176,7 @@ Notes:
 * With several web processes, run the worker once (`PORTAL_WORKER=external` on the web processes and
   `python -m orderportal.worker` as its own service). Use PostgreSQL, and add the login and upload rate limits at
   the proxy, because the portal's limiter is per process.
-* Packing uses all CPU cores during a Normal run (up to ~5 min per build). A 4-core machine with 8 GB is enough for
-  one printer.
+* The analysis of an upload takes seconds (the portal does not pack builds). 2-4 cores and 4-8 GB are enough.
 * Backups: the database, and `PORTAL_DATA_DIR` (uploads, builds, reports, photos).
 * The portal creates its tables on start. Schema changes in later versions need a migration step (Alembic is the
   natural next step; none is needed for 0.1).
@@ -173,9 +184,10 @@ Notes:
 ## Tests
 
 ```
-python -m pytest portal/tests                 # unit, API, security, v0.2 features and the packing flow (~3 min)
-python -m pytest portal/tests/e2e             # the browser flow in Chromium (~2 min)
-python portal/tools/screenshots.py            # screenshots of a running portal with demo data
+python -m pytest portal/tests --ignore=portal/tests/e2e   # unit, API, security, v0.2 / v0.3 features, the production flow (~1 min)
+python -m pytest portal/tests/e2e             # the browser flow and the layout check in Chromium (~4 min)
+PORTAL_RATE_LIMITS=0 python portal/run_portal.py --no-browser &
+python portal/tools/screenshots.py            # screenshots of the running portal with the demo data
 ```
 
 * The browser flow covers:
@@ -184,28 +196,38 @@ python portal/tools/screenshots.py            # screenshots of a running portal 
     critical dimension → quote;
   * TWINT through the mock provider → "accepted" email → chat;
   * a Kostenstelle order checked against the registry and accepted at once;
-  * the operator: unread message, takes the order, answers, plans a build (knapsack packs it, the copies carry their
-    order ids), sets the planned start (countdown), releases, takes it through the states, measures the plan, QM
-    passed;
+  * the operator: *Needs you* and the process banner, takes the order, answers; **Plan print**: ticks the waiting
+    parts, downloads the zip for netfabb (the locked part comes turned), creates the print job with a date
+    (countdown); a part that did not fit goes to the next print job (the customer's email); the steps of the job
+    with the operator's name; QM is refused before the finishing steps are ticked; the measurement plan; QM passed;
+    the job closed; the order in the history;
   * the "ready for pickup" email with the PDF, the report under QM reports;
   * the tutorial's guided tour to the simulated order.
+* The layout check: every main page (customer and backend) at 390, 768, 1024, 1280 and 1440 px - no control overlaps
+  another, no page scrolls sideways, no console error, the part views (3D or picture) appear.
+* Also checked by hand for v0.3 (scripts in the review notes): uploads and the tutorial in Chromium **with and without
+  WebGL**, at desktop and phone widths.
 * Security checks cover:
   * CSRF, open redirects, session cookie flags and rotation, lockout and rate limits;
   * user enumeration;
-  * access to other customers' objects, and staff and admin roles;
+  * access to other customers' objects, and staff and admin roles (also for Plan print and the print jobs);
   * upload content checks (fake STEP, exe, zip bomb, path traversal, size limits, random stored names);
+  * the three.js files (no import map, `script-src 'self'`, no path traversal);
   * forged and repeated webhooks;
-  * formula injection in the accounting CSV.
+  * formula injection in the accounting CSV and the netfabb manifest.
+* knapsack's learning data stays untouched (a test fails if the portal would read or write it, or pack).
 * knapsack itself is unchanged, and its unit tests and testbench stay green.
 
 ## Known limits
 
+* knapsack's packing is not integrated (the owner's decision for v0.3): builds are packed in netfabb. The v0.2
+  integration (automatic batching, layout editor, 3MF / STEP / PDF exports) is in the git history (commit 7ad87af)
+  for when both are ready.
 * The Payrexx adapter is untested against the real API (see above). After a restart, the mock provider forgets its
   open checkouts (development only).
-* A build layout is kept on disk for the editor. After a restart, STEP exports of B-rep (STEP) parts carry meshes
-  instead of exact B-rep. The 3MF for the printer is unaffected.
-* The workload estimate uses placeholder durations (*Settings*) until you set measured ones.
-* Customers cannot pick face roles or load axes. These need knapsack's 3D picker; operators can use knapsack's own
-  app for such parts. Customers can lock an orientation (v0.2).
+* The workload estimate and the expected pickup dates use placeholder durations (*Settings*) until you set
+  measured ones.
+* Customers cannot pick face roles or load axes. Customers can lock an orientation (v0.2); the netfabb file comes
+  turned into it (keep that side up; turning about the vertical axis is fine).
 * The finish preview is an illustration from material presets, not a photo-trained model (SPEC 16, request 10).
-* The orientation lock keeps the up side; the packer may still turn the part about the vertical axis.
+* Where a browser cannot show 3D (no WebGL), parts show their picture and cannot be turned for the orientation lock.

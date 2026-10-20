@@ -9,7 +9,8 @@
   <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
   <small>STEP / STP, STL, 3MF · several files at once · up to {{ max_mb }} MB each</small>
 </div>
-<h2 class="parts-h">Your parts <small class="muted" id="part-count"></small></h2>
+<noscript><div class="note bad">The order page needs JavaScript. Please switch it on for this site.</div></noscript>
+<div class="row parts-h"><div><h2>Your parts <small class="muted" id="part-count"></small></h2></div><div class="auto"><button type="button" class="small" id="clear-all" hidden>Remove all</button></div></div>
 <div id="parts" aria-live="polite"></div>
 <div class="sum" id="sum" hidden>
   <div class="row">

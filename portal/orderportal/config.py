@@ -43,8 +43,6 @@ class Config:
     payrexx_api_secret: str = ""
     payrexx_base: str = "https://api.payrexx.com/v1.0"
     worker: str = "thread"                     # thread | external | off (tests drive it by hand)
-    pack_profile: str = "normal"               # normal | quick | test (fast, for tests and demos)
-    plan_interval_s: int = 300
     max_upload_mb: int = 100
     max_files_per_order: int = 20
     max_triangles: int = 10_000_000
@@ -85,8 +83,6 @@ def load(**over) -> Config:
         payrexx_instance=e("PAYREXX_INSTANCE", ""), payrexx_api_secret=e("PAYREXX_API_SECRET", ""),
         payrexx_base=e("PAYREXX_BASE_URL", "https://api.payrexx.com/v1.0"),
         worker=e("PORTAL_WORKER", "thread"),
-        pack_profile=e("PORTAL_PACK_PROFILE", "normal"),
-        plan_interval_s=int(e("PORTAL_PLAN_INTERVAL_S", "300")),
         max_upload_mb=int(e("PORTAL_MAX_UPLOAD_MB", "100")),
         secure_cookies=_bool(e("PORTAL_SECURE_COOKIES"), e("PORTAL_ENV") == "production"),
         trust_proxy=_bool(e("PORTAL_TRUST_PROXY")),
@@ -109,6 +105,6 @@ def load(**over) -> Config:
             raise SystemExit("the mock payment provider is for development only (PORTAL_PAYMENT_PROVIDER)")
         if c.payment_webhook_secret == "dev-webhook-secret" and c.payment_provider == "mock":
             raise SystemExit("PORTAL_PAYMENT_WEBHOOK_SECRET must be set in production")
-    for sub in ("uploads", "builds", "reports", "photos", "mail"):
+    for sub in ("uploads", "reports", "photos", "mail"):
         (c.data_dir / sub).mkdir(parents=True, exist_ok=True)
     return c

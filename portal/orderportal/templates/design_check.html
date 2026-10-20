@@ -3,14 +3,16 @@
 {% block main %}
 <div class="kicker">Playground · no order, no price</div>
 <h1>Design check</h1>
-<p class="lead">Upload a part and see how it would print: the orientation knapsack's rule book picks, the faces with a print risk, and concrete tips to improve the design - per material and finish. The rules come from HP's process recommendations for the Jet Fusion 5600 and HP partner documents; our own numbers are marked "shop default".</p>
+<p class="lead">Upload a part and see how it would print: the print orientation our rule book picks, the faces with a print risk, and concrete tips to improve the design - per material and finish. The rules come from HP's process recommendations for the Jet Fusion 5600 and HP partner documents; our own numbers are marked "shop default".</p>
 <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
   <p><b>Drop files here</b> or <label class="btn small" for="file">choose files</label></p>
   <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
   <small>STEP / STP, STL, 3MF · up to {{ max_mb }} MB each · the files stay private to your account</small>
 </div>
+<noscript><div class="note bad">The Design check needs JavaScript. Please switch it on for this site.</div></noscript>
+<div class="row parts-h"><div><h2>Checked parts <small class="muted" id="part-count"></small></h2></div><div class="auto"><button type="button" class="small" id="clear-all" hidden>Remove all</button></div></div>
 <div id="parts" aria-live="polite"></div>
-<p><a class="btn go" href="/orders/new">Order these parts →</a> <small class="muted">The parts you upload here are ready on the order page.</small></p>
+<p><button type="button" class="go" id="to-order">Order these parts →</button> <small class="muted">Moves the parts above to the order page (they stay private to your account).</small></p>
 <script type="application/json" id="order-data">{{ {'mode': 'check', 'uploads': uploads|map(attribute='id')|list, 'matrix': matrix, 'materials': materials, 'finishes': finishes}|tojson }}</script>
 {% endblock %}
 {% block scripts %}<script src="/static/order_new.js" type="module"></script>{% endblock %}

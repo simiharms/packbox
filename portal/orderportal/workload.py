@@ -1,8 +1,9 @@
-"""current workload and estimated lead time per material, from the real queue (SPEC section 11).
+"""current workload and estimated lead time per material, from the real waiting list and print jobs (SPEC 11).
 
 A small simulation of the print room: one printer shared by both materials; a build needs a free build unit of its
 material (PA12 2, TPU 1) while it prints and cools; then the material's processing station (one each) for
-post-processing and QM. Builds in progress keep their place; the queue is cut into builds of the fill target."""
+post-processing and QM. Print jobs in progress keep their place, planned ones start at their planned time; the
+waiting parts are cut into builds of the fill target."""
 from __future__ import annotations
 
 import math
@@ -11,9 +12,8 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from . import catalog
+from . import catalog, production
 from .models import Build, now
-from . import packing
 
 _CACHE = {"t": 0.0, "v": None}
 
@@ -22,7 +22,7 @@ def compute(db, use_cache=True):
     if use_cache and _CACHE["v"] is not None and time.time() - _CACHE["t"] < 60:
         return _CACHE["v"]
     pk, du, room = catalog.get(db, "packing"), catalog.get(db, "durations"), catalog.get(db, "room")
-    vb = packing.box_volume_cm3(pk)
+    vb = production.box_volume_cm3(pk=pk)
     per_build = pk["fill_target"] * vb
     t0 = now()
     mats = {}
@@ -32,13 +32,13 @@ def compute(db, use_cache=True):
         return du["print_base_h"] + du["print_h_per_cm"] * (height or du["default_height_mm"]) / 10.0
 
     for mat in catalog.MATERIALS:
-        q = packing.queue(db, mat)
+        q = production.waiting(db, mat)
         copies = sum(len(cs) for _, cs in q)
         vol = sum(it.volume_cm3 * len(cs) for it, cs in q)
         active = db.scalars(select(Build).where(Build.material == mat,
-                                                Build.status.in_(("packing", "review", "released", "printing",
-                                                                  "cooling", "post_processing", "qm")))).all()
-        planned = [b for b in active if b.status in ("packing", "review", "released")]
+                                                Build.status.in_(("planned", "printing", "cooling",
+                                                                  "post_processing", "qm")))).all()
+        planned = [b for b in active if b.status == "planned"]
         running = [b for b in active if b.status in ("printing", "cooling", "post_processing", "qm")]
         n_q = math.ceil(vol / per_build) if vol > 0 else 0
         due = min((it.order.due_date for it, _ in q), default=None)
@@ -116,12 +116,16 @@ def compute(db, use_cache=True):
     # (exact when the operator planned it)
     nxt = dict(kind="none", at=None, material=None, build=None)
     printing = db.scalars(select(Build).where(Build.status == "printing")).all()
+    planned = db.scalars(select(Build).where(Build.status == "planned", Build.planned_start.is_not(None),
+                                             Build.planned_start > t0 - timedelta(hours=12))
+                         .order_by(Build.planned_start)).all()
     starts = [j for j in jobs if j["kind"] != "running" and "start" in j]
-    if starts:
+    if planned:                                       # the operator's plan wins over the estimate
+        b = planned[0]
+        nxt = dict(kind="planned", at=b.planned_start, material=b.material, build=b.number)
+    elif starts:
         j = min(starts, key=lambda j: j["start"])
-        exact = j["kind"] == "planned" and j.get("planned") is not None and abs(j["start"] - j["ready"]) < 1e-6
-        nxt = dict(kind="planned" if exact else "estimated", at=t0 + timedelta(hours=j["start"]), material=j["mat"],
-                   build=j["ref"] if j["kind"] == "planned" else None)
+        nxt = dict(kind="estimated", at=t0 + timedelta(hours=j["start"]), material=j["mat"], build=None)
     if printing:
         nxt["printing_now"] = [b.number for b in printing]
     res = dict(materials=mats, computed_at=t0, placeholder=True, per_build_cm3=round(per_build), next_print=nxt)

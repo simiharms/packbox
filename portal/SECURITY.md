@@ -7,8 +7,8 @@ secure (sections 2-5). Section 6 lists what the portal itself already does and w
 
 You need four things. Step-by-step commands are in [README.md, "Deployment behind HTTPS"](README.md#deployment-behind-https).
 
-1. **A server.** A small Linux VM (Ubuntu LTS or Debian) is enough for one printer: 4 vCPU, 8 GB RAM and 100 GB
-   disk. Packing uses all cores for a few minutes per build. Where to get it:
+1. **A server.** A small Linux VM (Ubuntu LTS or Debian) is enough for one printer: 2-4 vCPU, 4-8 GB RAM and
+   100 GB disk (the analysis of an upload takes seconds; the portal does not pack builds). Where to get it:
    * **At ETH (recommended).** Ask your department's IT support or ETH IT Services for a VM. This keeps customer
      files and Kostenstelle data inside ETH, with ETH's backups and network protection, and the internal accounting
      data never leaves ETH.
@@ -81,7 +81,9 @@ Dependency check (no known vulnerability on 2026-10-20 after pinning `certifi>=2
   * have a data processing agreement with every external provider;
   * keep the server in Switzerland.
 * **Who sees uploads:** only the customer, staff, and, for group admins, their group's orders. The tutorial and the
-  Design check never share files. The knapsack learning data stays off in the portal (`learn_log=False`).
+  Design check never share files. The portal uses knapsack's rule book read-only for the design check and does
+  not pack (v0.3): it never reads or writes knapsack's learning data (`learn_log=False`, `use_learned="off"`, and
+  `KNAPSACK_LEARN_DIR` points at an unused folder inside the portal's data folder; a test checks it).
 
 ## 5. A review before launch
 
@@ -103,9 +105,9 @@ The portal's own security tests (`pytest portal/tests`) cover:
 * HTTPS-only cookies in production, `HttpOnly` and `SameSite`; only a hash of each session token is stored, and the
   session is rotated at login, with idle and absolute timeouts.
 * CSRF tokens on every form and API call.
-* Security headers: a strict Content-Security-Policy (no inline scripts or styles; the only inline script, the 3D
-  view's import map, is allowed by its hash), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, and HSTS in
-  production.
+* Security headers: a strict Content-Security-Policy (`script-src 'self'`: no inline scripts or styles at all - since
+  v0.3 the 3D library is loaded without an import map), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, and
+  HSTS in production.
 * Every object is checked against the logged-in user.
 * Uploads: checked by content, stored under random names outside the web folder, and parsed only by the worker.
 * Payment webhooks are never trusted alone: the status is fetched from the provider.

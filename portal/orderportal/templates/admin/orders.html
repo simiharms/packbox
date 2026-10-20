@@ -1,16 +1,41 @@
-{% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip %}
+{% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip, pipeline_banner, ministeps, flags %}
 {% block title %}Orders · backend{% endblock %}
 {% block main %}
 <h1>Orders</h1>
-<form method="get" class="row">
-<div><label for="st">Status</label><select id="st" name="status"><option value="">all</option>{% for s in states %}<option value="{{ s }}" {{ 'selected' if s == status }}>{{ STATE[s] }}</option>{% endfor %}</select></div>
+{{ pipeline_banner(pipe, step) }}
+<form method="get" class="row filters" role="search">
+<div><label for="q">Order or customer</label><input id="q" type="search" name="q" value="{{ q }}" placeholder="P-2026-00012, name, email, Kostenstelle"></div>
 <div><label for="mt">Material</label><select id="mt" name="material"><option value="">all</option>{% for m in ['PA12','TPU'] %}<option {{ 'selected' if m == material }}>{{ m }}</option>{% endfor %}</select></div>
 <div><label for="gr">Group</label><select id="gr" name="group"><option value="0">all</option>{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if g.id == group }}>{{ g.name }}</option>{% endfor %}</select></div>
+{% if step %}<input type="hidden" name="step" value="{{ step }}">{% endif %}
 <div class="auto"><label class="check"><input type="checkbox" name="mine" value="1" {{ 'checked' if mine }}> assigned to me</label><label class="check"><input type="checkbox" name="unread" value="1" {{ 'checked' if unread }}> unread messages</label></div>
-<div class="auto"><button>Filter</button></div></form>
-<div class="scroll"><table>
-<thead><tr><th>Order</th><th>Placed</th><th>Customer</th><th>Group</th><th>Items</th><th>Status</th><th>Payment</th><th class="num">Net CHF</th><th>Due</th><th>Assigned</th></tr></thead><tbody>
-{% for o in orders %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.placed_at|d }}</td><td>{{ o.user.name }}</td><td>{{ o.group.name if o.group else (o.cost_center or '–') }}</td>
-<td>{% for it in o.items %}{{ it.qty }}× {{ it.material }}{{ ', ' if not loop.last }}{% endfor %}</td><td>{{ status_chip(o.status, STATE) }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td class="num">{{ o.totals.net|chf }}</td><td>{{ o.due_date|d }}</td><td>{{ o.assignee.name if o.assignee else '–' }}</td></tr>{% endfor %}
-</tbody></table></div>
+<div class="auto"><button>Filter</button>{% if q or material or group or mine or unread or step %} <a class="btn small link" href="/admin/orders">reset</a>{% endif %}</div></form>
+
+<h2 class="list-h">Open <span class="muted">{{ open_orders|length }}</span>{% if step %} <small class="muted">in "{{ P.STEP_LABEL.get(step, step) }}"</small>{% endif %}</h2>
+<p class="muted"><small>Not handled yet at the top: sorted by process step (new first), then by due date.</small></p>
+{% if not open_orders %}<p class="muted">No open order{{ ' in this step' if step }}.</p>{% else %}
+<div class="scroll"><table class="olist">
+<thead><tr><th>Order</th><th>Customer</th><th>Parts</th><th>Step</th><th>Next</th><th>Print job</th><th>Due</th><th>Assigned</th></tr></thead><tbody>
+{% for o in open_orders %}{% set na = P.next_action(o) %}{% set jobs = P.order_jobs(o) %}
+<tr class="{{ 'you' if na[1] == 'you' }}"><td><a href="/admin/orders/{{ o.id }}"><b>{{ o.number }}</b></a><br>{{ flags(o, P, unread_ids) }}</td>
+<td>{{ o.user.name }}<br><small class="muted">{{ o.group.name if o.group else (('KS ' ~ o.cost_center) if o.cost_center else 'TWINT') }}</small></td>
+<td>{% for it in o.items %}{{ it.qty }}× {{ it.material }}{% if it.finishes %} <small class="muted">{{ it.finishes|join('+')|replace('vapor_smoothing','smooth')|replace('dyeing','dyed') }}</small>{% endif %}{{ '<br>'|safe if not loop.last }}{% endfor %}</td>
+<td>{{ ministeps(o, P) }}<br><small>{{ STATE[o.status] }}</small></td>
+<td class="next {{ na[1] }}">{{ na[0] }}</td>
+<td>{% for b, n in jobs %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a> <small class="muted">{{ n }}×{{ ' · ' ~ P.fmt_day(b.planned_start) if b.status == 'planned' and b.planned_start }}</small>{{ '<br>'|safe if not loop.last }}{% else %}<span class="faint">–</span>{% endfor %}</td>
+<td class="{{ 'bad-line' if o.due_date < now() }}">{{ o.due_date|d }}</td><td>{{ o.assignee.name if o.assignee else '–' }}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+
+<h2 class="list-h">History <span class="muted">{{ n_done }}</span></h2>
+<p class="muted"><small>Done: picked up, rejected or cancelled - the latest first.</small></p>
+{% if not done %}<p class="muted">Nothing done yet{{ ' in this selection' if step or q }}.</p>{% else %}
+<div class="scroll"><table class="olist history">
+<thead><tr><th>Order</th><th>Customer</th><th>Parts</th><th>Result</th><th>Print job</th><th>Finished</th><th class="num">Net CHF</th></tr></thead><tbody>
+{% for o in done %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td>
+<td>{% for it in o.items %}{{ it.qty }}× {{ it.material }}{{ ', ' if not loop.last }}{% endfor %}</td>
+<td>{{ status_chip(o.status, STATE) }}</td>
+<td>{% for b, n in P.order_jobs(o) %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a> {% else %}<span class="faint">–</span>{% endfor %}</td>
+<td>{{ (o.shipped_at or o.cancelled_at or o.ready_at or o.placed_at)|d }}</td><td class="num">{{ o.totals.net|chf }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% if n_done > done|length %}<p><a class="btn small" href="?history=1{{ '&step=' ~ step if step }}{{ '&q=' ~ q if q }}">Show all {{ n_done }}</a></p>{% endif %}{% endif %}
 {% endblock %}

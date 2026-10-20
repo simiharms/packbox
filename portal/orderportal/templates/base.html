@@ -6,7 +6,6 @@
 <title>{% block title %}3D print service{% endblock %} · HP MJF order portal</title>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/portal.css">
-{{ importmap|safe }}
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <meta name="csrf-token" content="{{ csrf }}">
 </head>
@@ -42,22 +41,16 @@
   </div>
 </div></header>
 {% if user and user.staff %}
+{% set admin_links = [('/admin/groups','Groups'),('/admin/users','Users'),('/admin/prices','Prices'),('/admin/materials','Materials & finishes'),('/admin/costcenters','Kostenstellen'),('/admin/emails','Emails'),('/admin/settings','Settings'),('/admin/popups','Popups'),('/admin/accounting','Accounting'),('/admin/audit','Audit log')] %}
 <div class="staffbar"><div class="in">
   <span class="lbl">Backend</span>
-  <a href="/admin" class="{{ 'on' if path == '/admin' }}">Dashboard</a>
+  <a href="/admin" class="{{ 'on' if path == '/admin' }}">Production</a>
   <a href="/admin/orders" class="{{ 'on' if path.startswith('/admin/orders') }}">Orders</a>
-  <a href="/admin/builds" class="{{ 'on' if path.startswith('/admin/builds') }}">Builds &amp; QM</a>
-  {% if user.role == 'admin' %}
-  <a href="/admin/groups" class="{{ 'on' if path.startswith('/admin/groups') }}">Groups</a>
-  <a href="/admin/users" class="{{ 'on' if path.startswith('/admin/users') }}">Users</a>
-  <a href="/admin/prices" class="{{ 'on' if path == '/admin/prices' }}">Prices</a>
-  <a href="/admin/materials" class="{{ 'on' if path == '/admin/materials' }}">Materials &amp; finishes</a>
-  <a href="/admin/costcenters" class="{{ 'on' if path == '/admin/costcenters' }}">Kostenstellen</a>
-  <a href="/admin/emails" class="{{ 'on' if path == '/admin/emails' }}">Emails</a>
-  <a href="/admin/settings" class="{{ 'on' if path == '/admin/settings' }}">Settings</a>
-  <a href="/admin/popups" class="{{ 'on' if path == '/admin/popups' }}">Popups</a>
-  <a href="/admin/accounting" class="{{ 'on' if path == '/admin/accounting' }}">Accounting</a>
-  <a href="/admin/audit" class="{{ 'on' if path == '/admin/audit' }}">Audit log</a>
+  <a href="/admin/plan" class="{{ 'on' if path.startswith('/admin/plan') }}">Plan print</a>
+  <a href="/admin/builds" class="{{ 'on' if path.startswith('/admin/builds') }}">Print jobs</a>
+  {% if user.role == 'admin' %}{% set ns = namespace(on=false) %}{% for href, _ in admin_links %}{% if path.startswith(href) %}{% set ns.on = true %}{% endif %}{% endfor %}
+  <span class="navmenu"><a href="/admin/settings" class="{{ 'on' if ns.on }}" aria-haspopup="true">Admin ▾</a>
+    <span class="sub" role="menu">{% for href, label in admin_links %}<a role="menuitem" href="{{ href }}" class="{{ 'on' if path.startswith(href) }}">{{ label }}</a>{% endfor %}</span></span>
   {% endif %}
 </div></div>
 {% endif %}
@@ -66,7 +59,7 @@
 {% block main %}{% endblock %}
 </main>
 <footer class="bot"><div class="in">
-  <span>HP Jet Fusion 5600 print service · packed by knapsack 5.0</span>
+  <span>HP Jet Fusion 5600 print service</span>
   <a href="/workflow">Our workflow</a><a href="/workload">Workload</a>
   <span class="faint">Prices shown are placeholders until the service goes live.</span>
 </div></footer>

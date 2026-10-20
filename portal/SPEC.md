@@ -1,5 +1,11 @@
 # knapsack order portal — specification
 
+> **Version 0.3 (2026-10-21)** follows the owner's review of v0.2 (section 17, which **overrides** the sections it
+> names): no knapsack packing in the portal for now (print jobs are made by hand after packing in netfabb, with a
+> "Plan print" page, a netfabb download and the overflow of parts that did not fit into the next print job), an
+> operator overview with the number of orders and parts per process step, every step stamped with who and when,
+> and fixes for the upload page, the tutorial and the overlapping buttons.
+>
 > **Version 0.2 (2026-10-20)** adds the owner's 15 requests of 2026-10-20. They are listed in section 16, which
 > **overrides** the sections it names (accounts by email domain instead of mandatory groups, Kostenstelle check
 > against ETH's list, chat, QM measurement plan, 3D views, tutorial, countdown, ...).
@@ -174,6 +180,10 @@ received ──(check: automatic or operator)──▶ checked ──(paid / app
   never set back to unpaid by a late "cancelled" event.
 
 ## 8. Packer integration (knapsack)
+
+> **v0.3: the packing part of this section is withdrawn** (the owner's decision, section 17): the portal no longer
+> batches, packs, edits layouts or writes knapsack's exports. Print jobs are made by hand (section 17). What stays is
+> the **analysis on upload** (first bullet), read-only with knapsack's learning switched off.
 
 * **Analysis on upload** (worker job `analyse`): `knapsack_core.load_file` (a multi-solid STEP or a 3MF build is split
   into its parts), `knapsack_rules.analyze`, the rule-book best orientation (`Packer.best_orientation`) and
@@ -359,3 +369,47 @@ Decisions of v0.2 the owner can overrule:
 19. Countdown: the earliest planned start of a build in review / released, else the simulation's estimate.
 20. Dates are stored in UTC and shown in `Europe/Zurich` (`PORTAL_TIMEZONE`).
 21. The customer's QM report no longer lists design issues; the operators still see the analysis.
+
+## 17. Version 0.3 — the owner's review of v0.2 (2026-10-21)
+
+The owner's review: "buttons are overlapping, the tutorials do not work at all ... the streamline is not so clear for
+the operator. How does he handle / register every step made? We print irregularly - whenever we have enough parts
+that justify the workload - so a good overview of what is in which process step is needed ... the operator needs a
+history ... it is not possible to upload any parts". Then, on knapsack: leave it for later, "I'd rather play it safe
+and integrate once both the portal and knapsack do work well enough" (because of knapsack's learning environment);
+today's workflow is netfabb, and the hard part is a build that is full: "we have to declare to the customer that
+the order is in a different processed build and will take another day".
+
+| # | finding / request | cause (v0.2) | what the portal does (v0.3) | where |
+|---|---|---|---|---|
+| 1 | Uploading is not possible | (a) The upload page's script imported the 3D view, which needed three.js through an **import map** (an inline script allowed by its hash in the CSP). Where a browser refused it, or three.js did not load, the whole page script stopped: choosing files did nothing. (b) Without WebGL the card of a part threw while being built. (c) Design check and New order shared **one list of at most 20 open files**, failed ones included: after some tries every upload was refused | No import map: the portal serves knapsack's three.js with its imports rewritten (`/vendor/...`), CSP `script-src 'self'`. The 3D view is **optional**: it loads in the background, and a part shows its **picture** when the browser cannot show 3D. **One WebGL context** for all views of a page (the browser's limit of ~16 lost the first views of a large order). Separate lists for Design check and New order ("Order these parts" moves them), failed files do not count, **Remove all**, a clear message at the limit. Tested in Chromium with and without WebGL, desktop and phone | `app.vendor_file`, `part_view.js`, `part_common.js`, `order_new.js` |
+| 2 | The tutorials do not work | The same script failure (the sample part could not load), and the popup message lay over the tutorial page | No popups or tutorial offer on `/tutorial`; the tour works with and without WebGL (all 13 steps checked at 1440, 1280, 1024 and 390 px) | `tutorial.js`, `app.render` |
+| 3 | Buttons overlap | The header kept one line (no wrapping) in a container of 1180 px, but brand, menu, countdown and account need about 1250 px: the menu ran into the countdown at most widths | The header **wraps** instead of overlapping (not sticky on phones), the backend's admin pages are one **Admin ▾** menu, the content is 1280 px wide. An automated test checks every main page at 390, 768, 1024, 1280 and 1440 px for overlapping controls and sideways scrolling | `portal.css`, `tests/e2e/test_layout.py` |
+| 4 | How many orders are where | – | The backend's **process banner**: New · Waiting for print · Planned · Printing · Cooling · Post-processing · Quality check · Ready for pickup · Picked up (30 days), each with its number of **orders, parts and print jobs**, each a link to its orders. **Production** (the backend's start page): the banner, *Needs you* (to check, unread messages, overdue, due soon, finishing steps to tick, QM to do, ready to hand over), *Waiting for print* per material with a **fill meter**, the print jobs in progress and a **board** of the open orders per step (cards with customer, parts, due date, assignee, the next step, flags unread / overdue / split) | `production.pipeline`, `admin/dashboard.html` |
+| 5 | A history: done at the bottom, not handled at the top | – | **Orders**: the open orders first, sorted by process step (new on top) and due date, with a small step bar, the next step and the print jobs per order; below them the **History** (picked up, rejected, cancelled; the latest first). Search by order number, customer, email or Kostenstelle | `admin/orders.html`, `production.sort_open` |
+| 6 | Register every step | – | **Print jobs** with the steps *planned → printing → cooling / unpacking → post-processing → quality check → done*: one button for the next step with what to do, each step **stamped with the operator and the time**, an **undo** of the last step with a reason. Per item the **finishing steps** (unpacked & bead blasted; dyed and vapor smoothed where ordered) are ticked with name and time, one by one or for all parts of the job; the job goes to QM only when every step is ticked, and closes only when every item is passed or failed. The order page shows its steps with date and operator, the next step, its print jobs and a readable history | `production.py`, `admin/build.html`, `admin/order.html` |
+| 7 | We print irregularly, when enough parts justify a build | v0.2 planned builds automatically (full or due) | **No automatic planning.** The operator decides: the fill meter compares the waiting parts' volume with a worthwhile build (Settings ▸ packing: 8 % of the build volume, HP's 8-12 % packing density), with the oldest waiting time and the earliest due date; *Needs you* warns before due dates | `production.waiting_summary` |
+| 8 | knapsack: not now | – | The portal **does not pack** (no batching, layouts, editor or knapsack exports; `packing.py` and the build editor are removed - v0.2 is in the git history). knapsack's rule book stays, **read-only**, for the design check (learning off; `KNAPSACK_LEARN_DIR` points at an unused folder; a test fails if anything would read or write learning data) | `context.Portal`, `tests/test_flow.py` |
+| 9 | Today's netfabb workflow, and a full build | – | **Plan print**: the waiting parts per material (the earliest due date first) with ticks and copies, a live total and fill. **Download for netfabb**: a zip with one STL per part named `<part id>_x<copies>_<material>[_dyed][_smoothed][_LOCKED]_<name>.stl` (a locked orientation is already turned), a `manifest.csv` (order, customer, finish, due date, critical dimensions) and a README; the download is noted on the parts (who, when). **Create the print job** with the parts that fit, with the print date (the countdown) and an email to the customers, or add them to a planned job. **Did not fit**: on the job's page enter the copies that did not fit and press *Move to the next print job* - it is made for the next workday when there is none - and the customers get an email: "the build of <date> is full, so <n> part(s) of your order will be printed in the next build on <date> ... ready around <date>". Orders split over jobs carry a **split** flag; the customer's order page shows each print date and the expected pickup date | `admin/plan.html`, `netfabb.py`, `production.move_copies` |
+
+Data model: `builds` are print jobs (`status` planned … done, `stamps` per state, `created_by`; the v0.2 states of
+an old database are mapped: review / released → planned, packing / failed → cancelled), `order_items.steps` (the
+finishing steps and the netfabb download, with who and when), `uploads.purpose` (order | check). Order states are
+unchanged; `queued` is shown as *Accepted · waiting for print* and `packed` as *Planned for printing*. New emails:
+**planned** and **rescheduled** (editable under Admin ▸ Emails).
+
+Decisions of v0.3 the owner can overrule:
+
+22. Parts that did not fit go to the next planned print job of the material, or to a new one one workday after the
+    full job (same time); the operator can change its date.
+23. The print-date email goes out when a job is made with a date and its box is ticked (ticked by default); the
+    "next build" email when parts move (ticked by default). Changing a job's date emails only when ticked.
+24. "Did not fit" moves the highest copy numbers of the part.
+25. A print job can be cancelled only while planned; its parts go back to waiting. A printing job is never cancelled
+    in the portal (a failed print: undo to planned with a reason, or set the orders by hand).
+26. Post-processing → quality check needs every finishing step ticked; closing the job needs a QM decision for every
+    item in it.
+27. The netfabb file is the part's 3D-view mesh (full resolution, mm, centred on its box) as STL; without one (a very
+    large mesh) the uploaded file itself.
+28. The countdown shows the operator's planned start whenever a planned job has one (the estimate only without).
+29. Up to 20 files per page (New order, Design check), failed ones not counted.

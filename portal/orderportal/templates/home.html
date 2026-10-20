@@ -4,7 +4,7 @@
 <section class="hero">
   <div class="kicker">HP Jet Fusion 5600 · PA12 and TPU</div>
   <h1>Upload your parts, see what to improve, get a quote, and follow them through the print room.</h1>
-  <p class="lead">Every part is checked by knapsack's rule book (HP's process recommendations for the Jet Fusion 5600) the moment you upload it. Paid or approved orders are packed into builds automatically, and you get a quality report after printing.</p>
+  <p class="lead">Every part is checked against HP's process recommendations for the Jet Fusion 5600 the moment you upload it. Accepted orders join the next print job of their material - we print as soon as a build is full enough - and you get a quality report after printing.</p>
   <p>{% if user %}<a class="btn go" href="/orders/new">Start a new order</a> <a class="btn" href="/orders">Your orders</a>{% else %}<a class="btn go" href="/register">Create an account</a> <a class="btn" href="/login">Log in</a>{% endif %}
   <a class="btn" href="/workflow">How it works</a></p>
 </section>
@@ -23,6 +23,6 @@
 <li><b>Upload STEP, STL or 3MF</b>Each part is analysed: size, walls, holes, cavities, warpage risk - and the orientation we will print it in.</li>
 <li><b>Read the suggestions</b>Concrete design advice per material and finish, with the HP source of each rule.</li>
 <li><b>Quote and order</b>Choose material, finish and quantity. Startups pay with TWINT; ETH groups order on their Kostenstelle, approved by the group admin.</li>
-<li><b>Packed, printed, checked</b>Your parts join the next build of their material. Track every step and download the QM report when they are ready.</li>
+<li><b>Planned, printed, checked</b>Your parts join the next print job of their material; you get an email with the print date. Track every step and download the QM report when they are ready.</li>
 </ol>
 {% endblock %}

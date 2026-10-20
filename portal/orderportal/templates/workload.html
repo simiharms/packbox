@@ -2,7 +2,7 @@
 {% block title %}Workload{% endblock %}
 {% block main %}
 <h1>Current workload</h1>
-<p class="lead">Computed from the real queue: parts waiting to be packed, builds planned and in progress, and when a part ordered now would be ready.</p>
+<p class="lead">Computed from the real waiting list: parts waiting for print, print jobs planned and in progress, and when a part ordered now would be ready. We print when a build is full enough.</p>
 <p><span class="placeholder-note">Estimates use placeholder durations until the print service has measured its own.</span></p>
 <div class="grid2">
 {% for m, d in w.materials.items() %}

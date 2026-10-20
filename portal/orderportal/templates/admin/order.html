@@ -1,64 +1,97 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, timeline, sug_list %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, sug_list, flags, build_chip %}
 {% block title %}{{ o.number }} · backend{% endblock %}
 {% block main %}
-<div class="kicker">Order · backend</div>
-<div class="row"><h1>{{ o.number }}</h1><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }}</div></div>
-{{ timeline(o) }}
+{% set na = P.next_action(o) %}{% set jobs = P.order_jobs(o) %}
+<div class="kicker"><a href="/admin/orders">Orders</a> › order</div>
+<div class="row headrow"><div><h1>{{ o.number }} <small class="muted">{{ o.user.name }}</small></h1></div><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }} {{ flags(o, P) }}</div></div>
+
+<ol class="steps stamped" aria-label="Order steps with date and operator">
+{% for r in timeline_rows %}<li class="{{ r.state }}"><span class="sl">{{ r.label }}</span>
+<span class="st">{% if r.at %}{{ r.at|dt('%d.%m. %H:%M') }}{% elif r.state == 'now' %}now{% else %}&nbsp;{% endif %}</span>
+<span class="sb">{{ r.by }}{% if r.note and r.at %}{{ ' · ' if r.by }}{{ r.note }}{% endif %}</span></li>{% endfor %}
+</ol>
+
+<section class="next-box {{ na[1] }}" aria-labelledby="nx"><div class="kicker" id="nx">Next step</div>
+<p class="nx-text">{{ na[0] }}</p>
+<form method="post" action="/admin/orders/{{ o.id }}/action" class="row">{{ csrf_field(csrf) }}
+{% if o.status == 'received' %}<div><label for="cn">Note (for the history; for a rejection: the reason the customer reads)</label><input id="cn" name="note" type="text"></div>
+<div class="auto"><button class="go" name="action" value="check">Mark checked</button> <button class="danger" name="action" value="reject">Reject</button></div>{% endif %}
+{% if o.status == 'qm' %}<div class="auto"><button class="go" name="action" value="qm_done">QM passed → ready for pickup (emails the report)</button></div>{% endif %}
+{% if o.status == 'ready' %}<div><label for="sn">Note (who picked it up)</label><input id="sn" name="note" type="text"></div><div class="auto"><button class="go" name="action" value="ship">Mark picked up</button></div>{% endif %}
+{% if o.status == 'queued' %}<div class="auto"><a class="btn go" href="/admin/plan#{{ o.items[0].material }}">Plan print ›</a></div>{% endif %}
+{% for b, n in jobs if b.status not in ['done'] %}<div class="auto"><a class="btn" href="/admin/builds/{{ b.id }}{{ '#parts' if b.status == 'post_processing' else ('#qm' if b.status == 'qm' else '') }}">Open {{ b.number }} ›</a></div>{% endfor %}
+</form>
+{% if o.check_notes and o.status == 'received' %}<p class="muted"><small>{{ o.check_notes }}</small></p>{% endif %}
+</section>
+
+{% if jobs or o.status in ['queued','packed'] %}
+<h2>Print jobs</h2>
+<div class="scroll"><table><thead><tr><th>Print job</th><th>State</th><th>Print date</th><th>Parts of this order</th></tr></thead><tbody>
+{% for b, n in jobs %}<tr><td><a href="/admin/builds/{{ b.id }}">{{ b.number }}</a>{% if b.reason == 'overflow' %} <span class="chip warn">next build</span>{% endif %}</td><td>{{ build_chip(b.status, BUILD) }}</td>
+<td>{{ P.fmt_day(b.planned_start) if b.planned_start else '–' }}{% if b.printing_at %} · printed {{ b.printing_at|d }}{% endif %}</td>
+<td>{% set ns = namespace(parts=[]) %}{% for it in o.items %}{% for bb, k in P.item_jobs(it) if bb.id == b.id %}{% set ns.parts = ns.parts + ['item ' ~ it.pos ~ ': ' ~ k ~ ' of ' ~ it.qty] %}{% endfor %}{% endfor %}{{ ns.parts|join('; ') }}</td></tr>{% endfor %}
+{% for it in o.items %}{% set free = P.free_copies(it) %}{% if free and o.status in ['queued','packed'] %}<tr class="dim"><td colspan="3">waiting for a print job</td><td>item {{ it.pos }}: {{ free|length }} of {{ it.qty }}</td></tr>{% endif %}{% endfor %}
+</tbody></table></div>{% endif %}
+
 <div class="grid2">
 <div class="card"><h2>Customer</h2>
-<table><tr><th>Name</th><td>{{ o.user.name }} &lt;{{ o.user.email }}&gt;</td></tr><tr><th>Group</th><td>{% if o.group %}<a href="/admin/groups/{{ o.group.id }}">{{ o.group.name }}</a>{% endif %}</td></tr>
-<tr><th>Payment</th><td>{{ o.payment_method }}{% if o.cost_center %} · Kostenstelle {{ o.cost_center }}{% endif %}</td></tr>
+<table><tr><th>Name</th><td>{{ o.user.name }} &lt;{{ o.user.email }}&gt;</td></tr><tr><th>Group</th><td>{% if o.group %}{% if user.role == 'admin' %}<a href="/admin/groups/{{ o.group.id }}">{{ o.group.name }}</a>{% else %}{{ o.group.name }}{% endif %}{% else %}–{% endif %}</td></tr>
+<tr><th>Payment</th><td>{{ 'TWINT' if o.payment_method == 'twint' else 'Kostenstelle' }}{% if o.cost_center %} {{ o.cost_center }}{% if o.cost_center_name %} · {{ o.cost_center_name }}{% endif %}{% endif %}</td></tr>
 <tr><th>Total</th><td>net CHF {{ o.totals.net|chf }} · gross {{ o.totals.gross|chf }}</td></tr>
-<tr><th>Due</th><td>{{ o.due_date|d }}</td></tr><tr><th>Comment</th><td>{{ o.comment or '–' }}</td></tr>
-<tr><th>Check</th><td>{{ o.check_notes or '–' }}</td></tr></table></div>
-<div class="card"><h2>Actions</h2>
-<form method="post" action="/admin/orders/{{ o.id }}/action">{{ csrf_field(csrf) }}
-<div class="field"><label for="note">Note / reason</label><input id="note" name="note" type="text"></div>
-<div class="row">
-{% if o.status == 'received' %}<div class="auto"><button class="go" name="action" value="check">Mark checked</button></div><div class="auto"><button class="danger" name="action" value="reject">Reject</button></div>{% endif %}
-{% if o.status == 'qm' %}<div class="auto"><button class="go" name="action" value="qm_done">QM passed → ready, send report</button></div>{% endif %}
-{% if o.status == 'ready' %}<div class="auto"><button class="go" name="action" value="ship">Mark shipped / picked up</button></div>{% endif %}
-{% if o.status in ['ready','shipped'] %}<div class="auto"><button name="action" value="report">Make the report again</button></div>{% endif %}
-{% if o.status in ['received','checked','queued'] %}<div class="auto"><button class="danger" name="action" value="cancel">Cancel order</button></div>{% endif %}
-{% if user.role == 'admin' and o.payment_method == 'twint' and o.payment_status in ['pending','failed'] %}<div class="auto"><button name="action" value="mark_paid">Mark paid (manual)</button></div>{% endif %}
-</div></form>
+<tr><th>Placed / due</th><td>{{ o.placed_at|dt }} · due <b>{{ o.due_date|d }}</b>{% if o.desired_date %} (asked for {{ o.desired_date|d }}){% endif %}</td></tr><tr><th>Comment</th><td>{{ o.comment or '–' }}</td></tr></table>
 {% if o.report_path %}<p><a href="/orders/{{ o.id }}/report.pdf">QM report (PDF)</a>{% if o.report_sent_at %} · emailed {{ o.report_sent_at|dt }}{% endif %}</p>{% endif %}
-</div></div>
-<div class="grid2">
+</div>
 <div class="card handover"><h2>Handover</h2>
-<p class="muted"><small>Who works on this order and what comes next - so an operator who takes over knows where it stands. The history below lists every step with its operator.</small></p>
+<p class="muted"><small>Who works on this order and what comes next - so whoever takes over knows where it stands. Every step is in the history below with its operator.</small></p>
 <p>Assigned to: <b>{{ o.assignee.name if o.assignee else 'nobody' }}</b></p>
 <form method="post" action="/admin/orders/{{ o.id }}/action" class="row">{{ csrf_field(csrf) }}
 <div><label for="as">Assign</label><select id="as" name="assignee"><option value="0">– nobody –</option>{% for s_ in staff_users %}<option value="{{ s_.id }}" {{ 'selected' if o.assignee_id == s_.id }}>{{ s_.name }}</option>{% endfor %}</select></div>
 <div class="auto"><button name="action" value="assign">Assign</button> <button class="go" name="action" value="take">Take it myself</button></div></form>
 <form method="post" action="/admin/orders/{{ o.id }}/action">{{ csrf_field(csrf) }}
-<div class="field"><label for="ns">Next step / state of the work</label><textarea id="ns" name="note" placeholder="e.g. waiting for the customer's answer about the wall thickness; build B... released">{{ o.next_step }}</textarea></div>
-<button name="action" value="next_step">Save next step</button></form>
-<h3>Set the status by hand</h3>
+<div class="field"><label for="ns">Note for the next operator</label><textarea id="ns" name="note" placeholder="e.g. waiting for the customer's answer about the wall thickness">{{ o.next_step }}</textarea></div>
+<button name="action" value="next_step">Save note</button></form>
+<details class="manual"><summary>Set the status by hand</summary>
 <form method="post" action="/admin/orders/{{ o.id }}/action" class="row">{{ csrf_field(csrf) }}
 <div><label for="st">Status</label><select id="st" name="status">{% for s_ in all_states %}<option value="{{ s_ }}" {{ 'selected' if s_ == o.status }}>{{ STATE[s_] }}</option>{% endfor %}</select></div>
 <div><label for="rs">Reason (required)</label><input id="rs" name="note" type="text" required></div>
 <div class="auto"><button name="action" value="set_status">Set status</button></div></form>
-<p class="muted"><small>Normally the status follows the builds automatically (build buttons on the build page). Setting it here tells the customer (chat line; emails for accepted, ready for pickup, picked up, rejected, cancelled).</small></p>
-</div>
-{% include "chat.html" %}
-</div>
+<p class="muted"><small>Normally the status follows the print jobs. Setting it here tells the customer (chat line; emails for accepted, ready for pickup, picked up, rejected, cancelled).</small></p></details>
+<form method="post" action="/admin/orders/{{ o.id }}/action" class="row more-actions">{{ csrf_field(csrf) }}
+{% if o.status in ['ready','shipped'] %}<div class="auto"><button class="small" name="action" value="report">Make the QM report again</button></div>{% endif %}
+{% if o.status in ['received','checked','queued'] %}<div class="auto"><button class="small danger" name="action" value="cancel">Cancel the order</button></div>{% endif %}
+{% if user.role == 'admin' and o.payment_method == 'twint' and o.payment_status in ['pending','failed'] %}<div class="auto"><button class="small" name="action" value="mark_paid">Mark paid (manual)</button></div>{% endif %}
+</form>
+</div></div>
 
-<h2>Items</h2>
-<div class="scroll"><table><thead><tr><th>#</th><th>Part id</th><th>File</th><th>Material / finish</th><th class="num">Qty</th><th>Goal</th><th>Copies</th><th>Status</th><th>QM</th></tr></thead><tbody>
-{% for it in o.items %}<tr><td>{{ it.pos }}</td><td class="mono">{{ it.part_id }}</td><td><a href="/admin/uploads/{{ it.upload_id }}/file">{{ it.upload.original_name }}</a>{% if it.upload.parts|length > 1 %} (part {{ it.part_index + 1 }}){% endif %}</td>
-<td>{{ it.material }} {{ it.finishes|join('+') }}</td><td class="num">{{ it.qty }}</td><td>{{ it.goal }}{{ ' · holes critical' if it.holes_critical }}{{ ' · grouped' if it.grouped }}</td>
-<td>{% for c in it.copies %}{% if c.placed %}<a href="/admin/builds/{{ c.build_id }}">{{ c.build.number }}</a>#{{ c.copy_no }} {% endif %}{% endfor %}</td><td>{{ status_chip(it.status, STATE) }}</td><td>{{ it.qm_status }}</td></tr>{% endfor %}
-</tbody></table></div>
-{% for it in o.items %}
-<details class="sug" {{ 'open' if loop.first }}><summary>Item {{ it.pos }}: 3D view, analysis and suggestions</summary>
-<div class="itemview"><div><div class="pv-host" data-part-view="/api/uploads/{{ it.upload_id }}/part/{{ it.part_index }}.glb" data-material="{{ it.material }}" data-bar="1" data-finish="raw"{% if it.orientation and it.orientation.locked %} data-r="{{ it.orientation.R|tojson }}"{% endif %}></div></div>
-<div>{% if it.orientation and it.orientation.locked %}<p><span class="chip warn locked-badge">🔒 Orientation locked by the customer</span> (packed upright in it: spins about Z only)</p>{% endif %}
+<h2 id="items">Items</h2>
+{% for it in o.items %}{% set ijobs = P.item_jobs(it) %}{% set finishing = ijobs|selectattr('0.status', 'in', ['post_processing','qm','done'])|list %}
+<div class="card item">
+<div class="row"><div><h3>{{ it.pos }}. {{ it.name }} <small class="muted mono">{{ it.part_id }}</small></h3>
+<p class="muted">{{ it.qty }} pcs · {{ it.material }} · {{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothing')|replace('dyeing','dyeing') or 'no finish' }} · goal {{ it.goal }}{{ ' · holes critical' if it.holes_critical }}{{ ' · keep copies together' if it.grouped }} · <a href="/admin/uploads/{{ it.upload_id }}/file">{{ it.upload.original_name }}</a>{% if it.upload.parts|length > 1 %} (part {{ it.part_index + 1 }}){% endif %}</p></div>
+<div class="auto">{{ status_chip(it.status, STATE) }} <span class="chip {{ {'pass':'ok','fail':'bad'}.get(it.qm_status, '') }}">QM {{ it.qm_status }}</span></div></div>
+<div class="checklist" role="group" aria-label="Steps of item {{ it.pos }}">
+{% if (it.steps or {}).downloaded %}<span class="ck done" title="downloaded for netfabb">↓ netfabb · {{ it.steps.downloaded|stamp }}</span>{% endif %}
+{% for k, label in P.item_steps(it) %}{% set d = (it.steps or {}).get(k) %}
+<form method="post" action="/admin/orders/{{ o.id }}/action" class="ckf">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="step"><input type="hidden" name="item" value="{{ it.id }}"><input type="hidden" name="step" value="{{ k }}"><input type="hidden" name="done" value="{{ '0' if d else '1' }}">
+<button class="ck {{ 'done' if d }}" {{ 'disabled' if not finishing and not d }} title="{{ 'undo' if d else ('tick when done' if finishing else 'after unpacking') }}">{{ '✓' if d else '○' }} {{ label }}{% if d %} <small>{{ d|stamp }}</small>{% endif %}</button></form>{% endfor %}
+{% set mopen = it.plan|selectattr('value', 'none')|list %}
+<span class="ck {{ 'done' if it.plan and not mopen }}">{{ '✓' if it.plan and not mopen else '○' }} Measured {% if it.plan %}{{ it.plan|length - mopen|length }}/{{ it.plan|length }}{% else %}<small>(plan after unpacking)</small>{% endif %}</span>
+<span class="ck {{ 'done' if it.qm_status == 'pass' else ('bad' if it.qm_status == 'fail' else '') }}">{{ '✓' if it.qm_status == 'pass' else ('✕' if it.qm_status == 'fail' else '○') }} QM {{ 'passed' if it.qm_status == 'pass' else ('failed' if it.qm_status == 'fail' else 'open') }}</span>
+</div>
+{% if it.orientation and it.orientation.locked %}<p><span class="chip warn locked-badge">🔒 Orientation locked by the customer</span> - keep this side up in netfabb (the downloaded file is already turned; spinning about Z is fine).</p>{% endif %}
 {% if it.critical_dims %}<p><b>Customer's critical dimensions:</b> {% for d in it.critical_dims %}{{ d.text }} {{ d.nominal }} ± {{ d.tol }} mm{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
-<p class="muted">{{ it.analysis.dims|join(' × ') }} mm · {{ it.analysis.volume_cm3 }} cm³ · classes {{ it.analysis.classes|join(', ') or '–' }} · {{ it.analysis.triangles }} triangles · {{ 'B-rep' if it.analysis.brep else 'mesh' }}{{ ' · not watertight' if not it.analysis.watertight }}</p>
+<details class="sug"><summary>3D view, size and design notes</summary>
+<div class="itemview"><div><div class="pv-host" data-part-view="/api/uploads/{{ it.upload_id }}/part/{{ it.part_index }}.glb" data-material="{{ it.material }}" data-finish="raw"{% set img = ((it.analysis or {}).materials or {}).get(it.material, {}).image %}{% if img %} data-img="/api/uploads/{{ it.upload_id }}/image/{{ img }}"{% endif %}{% if it.orientation and it.orientation.locked %} data-r="{{ it.orientation.R|tojson }}"{% endif %} data-bar="1"></div></div>
+<div><p class="muted">{{ (it.analysis.dims or [])|map('round', 1)|join(' × ') }} mm · {{ it.analysis.volume_cm3 }} cm³ · {{ it.analysis.triangles }} triangles · {{ 'B-rep' if it.analysis.brep else 'mesh' }}{{ ' · not watertight' if not it.analysis.watertight }}</p>
 {{ sug_list(item_sugs(it, True)) }}</div></div></details>
+</div>
 {% endfor %}
-<h2>History</h2>
-<ul class="events">{% for e in events %}<li><time>{{ e.created_at|dt }}</time><span>{{ e.action }}{% if e.user %} · {{ e.user.name }}{% endif %} <span class="muted mono">{{ e.detail|tojson|truncate(160) }}</span></span></li>{% endfor %}</ul>
+
+<div class="grid2">
+{% include "chat.html" %}
+<section class="card" aria-labelledby="hh"><h2 id="hh">History</h2>
+<p class="muted"><small>Every step with its time and who did it (the customer's chat shows the status lines).</small></p>
+<ul class="events">{% for e in events|reverse %}{% set dsc = P.describe(e, o) %}<li><time>{{ e.created_at|dt('%d.%m. %H:%M') }}</time><span><b>{{ dsc[0] }}</b>{% if dsc[1] %} · {{ dsc[1] }}{% endif %} <span class="muted">{{ e.user.name if e.user else 'system' }}</span></span></li>{% endfor %}</ul>
+</section></div>
 {% endblock %}
 {% block scripts %}<script src="/static/chat.js" type="module"></script><script src="/static/order_page.js" type="module"></script>{% endblock %}

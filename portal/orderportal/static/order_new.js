@@ -2,10 +2,24 @@
 //  - order mode (/orders/new): the parts as a list with their 3D view (turning; drag / zoom), material, finish with
 //    its preview, quantity, critical dimensions, only the issues that could occur (warnings, short), live quote,
 //    payment (TWINT or a Kostenstelle checked against ETH's list), place the order;
-//  - check mode (/design-check): the full design feedback of knapsack's rule book, without prices - a playground.
+//  - check mode (/design-check): the full design feedback of the rule book (HP's recommendations), no prices - a playground.
 // Every text from the server or the user goes through textContent (no HTML injection).
 import { api, csrf } from './portal.js';
-import { mountPart, finishBar } from './part_view.js';
+import { finishBar, stillView } from './part_common.js';
+
+// the 3D view is optional: the module (three.js) loads in the background; a card shows its part's picture when the
+// browser cannot show 3D or the module fails - ordering never depends on it
+const view3d = import('./part_view.js').catch((e) => { console.warn('3D view not loaded, showing pictures:', e); return null; });
+// a viewer that exists at once and forwards calls to the real one when it is mounted
+function lazyViewer(promise) {
+  let real = null; const queue = [];
+  promise.then((v) => { real = v; for (const [k, a] of queue.splice(0)) v[k](...a); }).catch((e) => console.warn(e));
+  const call = (k) => (...a) => { if (real) return real[k](...a); queue.push([k, a]); return undefined; };
+  return { setFinish: call('setFinish'), setMaterial: call('setMaterial'), setRotation: call('setRotation'), turn: call('turn'),
+    pickFace: call('pickFace'), fit: call('fit'), dispose: call('dispose'),
+    getRotation: () => (real ? real.getRotation() : null), ready: promise,
+    get supported() { return real ? real.supported !== false : null; } };
+}
 
 const data = JSON.parse(document.getElementById('order-data').textContent);
 const MODE = data.mode || 'order';
@@ -39,7 +53,7 @@ async function uploadFile(f) {
   const card = el('div', { class: 'part' }, el('div', { class: 'pic' }, el('span', { class: 'muted', text: 'uploading…' })),
     el('div', { class: 'body' }, el('h3', { text: f.name }), el('progress', {})));
   partsEl.append(card);
-  const fd = new FormData(); fd.append('file', f);
+  const fd = new FormData(); fd.append('file', f); fd.append('purpose', MODE === 'check' ? 'check' : 'order');
   try {
     const r = await fetch('/api/uploads', { method: 'POST', body: fd, headers: { 'X-CSRF-Token': csrf(), Accept: 'application/json' }, credentials: 'same-origin' });
     const d = await r.json().catch(() => ({}));
@@ -54,9 +68,17 @@ async function uploadFile(f) {
 function track(u) {
   uploads.set(u.id, u);
   render(u);
+  updateCount();
   if (u.status === 'pending' || u.status === 'analysing') setTimeout(() => poll(u.id), 1500);
 }
-async function poll(id) { try { track(await api(`/api/uploads/${id}`)); } catch (e) { setTimeout(() => poll(id), 4000); } }
+const removed = new Set();
+async function poll(id) {
+  if (removed.has(id)) return;
+  try { const u = await api(`/api/uploads/${id}`); if (!removed.has(id)) track(u); } catch (e) {
+    if (/not found|404/i.test(e.message)) return;               // removed meanwhile
+    setTimeout(() => poll(id), 4000);
+  }
+}
 
 // ---------------------------------------------------------------- cards
 function render(u) {
@@ -79,7 +101,7 @@ function removeBtn(u) {
   if (MODE === 'tutorial') return null;
   return el('button', { class: 'small link', type: 'button', text: 'Remove', onclick: async () => {
     try { await api(`/api/uploads/${u.id}`, { method: 'DELETE' }); } catch (e) { /* already gone */ }
-    uploads.delete(u.id);
+    removed.add(u.id); uploads.delete(u.id);
     [...lines.keys()].filter((k) => k.startsWith(`${u.id}:`)).forEach((k) => { lines.delete(k); viewers.get(k)?.dispose(); viewers.delete(k); });
     document.getElementById(`up-${u.id}`)?.remove(); updateCount(); scheduleQuote();
   } });
@@ -87,6 +109,8 @@ function removeBtn(u) {
 function updateCount() {
   const n = document.getElementById('part-count');
   if (n) { const k = [...uploads.values()].reduce((a, u) => a + (u.parts || []).length, 0); n.textContent = k ? `${k} part${k > 1 ? 's' : ''}` : ''; }
+  const c = document.getElementById('clear-all');
+  if (c) c.hidden = !uploads.size || MODE === 'tutorial';
 }
 function facts(p) {
   const dims = (p.dims || []).map((x) => Math.round(x)).join(' × ');
@@ -98,12 +122,17 @@ function viewerBox(u, p, i, key, s, orient = false, onRotate = null) {
   pic.append(stage);
   const cap = el('small', { class: 'muted look' });
   const R0 = orient ? (s.orientation?.R || (p.materials[s.material] || {}).R || null) : null;
-  const v = mountPart(stage, u.glb ? u.glb(i) : `/api/uploads/${u.id}/part/${i}.glb`, { material: s.material, finish: previewKey(s.finishes),
-    orient: !!R0, R: R0, onRotate,
-    onLook: (t) => { cap.textContent = `${t} - illustration`; },
-    onError: () => { const m = p.materials[s.material] || {}; if (m.image) stage.replaceChildren(el('img', { src: imgUrl(u, m.image), alt: p.name })); } });
+  const m0 = p.materials[s.material] || {};
+  const o = { material: s.material, finish: previewKey(s.finishes), orient: !!R0, R: R0, onRotate, alt: p.name,
+    img: m0.image ? imgUrl(u, m0.image) : null, onLook: (t) => { cap.textContent = `${t} - illustration`; } };
+  const url = u.glb ? u.glb(i) : `/api/uploads/${u.id}/part/${i}.glb`;
+  const v = lazyViewer(view3d.then((mod) => {
+    try { return mod ? mod.mountPart(stage, url, o) : stillView(stage, o); } catch (e) { console.warn(e); return stillView(stage, o); }
+  }));
   viewers.set(key, v);
-  pic.append(el('div', { class: 'viewtools' }, el('small', { class: 'muted', text: 'drag to turn · scroll to zoom · double-click: fit' })), cap);
+  const hint = el('div', { class: 'viewtools' }, el('small', { class: 'muted', text: 'drag to turn · scroll to zoom · double-click: fit' }));
+  v.ready.then((real) => { if (real && real.supported === false) hint.remove(); });
+  pic.append(hint, cap);
   return pic;
 }
 function issueRows(p, material, finishes, full) {
@@ -132,7 +161,7 @@ function lockIcon(closed) {
   return svg;
 }
 
-// the customer's orientation: turn the part (90° steps or a face down) and lock it; knapsack keeps that side up
+// the customer's orientation: turn the part (90° steps or a face down) and lock it; that side stays up in the build
 function orientTools(u, p, i, key, s, onChange) {
   const v = () => viewers.get(key);
   const note = el('small', { class: 'muted orient-note' });
@@ -155,14 +184,21 @@ function orientTools(u, p, i, key, s, onChange) {
       onclick: () => { if (!s.orientation?.locked) { v().pickFace(true); note.textContent = 'Click the face that should lie on the build plate.'; } } }),
     lockBtn, ruleBtn, note);
   lockBtn.addEventListener('click', () => {
-    if (s.orientation?.locked) { s.orientation = null; s.custom = v().getRotation(); }
-    else { s.orientation = { R: v().getRotation(), locked: true }; }
+    const R = v().getRotation();
+    if (!R) return;                                        // the view is still loading
+    if (s.orientation?.locked) { s.orientation = null; s.custom = R; }
+    else { s.orientation = { R, locked: true }; }
     paint(); onChange();
   });
   ruleBtn.addEventListener('click', () => {
     s.orientation = null; s.custom = null; v().setRotation((p.materials[s.material] || {}).R); paint(); onChange();
   });
   paint();
+  v().ready.then((real) => {
+    if (real && real.supported === false) {
+      tools.replaceChildren(el('small', { class: 'muted orient-note', text: 'Turning the part needs the 3D view, which this browser cannot show. We print it in the orientation our rule book picks; tell us in the comment if one side must face up.' }));
+    }
+  });
   return { el: tools, rotated: (R) => { s.custom = R; if (s.orientation?.locked) s.orientation = null; paint(); onChange(); }, paint };
 }
 
@@ -389,6 +425,21 @@ if (MODE === 'tutorial') {
   input.disabled = true;
 }
 const take = (files) => { if (sumEl) sumEl.hidden = false; [...files].forEach(uploadFile); };
+// Remove all: the page's uploads that are not in an order
+const clearBtn = document.getElementById('clear-all');
+if (clearBtn) clearBtn.addEventListener('click', async () => {
+  if (!uploads.size || !confirm('Remove all parts from this page?')) return;
+  try { await api('/api/uploads/clear', { json: { purpose: MODE === 'check' ? 'check' : 'order' } }); } catch (e) { errEl && (errEl.textContent = e.message, errEl.hidden = false); return; }
+  for (const k of [...viewers.keys()]) { viewers.get(k)?.dispose(); viewers.delete(k); }
+  for (const id of uploads.keys()) removed.add(id);
+  uploads.clear(); lines.clear(); partsEl.replaceChildren(); updateCount(); scheduleQuote();
+});
+// Design check -> order: the checked parts move to the order page
+const toOrder = document.getElementById('to-order');
+if (toOrder) toOrder.addEventListener('click', async () => {
+  try { await api('/api/uploads/to-order', { method: 'POST' }); } catch (e) { /* the order page is empty then */ }
+  location.href = '/orders/new';
+});
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (MODE !== 'tutorial') take(e.dataTransfer.files); });

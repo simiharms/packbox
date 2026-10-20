@@ -1,0 +1,56 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field, fill_meter, status_chip, pay_chip %}
+{% block title %}Plan print · backend{% endblock %}
+{% block main %}
+<div class="kicker">Backend</div>
+<h1>Plan print</h1>
+<p class="lead">Tick the waiting parts for the next build, download them for netfabb, then make the print job. Parts that do not fit the build after packing: on the print job's page, move them to the next print job - their customers get an email with the new date.</p>
+<ol class="howto"><li><b>Tick</b> the parts (the oldest due date is on top).</li><li><b>Download for netfabb</b> (zip: one STL per part, the copies and the finish in the file name, a manifest).</li><li>Pack in netfabb, then <b>Create the print job</b> with the parts that fit.</li><li>Did not fit? <b>Move them to the next print job</b> on the job's page.</li></ol>
+
+{% for m, rows in waiting.items() %}{% set d = summary[m] %}
+<section class="card plan-mat" id="{{ m }}" aria-labelledby="h{{ m }}">
+<div class="row"><div><h2 id="h{{ m }}">{{ m }} <span class="muted">waiting: {{ d.parts }} part{{ 's' if d.parts != 1 }} · {{ d.orders }} order{{ 's' if d.orders != 1 }}</span></h2></div>
+<div class="auto">{% if d.planned_jobs %}<small class="muted">Planned: {% for b in d.planned_jobs %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a>{{ ' ' ~ P.fmt_day(b.planned_start) if b.planned_start }} ({{ b.n_copies }}){{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}</div></div>
+{% if not rows %}<p class="muted">No {{ m }} part is waiting for print.</p>{% else %}
+<form method="post" action="/admin/plan" class="planform" data-worth="{{ worth }}">{{ csrf_field(csrf) }}<input type="hidden" name="material" value="{{ m }}">
+<div class="fillrow"><div class="grow"><label>All waiting {{ m }} parts</label>{{ fill_meter(d.fill) }}</div>
+<div class="grow"><label>Ticked</label><div class="fill sel-fill" data-sel-fill><span class="bar"><i class="w0"></i></span><span class="pct">0 %</span></div></div>
+<div class="auto sel-sum" aria-live="polite"><b data-sel-n>0</b> parts · <span data-sel-v>0</span> cm³</div></div>
+<p class="muted"><small>100 % = {{ '%.0f'|format(worth) }} cm³ of parts, the volume that makes a build worth printing (Settings ▸ packing). Parts packed in netfabb usually reach 8-12 % of the build volume.</small></p>
+<div class="selbar"><button type="button" class="small" data-sel="all">Tick all</button> <button type="button" class="small" data-sel="due">Tick the due ones (≤ {{ 3 }} days)</button> <button type="button" class="small" data-sel="none">Untick all</button></div>
+<div class="scroll"><table class="plantable">
+<thead><tr><th><span class="sr">Tick</span></th><th>Part</th><th>Order · customer</th><th>Finish</th><th class="num">Copies</th><th class="num">cm³</th><th>Due</th><th>Waiting</th></tr></thead><tbody>
+{% for it, free in rows %}{% set o = it.order %}
+<tr data-vol="{{ it.volume_cm3 }}" data-due="{{ (o.due_date - now()).days }}">
+<td><input type="checkbox" name="sel" value="{{ it.id }}" id="s{{ it.id }}" aria-label="tick {{ it.part_id }}"></td>
+<td><label for="s{{ it.id }}" class="pname"><b class="mono">{{ it.part_id }}</b> {{ it.name|truncate(34) }}</label>
+{% if (it.orientation or {}).locked %}<span class="chip warn">🔒 locked</span>{% endif %}{% if it.grouped %} <span class="chip">keep together</span>{% endif %}
+{% if (it.steps or {}).downloaded %}<br><small class="muted">↓ downloaded {{ it.steps.downloaded|stamp }}</small>{% endif %}</td>
+<td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a><br><small class="muted">{{ o.user.name }}</small></td>
+<td>{{ it.finishes|join(' + ')|replace('vapor_smoothing','smoothed')|replace('dyeing','dyed') or '–' }}</td>
+<td class="num"><input type="number" name="n_{{ it.id }}" value="{{ free|length }}" min="0" max="{{ free|length }}" class="ncopies" aria-label="copies of {{ it.part_id }}"> <small class="muted">/ {{ it.qty }}</small></td>
+<td class="num">{{ '%.1f'|format(it.volume_cm3) }}</td>
+<td class="{{ 'bad-line' if o.due_date < now() else ('warn-line' if (o.due_date - now()).days < 3) }}">{{ o.due_date|d }}</td>
+<td>{{ ((now() - (o.accepted_at or o.placed_at)).total_seconds() / 86400)|round(0)|int }} d</td></tr>
+{% endfor %}</tbody></table></div>
+<div class="plan-actions">
+<div class="pa-dl"><button name="action" value="zip" class="primary">↓ Download for netfabb (.zip)</button>
+<p class="muted"><small>One STL per ticked part, named <code>part-id_xCopies_material_finish_name.stl</code>, with manifest.csv. The download is noted on the parts (who, when).</small></p></div>
+<div class="pa-job"><div class="row">
+<div><label for="t{{ m }}">Print job</label><select id="t{{ m }}" name="target"><option value="new">New print job</option>{% for b in d.planned_jobs %}<option value="{{ b.id }}">Add to {{ b.number }}{{ ' (' ~ P.fmt_day(b.planned_start) ~ ')' if b.planned_start }}</option>{% endfor %}</select></div>
+<div><label for="ps{{ m }}">Print start</label><input id="ps{{ m }}" type="datetime-local" name="start" value="{{ default_start }}"></div>
+</div>
+<label class="check"><input type="checkbox" name="notify" value="1" checked> Email the customers their print date</label>
+<p><button name="action" value="create" class="go">Create the print job with the ticked parts</button></p></div>
+</div>
+</form>{% endif %}
+</section>
+{% endfor %}
+
+{% if new_orders %}
+<section class="card" aria-labelledby="hn"><h2 id="hn">New, not accepted yet <span class="muted">{{ new_orders|length }}</span></h2>
+<p class="muted"><small>These orders cannot go into a print job yet: check them or wait for the payment / approval.</small></p>
+<div class="scroll"><table><thead><tr><th>Order</th><th>Customer</th><th>Parts</th><th>Status</th><th>Payment</th><th>Next</th></tr></thead><tbody>
+{% for o in new_orders %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td><td>{% for it in o.items %}{{ it.qty }}× {{ it.material }}{{ ', ' if not loop.last }}{% endfor %}</td><td>{{ status_chip(o.status, STATE) }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td class="muted">{{ P.next_action(o)[0] }}</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+{% endblock %}
+{% block scripts %}<script src="/static/plan.js" type="module"></script>{% endblock %}

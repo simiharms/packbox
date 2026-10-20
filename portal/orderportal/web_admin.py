@@ -1,20 +1,22 @@
-"""the backend for operators and admins: dashboard, orders, builds (review, layout editor, release, states, exports),
-QM, groups, users, prices, materials / finishes, settings, popup messages, accounting, audit log"""
+"""the backend for operators and admins: the production overview, orders (open first, history below), Plan print
+(waiting parts -> netfabb download -> print job), print jobs with their steps, QM, groups, users, prices, materials /
+finishes, settings, popup messages, accounting, audit log"""
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import FileResponse, Response
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
-from . import accounting, catalog, packing, services, workload
+from . import accounting, catalog, production, services, workload
 from .app import Ctx, HTTPError, csrf_ctx, get_ctx, redirect, render
-from .models import (ROLES, AuditLog, Build, BuildCopy, Group, Job, Membership, Order, OrderItem, Popup, PopupSeen,
-                     QMRecord, User, now, ORDER_STATES, BUILD_STATES)
+from .models import (ROLES, AuditLog, Build, Group, Job, Order, OrderItem, Popup, PopupSeen, QMRecord, User, now,
+                     ORDER_STATES, BUILD_STATES)
 
 router = APIRouter(prefix="/admin")
 
@@ -23,46 +25,82 @@ def staff(c: Ctx, admin=False):
     return c.need_staff(admin)
 
 
+def unread_orders(db, limit=50):
+    from .models import Message
+    return db.scalars(select(Order).where(Order.messages.any((Message.read_by_staff.is_(False)) &
+                                                             (Message.author_id.is_not(None))))
+                      .order_by(Order.id.desc()).limit(limit)).all()
+
+
 @router.get("")
 def dashboard(c: Ctx = Depends(get_ctx)):
-    staff(c)
-    counts = dict(c.db.execute(select(Order.status, func.count()).group_by(Order.status)).all())
-    bcounts = dict(c.db.execute(select(Build.status, func.count()).group_by(Build.status)).all())
-    jobs = c.db.scalars(select(Job).order_by(Job.id.desc()).limit(12)).all()
-    to_check = c.db.scalars(select(Order).where(Order.status == "received").order_by(Order.id)).all()
-    from .models import Message
-    unread = c.db.scalars(select(Order).where(Order.messages.any((Message.read_by_staff.is_(False)) &
-                                                                  (Message.author_id.is_not(None))))
-                          .order_by(Order.id.desc()).limit(20)).all()
-    me = c.need_user()
-    mine = c.db.scalars(select(Order).where(Order.assignee_id == me.id, Order.status.notin_(
-        ("shipped", "rejected", "cancelled"))).order_by(Order.due_date)).all()
-    return render(c, "admin/dashboard.html", counts=counts, bcounts=bcounts, jobs=jobs, to_check=to_check,
-                  unread=unread, mine=mine,
-                  w=workload.compute(c.db), states=ORDER_STATES, bstates=BUILD_STATES)
+    """the production overview: the steps with their counts, what needs an operator, the waiting parts per
+    material, the print jobs, and the open orders as a board"""
+    me = staff(c)
+    db = c.db
+    open_orders = production.sort_open(db.scalars(select(Order).where(Order.status.in_(production.OPEN_STATES))).all())
+    unread = unread_orders(db)
+    to_check = [o for o in open_orders if o.status == "received" and production.next_action(o)[1] == "you"]
+    overdue = [o for o in open_orders if o.due_date < now() and o.status not in ("ready",)]
+    pk = catalog.get(db, "packing")
+    soon = [o for o in open_orders if o not in overdue and o.status in ("queued", "packed")
+            and o.due_date < now() + timedelta(days=float(pk.get("due_margin_days", 1.0)) + 2)]
+    jobs = db.scalars(select(Build).where(Build.status.in_(("planned", "printing", "cooling", "post_processing", "qm")))
+                      .order_by(Build.planned_start.is_(None), Build.planned_start, Build.id)).all()
+    board = {k: [] for k, _, _ in production.PIPELINE if k != "done"}
+    for o in open_orders:
+        board.setdefault(production.STEP_OF.get(o.status, "new"), []).append(o)
+    mine = [o for o in open_orders if o.assignee_id == me.id]
+    recent_jobs = db.scalars(select(Job).order_by(Job.id.desc()).limit(10)).all()
+    failed_jobs = db.scalar(select(func.count()).select_from(Job).where(Job.status == "failed")) or 0
+    return render(c, "admin/dashboard.html", pipe=production.pipeline(db), unread=unread, to_check=to_check,
+                  overdue=overdue, soon=soon, waiting=production.waiting_summary(db), jobs=jobs, board=board,
+                  mine=mine, P=production, recent_jobs=recent_jobs, failed_jobs=failed_jobs,
+                  ready=[o for o in open_orders if o.status == "ready"],
+                  finishing=[b for b in jobs if b.status == "post_processing"],
+                  qm_jobs=[b for b in jobs if b.status == "qm"])
 
 
 # ------------------------------------------------------------------ orders
 @router.get("/orders")
-def orders(c: Ctx = Depends(get_ctx), status: str = "", material: str = "", group: int = 0, mine: int = 0,
-           unread: int = 0):
+def orders(c: Ctx = Depends(get_ctx), step: str = "", status: str = "", material: str = "", group: int = 0,
+           mine: int = 0, unread: int = 0, q: str = "", history: int = 0):
+    """open orders on top (the earliest step first: not handled yet at the top), the history below"""
     u = staff(c)
-    q = select(Order).order_by(Order.id.desc())
+    db = c.db
+    s_ = select(Order)
     if mine:
-        q = q.where(Order.assignee_id == u.id)
+        s_ = s_.where(Order.assignee_id == u.id)
     if unread:
-        from .models import Message
-        q = q.where(Order.messages.any((Message.read_by_staff.is_(False)) & (Message.internal.is_(False))))
+        ids = [o.id for o in unread_orders(db, 500)]
+        s_ = s_.where(Order.id.in_(ids or [-1]))
     if status:
-        q = q.where(Order.status == status)
+        s_ = s_.where(Order.status == status)
+    if step:
+        states = next((st for k, _, st in production.PIPELINE if k == step), ())
+        s_ = s_.where(Order.status.in_(states))
     if group:
-        q = q.where(Order.group_id == group)
+        s_ = s_.where(Order.group_id == group)
     if material:
-        q = q.where(Order.items.any(OrderItem.material == material))
-    rows = c.db.scalars(q.limit(300)).all()
-    groups = c.db.scalars(select(Group).order_by(Group.name)).all()
-    return render(c, "admin/orders.html", orders=rows, status=status, material=material, group=group, groups=groups,
-                  mine=mine, unread=unread,
+        s_ = s_.where(Order.items.any(OrderItem.material == material))
+    if q.strip():
+        t = f"%{q.strip()}%"
+        num = re.sub(r"[^0-9]", "", q)
+        conds = [Order.number.ilike(t), Order.user.has(User.name.ilike(t)), Order.user.has(User.email.ilike(t)),
+                 Order.cost_center.ilike(t)]
+        if num:
+            conds.append(Order.number.ilike(f"%{num[-5:]}%"))
+        s_ = s_.where(or_(*conds))
+    rows = db.scalars(s_.order_by(Order.id.desc()).limit(2000)).all()
+    open_ = production.sort_open([o for o in rows if o.status in production.OPEN_STATES])
+    done = sorted([o for o in rows if o.status not in production.OPEN_STATES],
+                  key=lambda o: o.shipped_at or o.cancelled_at or o.ready_at or o.placed_at, reverse=True)
+    limit = None if history else 50
+    groups = db.scalars(select(Group).order_by(Group.name)).all()
+    return render(c, "admin/orders.html", open_orders=open_, done=done[:limit] if limit else done, n_done=len(done),
+                  step=step, status=status, material=material, group=group, groups=groups, mine=mine, unread=unread,
+                  q=q, history=history, pipe=production.pipeline(db), P=production,
+                  unread_ids={o.id for o in unread_orders(db, 500)},
                   states=list(ORDER_STATES) + ["rejected", "cancelled"])
 
 
@@ -72,20 +110,24 @@ def order(oid: int, c: Ctx = Depends(get_ctx)):
     o = c.db.get(Order, oid)
     if o is None:
         raise HTTPError(404, "Order not found.")
-    events = c.db.scalars(select(AuditLog).where(AuditLog.target == o.number).order_by(AuditLog.id)).all()
+    events = production.order_events(c.db, o)
     staff_users = c.db.scalars(select(User).where(User.role.in_(("operator", "admin")), User.active.is_(True))
                                .order_by(User.name)).all()
-    return render(c, "admin/order.html", o=o, events=events, staff_users=staff_users,
+    planned = c.db.scalars(select(Build).where(Build.status == "planned").order_by(Build.planned_start, Build.id)).all()
+    return render(c, "admin/order.html", o=o, events=events, staff_users=staff_users, P=production,
+                  timeline_rows=production.order_timeline(c.db, o, events), planned_jobs=planned,
                   all_states=list(ORDER_STATES) + ["rejected", "cancelled"])
 
 
 @router.post("/orders/{oid}/action")
 def order_action(oid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), note: str = Form(""),
-                 assignee: int = Form(0), status: str = Form("")):
+                 assignee: int = Form(0), status: str = Form(""), item: int = Form(0), step: str = Form(""),
+                 done: str = Form(""), back: str = Form("")):
     u = staff(c)
     o = c.db.get(Order, oid)
     if o is None:
         raise HTTPError(404, "Order not found.")
+    to = back if back.startswith("/admin/") else f"/admin/orders/{oid}"
     try:
         if action == "check":
             services.manual_check(c.db, o, u, True, note, c.ip)
@@ -110,6 +152,11 @@ def order_action(oid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), n
             services.set_status(c.db, o, status, u, note, c.ip)
         elif action == "report":
             services.enqueue(c.db, "report", ref=o.id, send=False)
+        elif action == "step":
+            it = c.db.get(OrderItem, item)
+            if it is None or it.order_id != o.id:
+                raise HTTPError(400, "unknown item")
+            production.mark_step(c.db, it, step, u, done == "1", c.ip)
         elif action == "mark_paid" and u.role == "admin":
             if o.payment_method != "twint" or o.payment_status == "paid":
                 raise services.Refused("not a pending TWINT order")
@@ -119,10 +166,10 @@ def order_action(oid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), n
         else:
             raise HTTPError(400, "unknown action")
     except services.Refused as ex:
-        return redirect(f"/admin/orders/{oid}", str(ex), "bad")
+        return redirect(to, str(ex), "bad")
     c.db.commit()
     workload.invalidate()
-    return redirect(f"/admin/orders/{oid}", "Done.")
+    return redirect(to, "Saved.")
 
 
 @router.get("/uploads/{uid}/file")
@@ -136,35 +183,121 @@ def upload_file(uid: int, c: Ctx = Depends(get_ctx)):
                         filename=up.original_name)
 
 
-# ------------------------------------------------------------------ builds
-@router.get("/builds")
-def builds(c: Ctx = Depends(get_ctx), status: str = ""):
+# ------------------------------------------------------------------ Plan print (netfabb)
+@router.get("/plan")
+def plan_page(c: Ctx = Depends(get_ctx)):
+    """the parts waiting for print per material: tick them, download them for netfabb, make the print job"""
     staff(c)
-    q = select(Build).order_by(Build.id.desc())
+    db = c.db
+    planned = db.scalars(select(Build).where(Build.status == "planned")
+                         .order_by(Build.planned_start.is_(None), Build.planned_start, Build.id)).all()
+    return render(c, "admin/plan.html", waiting={m: production.waiting(db, m) for m in catalog.MATERIALS},
+                  summary=production.waiting_summary(db), planned=planned, new_orders=production.not_accepted(db),
+                  P=production, worth=production.worth_cm3(db), default_start=default_start())
+
+
+def default_start():
+    """the next workday at 08:00 local time (the form's default)"""
+    from .app import local
+    t = local(now()) + timedelta(days=1)
+    while t.weekday() >= 5:
+        t += timedelta(days=1)
+    return t.strftime("%Y-%m-%dT08:00")
+
+
+def parse_start(start):
+    from .app import to_utc
+    if not start:
+        return None
+    try:
+        return to_utc(datetime.strptime(start[:16], "%Y-%m-%dT%H:%M"))
+    except ValueError:
+        raise services.Refused("Date and time expected for the print start.")
+
+
+def selection(form, db, material):
+    """the ticked parts of a Plan print form: [(item, [copy numbers])]"""
+    pairs = []
+    for iid in form.getlist("sel"):
+        if not str(iid).isdigit():
+            continue
+        n = str(form.get(f"n_{iid}") or "0").strip()
+        pairs.append((int(iid), int(n) if n.isdigit() else 0))
+    return production.parse_picks(db, material, pairs)
+
+
+@router.post("/plan")
+async def plan_action(request: Request, c: Ctx = Depends(csrf_ctx)):
+    u = staff(c)
+    form = await request.form()
+    material = str(form.get("material") or "")
+    action = str(form.get("action") or "")
+    if material not in catalog.MATERIALS:
+        raise HTTPError(400, "bad material")
+    try:
+        picks = selection(form, c.db, material)
+        if not picks:
+            raise services.Refused("Tick the parts first.")
+        if action == "zip":
+            return parts_zip(c, u, picks, f"Plan print {material}")
+        start = parse_start(str(form.get("start") or ""))
+        notify = bool(form.get("notify"))
+        target = str(form.get("target") or "new")
+        if action == "create" and target != "new":
+            b = c.db.get(Build, int(target)) if target.isdigit() else None
+            if b is None:
+                raise services.Refused("Choose a planned print job.")
+            production.add_to_job(c.db, b, picks, u, notify=notify, ip=c.ip)
+            if start and not b.planned_start:
+                production.set_planned_start(c.db, b, start, u, ip=c.ip)
+        elif action == "create":
+            b = production.create_job(c.db, material, picks, u, planned_start=start, notify=notify, ip=c.ip)
+        else:
+            raise HTTPError(400, "unknown action")
+    except services.Refused as ex:
+        return redirect(f"/admin/plan#{material}", str(ex), "bad")
+    c.db.commit()
+    workload.invalidate()
+    return redirect(f"/admin/builds/{b.id}", f"Print job {b.number}: {b.n_copies} parts. Parts that do not fit the "
+                                             f"build: move them to the next print job below.")
+
+
+def parts_zip(c, u, picks, title):
+    from . import netfabb
+    pairs = [(it, len(cs)) for it, cs in picks]
+    data, missing = netfabb.make_zip(c.portal.cfg.data_dir, pairs, title=title, made_by=u.name)
+    for it, _ in pairs:
+        production.mark_step(c.db, it, "downloaded", u, True, c.ip)
+    services.audit(c.db, u, "parts.downloaded", title, c.ip, items=len(pairs), missing=missing,
+                   parts=[it.part_id for it, _ in pairs])
+    c.db.commit()
+    stamp_ = now().strftime("%Y%m%d-%H%M")
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", title)
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}_{stamp_}.zip"'})
+
+
+# ------------------------------------------------------------------ print jobs
+@router.get("/builds")
+def builds(c: Ctx = Depends(get_ctx), status: str = "", history: int = 0):
+    staff(c)
+    q = select(Build)
     if status:
         q = q.where(Build.status == status)
-    rows = c.db.scalars(q.limit(200)).all()
-    queues = {m: packing.queue(c.db, m) for m in catalog.MATERIALS}
-    return render(c, "admin/builds.html", builds=rows, status=status, queues=queues,
-                  pk=catalog.get(c.db, "packing"), vb=packing.box_volume_cm3(catalog.get(c.db, "packing")))
-
-
-@router.post("/builds/plan")
-def plan(c: Ctx = Depends(csrf_ctx), material: str = Form(""), force: str = Form("")):
-    u = staff(c)
-    if material and material not in catalog.MATERIALS:
-        raise HTTPError(400, "bad material")
-    services.enqueue(c.db, "plan", ref=f"manual-{material or 'all'}-{secrets.token_hex(2)}", material=material or None,
-                     force=bool(force))
-    services.audit(c.db, u, "build.plan_requested", material or "all", c.ip, force=bool(force))
-    c.db.commit()
-    return redirect("/admin/builds", "Planning started - the worker packs the build in the background.")
+    rows = c.db.scalars(q.order_by(Build.id.desc()).limit(1000)).all()
+    active = sorted([b for b in rows if b.status in ("planned", "printing", "cooling", "post_processing", "qm")],
+                    key=lambda b: (BUILD_STATES.index(b.status) * -1, b.planned_start or b.created_at, b.id))
+    done = [b for b in rows if b.status not in ("planned", "printing", "cooling", "post_processing", "qm")]
+    counts = dict(c.db.execute(select(Build.status, func.count()).group_by(Build.status)).all())
+    return render(c, "admin/builds.html", active=active, done=done if history else done[:30], n_done=len(done),
+                  status=status, counts=counts, P=production, history=history,
+                  summary=production.waiting_summary(c.db))
 
 
 def get_build(c, bid):
     b = c.db.get(Build, bid)
     if b is None:
-        raise HTTPError(404, "Build not found.")
+        raise HTTPError(404, "Print job not found.")
     return b
 
 
@@ -172,111 +305,85 @@ def get_build(c, bid):
 def build(bid: int, c: Ctx = Depends(get_ctx)):
     staff(c)
     b = get_build(c, bid)
-    orders = services.orders_of_build(c.db, b)
+    orders = production.orders_of(c.db, b)
     recs = c.db.scalars(select(QMRecord).where(QMRecord.build_id == b.id).order_by(QMRecord.id)).all()
     if b.status in ("post_processing", "qm", "done"):
         from . import qm
         made = False
-        for it in {cp.item.id: cp.item for cp in b.copies if cp.placed}.values():
+        for it in {cp.item.id: cp.item for cp in b.placed_copies}.values():
             if not it.plan:
                 qm.make_plan(c.db, it)
                 made = True
         if made:
             c.db.commit()
-    return render(c, "admin/build.html", b=b, orders=orders, recs=recs, S=b.summary or {},
-                  nxt=services.BUILD_NEXT.get(b.status))
-
-
-@router.get("/builds/{bid}/layout.json")
-def build_layout(bid: int, c: Ctx = Depends(get_ctx)):
-    staff(c)
-    b = get_build(c, bid)
-    names = {}
-    for cp in b.copies:
-        if cp.placed:
-            names[cp.knapsack_name] = dict(order=cp.item.order.number, item=cp.item.pos, copy=cp.copy_no,
-                                           customer=cp.item.order.user.name, part=cp.item.name)
-    S = b.summary or {}
-    return dict(number=b.number, status=b.status, box=S.get("settings", {}).get("box") or [380, 284, 380],
-                walls=[S.get("settings", {}).get(k) for k in ("wall_xy", "wall_z", "wall_top")],
-                moves=b.edit_moves or [], copies=names, glb=f"/admin/builds/{b.id}/view.glb",
-                colors=S.get("colors") or {}, editable=b.status == "review")
-
-
-@router.get("/builds/{bid}/view.glb")
-def build_glb(bid: int, c: Ctx = Depends(get_ctx)):
-    staff(c)
-    b = get_build(c, bid)
-    f = (b.files or {}).get("glb")
-    if f and Path(f).exists():
-        return FileResponse(f, media_type="model/gltf-binary")
-    raise HTTPError(404, "no 3D view")
-
-
-@router.post("/builds/{bid}/validate")
-async def build_validate(bid: int, request: Request, c: Ctx = Depends(csrf_ctx)):
-    staff(c)
-    b = get_build(c, bid)
-    body = await request.json()
-    import knapsack_edit as ke
-    try:
-        moves = ke.clean_moves(body.get("moves"))
-        res = packing.validate(c.portal, b, moves)
-    except (ValueError, LookupError) as ex:
-        raise HTTPError(400, str(ex))
-    return packing.jsonable(dict(ok=res["ok"], invalid=res["invalid"],
-                                 parts=[dict(name=p["name"], ok=p["ok"], reasons=p["reasons"],
-                                             min_gap_mm=p.get("min_gap_mm"), poses=p.get("poses"))
-                                        for p in res["parts"]],
-                                 summary={k: (res.get("summary") or {}).get(k) for k in
-                                          ("used_height_mm", "min_gap_mm", "density", "placed")}))
-
-
-@router.post("/builds/{bid}/save")
-async def build_save(bid: int, request: Request, c: Ctx = Depends(csrf_ctx)):
-    u = staff(c)
-    b = get_build(c, bid)
-    body = await request.json()
-    try:
-        packing.save_edit(c.portal, c.db, b, body.get("moves") or [], u)
-    except (ValueError, LookupError, services.Refused) as ex:
-        raise HTTPError(409, str(ex))
-    c.db.commit()
-    return {"ok": True}
+    items = {}
+    for cp in b.placed_copies:
+        items.setdefault(cp.order_item_id, [cp.item, []])[1].append(cp.copy_no)
+    rows = sorted(items.values(), key=lambda x: (x[0].order.due_date, x[0].order_id, x[0].pos))
+    events = c.db.scalars(select(AuditLog).where(AuditLog.target == b.number).order_by(AuditLog.id)).all()
+    others = c.db.scalars(select(Build).where(Build.status == "planned", Build.material == b.material,
+                                              Build.id != b.id).order_by(Build.planned_start, Build.id)).all()
+    return render(c, "admin/build.html", b=b, orders=orders, recs=recs, rows=rows, events=events, P=production,
+                  nxt=production.NEXT.get(b.status), others=others, ready_est=production.ready_estimate(c.db, b),
+                  fill=b.volume_cm3 / production.worth_cm3(c.db) if production.worth_cm3(c.db) else 0)
 
 
 @router.post("/builds/{bid}/action")
-def build_action(bid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), unit: str = Form(""),
-                 notes: str = Form(""), start: str = Form("")):
+async def build_action(bid: int, request: Request, c: Ctx = Depends(csrf_ctx)):
     u = staff(c)
     b = get_build(c, bid)
+    form = await request.form()
+    action = str(form.get("action") or "")
     try:
-        if action == "release":
-            packing.release(c.portal, c.db, b, u)
-        elif action == "notes":
-            b.operator_notes = notes[:5000]
+        if action == "notes":
+            b.operator_notes = str(form.get("notes") or "")[:5000]
+            services.audit(c.db, u, "job.notes", b.number, c.ip)
         elif action == "plan_start":
-            from .app import to_utc
-            if start:
-                try:
-                    b.planned_start = to_utc(datetime.strptime(start[:16], "%Y-%m-%dT%H:%M"))
-                except ValueError:
-                    raise services.Refused("date and time expected")
-            else:
-                b.planned_start = None
-            services.audit(c.db, u, "build.planned_start", b.number, c.ip, start=start)
+            production.set_planned_start(c.db, b, parse_start(str(form.get("start") or "")), u,
+                                         notify=bool(form.get("notify")), ip=c.ip)
         elif action == "unit":
-            b.build_unit = unit[:50]
+            b.build_unit = str(form.get("unit") or "")[:50]
         elif action == "cancel":
-            services.set_build_status(c.db, b, "cancelled", u, c.ip)
-        elif action == "repack":
-            if b.status not in ("failed",):
-                raise services.Refused("only failed builds are re-planned")
-            services.enqueue(c.db, "plan", ref=f"repack-{b.id}", material=b.material, force=True)
+            production.set_job_state(c.db, b, "cancelled", u, c.ip)
+        elif action == "undo":
+            production.undo_job_state(c.db, b, u, str(form.get("reason") or ""), c.ip)
+        elif action in ("move", "unplan"):
+            counts = {}
+            for k, v in form.items():
+                if k.startswith("mv_") and k[3:].isdigit() and str(v).strip().isdigit() and int(v) > 0:
+                    counts[int(k[3:])] = int(v)
+            dest = production.move_copies(c.db, b, counts, u, to="waiting" if action == "unplan" else
+                                          str(form.get("to") or "next"), notify=bool(form.get("notify")), ip=c.ip)
+            c.db.commit()
+            workload.invalidate()
+            if dest is not None:
+                return redirect(f"/admin/builds/{bid}", f"Moved to {dest.number}"
+                                + (f" (print {production.fmt_day(dest.planned_start)})" if dest.planned_start else "")
+                                + (" - the customers get an email." if form.get("notify") else "."))
+            return redirect(f"/admin/builds/{bid}", "Back to the waiting list.")
+        elif action == "steps":                               # tick a finishing step for several items at once
+            step = str(form.get("step") or "")
+            n = 0
+            for it in {cp.item.id: cp.item for cp in b.placed_copies}.values():
+                if step in {k for k, _ in production.item_steps(it)} and step not in (it.steps or {}):
+                    production.mark_step(c.db, it, step, u, True, c.ip)
+                    n += 1
+            c.db.commit()
+            return redirect(f"/admin/builds/{bid}#parts", f"{n} item(s) ticked.")
+        elif action == "step":
+            it = c.db.get(OrderItem, int(form.get("item") or 0))
+            if it is None or not any(cp.build_id == b.id for cp in it.copies):
+                raise HTTPError(400, "the item is not in this print job")
+            production.mark_step(c.db, it, str(form.get("step") or ""), u, form.get("done") == "1", c.ip)
+            c.db.commit()
+            return redirect(f"/admin/builds/{bid}#parts", "Saved.")
+        elif action == "zip":
+            groups = {}
+            for cp in b.placed_copies:
+                groups.setdefault(cp.order_item_id, (cp.item, []))[1].append(cp.copy_no)
+            return parts_zip(c, u, list(groups.values()), f"Print job {b.number}")
         elif action in BUILD_STATES:
-            if action == "printing" and unit:
-                b.build_unit = unit[:50]
-            services.set_build_status(c.db, b, action, u, c.ip)
+            production.set_job_state(c.db, b, action, u, c.ip, unit=str(form.get("unit") or ""))
         else:
             raise HTTPError(400, "unknown action")
     except (services.Refused, LookupError) as ex:
@@ -284,17 +391,6 @@ def build_action(bid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), u
     c.db.commit()
     workload.invalidate()
     return redirect(f"/admin/builds/{bid}", "Done.")
-
-
-@router.get("/builds/{bid}/file/{kind}")
-def build_file(bid: int, kind: str, c: Ctx = Depends(get_ctx)):
-    staff(c)
-    b = get_build(c, bid)
-    f = (b.files or {}).get(kind)
-    if kind not in ("3mf", "step", "pdf", "csv", "json") or not f or not Path(f).exists():
-        raise HTTPError(404, "not available")
-    media = {"pdf": "application/pdf", "csv": "text/csv", "json": "application/json"}.get(kind, "application/octet-stream")
-    return FileResponse(f, media_type=media, filename=f"{b.number}{'_report' if kind in ('pdf', 'csv', 'json') else ''}.{kind}")
 
 
 # ------------------------------------------------------------------ QM
@@ -656,12 +752,12 @@ def _check_setting(key, v):
                 if not isinstance(v[m][k].get("ok"), bool):
                     raise ValueError(f"{m}.{k}.ok must be true or false")
     elif key == "packing":
-        for k in ("fill_target", "candidate_cap", "due_margin_days", "gap_mm"):
+        for k in ("fill_target", "due_margin_days", "standard_lead_workdays"):
             pos(v[k], k)
-        if not 0 < v["fill_target"] <= v["candidate_cap"] <= 0.5:
-            raise ValueError("0 < fill_target <= candidate_cap <= 0.5")
-        if v["gap_mm"] < 3:
-            raise ValueError("gap_mm must be at least 3 mm (knapsack's C-GAP)")
+        if not 0 < v["fill_target"] <= 0.5:
+            raise ValueError("fill_target: a share of the build volume between 0 and 0.5 (e.g. 0.08 = 8 %)")
+        if len(v["box"]) != 3 or any(not isinstance(x, (int, float)) or x <= 0 for x in v["box"]):
+            raise ValueError("box: [x, y, z] in mm")
     elif key == "durations":
         for k, x in v.items():
             pos(x, k)

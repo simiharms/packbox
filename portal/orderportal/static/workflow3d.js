@@ -2,10 +2,10 @@
 // camera to each station with a small animation of what happens there (printhead sweep, build unit rolling to the
 // cooling bay, unpacking, the part on the QM desk). Drag to look around, scroll to zoom.
 // A real 3D model of the site (GLB, uploaded in the backend: Settings > Workflow model) replaces the built-in
-// drawing; the camera views of the steps are the "workflow" setting.
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+// drawing; the camera views of the steps are the "workflow" setting. Loaded by workflow.js where WebGL works.
+import * as THREE from '/vendor/three.module.min.js';
+import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from '/vendor/jsm/loaders/GLTFLoader.js';
 
 const host = document.getElementById('site3d');
 const cfg = JSON.parse(document.getElementById('site-data').textContent);
@@ -81,7 +81,7 @@ function drawSite() {
   // 1-3 office desk with the PC
   sketchBox(1600, 800, 750, 1200, 1000, 0);
   sketchBox(560, 40, 380, 1100, 850, 750);
-  label('office · knapsack', 1200, 1000, 1700);
+  label('office · netfabb', 1200, 1000, 1700);
   // 4-5 the printer with its carriage and the build unit inside
   const P = sketchBox(2200, 1300, 1900, 4600, 1300, 0, INK(), 0.05);
   sketchBox(700, 900, 900, 4300, 1300, 300, PA12(), 0.12);

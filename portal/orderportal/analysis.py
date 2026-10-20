@@ -196,6 +196,22 @@ def analyse_file(path, kind, original_name, box=(380.0, 284.0, 380.0), out_dir=N
     return parts
 
 
+def load_template(data_dir, upload, index, cache):
+    """knapsack's template of part `index` of an upload (read with knapsack's loader; cached per upload)"""
+    import shutil
+    key = (upload.id, index)
+    if key not in cache:
+        p = Path(data_dir) / "uploads" / upload.stored_name
+        ext = {"step": ".step", "stl": ".stl", "3mf": ".3mf"}[upload.kind]
+        alias = p.with_suffix(ext)
+        if not alias.exists():
+            shutil.copyfile(p, alias)
+        ts = pc.load_file(alias, 1, "solid", None, "part")
+        for k, t in enumerate(ts):
+            cache[(upload.id, k)] = t
+    return cache[key]
+
+
 # ------------------------------------------------------------------ the customer's orientation (v0.2)
 def clean_rotation(R):
     """a proper rotation matrix (3 x 3, orthonormal, det +1, finite) from a request, else ValueError"""

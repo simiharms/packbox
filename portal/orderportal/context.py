@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from . import config as config_mod
 from .mailer import Mailer
@@ -34,12 +35,30 @@ def upgrade_schema(engine):
                 log.info("schema: added %s.%s", t.name, col.name)
 
 
+def migrate_data(engine):
+    """data changes between versions: v0.3 - print jobs replace the automatic knapsack builds (old states mapped,
+    copies of builds that never printed stay with their now cancelled build and go back to waiting)"""
+    from sqlalchemy import inspect, text
+    from .models import OLD_BUILD_STATES
+    if not inspect(engine).has_table("builds"):
+        return
+    with engine.begin() as con:
+        for old, new in OLD_BUILD_STATES.items():
+            n = con.execute(text("UPDATE builds SET status = :new WHERE status = :old"), dict(new=new, old=old)).rowcount
+            if n:
+                log.info("data: %d build(s) %s -> %s", n, old, new)
+
+
 class Portal:
     def __init__(self, cfg=None, **over):
         self.cfg = cfg or config_mod.load(**over)
+        # the portal uses knapsack's rule book read-only (design check) and never packs; its learning data must stay
+        # untouched: should any knapsack call try to log or read learning data, it lands in an unused private folder
+        os.environ["KNAPSACK_LEARN_DIR"] = str(self.cfg.data_dir / "knapsack-learning-unused")
         self.engine = make_engine(self.cfg.db_url)
         Base.metadata.create_all(self.engine)
         upgrade_schema(self.engine)
+        migrate_data(self.engine)
         self.Session = make_sessionmaker(self.engine)
         self.mailer = Mailer(self.cfg)
         self.limiter = RateLimiter()

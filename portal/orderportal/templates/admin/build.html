@@ -1,77 +1,80 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, build_chip, status_chip %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, build_chip, status_chip, fill_meter %}
 {% block title %}{{ b.number }} · backend{% endblock %}
 {% block main %}
-<div class="kicker">Build · {{ b.material }}</div>
-<div class="row"><h1>{{ b.number }}</h1><div class="auto">{{ build_chip(b.status, BUILD) }}</div></div>
-{% if b.status == 'packing' %}<div class="note">knapsack is packing this build (reason: {{ b.reason }}). Reload in a moment.</div>{% endif %}
-{% if b.error %}<div class="note bad">Packing failed: {{ b.error }}</div>{% endif %}
-<ol class="steps">{% set order = ['packing','review','released','printing','cooling','post_processing','qm','done'] %}{% set idx = order.index(b.status) if b.status in order else -1 %}
-{% for s in order %}<li class="{{ 'done' if loop.index0 < idx }}{{ ' now' if loop.index0 == idx }}">{{ BUILD[s] }}</li>{% endfor %}</ol>
-<div class="tiles">
-<div class="tile"><div class="k">Copies placed</div><div class="v">{{ b.n_copies }}</div><div class="s">{{ orders|length }} order{{ 's' if orders|length != 1 }}</div></div>
-<div class="tile"><div class="k">Build height</div><div class="v">{{ '%.0f'|format(b.height_mm) }} mm</div><div class="s">of {{ (S.settings or {}).box[2] if S.settings else 380 }} mm</div></div>
-<div class="tile"><div class="k">Density</div><div class="v">{{ '%.1f'|format(b.density * 100) }} %</div><div class="s">HP target 8-12 %</div></div>
-<div class="tile"><div class="k">Smallest gap</div><div class="v">{{ '%.1f'|format(S.min_gap_mm or 0) }} mm</div><div class="s">required {{ (S.settings or {}).gap or 5 }} mm</div></div>
-<div class="tile"><div class="k">Detangling</div><div class="v">{{ 'OK' if (S.nest_check or {}).get('ok', True) else 'check' }}</div><div class="s">{{ (S.nesting or [])|length }} nested</div></div>
-<div class="tile"><div class="k">Packing time</div><div class="v">{{ (b.settings or {}).runtime_s or '–' }} s</div><div class="s">profile {{ (b.settings or {}).profile }}</div></div>
-</div>
+{% set order_ = ['planned','printing','cooling','post_processing','qm','done'] %}
+<div class="kicker"><a href="/admin/builds">Print jobs</a> › {{ b.material }}</div>
+<div class="row headrow"><div><h1>{{ b.number }}</h1></div><div class="auto">{{ build_chip(b.status, BUILD) }}{% if b.reason == 'overflow' %} <span class="chip warn">next build (parts that did not fit before)</span>{% endif %}</div></div>
+<p class="facts">{{ b.material }} · <b>{{ b.n_copies }}</b> parts · {{ orders|length }} order{{ 's' if orders|length != 1 }} · {{ '%.0f'|format(b.volume_cm3) }} cm³{% if b.planned_start %} · print {{ P.fmt_day(b.planned_start) }} {{ (b.planned_start|local).strftime('%H:%M') }}{% endif %}{% if ready_est %} · ready around {{ P.fmt_day(ready_est) }}{% endif %}{% if b.build_unit %} · {{ b.build_unit }}{% endif %}</p>
 
-{% if b.status not in ['packing','failed'] %}
-<h2>Layout</h2>
-<div class="editor" id="editor" data-build="{{ b.id }}">
-  <div><div class="viewer" id="viewer"><div class="hint">drag: turn · wheel: zoom · right drag: pan · click a part to select it</div></div></div>
-  <div>
-    {% if b.status == 'review' %}
-    <p class="muted"><small>Every move is checked on the server like knapsack's final check (box, gaps, detangling).</small></p>
-    <div class="row"><div><label for="step">Step (mm)</label><select id="step"><option>1</option><option selected>5</option><option>10</option><option>25</option></select></div></div>
-    <div class="pad" role="group" aria-label="Move the selected part">
-      <button data-mv="0,1,0">Y+</button><button data-mv="0,0,1">Z+</button><button data-rot="90">⟲ 90°</button>
-      <button data-mv="-1,0,0">X−</button><button data-mv="0,-1,0">Y−</button><button data-mv="1,0,0">X+</button>
-      <button data-undo>Undo</button><button data-mv="0,0,-1">Z−</button><button data-reset>Reset</button>
-    </div>
-    <p id="ed-state" class="muted" aria-live="polite">Select a part.</p>
-    <p><button class="primary" id="ed-save" disabled>Save layout</button></p>
-    {% else %}<p class="muted">The layout is fixed after release.</p>{% endif %}
-    <div class="plist" id="plist" aria-label="Parts in the build"></div>
-  </div>
+{% if b.status != 'cancelled' %}
+<ol class="steps stamped" aria-label="Steps of the print job with date and operator">
+{% set idx = order_.index(b.status) %}
+{% for s in order_ %}{% set st = (b.stamps or {}).get(s) %}<li class="{{ 'done' if loop.index0 < idx or (loop.index0 == idx and s == 'done') }}{{ ' now' if loop.index0 == idx and s != 'done' }}"><span class="sl">{{ BUILD[s] }}</span><span class="st">{{ st|stamp(false) if st else ('now' if loop.index0 == idx else '') }}</span><span class="sb">{{ st.by if st else '' }}</span></li>{% endfor %}
+</ol>{% else %}<div class="note bad">Cancelled{% if (b.stamps or {}).cancelled %} {{ b.stamps.cancelled|stamp }}{% endif %} - its parts went back to waiting.</div>{% endif %}
+
+{% if nxt %}
+<section class="next-box you" aria-labelledby="nx"><div class="kicker" id="nx">Next step</div>
+<p class="nx-text">{{ P.DO[b.status] }}</p>
+<form method="post" action="/admin/builds/{{ b.id }}/action" class="row">{{ csrf_field(csrf) }}
+{% if nxt == 'printing' %}<div class="auto"><label for="unit">Build unit</label><select id="unit" name="unit">{% for u in (['BU 1 (PA12)','BU 2 (PA12)'] if b.material == 'PA12' else ['BU 3 (TPU)']) %}<option {{ 'selected' if u == b.build_unit }}>{{ u }}</option>{% endfor %}</select></div>{% endif %}
+<div class="auto"><button class="go" name="action" value="{{ nxt }}">{{ P.BUTTON[nxt] }}</button></div>
+{% if b.status == 'planned' %}<div class="auto"><button class="small" name="action" value="zip">↓ Download the parts for netfabb</button></div>{% endif %}
+</form>
+{% if b.status != 'planned' %}<details class="undo"><summary>Undo the last step (pressed by mistake)</summary>
+<form method="post" action="/admin/builds/{{ b.id }}/action" class="row">{{ csrf_field(csrf) }}<div><label for="ur">Reason (kept in the history)</label><input id="ur" name="reason" type="text" required></div><div class="auto"><button name="action" value="undo">Back to "{{ BUILD[P.PREV[b.status]] }}"</button></div></form></details>{% endif %}
+</section>{% elif b.status == 'done' %}<div class="note">{{ P.DO['done'] }}</div>{% endif %}
+
+{% if b.status == 'planned' %}
+<div class="grid2">
+<div class="card"><h2>Print date</h2>
+<form method="post" action="/admin/builds/{{ b.id }}/action">{{ csrf_field(csrf) }}
+<div class="field"><label for="ps">Planned print start (the countdown in the menu)</label><input id="ps" type="datetime-local" name="start" value="{{ (b.planned_start|local).strftime('%Y-%m-%dT%H:%M') if b.planned_start else '' }}"></div>
+<label class="check"><input type="checkbox" name="notify" value="1"> Email the customers the new date</label>
+<p><button name="action" value="plan_start">Set the date</button></p></form>
+<p class="muted"><small>Fill: {{ '%.0f'|format(fill * 100) }} % of a worthwhile build.</small></p>
+<form method="post" action="/admin/builds/{{ b.id }}/action" data-confirm="Cancel this print job? Its parts go back to waiting.">{{ csrf_field(csrf) }}<button class="small danger" name="action" value="cancel">Cancel the print job</button></form>
 </div>
-{% endif %}
+<div class="card"><h2>Add parts</h2><p>More parts for this build: tick them on <a href="/admin/plan#{{ b.material }}">Plan print</a> and choose "Add to {{ b.number }}".</p>
+{% if others %}<p class="muted"><small>Other planned {{ b.material }} jobs: {% for x in others %}<a href="/admin/builds/{{ x.id }}">{{ x.number }}</a>{{ ' ' ~ P.fmt_day(x.planned_start) if x.planned_start }}{{ ', ' if not loop.last }}{% endfor %}</small></p>{% endif %}</div>
+</div>{% endif %}
+
+<h2 id="parts">Parts <span class="muted">{{ b.n_copies }}</span></h2>
+{% if b.status == 'planned' %}<p class="muted"><small>Did a part not fit the build in netfabb? Enter its copies under "Did not fit" and move them - to the next print job (made for the next print day if there is none) or back to waiting.</small></p>{% endif %}
+{% if b.status == 'post_processing' %}<p class="muted"><small>Tick every step when it is done - your name and the time are recorded. Tick a step for all parts at once:</small></p>
+<form method="post" action="/admin/builds/{{ b.id }}/action" class="row">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="steps">
+{% for k, label, fin in P.ITEM_STEPS %}<div class="auto"><button class="small" name="step" value="{{ k }}">✓ {{ label }} - all{{ ' that have it' if fin }}</button></div>{% endfor %}</form>{% endif %}
+<form method="post" action="/admin/builds/{{ b.id }}/action" id="moveform">{{ csrf_field(csrf) }}
+<div class="scroll"><table class="olist parts">
+<thead><tr><th>Part</th><th>Order · customer</th><th>Finish</th><th class="num">Copies</th><th>Due</th><th>{{ 'Did not fit' if b.status == 'planned' else 'Steps' }}</th><th>QM</th></tr></thead><tbody>
+{% for it, nos in rows %}{% set o = it.order %}
+<tr><td><b class="mono">{{ it.part_id }}</b> {{ it.name|truncate(30) }}{% if (it.orientation or {}).locked %} <span class="chip warn">🔒</span>{% endif %}</td>
+<td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a><br><small class="muted">{{ o.user.name }}</small></td>
+<td>{{ it.finishes|join(' + ')|replace('vapor_smoothing','smoothed')|replace('dyeing','dyed') or '–' }}</td>
+<td class="num">{{ nos|length }}{% if nos|length < it.qty %} <small class="muted">of {{ it.qty }}</small>{% endif %}</td><td>{{ o.due_date|d }}</td>
+<td>{% if b.status == 'planned' %}<input type="number" name="mv_{{ it.id }}" min="0" max="{{ nos|length }}" value="0" class="ncopies" aria-label="copies of {{ it.part_id }} that did not fit">
+{% else %}<span class="checklist small">{% for k, label in P.item_steps(it) %}{% set d = (it.steps or {}).get(k) %}<button class="ck {{ 'done' if d }}" form="st{{ it.id }}{{ k }}" {{ 'disabled' if b.status not in ['post_processing','qm','done'] and not d }} title="{{ d|stamp if d else 'tick when done' }}">{{ '✓' if d else '○' }} {{ label }}</button>{% endfor %}</span>{% endif %}</td>
+<td><span class="chip {{ {'pass':'ok','fail':'bad'}.get(it.qm_status, '') }}">{{ it.qm_status }}</span></td></tr>
+{% endfor %}</tbody></table></div>
+{% if b.status == 'planned' %}<div class="row move-row"><div class="auto"><label class="check"><input type="checkbox" name="notify" value="1" checked> Email the customers the new print date</label></div>
+<div><label for="to">Move to</label><select id="to" name="to"><option value="next">the next print job{{ ' (' ~ others[0].number ~ ')' if others else ' (made for the next print day)' }}</option>{% for x in others %}<option value="{{ x.id }}">{{ x.number }}{{ ' · ' ~ P.fmt_day(x.planned_start) if x.planned_start }}</option>{% endfor %}</select></div>
+<div class="auto"><button name="action" value="move" class="primary">Move to the next print job</button> <button name="action" value="unplan" class="small">Back to waiting</button></div></div>{% endif %}
+</form>
+{% for it, nos in rows %}{% for k, label in P.item_steps(it) %}{% set d = (it.steps or {}).get(k) %}<form method="post" action="/admin/builds/{{ b.id }}/action" id="st{{ it.id }}{{ k }}" hidden>{{ csrf_field(csrf) }}<input type="hidden" name="action" value="step"><input type="hidden" name="item" value="{{ it.id }}"><input type="hidden" name="step" value="{{ k }}"><input type="hidden" name="done" value="{{ '0' if d else '1' }}"></form>{% endfor %}{% endfor %}
 
 <div class="grid2">
-<div class="card"><h2>Release and states</h2>
-{% if b.status == 'review' %}<p>Release writes the 3MF for HP SmartStream, the STEP and knapsack's build report.</p>{% endif %}
-<form method="post" action="/admin/builds/{{ b.id }}/action" class="row">{{ csrf_field(csrf) }}
-{% if b.status == 'review' %}<div class="auto"><button class="go" name="action" value="release">Release to the printer</button></div>
-{% elif nxt %}{% if nxt == 'printing' %}<div><label for="unit">Build unit</label><select id="unit" name="unit">{% for u in (['BU 1 (PA12)','BU 2 (PA12)'] if b.material == 'PA12' else ['BU 3 (TPU)']) %}<option>{{ u }}</option>{% endfor %}</select></div>{% endif %}
-<div class="auto"><button class="go" name="action" value="{{ nxt }}">→ {{ BUILD[nxt] }}</button></div>{% endif %}
-{% if b.status in ['review','released'] %}<div class="auto"><button class="danger" name="action" value="cancel">Cancel build</button></div>{% endif %}
-{% if b.status == 'failed' %}<div class="auto"><button name="action" value="repack">Plan again</button></div>{% endif %}
-</form>
-{% if b.status in ['review','released'] %}
-<form method="post" action="/admin/builds/{{ b.id }}/action" class="row">{{ csrf_field(csrf) }}
-<div><label for="ps">Planned print start (shown as the countdown in the menu)</label><input id="ps" type="datetime-local" name="start" value="{{ (b.planned_start|local).strftime('%Y-%m-%dT%H:%M') if b.planned_start else '' }}"></div>
-<div class="auto"><button name="action" value="plan_start">Set</button></div></form>{% endif %}
-<h3>Files</h3>
-<p>{% for k, label in [('3mf','3MF (printer)'),('step','STEP'),('pdf','knapsack build report (PDF)'),('csv','CSV'),('json','JSON')] %}{% if (b.files or {}).get(k) %}<a class="btn small" href="/admin/builds/{{ b.id }}/file/{{ k }}">{{ label }}</a> {% endif %}{% endfor %}
-{% if b.status == 'released' and not (b.files or {}).get('3mf') %}<span class="muted">exports are being written…</span>{% endif %}</p>
-<p class="muted"><small>{{ b.printer }}{% if b.build_unit %} · {{ b.build_unit }}{% endif %}</small></p>
-</div>
 <div class="card"><h2>Operator notes</h2>
-<form method="post" action="/admin/builds/{{ b.id }}/action">{{ csrf_field(csrf) }}<textarea name="notes" aria-label="Operator notes">{{ b.operator_notes }}</textarea><p><button name="action" value="notes">Save notes</button></p></form>
-{% if S.advice %}<details><summary>Process advice of the rule book</summary><ul>{% for a in S.advice %}<li><small>{{ a }}</small></li>{% endfor %}</ul></details>{% endif %}
-</div></div>
-
-<h2>Parts and orders</h2>
-<div class="scroll"><table><thead><tr><th>Copy</th><th>Order</th><th>Customer</th><th>Finish</th><th>Up</th><th>Position (lower corner)</th><th>Nested in</th></tr></thead><tbody>
-{% for c in b.copies|sort(attribute='knapsack_name') %}<tr><td class="mono">{{ c.knapsack_name or (c.item.part_id ~ '#' ~ c.copy_no) }}</td><td><a href="/admin/orders/{{ c.item.order_id }}">{{ c.item.order.number }}</a></td><td>{{ c.item.order.user.name }}</td><td>{{ c.item.finishes|join('+')|replace('vapor_smoothing','smooth') or '–' }}</td><td>{{ c.pose.up }}</td><td>{{ c.pose.lo|join(', ') if c.pose.lo }}</td><td>{{ c.pose.nested_in or ('cage' if c.pose.in_cage else '–') }}</td></tr>{% endfor %}
-</tbody></table></div>
+<form method="post" action="/admin/builds/{{ b.id }}/action">{{ csrf_field(csrf) }}<textarea name="notes" aria-label="Operator notes" placeholder="e.g. netfabb file name, print profile, cooling, anything the next operator should know">{{ b.operator_notes }}</textarea><p><button name="action" value="notes">Save notes</button></p></form>
+<p class="muted"><small>{{ b.printer }}{% if b.creator %} · made by {{ b.creator.name }} {{ b.created_at|dt }}{% endif %}</small></p></div>
+<div class="card"><h2>History</h2>
+<ul class="events">{% for e in events|reverse %}{% set dsc = P.describe(e) %}<li><time>{{ e.created_at|dt('%d.%m. %H:%M') }}</time><span><b>{{ dsc[0] }}</b>{% if dsc[1] %} · {{ dsc[1] }}{% endif %} <span class="muted">{{ e.user.name if e.user else 'system' }}</span></span></li>{% endfor %}</ul></div>
+</div>
 
 <h2 id="qm">Quality check</h2>
-{% if b.status not in ['qm','done','post_processing'] %}<p class="muted">QM entries can be made at any time; an order becomes ready when all its builds are in QM and every item passed.</p>{% endif %}
-{% for o in orders %}
+{% if b.status not in ['qm','done','post_processing'] %}<p class="muted">After printing: the measurement plan (the customer's critical dimensions and dimensions picked at random) is made when the print job reaches post-processing; then every item is measured and passed or failed here. An order is ready when every item passed QM.</p>{% endif %}
+{% for o in orders if b.status in ['qm','done','post_processing'] %}
 <div class="card">
 <div class="row"><div><h3>{{ o.number }} · {{ o.user.name }}</h3></div><div class="auto">{{ status_chip(o.status, STATE) }}</div>
-{% if o.status == 'qm' %}<div class="auto"><form method="post" action="/admin/orders/{{ o.id }}/action">{{ csrf_field(csrf) }}<button class="go" name="action" value="qm_done">QM passed → ready, email report</button></form></div>{% endif %}</div>
+{% if o.status == 'qm' %}<div class="auto"><form method="post" action="/admin/orders/{{ o.id }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="back" value="/admin/builds/{{ b.id }}#qm"><button class="go" name="action" value="qm_done">QM passed → ready for pickup, email the report</button></form></div>{% endif %}</div>
 {% for it in o.items if it.copies|selectattr('build_id','equalto',b.id)|list %}
 <fieldset><legend>Item {{ it.pos }} · {{ it.part_id }} · {{ it.name }} · QM {{ it.qm_status }}</legend>
 {% if it.plan %}
@@ -80,12 +83,13 @@
 {% for m in it.plan %}<tr><td>{{ m.feature }}<br><span class="chip {{ 'info' if m.source == 'customer' else '' }}">{{ "customer's critical dimension" if m.source == 'customer' else 'random check' }}</span></td>
 <td>#{{ m.copy_no }}</td><td class="muted"><small>{{ m.how }}</small></td><td class="num">{{ '%.2f'|format(m.nominal) }}</td><td class="num">{{ '%.2f'|format(m.tol) }}</td>
 <td><input type="text" inputmode="decimal" name="m_{{ m.id }}" value="{{ m.value if m.value is not none else '' }}" aria-label="measured {{ m.feature }}"></td>
-<td>{% if m.ok is none %}<span class="chip warn">to measure</span>{% elif m.ok %}<span class="chip ok">in tolerance</span>{% else %}<span class="chip bad">out of tolerance</span>{% endif %}{% if m.measurer %}<br><small class="muted">{{ m.measurer.name }}</small>{% endif %}</td></tr>{% endfor %}
+<td>{% if m.ok is none %}<span class="chip warn">to measure</span>{% elif m.ok %}<span class="chip ok">in tolerance</span>{% else %}<span class="chip bad">out of tolerance</span>{% endif %}{% if m.measurer %}<br><small class="muted">{{ m.measurer.name }} {{ m.measured_at|dt('%d.%m. %H:%M') }}</small>{% endif %}</td></tr>{% endfor %}
 </tbody></table><p><button>Save measurements</button></p></form>
-{% elif b.status not in ['post_processing','qm','done'] %}<p class="muted"><small>The measurement plan (the customer's critical dimensions and random checks) is made when the build reaches post-processing.</small></p>{% endif %}
+{% endif %}
 <form method="post" action="/admin/builds/{{ b.id }}/qm" class="row">{{ csrf_field(csrf) }}<input type="hidden" name="item" value="{{ it.id }}">
 <div><label for="t{{ it.id }}">Note for the result</label><input id="t{{ it.id }}" name="text" type="text"></div>
 <div class="auto"><button class="go" name="kind" value="pass">Pass</button> <button class="danger" name="kind" value="fail">Fail</button> <button name="kind" value="note">Add note</button></div></form>
+<details><summary>Extra measurement or photo</summary>
 <form method="post" action="/admin/builds/{{ b.id }}/qm" class="row">{{ csrf_field(csrf) }}<input type="hidden" name="item" value="{{ it.id }}"><input type="hidden" name="kind" value="measurement">
 <div><label for="mf{{ it.id }}">Feature</label><input id="mf{{ it.id }}" name="text" type="text" placeholder="e.g. bore Ø"></div>
 <div><label for="mn{{ it.id }}">Nominal</label><input id="mn{{ it.id }}" name="nominal" type="text" inputmode="decimal"></div>
@@ -94,7 +98,7 @@
 <div class="auto"><button>Add measurement</button></div></form>
 <form method="post" action="/admin/builds/{{ b.id }}/qm" enctype="multipart/form-data" class="row">{{ csrf_field(csrf) }}<input type="hidden" name="item" value="{{ it.id }}"><input type="hidden" name="kind" value="photo">
 <div><label for="ph{{ it.id }}">Photo (PNG / JPEG)</label><input id="ph{{ it.id }}" name="photo" type="file" accept="image/png,image/jpeg"></div>
-<div><label for="pc{{ it.id }}">Caption</label><input id="pc{{ it.id }}" name="text" type="text"></div><div class="auto"><button>Upload photo</button></div></form>
+<div><label for="pc{{ it.id }}">Caption</label><input id="pc{{ it.id }}" name="text" type="text"></div><div class="auto"><button>Upload photo</button></div></form></details>
 {% set rs = recs|selectattr('order_item_id','equalto',it.id)|list %}
 {% if rs %}<table><tbody>{% for r in rs %}<tr><td>{{ r.kind }}</td><td>{% if r.kind == 'photo' %}<a href="/admin/photos/{{ r.id }}">{{ r.text or 'photo' }}</a>{% else %}{{ r.text }}{% endif %}</td>
 <td>{% if r.kind == 'measurement' %}{{ r.nominal }} → {{ r.value }} ± {{ r.tol }} {{ r.unit }} <span class="chip {{ 'ok' if r.in_tolerance else 'bad' }}">{{ 'in tolerance' if r.in_tolerance else 'out of tolerance' }}</span>{% endif %}</td><td class="muted">{{ r.author.name }} · {{ r.created_at|dt }}</td></tr>{% endfor %}</tbody></table>{% endif %}
@@ -103,4 +107,3 @@
 </div>
 {% endfor %}
 {% endblock %}
-{% block scripts %}{% if b.status not in ['packing','failed'] %}<script src="/static/build_view.js" type="module"></script>{% endif %}{% endblock %}

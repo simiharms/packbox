@@ -58,14 +58,11 @@ DEFAULTS = {
         "vat_on_kostenstelle": False,                           # internal ETH orders: no VAT (decision)
     },
     "packing": {
-        "box": [380.0, 284.0, 380.0],
-        "fill_target": 0.08,              # propose a build when the queued part volume reaches 8 % of the box volume
-        "candidate_cap": 0.14,            # at most this share of the box volume is handed to the packer at once
-        "due_margin_days": 1.0,           # propose when the earliest due date is this close (after downstream time)
+        "box": [380.0, 284.0, 380.0],     # HP Jet Fusion 5600 build unit (mm)
+        "fill_target": 0.08,              # a build is worth printing when the waiting part volume reaches 8 % of the
+                                          # build volume (HP's typical packing density 8-12 %; the overview's meter)
+        "due_margin_days": 1.0,           # the overview warns when an order's due date is this close
         "standard_lead_workdays": 10,
-        "print_profile": "balanced",
-        "gap_mm": 5.0,
-        "run_time": "normal",
     },
     "durations": {                        # PLACEHOLDER durations for the lead-time estimate
         "print_base_h": 2.0,
@@ -95,15 +92,24 @@ DEFAULTS = {
     },
     # automatic emails (Settings > Emails); placeholders: {name} {order} {url} {total} {payment} {cost_center}
     # {cost_center_name} {due} {estimate} {reason} {customer} {customer_email} {pickup_location} {pickup_hours}
-    # {pickup_note} {message} {author}
+    # {pickup_note} {message} {author}; planned / rescheduled also {job} {print_date} {ready_date} {old_date} {parts}
     "emails": {
         "placed": {"subject": "Order {order} received",
                    "body": "Hello {name},\n\nthank you - we received your order {order} ({items} item(s), {total}, "
                            "payment: {payment}). We check the files and confirm the order by email." + SIG},
         "accepted": {"subject": "Order {order} accepted",
                      "body": "Hello {name},\n\nyour order {order} is accepted ({payment}) and waits for the next "
-                             "build. Expected ready for pickup around {estimate} (due date {due}). We email you as "
-                             "soon as it is ready." + SIG},
+                             "print job - we print as soon as a build is full enough. Expected ready for pickup around "
+                             "{estimate} (due date {due}). We email you as soon as it is ready." + SIG},
+        "planned": {"subject": "Order {order}: printing planned for {print_date}",
+                    "body": "Hello {name},\n\nyour order {order} is planned for printing on {print_date} (print job "
+                            "{job}). Expected ready for pickup around {ready_date}. We email you when it is ready."
+                            + SIG},
+        "rescheduled": {"subject": "Order {order}: printed in the next build ({print_date})",
+                        "body": "Hello {name},\n\nthe build of {old_date} is full, so {parts} of your order {order} "
+                                "will be printed in the next build on {print_date} (print job {job}). Expected ready "
+                                "for pickup around {ready_date}. Sorry for the wait - we email you when the order is "
+                                "ready." + SIG},
         "approval_needed": {"subject": "Approval needed: order {order}",
                             "body": "Hello {name},\n\n{customer} ({customer_email}) placed order {order} for {total} "
                                     "on Kostenstelle {cost_center}. Please approve or reject it: {approvals}" + SIG},
@@ -141,13 +147,14 @@ DEFAULTS = {
             {"short": "Order", "title": "Quote, payment, acceptance", "cam": [3540, -3160, 3690], "target": [1200, 1000, 700],
              "part": [1100, 850, 1200], "text": "You order with TWINT or your ETH Kostenstelle (checked against ETH's "
                                                   "list). We check the files and you get the acceptance by email."},
-            {"short": "Pack", "title": "Queue and packing", "cam": [-1110, -3830, 4590], "target": [1100, 850, 950],
-             "part": [1100, 850, 1200], "text": "Parts wait in the queue of their material. When a build is full or a due "
-                                                  "date comes close, knapsack packs it: every part in its best "
-                                                  "orientation, at least 5 mm apart, traceable by its order number."},
-            {"short": "Release", "title": "Release to the printer", "cam": [2390, -3380, 4540], "target": [4600, 1300, 900],
-             "part": [4300, 1300, 700], "text": "An operator reviews the layout and releases it; the 3MF goes to HP's "
-                                                  "print software."},
+            {"short": "Pack", "title": "Waiting and packing", "cam": [-1110, -3830, 4590], "target": [1100, 850, 950],
+             "part": [1100, 850, 1200], "text": "Accepted parts wait with the other parts of their material. When there "
+                                                  "are enough for a build (or a due date comes close), an operator packs "
+                                                  "them: every part at least 5 mm apart, traceable by its order number."},
+            {"short": "Plan", "title": "The print job", "cam": [2390, -3380, 4540], "target": [4600, 1300, 900],
+             "part": [4300, 1300, 700], "text": "The packed build becomes a print job with a print date - shown as the "
+                                                  "countdown in the menu. Parts that do not fit go into the next job, and "
+                                                  "you get an email with the new date."},
             {"short": "Print", "title": "Printing", "cam": [2090, -3380, 4840], "target": [4300, 1300, 1200],
              "part": [4300, 1300, 700], "text": "The build unit is filled and printed layer by layer (80 µm): the "
                                                   "carriage sweeps across, fusing the parts."},

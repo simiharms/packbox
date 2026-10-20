@@ -7,7 +7,7 @@
 <span class="chip {{ cls }}">{{ PAYMENT.get(s, s) }}</span>
 {%- endmacro %}
 {% macro build_chip(s, BUILD) -%}
-{%- set cls = {'done':'ok','failed':'bad','cancelled':'bad','review':'warn','packing':'info'}.get(s, 'info') -%}
+{%- set cls = {'done':'ok','cancelled':'bad','planned':'info'}.get(s, 'warn') -%}
 <span class="chip {{ cls }}">{{ BUILD.get(s, s) }}</span>
 {%- endmacro %}
 {% macro csrf_field(csrf) %}<input type="hidden" name="csrf_token" value="{{ csrf }}">{% endmacro %}
@@ -15,10 +15,35 @@
 {%- set order = ['received','checked','queued','packed','printing','cooling','post_processing','qm','ready','shipped'] -%}
 {%- set idx = order.index(o.status) if o.status in order else -1 -%}
 <ol class="steps" aria-label="Order progress">
-{% for s in order %}<li class="{{ 'done' if loop.index0 < idx }}{{ ' now' if loop.index0 == idx }}">{{ {'received':'Received','checked':'Checked','queued':'Queued','packed':'Packed','printing':'Printing','cooling':'Cooling / unpacking','post_processing':'Post-processing','qm':'QM','ready':'Ready','shipped':'Shipped'}[s] }}</li>{% endfor %}
+{% for s in order %}<li class="{{ 'done' if loop.index0 < idx or (loop.index0 == idx and s == 'shipped') }}{{ ' now' if loop.index0 == idx and s != 'shipped' }}">{{ {'received':'Received','checked':'Checked','queued':'Accepted','packed':'Planned','printing':'Printing','cooling':'Cooling / unpacking','post_processing':'Post-processing','qm':'Quality check','ready':'Ready','shipped':'Picked up'}[s] }}</li>{% endfor %}
 </ol>
 {%- endmacro %}
 {% macro sug_list(rows) %}
 <ul class="sugs">{% for r in rows %}<li class="{{ r.severity }}"><span class="t">{{ r.title }}</span>{% if r.severity == 'block' %} <span class="chip bad">needs a manual check</span>{% endif %}
  — {{ r.what }}<span class="fix">{{ r.fix }}</span><span class="src">{{ r.rule }}{% if r.rule %} · {% endif %}{{ r.source }}{% if r.basis != 'HP' and r.basis not in (r.source or '') %} ({{ r.basis }}){% endif %}</span></li>{% endfor %}</ul>
 {% endmacro %}
+{# the backend's process banner: every step with its number of orders, parts and print jobs; a step is a link to the
+   orders in it (current: the step the page shows) #}
+{% macro pipeline_banner(pipe, current='', href='/admin/orders?step=') -%}
+<nav class="pipe" aria-label="Orders per process step">
+{% for st in pipe %}<a class="pstep{{ ' on' if st.key == current }}{{ ' empty' if not st.orders }}{{ ' end' if st.key == 'done' }}" href="{{ href }}{{ st.key }}" data-step="{{ st.key }}" title="{{ st.title }}: {{ st.orders }} order(s), {{ st.parts }} part(s)">
+  <span class="pl">{{ st.label }}{% if st.key == 'done' %} <small>(30 d)</small>{% endif %}</span>
+  <span class="pn">{{ st.orders }}</span>
+  <span class="ps">order{{ 's' if st.orders != 1 }} · {{ st.parts }} part{{ 's' if st.parts != 1 }}{% if st.jobs %} · {{ st.jobs }} job{{ 's' if st.jobs != 1 }}{% endif %}</span>
+</a>{% endfor %}
+</nav>
+{%- endmacro %}
+{# a small step bar for list rows: which of the nine steps an order is in #}
+{% macro ministeps(o, P) -%}
+{%- set cur = P.STEP_RANK.get(P.STEP_OF.get(o.status, ''), -1) -%}
+<span class="ministeps{{ ' closed' if o.status in ['rejected','cancelled'] }}" role="img" aria-label="{{ P.STEP_LABEL.get(P.STEP_OF.get(o.status, ''), o.status) }}">{% for k in P.PIPELINE %}<i class="{{ 'd' if loop.index0 < cur or (loop.index0 == cur and o.status == 'shipped') }}{{ ' c' if loop.index0 == cur and o.status != 'shipped' }}"></i>{% endfor %}</span>
+{%- endmacro %}
+{% macro fill_meter(fill, label='') -%}
+{%- set pct = (fill * 100)|round|int -%}
+<div class="fill{{ ' full' if fill >= 1 }}" role="img" aria-label="{{ pct }} % of a worthwhile build{{ ' - ' ~ label if label }}"><span class="bar"><i class="w{{ [pct, 100]|min // 5 * 5 }}"></i></span><span class="pct">{{ pct }} %</span></div>
+{%- endmacro %}
+{% macro flags(o, P, unread_ids=()) -%}
+{%- if o.id in unread_ids %}<span class="chip info flag">✉ unread</span>{% endif -%}
+{%- if o.status not in ['ready','shipped','rejected','cancelled'] and o.due_date < now() %}<span class="chip bad flag">overdue</span>{% endif -%}
+{%- if P.is_split(o) %}<span class="chip warn flag" title="the parts are in more than one print job, or some still wait">split</span>{% endif -%}
+{%- endmacro %}

@@ -6,7 +6,7 @@
  'pickup': 'Shown in the "ready for pickup" email and on the order page.',
  'kostenstelle': 'approval: auto (a Kostenstelle in the registry is accepted at once) or group_admin (orders of a group with approval wait for its group admin); require_registry: the number must be in Admin > Kostenstellen; notify_owner: information email to the responsible person.',
  'qm': 'random_dims: dimensions the portal picks at random per item for the operator to measure (besides the customer\'s critical dimensions); tolerance of the picked dimensions: the larger of tol_abs_mm and tol_rel x nominal (PLACEHOLDER: your measured process capability).',
- 'packing': 'fill_target: propose a build when the queued part volume reaches this share of the box volume; candidate_cap: at most this share is handed to the packer at once; due_margin_days; standard_lead_workdays; run_time: knapsack normal / quick.',
+ 'packing': 'box: the build unit in mm; fill_target: a build is worth printing when the waiting part volume reaches this share of the build volume (the meters of Production and Plan print); due_margin_days: the overview warns this many days before a due date; standard_lead_workdays: the due date of a new order.',
  'durations': 'PLACEHOLDER hours: print = print_base_h + print_h_per_cm x build height; cooling = cooling_factor x print time; post-processing and QM per build.',
  'room': 'Build units and processing stations per material (one printer).',
  'workflow': 'The 3D tour of "Our workflow": room size, the bird\'s-eye view and per step the camera position, its target and where the order\'s part is (mm). With an uploaded model of the real site, set them to its coordinates.'} %}

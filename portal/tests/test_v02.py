@@ -2,6 +2,8 @@
 handover, manual status with a reason, Kostenstelle CSV import, emails, design check page."""
 from __future__ import annotations
 
+import pytest
+
 import json
 import re
 
@@ -113,7 +115,7 @@ def test_chat_and_internal_notes(client, portal):
                 headers={"X-CSRF-Token": tok})
     client.post(f"/admin/orders/{oid}/action", data=dict(action="take", csrf_token=tok))
     client.post(f"/admin/orders/{oid}/action", data=dict(action="next_step", note="wait for answer", csrf_token=tok))
-    assert "Unread messages" in client.get("/admin").text
+    assert "unread customer message" in client.get("/admin").text            # under "Needs you"
     staff_view = client.get(f"/api/orders/{oid}/messages").json()["messages"]
     assert any(m["internal"] for m in staff_view)
     assert "wait for answer" in client.get(f"/admin/orders/{oid}").text
@@ -192,13 +194,16 @@ def test_design_check_page(client, portal):
     assert client.get("/reports").status_code == 200
 
 
-def test_locked_orientation_is_kept_by_the_packer(portal):
-    """the customer turns the part (here: its +Y side up) and locks it: knapsack packs it upright in it"""
+def test_locked_orientation_in_the_netfabb_file(portal):
+    """the customer turns the part (here: its +Y side up) and locks it: the STL for netfabb comes turned, so the
+    chosen side is up, and its name says LOCKED"""
+    import io
+    import zipfile
+    import trimesh
     from conftest import make_group
     from test_flow import order
-    from orderportal import packing, services
-    from orderportal.models import Build, Order, OrderItem
-    from sqlalchemy import select
+    from orderportal import netfabb
+    from orderportal.models import Order
     g = make_group(portal, approval_required=False)
     make_user(portal, "m@example.org", group=g)
     Rx = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]                                   # part +Y -> up
@@ -206,14 +211,14 @@ def test_locked_orientation_is_kept_by_the_packer(portal):
     with portal.Session() as db:
         it = db.get(Order, oid).items[0]
         assert it.orientation["locked"] and it.orientation["R"] == [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]
-        packing.plan(db, "PA12", force=True, profile="test")
-        db.commit()
-    portal.worker.drain(kinds=["pack"])
-    with portal.Session() as db:
-        b = db.scalar(select(Build))
-        assert b.status == "review", b.error
-        for c in b.copies:
-            assert c.placed and c.pose["up"] == "+Y" and c.pose["locked"], c.pose
+        data, missing = netfabb.make_zip(portal.cfg.data_dir, [(it, 2)])
+        z = zipfile.ZipFile(io.BytesIO(data))
+        name = next(n for n in z.namelist() if n.endswith(".stl"))
+        assert "_x2_PA12_LOCKED_" in name and not missing
+        turned = trimesh.load(io.BytesIO(z.read(name)), file_type="stl").extents
+        glb = portal.cfg.data_dir / "uploads" / it.upload.parts[0]["glb"]
+        ext = trimesh.load(glb, force="mesh").extents                       # the part as uploaded
+        assert turned == pytest.approx([ext[0], ext[2], ext[1]], abs=1e-3)   # Y and Z swapped by the turn
 
 
 def test_bad_orientation_refused(portal):
@@ -234,12 +239,12 @@ def test_next_print_countdown(client, portal):
     r = client.get("/api/next-print").json()
     assert r["kind"] == "none" and r["at"] is None                          # empty queue
     with portal.Session() as db:
-        db.add(Build(number="BPA12-2026-09999", material="PA12", status="review", planned_start=now() + timedelta(hours=30)))
+        db.add(Build(number="PA12-2026-09999", material="PA12", status="planned", planned_start=now() + timedelta(hours=30)))
         db.commit()
     from orderportal import workload
     workload.invalidate()
     r = client.get("/api/next-print").json()
-    assert r["kind"] == "planned" and r["build"] == "BPA12-2026-09999" and r["at"].endswith("Z")
+    assert r["kind"] == "planned" and r["build"] == "PA12-2026-09999" and r["at"].endswith("Z")
     assert 'id="countdown"' in client.get("/").text
 
 

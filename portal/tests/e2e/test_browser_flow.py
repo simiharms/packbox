@@ -44,8 +44,7 @@ def server(tmp_path, monkeypatch):
     from orderportal.context import Portal
     port = free_port()
     base = f"http://127.0.0.1:{port}"
-    portal = Portal(data_dir=tmp_path / "data", worker="thread", pack_profile="test", mail_backend="file",
-                    base_url=base, plan_interval_s=3600)
+    portal = Portal(data_dir=tmp_path / "data", worker="thread", mail_backend="file", base_url=base)
     app = create_app(portal)
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     th = threading.Thread(target=srv.run, daemon=True)
@@ -147,7 +146,7 @@ def test_browser_flow(server):
         page.goto(f"{base}/orders/new")
         page.set_input_files("#file", [str(PARTS / "rules" / "bracket_holes.stl"), str(PARTS / "rules" / "plate_150x100x3.stl")])
         until(lambda: page.locator("article.part").count() == 2, 240)
-        until(lambda: page.locator("article.part .stage.ready").count() == 2, 60)          # both 3D views loaded
+        until(lambda: page.locator("article.part .stage.ready canvas").count() == 2, 60)   # both 3D views loaded
         plate = page.locator("article.part", has_text="plate_150x100x3")
         plate.locator("details.issues summary").click()
         assert "Flat panel: warpage" in plate.inner_text() and "Design check" in plate.inner_text()
@@ -183,7 +182,7 @@ def test_browser_flow(server):
         page.wait_for_url(re.compile(r"/pay/mock/"))
         page.click("#mock-pay")
         page.wait_for_url(re.compile(r"/orders/\d+"))
-        assert "Paid (TWINT)" in page.inner_text("main") and "Queued" in page.inner_text("main")
+        assert "Paid (TWINT)" in page.inner_text("main") and "Accepted" in page.inner_text("main")
         order_url = page.url
         wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and m["subject"].endswith("accepted"))
         # ---- the chat: the customer asks
@@ -206,42 +205,59 @@ def test_browser_flow(server):
         p2.wait_for_url(re.compile(r"/orders/\d+"))
         assert "Approved (Kostenstelle)" in p2.inner_text("main")
         ctx2.close()
-        # ---- the operator: chat, plan, pack (knapsack), review, release, states, QM with the measurement plan
-        ctx4 = br.new_context(viewport={"width": 1366, "height": 900})
+        # ---- the operator: chat, Plan print (netfabb zip), the print job, a part that did not fit, the steps, QM
+        ctx4 = br.new_context(viewport={"width": 1366, "height": 900}, accept_downloads=True)
         op = ctx4.new_page()
         op.on("pageerror", lambda e: errors.append(str(e)))
         op.set_default_timeout(60_000)
         login(op, base, "op@print.example.org", "correct horse battery")
-        assert "Unread messages" in op.inner_text("main")
+        assert "unread customer message" in op.inner_text("main") and "Needs you" in op.inner_text("main")
+        assert op.locator("nav.pipe .pstep[data-step=waiting] .pn").inner_text() == "2"    # 2 orders wait
         op.goto(order_url.replace("/orders/", "/admin/orders/"))
         assert "Orientation locked by the customer" in op.content()
         op.click("button[value=take]")
-        op.wait_for_selector("text=Done.")
+        op.wait_for_selector("text=Saved.")
         op.fill("#chat-text", "Yes - we keep your orientation, it is locked.")
         op.click("#chat-send")
         until(lambda: "we keep your orientation" in op.inner_text("#msgs"))
-        op.goto(f"{base}/admin/builds")
-        op.locator("form", has=op.locator("input[name=material][value=PA12]")).locator("button.go").click()
-        op.wait_for_selector("text=Planning started")
-        reload_until(op, lambda: op.locator("a[href^='/admin/builds/']").count() > 0, 120)
-        op.locator("a[href^='/admin/builds/']").first.click()
-        reload_until(op, lambda: "Release to the printer" in op.inner_text("main"), 240)
-        op.wait_for_selector("#viewer canvas")
-        until(lambda: op.locator("#plist button").count() >= 3)
-        assert "P2026" in op.inner_text("#plist")                            # copies carry their order ids
-        op.fill("#ps", "2030-01-06T08:00")                                    # the planned start -> countdown
-        op.click("button[value=plan_start]")
-        op.wait_for_selector("text=Done.")
-        assert op.locator("#countdown .cd-time").count() == 1
-        op.click("button[value=release]")
-        reload_until(op, lambda: op.locator("a", has_text="3MF (printer)").count() > 0, 240)
-        for state in ("Printing", "Cooling / unpacking", "Post-processing", "Quality check"):
-            op.click(f"button:has-text('→ {state}')")
+        op.goto(f"{base}/admin/plan")
+        form = op.locator("form.planform", has=op.locator("input[name=material][value=PA12]"))
+        form.locator("button[data-sel=all]").click()
+        assert form.locator("[data-sel-n]").inner_text() == "3"              # bracket, plate, tube
+        with op.expect_download() as d:
+            form.locator("button[value=zip]").click()
+        assert d.value.suggested_filename.endswith(".zip")
+        import zipfile
+        names = zipfile.ZipFile(d.value.path()).namelist()
+        assert "manifest.csv" in names and any("_LOCKED_" in n for n in names)   # the locked bracket
+        form.locator("input[name=start]").fill("2030-01-07T08:00")          # the print start -> countdown
+        form.locator("button[value=create]").click()
+        op.wait_for_url(re.compile(r"/admin/builds/\d+"))
+        assert "Print started" in op.inner_text("main") and op.locator("#countdown .cd-time").count() == 1
+        job_url = op.url
+        # the tube did not fit in netfabb: to the next print job; its customer gets an email with the new date
+        row = op.locator("table.parts tr", has_text="tube_60x40")
+        row.locator("input.ncopies").fill("1")
+        op.click("button[value=move]")
+        op.wait_for_selector("text=Moved to")
+        wait_mail(portal, lambda m: m["to"] == "member@lab.example.org" and "next build" in m["subject"])
+        assert op.locator("table.parts tr", has_text="tube_60x40").count() == 0
+        for label in ("Print started", "Print finished → cooling", "Unpacked → post-processing"):
+            op.click(f"button:has-text('{label}')")
             op.wait_for_selector("text=Done.")
+        assert "Olga Operator" in op.inner_text("ol.steps")                  # every step with who did it
+        op.click("button:has-text('Post-processing done → quality check')")
+        op.wait_for_selector("text=Tick the finishing steps first")         # not before the finishing steps
+        op.click("button:has-text('Unpacked & bead blasted - all')")
+        op.wait_for_selector("text=item(s) ticked")
+        op.click("button:has-text('Dyed black - all that have it')")
+        op.wait_for_selector("text=item(s) ticked")
+        op.click("button:has-text('Post-processing done → quality check')")
+        op.wait_for_selector("text=Done.")
         # the measurement plan: the customer's critical dimension + random checks; measured, then pass
         for f in op.locator("form.plan").all():
-            for row in f.locator("tbody tr").all():
-                row.locator("input").fill(row.locator("td.num").first.inner_text())
+            for r_ in f.locator("tbody tr").all():
+                r_.locator("input").fill(r_.locator("td.num").first.inner_text())
             f.locator("button", has_text="Save measurements").click()
             op.wait_for_selector("text=value(s) saved")
         assert "customer's critical dimension" in op.inner_text("main")
@@ -251,7 +267,12 @@ def test_browser_flow(server):
             op.wait_for_selector("text=Saved.")
         while op.locator("button[value=qm_done]").count():
             op.locator("button[value=qm_done]").first.click()
-            op.wait_for_selector("text=Done.")
+            op.wait_for_selector("text=Saved.")
+        op.click("button:has-text('Quality check done → close the job')")
+        op.wait_for_selector("text=Done.")
+        assert op.url.startswith(job_url)
+        op.goto(f"{base}/admin/orders")
+        assert "History" in op.inner_text("main")
         ctx4.close()
         # ---- the customer: report by email and on the order page
         m = wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and m["subject"].endswith("ready for pickup"), 120)
@@ -270,7 +291,7 @@ def test_browser_flow(server):
         page.wait_for_selector(".tour-tip")
         for _ in range(11):
             page.click(".tour-tip button.primary")
-            page.wait_for_timeout(700)
+            page.wait_for_timeout(900)
         until(lambda: page.locator("#sim-order").is_visible(), 20)
         assert "simulated" in page.inner_text("#sim-order").lower()
         br.close()

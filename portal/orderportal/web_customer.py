@@ -94,8 +94,7 @@ def reports(c: Ctx = Depends(get_ctx)):
 @router.get("/design-check")
 def design_check(c: Ctx = Depends(get_ctx)):
     u = c.need_user()
-    pending = c.db.scalars(select(Upload).where(Upload.user_id == u.id, Upload.order_id.is_(None))
-                           .order_by(Upload.id)).all()
+    pending = open_uploads(c.db, u, "check")
     return render(c, "design_check.html", uploads=pending, materials=catalog.MATERIALS, finishes=catalog.FINISHES,
                   matrix=catalog.get(c.db, "finish_matrix"), max_mb=c.portal.cfg.max_upload_mb)
 
@@ -103,12 +102,17 @@ def design_check(c: Ctx = Depends(get_ctx)):
 @router.get("/orders/new")
 def new_order(c: Ctx = Depends(get_ctx)):
     u = c.need_user()
-    pending = c.db.scalars(select(Upload).where(Upload.user_id == u.id, Upload.order_id.is_(None))
-                           .order_by(Upload.id)).all()
+    pending = open_uploads(c.db, u, "order")
     pk = catalog.get(c.db, "packing")
     return render(c, "order_new.html", uploads=pending, materials=catalog.MATERIALS, finishes=catalog.FINISHES,
                   matrix=catalog.get(c.db, "finish_matrix"), prices=catalog.get(c.db, "prices"),
                   lead=pk["standard_lead_workdays"], w=workload.compute(c.db), max_mb=c.portal.cfg.max_upload_mb)
+
+
+def open_uploads(db, u, purpose):
+    """the user's uploads not yet in an order, of one page: New order ('order') or Design check ('check')"""
+    return db.scalars(select(Upload).where(Upload.user_id == u.id, Upload.order_id.is_(None),
+                                           Upload.purpose == purpose).order_by(Upload.id)).all()
 
 
 def upload_json(up: Upload):
@@ -128,9 +132,11 @@ async def upload(request: Request, c: Ctx = Depends(csrf_ctx)):
     f = form.get("file")
     if f is None or not hasattr(f, "read"):
         raise HTTPError(400, "No file.")
-    n_open = len(c.db.scalars(select(Upload.id).where(Upload.user_id == u.id, Upload.order_id.is_(None))).all())
+    purpose = "check" if form.get("purpose") == "check" else "order"
+    n_open = sum(1 for x in open_uploads(c.db, u, purpose) if x.status != "failed")
     if n_open >= c.portal.cfg.max_files_per_order:
-        raise HTTPError(400, f"At most {c.portal.cfg.max_files_per_order} files per order.")
+        raise HTTPError(400, f"{n_open} files are already waiting on this page - remove some (or press Remove all) "
+                             f"to upload more (at most {c.portal.cfg.max_files_per_order} at a time).")
     name = sec.safe_name(f.filename or "part")
     stored = secrets.token_hex(16)
     path = c.portal.cfg.data_dir / "uploads" / stored
@@ -156,7 +162,8 @@ async def upload(request: Request, c: Ctx = Depends(csrf_ctx)):
     except sec.UploadRejected as ex:
         path.unlink(missing_ok=True)
         raise HTTPError(400, str(ex))
-    up = Upload(user_id=u.id, original_name=name, stored_name=stored, size=size, sha256=h.hexdigest(), kind=kind)
+    up = Upload(user_id=u.id, original_name=name, stored_name=stored, size=size, sha256=h.hexdigest(), kind=kind,
+                purpose=purpose)
     c.db.add(up)
     c.db.flush()
     services.enqueue(c.db, "analyse", ref=up.id)
@@ -173,6 +180,41 @@ def own_upload(c: Ctx, uid):
     return up
 
 
+@router.post("/api/uploads/to-order")
+def uploads_to_order(c: Ctx = Depends(csrf_ctx)):
+    """Design check -> New order: the parts checked on the playground move to the order page"""
+    u = c.need_user()
+    rows = open_uploads(c.db, u, "check")
+    for up in rows:
+        up.purpose = "order"
+    c.db.commit()
+    return {"moved": len(rows)}
+
+
+@router.post("/api/uploads/clear")
+async def uploads_clear(request: Request, c: Ctx = Depends(csrf_ctx)):
+    """Remove all: every upload of the page that is not in an order"""
+    u = c.need_user()
+    body = await request.json()
+    purpose = "check" if body.get("purpose") == "check" else "order"
+    rows = open_uploads(c.db, u, purpose)
+    for up in rows:
+        remove_upload_files(c.portal, up)
+        c.db.delete(up)
+    c.db.commit()
+    return {"removed": len(rows)}
+
+
+def remove_upload_files(portal, up):
+    base = portal.cfg.data_dir / "uploads"
+    for name in (up.stored_name, up.stored_name + ".step", up.stored_name + ".stl", up.stored_name + ".3mf"):
+        (base / name).unlink(missing_ok=True)                 # the file and the alias the analysis reads
+    for p in up.parts or []:
+        for name in [p.get("glb")] + [md.get("image") for md in (p.get("materials") or {}).values()]:
+            if name and "/" not in name and "\\" not in name:
+                (base / name).unlink(missing_ok=True)
+
+
 @router.get("/api/uploads/{uid}")
 def upload_status(uid: int, c: Ctx = Depends(get_ctx)):
     return upload_json(own_upload(c, uid))
@@ -183,7 +225,7 @@ def upload_delete(uid: int, c: Ctx = Depends(csrf_ctx)):
     up = own_upload(c, uid)
     if up.order_id is not None:
         raise HTTPError(409, "This file belongs to an order.")
-    (c.portal.cfg.data_dir / "uploads" / up.stored_name).unlink(missing_ok=True)
+    remove_upload_files(c.portal, up)
     c.db.delete(up)
     c.db.commit()
     return {"ok": True}
@@ -208,9 +250,9 @@ def upload_glb(uid: int, k: int, c: Ctx = Depends(get_ctx)):
     name = (up.parts[k] or {}).get("glb") or f"{up.stored_name}_p{k}.glb"
     f = base / name
     if not f.exists():
-        from . import analysis, packing
+        from . import analysis
         try:
-            t = packing.load_part(c.portal.cfg.data_dir, up, k, {})
+            t = analysis.load_template(c.portal.cfg.data_dir, up, k, {})
             if analysis.write_glb(t, f) is None:
                 raise HTTPError(404, "the part is too large for the 3D view")
         except HTTPError:
@@ -227,7 +269,7 @@ _PARTS, _PARTS_LOCK = _OD(), _th.Lock()
 
 def cached_part(portal, up, k):
     """the knapsack template of an uploaded part (a few kept in memory for the orientation checks)"""
-    from . import packing
+    from . import analysis
     key = (up.id, k)
     with _PARTS_LOCK:
         t = _PARTS.get(key)
@@ -235,7 +277,7 @@ def cached_part(portal, up, k):
             _PARTS.move_to_end(key)
             return t
     cache = {}
-    t = packing.load_part(portal.cfg.data_dir, up, k, cache)
+    t = analysis.load_template(portal.cfg.data_dir, up, k, cache)
     with _PARTS_LOCK:
         _PARTS[key] = t
         while len(_PARTS) > 8:
@@ -262,7 +304,7 @@ async def orient_check(uid: int, k: int, request: Request, c: Ctx = Depends(csrf
 
 
 def packing_json(d):
-    from .packing import jsonable
+    from .util import jsonable
     return jsonable(d)
 
 
@@ -340,9 +382,21 @@ async def place(request: Request, c: Ctx = Depends(csrf_ctx)):
 def order_page(oid: int, c: Ctx = Depends(get_ctx)):
     o = visible_order(c, oid)
     from .models import AuditLog
-    events = c.db.scalars(select(AuditLog).where(AuditLog.target == o.number).order_by(AuditLog.id)).all()
+    from . import production
+    events = [e for e in c.db.scalars(select(AuditLog).where(AuditLog.target == o.number).order_by(AuditLog.id)).all()
+              if e.action in CUSTOMER_EVENTS]
+    jobs = production.order_jobs(o)
+    ready = [production.ready_estimate(c.db, b) for b, _ in jobs if b.status in ("planned", "printing", "cooling",
+                                                                                 "post_processing", "qm")]
     return render(c, "order.html", o=o, events=events, can_approve=services.can_approve(c.user, o),
-                  matrix=catalog.get(c.db, "finish_matrix"))
+                  matrix=catalog.get(c.db, "finish_matrix"), P=production, jobs=jobs,
+                  ready_est=max([r for r in ready if r is not None], default=None))
+
+
+# what the customer's order history lists (the backend shows everything)
+CUSTOMER_EVENTS = {"order.placed", "order.checked", "order.approved", "order.paid", "order.paid_manually",
+                   "order.queued", "order.state", "order.state_manual", "order.planned", "order.job_moved",
+                   "order.ready", "order.shipped", "order.cancelled", "order.rejected"}
 
 
 @router.post("/orders/{oid}/cancel")

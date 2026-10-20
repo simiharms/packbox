@@ -1,3 +1,18 @@
-// order pages: the 3D view of every item (customer: the finished look; staff: with the finish buttons)
-import { mountAll } from './part_view.js';
-mountAll();
+// order pages: the 3D view of every item (customer: the finished look; staff: with the finish buttons). When the
+// browser cannot show 3D (no WebGL) or the 3D module does not load, every item shows its picture instead.
+import { finishBar, stillView } from './part_common.js';
+
+const hosts = [...document.querySelectorAll('[data-part-view]')];
+const onLook = (el) => (t) => { const c = el.parentElement.querySelector('.look'); if (c) c.textContent = `${t} - illustration`; };
+function still(el) {
+  return stillView(el, { img: el.dataset.img || null, material: el.dataset.material, finish: el.dataset.finish || 'raw', alt: 'part', onLook: onLook(el) });
+}
+if (hosts.length) {
+  import('./part_view.js').then((m) => m, (e) => { console.warn('3D view not loaded, showing pictures:', e); return null; }).then((m) => {
+    for (const el of hosts) {
+      let v;
+      try { v = m ? m.mountOne(el, m.mountPart) : still(el); } catch (e) { console.warn(e); v = still(el); }
+      if (el.dataset.bar) el.after(finishBar(v, el.dataset.material, el.dataset.finish || 'raw'));
+    }
+  });
+}

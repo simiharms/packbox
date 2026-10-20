@@ -1,25 +1,20 @@
-"""the customer QM report after printing (SPEC section 12): a PDF per order from knapsack's build data, in the style
-of knapsack's build report (its page, table and view primitives)."""
+"""the customer QM report after printing (SPEC section 12): a PDF per order with its print jobs, the steps done
+(who, when), the QM measurement plan and notes. Laid out with the page and table primitives of knapsack's report
+module (used as a PDF library only: no packing, no learning data)."""
 from __future__ import annotations
 
 import logging
 import re
 from pathlib import Path
 
-import numpy as np
-
 from . import config  # noqa: F401
 import knapsack_report as kr
 from matplotlib.backends.backend_pdf import PdfPages
 
-from .models import now, Build, Order, QMRecord, STATE_LABELS, PAYMENT_LABELS
-from . import packing
+from .models import now, Order, QMRecord, STATE_LABELS, PAYMENT_LABELS
 from sqlalchemy import select
 
 log = logging.getLogger("portal.reports")
-GREY = (0.80, 0.82, 0.85)
-PALETTE = [(0.165, 0.471, 0.839), (0.922, 0.408, 0.204), (0.106, 0.686, 0.478), (0.929, 0.631, 0.0),
-           (0.910, 0.482, 0.643), (0.0, 0.514, 0.0), (0.384, 0.314, 0.839), (0.890, 0.286, 0.282)]
 
 
 class QMDoc(kr._Doc):
@@ -39,22 +34,6 @@ def _d(dt, fmt="%d.%m.%Y %H:%M"):
     return local(dt).strftime(fmt) if dt else "-"
 
 
-def _views(placed, mine, box, walls):
-    items = []
-    for p in placed:
-        c = mine.get(p.name)
-        items.append((p.template.mesh, p.R, p.t, PALETTE[c % len(PALETTE)] if c is not None else GREY))
-    out = {}
-    X, Y, Z = box
-    for k, (cam, w, h) in {"iso": (kr._Camera(24, -55), kr.CW, 105.0), "top": (kr._Camera(90, -90), 86.0, 66.0)}.items():
-        corners = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], float)
-        sx, sy, _ = cam.project(corners)
-        px = max(np.ptp(sx) * 1.06 / (w / 25.4 * 150), np.ptp(sy) * 1.06 / (h / 25.4 * 150))
-        out[k] = kr.render_view(items, box, cam, px, ss=2, walls=walls)
-        out[k]["cam"] = cam
-    return out
-
-
 def make_report(portal, order_id) -> Path:
     P = portal
     with P.Session() as db:
@@ -64,13 +43,13 @@ def make_report(portal, order_id) -> Path:
         builds = {}
         for it in o.items:
             for c in it.copies:
-                if c.placed and c.build.status not in ("failed", "cancelled"):
+                if c.placed and c.build.status != "cancelled":
                     builds.setdefault(c.build_id, c.build)
         # ---------------------------------------------------------- cover
         p = doc.page("Quality report", f"Order {o.number}", section="Order")
-        p.intro("This report documents how your parts were printed: their identification, orientation and position "
-                "in the build, the checks of the build, the process data and our quality check. Part ids are printed "
-                "in the build files as <order>-<item>_<name>_<copy>.")
+        p.intro("This report documents how your parts were made: their identification, the print job(s), the "
+                "process steps with their dates and our quality check. Part ids are written in the build files as "
+                "<order>-<item>_<name>.")
         y = kr.kv_list(p, kr.MX, p.y, kr.CW / 2 - 4, [
             ("Customer", f"{o.user.name} <{o.user.email}>"),
             ("Group", (o.group.name if o.group else "-") + (f" · Kostenstelle {o.cost_center}" if o.cost_center else "")),
@@ -79,7 +58,7 @@ def make_report(portal, order_id) -> Path:
         ])
         y2 = kr.kv_list(p, kr.MX + kr.CW / 2 + 4, p.y, kr.CW / 2 - 4, [
             ("Placed", _d(o.placed_at)), ("Approved / paid", _d(o.approved_at or o.paid_at)),
-            ("Ready", _d(o.ready_at)), ("Build(s)", ", ".join(b.number for b in builds.values()) or "-"),
+            ("Ready", _d(o.ready_at)), ("Print job(s)", ", ".join(b.number for b in builds.values()) or "-"),
         ])
         p.y = max(y, y2) + 3
         p.h2("Items")
@@ -91,54 +70,44 @@ def make_report(portal, order_id) -> Path:
         kr.table(doc, [kr._Col("pos", "#", 8), kr._Col("id", "Part id", 34), kr._Col("name", "Name", 52),
                        kr._Col("mat", "Material", 18), kr._Col("fin", "Finish", 30), kr._Col("qty", "Qty", 12, "right"),
                        kr._Col("qm", "QM", 24)], rows)
-        # ---------------------------------------------------------- per build
+        # ---------------------------------------------------------- per print job
         for b in builds.values():
-            mine = {}
-            ci = {it.id: k for k, it in enumerate(o.items)}
-            for it in o.items:
-                for c in it.copies:
-                    if c.build_id == b.id and c.placed:
-                        mine[c.knapsack_name] = ci[it.id]
             S = b.summary or {}
-            p = doc.page(f"Build {b.number}", "Your parts in the build", section=f"Build {b.number}")
-            p.intro("Your parts are shown in colour; parts of other orders in the same build are grey and anonymous. "
-                    "Box: HP Jet Fusion 5600 build unit, 380 × 284 × 380 mm.")
-            try:
-                st, placed = packing.current_placements(P, b)
-                s = st["settings"]
-                views = _views(placed, mine, tuple(s.box), (s.wall_xy, s.wall_z, s.wall_top))
-                kr.draw_view(p, kr.MX, p.y, kr.CW, 100.0, views["iso"], "isometric view", used_h=b.height_mm,
-                             box=tuple(s.box), cam=views["iso"]["cam"])
-                p.y += 106
-                kr.draw_view(p, kr.MX, p.y, 86.0, 62.0, views["top"], "top view (Y up)")
-                yy = p.y + 2
-            except Exception as ex:
-                log.warning("views of %s: %s", b.number, ex)
-                p.note_box(f"The build views are not available ({type(ex).__name__}).", "WARN")
-                yy = p.y
-            nest = S.get("nest_check") or {}
-            dens = S.get("density") or {}
-            checks = [
-                ("Inside the box", "all parts within the wall, floor and ceiling clearances (final check)"),
-                ("Smallest gap", f"{S.get('min_gap_mm', 0) or 0:.1f} mm (required {s_gap(S)} mm)"),
-                ("Detangling", "every part can be taken out" if nest.get("ok", True) else "see the build report"),
-                ("Build height", f"{b.height_mm:.0f} mm"),
-                ("Packing density", f"{100 * float(dens.get('used', 0) if isinstance(dens, dict) else dens or 0):.1f} %"),
-                ("Parts in the build", str(S.get("placed", b.n_copies))),
-            ]
-            kr.kv_list(p, kr.MX + 92, yy, kr.CW - 92, checks, key_w=30)
-            p.y = max(p.y + 66, yy + 40)
+            p = doc.page(f"Print job {b.number}", "Process data", section=f"Print job {b.number}")
+            p.intro(f"Your parts were printed in print job {b.number} together with parts of other orders "
+                    f"({b.n_copies} parts in the build). The steps below are recorded by our operators.")
             doc.need(62)
             p = doc.cur
             p.h2("Process data")
+            st_ = b.stamps or {}
+
+            def when(state, at):
+                who = (st_.get(state) or {}).get("by")
+                return _d(at) + (f" · {who}" if who and at else "")
             kr.kv_list(p, kr.MX, p.y, kr.CW, [
                 ("Printer", b.printer + (f" · build unit {b.build_unit}" if b.build_unit else "")),
-                ("Material", f"{b.material} · print profile {(S.get('settings') or {}).get('print_profile', 'balanced')}"),
-                ("Packed", _d(b.packed_at)), ("Released", _d(b.released_at)), ("Printing", _d(b.printing_at)),
-                ("Cooling / unpacking", _d(b.cooling_at)), ("Post-processing", _d(b.post_processing_at)),
-                ("Quality check", _d(b.qm_at)),
+                ("Material", b.material + (f" · print profile {(S.get('settings') or {}).get('print_profile')}"
+                                           if (S.get("settings") or {}).get("print_profile") else "")),
+                ("Planned", when("planned", b.created_at)), ("Printing", when("printing", b.printing_at)),
+                ("Cooling / unpacking", when("cooling", b.cooling_at)),
+                ("Post-processing", when("post_processing", b.post_processing_at)),
+                ("Quality check", when("qm", b.qm_at)), ("Done", when("done", b.done_at)),
             ])
-            p.y += 52
+            p.y += 60
+            steps = []
+            from .production import item_steps
+            for it in o.items:
+                if not any(c.build_id == b.id for c in it.copies):
+                    continue
+                for k, label in item_steps(it):
+                    d = (it.steps or {}).get(k) or {}
+                    steps.append(dict(i=f"{it.pos} · {it.name}"[:44], s=label,
+                                      w=(d.get("at", "")[:16].replace("T", " ") + (f" · {d.get('by')}" if d else "")) or "-"))
+            if steps:
+                doc.need(20)
+                doc.cur.h2("Finishing steps")
+                kr.table(doc, [kr._Col("i", "Item", 70), kr._Col("s", "Step", 50), kr._Col("w", "Done (UTC) · by", 60)],
+                         steps)
             adv = [anonymise(a, o) for a in (S.get("advice") or []) if not a.startswith("Environment")][:5]
             if adv:
                 doc.need(24)
@@ -147,29 +116,26 @@ def make_report(portal, order_id) -> Path:
                     doc.need(10)
                     doc.cur.y = doc.cur.para(kr.MX, doc.cur.y + 3, kr.CW, "· " + a, 7.2) + 1
             if b.operator_notes:
+                doc.need(20)
                 p = doc.cur
-                p.h2("Operator notes on the build")
+                p.h2("Operator notes on the print job")
                 p.y = p.para(kr.MX, p.y + 3, kr.CW, b.operator_notes, 7.6) + 2
         # ---------------------------------------------------------- copies
-        p = doc.page("Part copies", "Orientation and position", section="Copies")
-        p.intro("Orientation: rotation of the part from its file coordinates (xyz Euler angles) and the side of the "
-                "part that faced up. Position: the lower corner of the copy's bounding box in the build (mm from the "
-                "front-left corner of the build unit floor).")
+        p = doc.page("Part copies", "Which copy was printed in which print job", section="Copies")
+        p.intro("Every copy of your parts with its print job and the day it was printed. Orientation lock: the side "
+                "you chose faced up in the build.")
         rows = []
         for it in o.items:
+            groups = {}
             for c in it.copies:
-                if not c.placed or c.build.status in ("failed", "cancelled"):
-                    continue
-                po = c.pose or {}
-                rows.append(dict(id=c.knapsack_name or f"{it.part_id}#{c.copy_no}", b=c.build.number,
-                                 rot=", ".join(f"{x:.0f}°" for x in po.get("euler", [])), up=po.get("up", "-"),
-                                 pos=", ".join(f"{x:.0f}" for x in po.get("lo", [])),
-                                 z="{:.0f}-{:.0f}".format(po["lo"][2], po["hi"][2]) if po.get("lo") else "-",
-                                 nest=po.get("nested_in") and "in " + po["nested_in"].split("_")[0] or
-                                 ("cage" if po.get("in_cage") else "-")))
-        kr.table(doc, [kr._Col("id", "Copy", 52), kr._Col("b", "Build", 26), kr._Col("rot", "Rotation", 26),
-                       kr._Col("up", "Up", 12), kr._Col("pos", "Position x, y, z", 26), kr._Col("z", "Z range", 18),
-                       kr._Col("nest", "Nested", 18)], rows, zebra=True)
+                if c.placed and c.build.status != "cancelled":
+                    groups.setdefault(c.build_id, [c.build, []])[1].append(c.copy_no)
+            for b, nos in groups.values():
+                rows.append(dict(id=f"{it.part_id} · {it.name}"[:46], b=b.number, n=_ranges(nos),
+                                 d=_d(b.printing_at, "%d.%m.%Y") if b.printing_at else "-",
+                                 lock="yes" if (it.orientation or {}).get("locked") else "-"))
+        kr.table(doc, [kr._Col("id", "Part", 70), kr._Col("b", "Print job", 34), kr._Col("n", "Copies", 30),
+                       kr._Col("d", "Printed", 24), kr._Col("lock", "Orientation lock", 22)], rows, zebra=True)
         # ---------------------------------------------------------- QM
         recs = db.scalars(select(QMRecord).where(QMRecord.order_item_id.in_([it.id for it in o.items]))
                           .order_by(QMRecord.id)).all()
@@ -230,6 +196,17 @@ def anonymise(text, o):
     """other orders' part ids in a text of the build (knapsack's advice names the parts) become 'another part'"""
     mine = o.number.replace("-", "")
     return PART_ID.sub(lambda m: m.group(0) if m.group(0).startswith(mine) else "another part", text)
+
+
+def _ranges(nos):
+    """copy numbers as short ranges: [1, 2, 3, 5] -> '#1-3, #5'"""
+    nos, out = sorted(nos), []
+    for n in nos:
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join(f"#{a}" if a == b else f"#{a}-{b}" for a, b in out)
 
 
 def s_gap(S):

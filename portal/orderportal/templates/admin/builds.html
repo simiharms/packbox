@@ -1,24 +1,29 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, build_chip %}
-{% block title %}Builds · backend{% endblock %}
+{% extends "base.html" %}{% from "macros.html" import build_chip %}
+{% block title %}Print jobs · backend{% endblock %}
 {% block main %}
-<h1>Builds and queue</h1>
-<div class="grid2">
-{% for m, q in queues.items() %}{% set vol = q|map('first')|map(attribute='volume_cm3')|list %}
-<div class="card"><div class="kicker">{{ m }} queue</div>
-{% set ns = namespace(v=0, n=0) %}{% for it, cs in q %}{% set ns.v = ns.v + it.volume_cm3 * cs|length %}{% set ns.n = ns.n + cs|length %}{% endfor %}
-<h2>{{ ns.n }} copies · {{ '%.0f'|format(ns.v) }} cm³</h2>
-<label for="f{{ m }}">Towards the fill target ({{ '%.0f'|format(pk.fill_target * vb) }} cm³ = {{ '%.0f'|format(pk.fill_target * 100) }} % of the box)</label>
-<meter id="f{{ m }}" min="0" max="1" value="{{ [ns.v / (pk.fill_target * vb), 1]|min }}"></meter>
-<table><tbody>{% for it, cs in q[:8] %}<tr><td><a href="/admin/orders/{{ it.order_id }}">{{ it.part_id }}</a></td><td>{{ it.name|truncate(28) }}</td><td class="num">{{ cs|length }}×</td><td>due {{ it.order.due_date|d }}</td></tr>{% endfor %}</tbody></table>
-{% if q|length > 8 %}<p class="muted">… and {{ q|length - 8 }} more items</p>{% endif %}
-<form method="post" action="/admin/builds/plan" class="row">{{ csrf_field(csrf) }}<input type="hidden" name="material" value="{{ m }}">
-<div class="auto"><button name="force" value="" title="propose a build only when full or due">Plan if full or due</button></div>
-<div class="auto"><button class="go" name="force" value="1" {{ 'disabled' if not q }}>Plan a {{ m }} build now</button></div></form>
-</div>{% endfor %}
-</div>
-<h2>Builds</h2>
-<p>{% for s in ['', 'packing','review','released','printing','cooling','post_processing','qm','done','failed'] %}<a class="btn small {{ 'primary' if s == status }}" href="/admin/builds{{ '?status=' ~ s if s }}">{{ BUILD.get(s, 'all') }}</a> {% endfor %}</p>
-<div class="scroll"><table><thead><tr><th>Build</th><th>Material</th><th>Status</th><th>Reason</th><th class="num">Copies</th><th class="num">Height</th><th class="num">Density</th><th>Created</th></tr></thead><tbody>
-{% for b in builds %}<tr><td><a href="/admin/builds/{{ b.id }}">{{ b.number }}</a></td><td>{{ b.material }}</td><td>{{ build_chip(b.status, BUILD) }}</td><td>{{ b.reason }}</td><td class="num">{{ b.n_copies }}</td><td class="num">{{ '%.0f'|format(b.height_mm) }} mm</td><td class="num">{{ '%.1f'|format(b.density * 100) }} %</td><td>{{ b.created_at|dt }}</td></tr>{% endfor %}
+<div class="row headrow"><div><div class="kicker">Backend</div><h1>Print jobs</h1></div><div class="auto"><a class="btn go" href="/admin/plan">Plan print ›</a></div></div>
+<nav class="pipe jobs-pipe" aria-label="Print jobs per state">
+{% for s in ['planned','printing','cooling','post_processing','qm','done'] %}<a class="pstep{{ ' on' if s == status }}{{ ' empty' if not counts.get(s) }}" href="/admin/builds?status={{ s }}"><span class="pl">{{ BUILD[s] }}</span><span class="pn">{{ counts.get(s, 0) }}</span><span class="ps">job{{ 's' if counts.get(s, 0) != 1 }}</span></a>{% endfor %}
+</nav>
+{% if status %}<p><a class="btn small link" href="/admin/builds">all print jobs</a></p>{% endif %}
+
+<h2 class="list-h">In progress <span class="muted">{{ active|length }}</span></h2>
+<p class="muted"><small>The furthest along first; planned jobs by their print date.</small></p>
+{% if not active %}<p class="muted">No print job is planned or running.</p>{% else %}
+<div class="scroll"><table class="olist">
+<thead><tr><th>Print job</th><th>Material</th><th>Step</th><th>Print date / since</th><th class="num">Parts</th><th class="num">Orders</th><th>Next</th></tr></thead><tbody>
+{% for b in active %}{% set st = (b.stamps or {}).get(b.status) %}
+<tr><td><a href="/admin/builds/{{ b.id }}"><b>{{ b.number }}</b></a>{% if b.reason == 'overflow' %} <span class="chip warn">next build</span>{% endif %}</td><td>{{ b.material }}</td>
+<td><span class="ministeps">{% for s in ['planned','printing','cooling','post_processing','qm','done'] %}<i class="{{ 'd' if loop.index0 < ['planned','printing','cooling','post_processing','qm','done'].index(b.status) }}{{ ' c' if s == b.status }}"></i>{% endfor %}</span><br><small>{{ BUILD[b.status] }}</small></td>
+<td>{% if b.status == 'planned' %}{{ P.fmt_day(b.planned_start) or 'no date yet' }}{% elif st %}{{ st|stamp }}{% endif %}</td>
+<td class="num">{{ b.n_copies }}</td><td class="num">{{ b.order_ids|length }}</td>
+<td class="muted">{{ P.BUTTON.get(P.NEXT.get(b.status), '') }}{% if b.status == 'post_processing' and P.open_steps_count(b) %} · {{ P.open_steps_count(b) }} step(s) to tick{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+
+<h2 class="list-h">History <span class="muted">{{ n_done }}</span></h2>
+{% if not done %}<p class="muted">No finished print job yet.</p>{% else %}
+<div class="scroll"><table class="olist history"><thead><tr><th>Print job</th><th>Material</th><th>Result</th><th>Printed</th><th>Closed</th><th class="num">Parts</th><th class="num">Orders</th></tr></thead><tbody>
+{% for b in done %}<tr><td><a href="/admin/builds/{{ b.id }}">{{ b.number }}</a></td><td>{{ b.material }}</td><td>{{ build_chip(b.status, BUILD) }}</td><td>{{ b.printing_at|d if b.printing_at else '–' }}</td><td>{{ (b.done_at or b.created_at)|d }}</td><td class="num">{{ b.n_copies }}</td><td class="num">{{ b.order_ids|length }}</td></tr>{% endfor %}
 </tbody></table></div>
+{% if n_done > done|length %}<p><a class="btn small" href="?history=1">Show all {{ n_done }}</a></p>{% endif %}{% endif %}
 {% endblock %}

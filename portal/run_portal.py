@@ -23,17 +23,14 @@ sys.path.insert(0, str(HERE))
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="3D print order portal (knapsack)")
+    ap = argparse.ArgumentParser(description="3D print order portal")
     ap.add_argument("--host", default=os.environ.get("PORTAL_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORTAL_PORT", "8770")))
     ap.add_argument("--no-seed", action="store_true", help="do not create demo data on an empty database")
     ap.add_argument("--seed-only", action="store_true", help="create the demo data and exit")
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--pack-profile", choices=("normal", "quick", "test"), help="knapsack run time for builds")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    if a.pack_profile:
-        os.environ["PORTAL_PACK_PROFILE"] = a.pack_profile
     os.environ.setdefault("PORTAL_BASE_URL", f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '::') else a.host}:{a.port}")
     from orderportal.context import Portal
     portal = Portal()
@@ -47,7 +44,7 @@ def main(argv=None):
     app = create_app(portal)
     url = portal.cfg.base_url
     print(f"order portal: {url}  (data {portal.cfg.data_dir}, mail backend {portal.cfg.mail_backend}, payment "
-          f"{portal.cfg.payment_provider}, worker {portal.cfg.worker}, packing {portal.cfg.pack_profile})")
+          f"{portal.cfg.payment_provider}, worker {portal.cfg.worker})")
     if not a.no_browser and not portal.cfg.production:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host=a.host, port=a.port, proxy_headers=portal.cfg.trust_proxy,
