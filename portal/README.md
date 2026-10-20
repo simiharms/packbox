@@ -1,5 +1,10 @@
 # knapsack order portal
 
+**Version 0.2** (2026-10-20): ETH-address accounts, Kostenstelle check against ETH's list, chat and handover, QM
+measurement plan, 3D part views with finish preview and orientation lock, Design check, interactive tutorial, 3D
+workflow tour and the countdown to the next print - see [SPEC.md, section 16](SPEC.md#16-version-02--the-owners-requests-of-2026-10-20).
+Security and going live: **[SECURITY.md](SECURITY.md)**.
+
 A web order management system for our HP Multi Jet Fusion 5600 print service, built on knapsack 5.0 (the packer in
 this repository, used as a library and not changed). Customers upload STEP / STL / 3MF files and get design
 suggestions from knapsack's rule book, a quote, and payment by ETH Kostenstelle (approved by the group admin) or
@@ -23,7 +28,8 @@ report). Creating it takes about a minute.
 Manual start: `python portal/run_portal.py` (options: `--port`, `--host`, `--no-seed`, `--seed-only`,
 `--pack-profile normal|quick|test`, `--no-browser`).
 
-**Demo logins.** Customers use the password `demo-portal-2026`, staff use `demo-staff-2026!`.
+**Demo logins.** Customers use the password `demo-portal-2026`, staff use `demo-staff-2026!`. The demo addresses
+are on example.org, which only the development default allows. Demo customers are offered the tutorial once.
 
 | login | role |
 |---|---|
@@ -39,14 +45,26 @@ are found there. The data folder is `portal/data`; delete it to start over.
 
 ## Pages
 
-* Customers: home, **New order** (upload → analysis → suggestions per material and finish → quote → place),
-  **Orders** (status timeline, payment / approval, items with their builds, QM report download), **Approvals**
-  (group admins), **Workload** (queue, builds, estimated lead time per material, computed from the real queue),
-  **Our workflow** (a hand-drawn sketch of the print room and the order's journey), account (password, invite code).
-* Backend (`/admin`): dashboard, orders (check / reject, QM done, ship), **Builds & QM** (queues per material, *Plan a
-  build now*, the 3D layout with knapsack's editor, release, the build states, exports 3MF / STEP / knapsack PDF,
-  per-item QM with measurements, notes and photos). Admins also get groups, users, prices, materials & finishes,
-  settings, popup messages, the Kostenstelle accounting CSV and the audit log.
+* Customers:
+  * **New order:** the parts as a list with their 3D views; orientation with lock; material and finish with a
+    preview; quantity; critical dimensions; the possible issues; a live quote; payment by TWINT or a Kostenstelle
+    (checked live).
+  * **Design check:** the full design feedback, without ordering.
+  * **Orders:** status timeline, payment, the parts in 3D, chat with the print service, QM report.
+  * **QM reports**, and **Approvals** (only for groups in group-admin mode).
+  * **Workload:** queue, builds and estimated lead time per material.
+  * **Our workflow ▸ Production site tour (3D)** and **▸ Tutorial: how to order**.
+  * The account page, and the **countdown to the next print** in the menu.
+* Backend (`/admin`):
+  * **Dashboard:** my orders, unread messages, orders to check, builds, workload, worker jobs.
+  * **Orders:** handover (assigned operator, next step, status set by hand with a reason), chat with internal notes,
+    the parts in 3D, check / reject, QM done, picked up.
+  * **Builds & QM:** queues per material, *Plan a build now*, the 3D layout with knapsack's editor, planned print
+    start, release, the build states, exports (3MF / STEP / knapsack PDF), and per item the **measurement plan**,
+    notes and photos.
+  * Admins also get: groups, users, **Kostenstellen** (CSV import / SQL sync), prices, materials & finishes,
+    **emails**, settings (pickup, Kostenstelle policy, QM, packing, durations, room, workflow tour and its 3D model),
+    popup messages, the accounting CSV and the audit log.
 
 Screenshots (1440 × 900, navy theme): [docs/screenshots](docs/screenshots).
 
@@ -69,6 +87,9 @@ Screenshots (1440 × 900, navy theme): [docs/screenshots](docs/screenshots).
 | `PORTAL_PACK_PROFILE` | `normal` | knapsack run time for builds: `normal` (up to ~5 min, best layouts), `quick`, `test` (seconds; demos and tests) |
 | `PORTAL_PLAN_INTERVAL_S` | 300 | how often the worker checks whether a build is full or due |
 | `PORTAL_MAX_UPLOAD_MB` | 100 | largest upload |
+| `PORTAL_ALLOWED_EMAIL_DOMAINS` | `ethz.ch,student.ethz.ch` (development: also `example.org`) | who may register and order (subdomains count); `*` = everyone |
+| `PORTAL_KS_SQL_URL`, `PORTAL_KS_SQL_QUERY` | – | optional read-only connection to ETH's Kostenstellen database for the sync (Admin ▸ Kostenstellen) |
+| `PORTAL_TIMEZONE` | `Europe/Zurich` | dates are shown in this zone (stored in UTC) |
 | `PORTAL_TRUST_PROXY` | off | read `X-Forwarded-For` / `-Proto` (only behind your reverse proxy) |
 | `PORTAL_SECURE_COOKIES` | on in production | `Secure` cookies (HTTPS only) |
 
@@ -152,17 +173,22 @@ Notes:
 ## Tests
 
 ```
-python -m pytest portal/tests                 # unit, API, security and the packing flow (~2 min)
-python -m pytest portal/tests/e2e             # the browser flow in Chromium (~1 min)
+python -m pytest portal/tests                 # unit, API, security, v0.2 features and the packing flow (~3 min)
+python -m pytest portal/tests/e2e             # the browser flow in Chromium (~2 min)
 python portal/tools/screenshots.py            # screenshots of a running portal with demo data
 ```
 
 * The browser flow covers:
-  * register → confirm the email → popup → upload → design suggestions → quote;
-  * TWINT payment through the mock provider and Kostenstelle approval by the group admin;
-  * the operator plans a build (knapsack packs it), checks the layout, releases it and takes it through the states
-    and QM;
-  * the QM report email with the PDF attached, and the report download.
+  * register → confirm the email → popup;
+  * upload of two parts with their 3D views → possible issues → TPU finish rules → turn and lock the orientation →
+    critical dimension → quote;
+  * TWINT through the mock provider → "accepted" email → chat;
+  * a Kostenstelle order checked against the registry and accepted at once;
+  * the operator: unread message, takes the order, answers, plans a build (knapsack packs it, the copies carry their
+    order ids), sets the planned start (countdown), releases, takes it through the states, measures the plan, QM
+    passed;
+  * the "ready for pickup" email with the PDF, the report under QM reports;
+  * the tutorial's guided tour to the simulated order.
 * Security checks cover:
   * CSRF, open redirects, session cookie flags and rotation, lockout and rate limits;
   * user enumeration;
@@ -180,4 +206,6 @@ python portal/tools/screenshots.py            # screenshots of a running portal 
   instead of exact B-rep. The 3MF for the printer is unaffected.
 * The workload estimate uses placeholder durations (*Settings*) until you set measured ones.
 * Customers cannot pick face roles or load axes. These need knapsack's 3D picker; operators can use knapsack's own
-  app for such parts.
+  app for such parts. Customers can lock an orientation (v0.2).
+* The finish preview is an illustration from material presets, not a photo-trained model (SPEC 16, request 10).
+* The orientation lock keeps the up side; the packer may still turn the part about the vertical axis.

@@ -23,7 +23,7 @@ ORDER_STATES = ("received", "checked", "queued", "packed", "printing", "cooling"
 END_STATES = ("rejected", "cancelled")
 STATE_LABELS = {"received": "Received", "checked": "Checked", "queued": "Queued", "packed": "Packed into a build",
                 "printing": "Printing", "cooling": "Cooling / unpacking", "post_processing": "Post-processing",
-                "qm": "Quality check", "ready": "Ready", "shipped": "Shipped / picked up", "rejected": "Rejected",
+                "qm": "Quality check", "ready": "Ready for pickup", "shipped": "Picked up / shipped", "rejected": "Rejected",
                 "cancelled": "Cancelled"}
 BUILD_STATES = ("packing", "review", "released", "printing", "cooling", "post_processing", "qm", "done")
 BUILD_END = ("failed", "cancelled")
@@ -51,6 +51,7 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    tutorial_done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     membership: Mapped["Membership | None"] = relationship(back_populates="user", uselist=False)
 
     @property
@@ -165,9 +166,15 @@ class Order(Base):
     report_path: Mapped[str] = mapped_column(String(500), default="")
     report_sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     accounting_exported_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    assignee_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    next_step: Mapped[str] = mapped_column(Text, default="")             # handover note for the next operator
+    cost_center_name: Mapped[str] = mapped_column(String(200), default="")
     user: Mapped[User] = relationship(foreign_keys=[user_id])
+    assignee: Mapped["User | None"] = relationship(foreign_keys=[assignee_id])
     group: Mapped[Group | None] = relationship()
     approver: Mapped[User | None] = relationship(foreign_keys=[approved_by])
+    messages: Mapped[list["Message"]] = relationship(back_populates="order", order_by="Message.id")
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", order_by="OrderItem.id")
     payments: Mapped[list["Payment"]] = relationship(back_populates="order", order_by="Payment.id")
 
@@ -197,9 +204,12 @@ class OrderItem(Base):
     status: Mapped[str] = mapped_column(String(20), default="received")
     qm_status: Mapped[str] = mapped_column(String(10), default="open")         # open | pass | fail
     qm_notes: Mapped[str] = mapped_column(Text, default="")
+    critical_dims: Mapped[list] = mapped_column(JSON, default=list)          # the customer's: [{text, nominal, tol}]
+    orientation: Mapped[dict] = mapped_column(JSON, default=dict)           # locked by the customer: {R, locked}
     order: Mapped[Order] = relationship(back_populates="items")
     upload: Mapped[Upload] = relationship()
     copies: Mapped[list["BuildCopy"]] = relationship(back_populates="item", order_by="BuildCopy.copy_no")
+    plan: Mapped[list["Measurement"]] = relationship(back_populates="item", order_by="Measurement.id")
 
     @property
     def part_id(self):
@@ -251,6 +261,7 @@ class Build(Base):
     edit_moves: Mapped[list] = mapped_column(JSON, default=list)
     printer: Mapped[str] = mapped_column(String(100), default="HP Jet Fusion 5600")
     build_unit: Mapped[str] = mapped_column(String(50), default="")
+    planned_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)    # set by the operator
     operator_notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     packed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -298,6 +309,62 @@ class QMRecord(Base):
         if self.kind != "measurement" or self.value is None or self.nominal is None or self.tol is None:
             return None
         return abs(self.value - self.nominal) <= self.tol + 1e-9
+
+
+class Measurement(Base):
+    """the QM measurement plan of an order item: the customer's critical dimensions and dimensions the portal picks
+    at random from the part's geometry; the operator types the measured values (SPEC 12)"""
+    __tablename__ = "measurements"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_item_id: Mapped[int] = mapped_column(ForeignKey("order_items.id"), index=True)
+    source: Mapped[str] = mapped_column(String(10))                            # customer | random
+    feature: Mapped[str] = mapped_column(String(300))
+    how: Mapped[str] = mapped_column(String(300), default="")                  # what to measure, with which tool
+    nominal: Mapped[float] = mapped_column(Float)
+    tol: Mapped[float] = mapped_column(Float)
+    copy_no: Mapped[int] = mapped_column(Integer, default=1)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    measured_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    measured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    item: Mapped[OrderItem] = relationship(back_populates="plan")
+    measurer: Mapped["User | None"] = relationship()
+
+    @property
+    def ok(self):
+        if self.value is None:
+            return None
+        return abs(self.value - self.nominal) <= self.tol + 1e-9
+
+
+class Message(Base):
+    """the chat of an order between the customer and the operators; internal=True: staff only (handover notes)"""
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    author_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    body: Mapped[str] = mapped_column(Text)
+    internal: Mapped[bool] = mapped_column(Boolean, default=False)
+    kind: Mapped[str] = mapped_column(String(20), default="message")         # message | note | status (system)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    read_by_customer: Mapped[bool] = mapped_column(Boolean, default=False)
+    read_by_staff: Mapped[bool] = mapped_column(Boolean, default=False)
+    order: Mapped[Order] = relationship(back_populates="messages")
+    author: Mapped["User | None"] = relationship()
+
+
+class CostCenter(Base):
+    """the ETH Kostenstellen known to the print service (imported from ETH's list: CSV upload or SQL sync)"""
+    __tablename__ = "cost_centers"
+    number: Mapped[str] = mapped_column(String(40), primary_key=True)
+    key: Mapped[str] = mapped_column(String(40), default="", index=True)    # without separators (lookup)
+    name: Mapped[str] = mapped_column(String(300), default="")
+    unit: Mapped[str] = mapped_column(String(200), default="")
+    owner_name: Mapped[str] = mapped_column(String(200), default="")
+    owner_email: Mapped[str] = mapped_column(String(254), default="")
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    source: Mapped[str] = mapped_column(String(40), default="csv")
+    imported_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 class Popup(Base):

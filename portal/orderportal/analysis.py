@@ -97,6 +97,22 @@ def render_png(t, R, path, face_rgb=None, px=320):
     fig.savefig(path, dpi=100, facecolor="white")
 
 
+GLB_MAX_FACES = 1_500_000
+
+
+def write_glb(t, path):
+    """the part as imported, centred on its bounding box (the 3D view of the order pages); very large meshes are
+    left to the PNG preview"""
+    m = t.mesh
+    if len(m.faces) > GLB_MAX_FACES:
+        return None
+    c = m.copy()
+    c.apply_translation(-c.bounding_box.centroid)
+    c.visual = __import__("trimesh").visual.ColorVisuals(c)
+    c.export(str(path), file_type="glb")
+    return Path(path).name
+
+
 def analyse_file(path, kind, original_name, box=(380.0, 284.0, 380.0), out_dir=None, max_triangles=10_000_000,
                  materials=("PA12", "TPU"), images=True):
     """every part of an upload: [dict(index, name, qty, info..., per material: orientation, issues, problems,
@@ -169,7 +185,87 @@ def analyse_file(path, kind, original_name, box=(380.0, 284.0, 380.0), out_dir=N
             except Exception as ex:
                 log.exception("orientation of %s (%s) failed", t.name, mat)
                 d["materials"][mat] = dict(error=f"{type(ex).__name__}: {ex}")
+        if out_dir is not None:
+            try:
+                d["glb"] = write_glb(t, Path(out_dir) / f"{path.stem}_p{k}.glb")
+            except Exception as ex:
+                log.warning("3D view of %s failed: %s", t.name, ex)
         d["suggestions"] = suggestions.for_part(d, box)
         d["blocking"] = [s_["title"] for s_ in d["suggestions"]["general"] if s_["severity"] == "block"]
         parts.append(d)
     return parts
+
+
+# ------------------------------------------------------------------ the customer's orientation (v0.2)
+def clean_rotation(R):
+    """a proper rotation matrix (3 x 3, orthonormal, det +1, finite) from a request, else ValueError"""
+    try:
+        R = np.asarray(R, float).reshape(3, 3)
+    except (TypeError, ValueError):
+        raise ValueError("a 3 x 3 rotation expected")
+    if not np.all(np.isfinite(R)) or np.abs(R @ R.T - np.eye(3)).max() > 1e-3 or abs(np.linalg.det(R) - 1) > 1e-3:
+        raise ValueError("not a rotation")
+    U, _, Vt = np.linalg.svd(R)                      # re-orthonormalise what the browser rounded
+    R = U @ Vt
+    R[np.abs(R) < 1e-9] = 0.0
+    return R
+
+
+def rotate_template(t, R):
+    """the part turned into the customer's orientation (mesh and B-rep), analysed again in it"""
+    import copy as _copy
+    R = np.asarray(R, float)
+    M = np.eye(4)
+    M[:3, :3] = R
+    c = pc.clone_template(t, share=False)
+    c.mesh = t.mesh.copy()
+    c.mesh.apply_transform(M)
+    if t.shape is not None:
+        try:
+            import cadquery as cq
+            from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+            from OCP.gp import gp_Trsf
+            tr = gp_Trsf()
+            tr.SetValues(*[float(x) for x in R[0]], 0.0, *[float(x) for x in R[1]], 0.0,
+                         *[float(x) for x in R[2]], 0.0)
+            c.shape = cq.Shape.cast(BRepBuilderAPI_Transform(t.shape.wrapped, tr, True).Shape())
+        except Exception as ex:                         # the STEP export then carries the mesh of this part
+            log.warning("B-rep of %s not turned (%s): mesh only", t.name, ex)
+            c.shape = None
+    c.info = {}
+    c.rules = _copy.deepcopy(t.rules or {})
+    pr.analyze(c)
+    return c
+
+
+def issues_in(t, R, material, box=(380.0, 284.0, 380.0)):
+    """the print risks of part t in rotation R (as the suggestion rows of the order page) and how the orientation
+    compares with the rule book's best one"""
+    from . import suggestions as sg
+    s = settings_for(material, box=box)
+    t.rules = {"orientation": "auto"}
+    prio = pc.part_weights(t, s)
+    R = np.asarray(R, float)
+    imap = pr.issue_map(t, R, s, prio)
+    pen, _terms = pc.hp_penalty(t, R, prio, with_xsec=True)
+    R0, pen0, _ = pc.Packer(s).best_orientation(t)
+    V = np.asarray(t.mesh.vertices, float) @ R.T
+    ext = np.ptp(V, axis=0)
+    rows = []
+    for i in imap["issues"]:
+        if i["share"] < 0.01:
+            continue
+        rows.append(sg.S("warn" if i["share"] >= 0.05 else "info", i["label"],
+                         f"{100 * i['share']:.0f} % of the surface in your orientation: {i['what']}.",
+                         sg.DESIGN_FIX.get(i["key"], i["fix"]), i["rule"], sg.ISSUE_SOURCE.get(i["key"], "")))
+    fits = bool(np.all(ext <= usable_box(box) + 1e-6))
+    if not fits:
+        rows.insert(0, sg.S("block", "Does not fit the build in this orientation",
+                            f"{ext[0]:.0f} × {ext[1]:.0f} × {ext[2]:.0f} mm in your orientation.",
+                            "Turn the part so it fits, or let the rule book choose.", "C-BOX", "HP56 p39"))
+    worse = float(pen) > float(pen0) * 1.05 + 0.02
+    e, up = euler_up(R)
+    return dict(issues=rows, penalty=round(float(pen), 3), best_penalty=round(float(pen0), 3), worse=worse,
+                up=up, height_mm=round(float(ext[2]), 1), fits=fits,
+                verdict=("The rule book's orientation prints this part better (fewer risks)." if worse else
+                         "As good as the rule book's orientation."))

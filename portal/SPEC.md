@@ -1,5 +1,9 @@
 # knapsack order portal — specification
 
+> **Version 0.2 (2026-10-20)** adds the owner's 15 requests of 2026-10-20. They are listed in section 16, which
+> **overrides** the sections it names (accounts by email domain instead of mandatory groups, Kostenstelle check
+> against ETH's list, chat, QM measurement plan, 3D views, tutorial, countdown, ...).
+
 A web order management system for our HP Multi Jet Fusion 5600 print service, built on knapsack 5.0 (this
 repository, used as a library). Customers upload parts, get design suggestions from knapsack's rule book, see a
 quote, pay (ETH Kostenstelle or TWINT), and follow their order; paid orders are packed into builds by knapsack's
@@ -320,3 +324,38 @@ Kostenstelle orders) and downloadable on the order page. A4, knapsack's report s
   starts on http://127.0.0.1:8770 with demo data on first start (`--seed`). Deployment behind HTTPS: `portal/README.md`.
 * Tests: `pytest portal/tests` (unit, API, security), `pytest portal/tests/e2e` (Chromium flow: register → upload →
   suggestions → quote → pay mock TWINT and Kostenstelle approval → automatic build → release → QM → report email).
+
+
+## 16. Version 0.2 — the owner's requests of 2026-10-20
+
+| # | request | what the portal does (v0.2) | where |
+|---|---|---|---|
+| 1 | The analysis may intimidate new users | The order page shows only the **possible issues** (warnings, short, collapsed: "n possible issues in print - how to avoid them") or "✓ No issue expected". The full feedback (orientation, risk picture, every rule with its source) is on the separate **Design check** playground (`/design-check`, no prices, no order). Once an order is placed, the customer's order page and QM report show **no issues** any more (operators still see the analysis) | `order_new.js`, `design_check.html` |
+| 2 | See the part, several parts listed, operators inspect it | Every uploaded part is listed with a **3D view** (turns by itself; drag to rotate, scroll / pinch to zoom, double-click to fit), on the customer's order page and on the operator's order page (with zoom and finish buttons). The 3D model (GLB) is made at the analysis, or on first view for older uploads | `part_view.js`, `/api/uploads/<id>/part/<k>.glb` |
+| 3 | Cybersecurity, making a website | [SECURITY.md](SECURITY.md): hosting (an ETH VM or a Swiss cloud), domain, TLS, ETH SSO as the recommended next step, server hardening, backups, monitoring, dependency checks (`pip-audit`: no known vulnerability after pinning certifi), nDSG, a pentest before launch | `SECURITY.md`, `README.md` |
+| 4 | A chat per order; several operators need to know what was done | **Messages** on every order page (customer ↔ print service; the customer is emailed on an answer, the assigned operator on a customer message), **internal notes** (staff only), an **assigned operator** ("Take it myself"), a **next step** handover note, the full history with the operator of every step; dashboard: *My orders*, *Unread messages*; order list filters *assigned to me* / *unread* | `chat.html`, `chat.js`, `services.post_message` |
+| 5 | Verify the Kostenstelle; no waiting for approval | A **registry of ETH Kostenstellen** imported from ETH's list (Admin ▸ Kostenstellen: CSV upload with English or German headers, or a read-only SQL sync `PORTAL_KS_SQL_URL` / `PORTAL_KS_SQL_QUERY`). At ordering the number is checked live (name and unit shown, never the responsible person's email); a number in the list, active and not expired, is **accepted at once**. The responsible person gets an information email (switchable). The v0.1 group-admin approval stays available as an option (`kostenstelle.approval = group_admin`) | `costcenters.py` |
+| 6/7 | Automatic emails: accepted, ready for pickup | Emails at placed, **accepted** (paid or Kostenstelle accepted, with the expected date), rejected / cancelled, **ready for pickup** (where, when, with the QM report), **picked up**, a new chat message, and the Kostenstelle information. The templates are editable (Admin ▸ Emails, placeholders) | `catalog.DEFAULTS["emails"]` |
+| 8 | Setting the status | The status follows the builds (build page buttons: released → printing → cooling → post-processing → QM; QM passed → ready). Operators can also **set any status by hand** with a required reason (operator order page ▸ Handover); the customer sees a status line in the chat and gets the emails of accepted / ready / picked up / rejected / cancelled | `services.set_status` |
+| 9 | Automated QM measurement | When a build reaches post-processing, every item gets a **measurement plan**: the customer's **critical dimensions** (entered at ordering, under *More options*) plus dimensions **picked at random** from the geometry (overall dimensions, hole diameters; reproducible, unpredictable for the operator), each with nominal, tolerance (shop default: the larger of 0.3 mm and 0.3 %), the copy to measure and how. The operator types the values on the build page; an item passes only when every planned dimension is measured (out of tolerance only with a note). The plan is in the QM report; all reports are listed under **QM reports** in the customer's account | `qm.py`, `Measurement` |
+| 10 | Show the finished look | The 3D views have a **finish preview** (as printed, dyed, vapor smoothed, both) from physically based materials (grain, roughness, gloss) - an illustration, labelled as such. Next step (not built): train an appearance model on our own QM photos, which the portal already stores per item and finish | `part_view.js` `FINISH_LOOK` |
+| 11 | The workflow as a 3D line drawing with a guided camera | "Our workflow" is a **3D fine-line drawing of the site** (three.js): bird's-eye view, then each step flies the camera to its station with a small animation (carriage sweep, build unit rolling to the cooling bay, the order's part travelling through the room); drag / zoom to look around; Play the tour. A **3D model of the real site** (GLB) can be uploaded later (Admin ▸ Settings ▸ Workflow model); the camera views are the `workflow` setting. The 2D sketch stays as the fallback without WebGL | `workflow3d.js` |
+| 12 | No group needed with TWINT; ETH email addresses | Registration and ordering are open to **@ethz.ch and @student.ethz.ch** (and their subdomains; `PORTAL_ALLOWED_EMAIL_DOMAINS`; development also allows the demo data's example.org). **No group is needed**: the payment is chosen per order (TWINT, or a Kostenstelle from the list). Groups stay optional (invite codes, group admins) | `security.email_allowed`, `services.payment_choice` |
+| i | Countdown to the next print | The menu shows **"Next print 1 d 03:12:45"** for everyone: the operator's **planned start** of a build (build page) or, without one, the estimate of the workload simulation (marked *est.*); "printing now" while a build prints | `workload.compute()["next_print"]`, `/api/next-print` |
+| ii | Customer orientation with a lock | The 3D view shows the part **on the build plate in the rule-book orientation**; the customer can turn it (90° about X / Y / Z, or *Lay a face down* and click the face) and **lock** it (🔒). The portal shows the risks in that orientation and whether the rule book's is better. knapsack then packs the part **upright in that orientation** (its up side stays up; only turns about the vertical axis), B-rep and mesh turned together; the report and the operator pages show the copy in the customer's orientation | `analysis.rotate_template`, `issues_in` |
+| iii | Interactive tutorial | **Our workflow ▸ Tutorial** (`/tutorial`): a sandbox of the order page with a sample part and a guided tour of 13 coach marks (upload, 3D view, orientation and lock, material, finish, quantity and price, critical dimensions, possible issues, payment, placing, after the order, the countdown); quotes and orientation checks use the real rules; nothing is saved. New customers get the offer once after login ("No thanks" or opening it ends it) | `tutorial.html`, `tutorial.js` |
+
+Decisions of v0.2 the owner can overrule:
+
+14. Accounts: ETH addresses and their subdomains (`d-mavt.ethz.ch` counts as `ethz.ch`).
+15. A Kostenstelle in the registry is accepted without anyone's approval; its responsible person gets an information
+    email (they can object). An unknown or inactive number is refused (the customer can pay with TWINT).
+16. Kostenstelle numbers are compared without spaces, dots and dashes (`1-234 567` = `1234567`).
+17. QM: 3 random dimensions per item (overall dimensions and hole diameters), tolerance max(0.3 mm, 0.3 %), each on a
+    random copy; passing an item out of tolerance needs a note.
+18. A locked orientation keeps its up side; the packer may still turn the part about the vertical axis (HP56 p9:
+    rotation about Z keeps the quality; a fully fixed placement would pack much worse). The customer report shows
+    the customer's orientation.
+19. Countdown: the earliest planned start of a build in review / released, else the simulation's estimate.
+20. Dates are stored in UTC and shown in `Europe/Zurich` (`PORTAL_TIMEZONE`).
+21. The customer's QM report no longer lists design issues; the operators still see the analysis.

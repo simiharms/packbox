@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Kostenstellen · backend{% endblock %}
+{% block main %}
+<h1>ETH Kostenstellen</h1>
+<p class="lead">An order on a Kostenstelle is accepted at once when the number is in this list, active and not expired{% if pol.approval == 'group_admin' %} (group-admin approval is switched on in Settings){% endif %}. {{ total }} numbers known.</p>
+<div class="grid2">
+<form class="card" method="post" action="/admin/costcenters/import" enctype="multipart/form-data">{{ csrf_field(csrf) }}
+<h2>Import a CSV</h2>
+<p class="muted"><small>Export the list from ETH's system as CSV (";" or "," separated). Columns (English or German headers): <code>number</code> / <code>kostenstelle</code>, <code>name</code>, <code>unit</code>, <code>owner_name</code>, <code>owner_email</code>, <code>valid_until</code>, <code>active</code>. Only the number is required.</small></p>
+<div class="field"><label for="f">CSV file</label><input id="f" type="file" name="file" accept=".csv,text/csv" required></div>
+<div class="field"><label class="check"><input type="checkbox" name="replace" value="1"> The file is the complete list: deactivate numbers that are not in it</label></div>
+<button class="primary">Import</button></form>
+<div class="card"><h2>Sync from ETH's database</h2>
+{% if sql %}<p>A read-only database connection is configured (<code>PORTAL_KS_SQL_URL</code>).</p>
+<form method="post" action="/admin/costcenters/sync">{{ csrf_field(csrf) }}<button class="primary">Sync now</button></form>
+{% else %}<p class="muted">Set <code>PORTAL_KS_SQL_URL</code> (a read-only account, e.g. <code>postgresql+psycopg://reader:…@host/db</code> or <code>mssql+pyodbc://…</code>) and <code>PORTAL_KS_SQL_QUERY</code> (e.g. <code>SELECT ks AS number, bezeichnung AS name, verantwortlich AS owner_name, email AS owner_email, gueltig_bis AS valid_until, aktiv AS active FROM kostenstellen</code>) to sync the list directly.</p>{% endif %}
+</div></div>
+<form method="get" class="row"><div><label for="q">Search</label><input id="q" name="q" type="search" value="{{ q }}"></div><div class="auto"><button>Search</button></div></form>
+<div class="scroll"><table><thead><tr><th>Number</th><th>Name</th><th>Unit</th><th>Responsible</th><th>Valid until</th><th>Status</th><th>Source</th></tr></thead><tbody>
+{% for r in rows %}<tr class="{{ 'dim' if not r.active }}"><td class="mono">{{ r.number }}</td><td>{{ r.name }}</td><td>{{ r.unit }}</td><td>{{ r.owner_name }}<br><small class="muted">{{ r.owner_email }}</small></td><td>{{ r.valid_until|d if r.valid_until else '–' }}</td><td>{% if r.active %}<span class="chip ok">active</span>{% else %}<span class="chip bad">inactive</span>{% endif %}</td><td>{{ r.source }} · {{ r.imported_at|d }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

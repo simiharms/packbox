@@ -14,7 +14,7 @@ from orderportal.models import Build, Order, QMRecord, Upload, User, now
 from orderportal.seed import upload as seed_upload
 
 
-def order(portal, email, rel, material="PA12", qty=2, finishes=()):
+def order(portal, email, rel, material="PA12", qty=2, finishes=(), dims=(), orientation=None):
     with portal.Session() as db:
         u = db.scalar(select(User).where(User.email == email))
         up = seed_upload(portal, db, u, rel)
@@ -24,7 +24,8 @@ def order(portal, email, rel, material="PA12", qty=2, finishes=()):
     with portal.Session() as db:
         u = db.scalar(select(User).where(User.email == email))
         o = services.place_order(db, u, [dict(upload_id=uid, part_index=0, material=material, qty=qty,
-                                              finishes=list(finishes))])
+                                              finishes=list(finishes), critical_dims=list(dims),
+                                              orientation=orientation)])
         db.commit()
         return o.id
 
@@ -58,10 +59,11 @@ def test_full_pipeline(portal):
     make_user(portal, "s@startup.example.org", group=gs)
     make_user(portal, "op@example.org", role="operator")
     o1 = order(portal, "admin@lab.example.org", "rules/bracket_holes.stl", qty=3, finishes=["dyeing"])
-    o2 = order(portal, "s@startup.example.org", "rules/tube_60x40.stl", qty=2, finishes=["vapor_smoothing"])
+    o2 = order(portal, "s@startup.example.org", "rules/tube_60x40.stl", qty=2, finishes=["vapor_smoothing"],
+               dims=[dict(text="outer diameter", nominal=60, tol=0.3)])
     o3 = order(portal, "s@startup.example.org", "traps/cup_46x46x30.stl", material="TPU", qty=2)
     with portal.Session() as db:
-        assert db.get(Order, o1).status == "queued"                         # group admin's own order: approved
+        assert db.get(Order, o1).status == "queued"                         # Kostenstelle in the registry
         for oid in (o2, o3):
             o = db.get(Order, oid)
             assert o.status == "checked" and o.payment_status == "pending"
@@ -126,9 +128,17 @@ def test_full_pipeline(portal):
         with pytest.raises(services.Refused):
             services.finish_qm(db, o, op)                                    # items not passed yet
         it = o.items[0]
-        db.add(QMRecord(build_id=b.id, order_item_id=it.id, author_id=op.id, kind="measurement", text="OD",
-                        nominal=60, value=60.1, tol=0.3))
-        services.qm_item(db, it, True, op, "fine")
+        from orderportal import qm
+        plan = it.plan
+        assert len(plan) == 1 + 3 and plan[0].source == "customer" and plan[0].nominal == 60      # made at post-processing
+        with pytest.raises(services.Refused):
+            services.qm_item(db, it, True, op, "")                          # not measured yet
+        for m in plan:
+            qm.record(db, m, m.nominal + 0.05, op)
+        qm.record(db, plan[1], plan[1].nominal + 5, op)                     # out of tolerance
+        with pytest.raises(services.Refused):
+            services.qm_item(db, it, True, op, "")                          # needs a note
+        services.qm_item(db, it, True, op, "dimension 2 is a draft angle, accepted with the customer")
         services.finish_qm(db, o, op)
         db.commit()
         assert db.get(Order, o3).status == "packed"                         # the TPU build is still in review
@@ -139,7 +149,7 @@ def test_full_pipeline(portal):
         from pathlib import Path
         pdf = Path(o.report_path).read_bytes()
         assert pdf.startswith(b"%PDF") and len(pdf) > 20_000
-    m = [m for m in portal.mailer.sent if m["subject"].endswith("is ready")][-1]
+    m = [m for m in portal.mailer.sent if m["subject"].endswith("is ready for pickup")][-1]
     assert m["to"] == "s@startup.example.org" and m["attachments"] == [f"QM-report-{o.number}.pdf"]
     # workload counts the real queue
     with portal.Session() as db:

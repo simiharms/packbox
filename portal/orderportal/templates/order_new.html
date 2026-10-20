@@ -1,29 +1,35 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% extends "base.html" %}
 {% block title %}New order{% endblock %}
 {% block main %}
-<h1>New order</h1>
+<div class="row"><h1>New order</h1><div class="auto"><a class="btn" href="/design-check">Design check (no order)</a></div></div>
 {% if not user.email_verified_at %}<div class="note warn">Confirm your email address to place the order (you can upload and get a quote now). <a href="/account">Account</a></div>{% endif %}
-{% if not user.group and not user.staff %}<div class="note warn">Your account is not in a group yet - you can upload and get a quote, but ordering needs a group. <a href="/account">Enter an invite code</a></div>{% endif %}
-<p class="lead">Upload STEP, STL or 3MF files. We analyse each part with knapsack's rule book and show what could go wrong in print and how to improve the design - per material and finish.</p>
+<p class="lead">Upload your STEP, STL or 3MF files, choose material, finish and quantity, and order. Want feedback on a design first? Try the <a href="/design-check">Design check</a>.</p>
 <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
   <p><b>Drop files here</b> or <label class="btn small" for="file">choose files</label></p>
   <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
-  <small>STEP / STP, STL, 3MF · up to {{ max_mb }} MB per file</small>
+  <small>STEP / STP, STL, 3MF · several files at once · up to {{ max_mb }} MB each</small>
 </div>
+<h2 class="parts-h">Your parts <small class="muted" id="part-count"></small></h2>
 <div id="parts" aria-live="polite"></div>
 <div class="sum" id="sum" hidden>
   <div class="row">
     <div><div class="kicker">Quote</div><div class="lines" id="sum-lines"></div></div>
     <div class="auto"><div class="total" id="sum-total">–</div><div class="muted" id="sum-vat"></div></div>
   </div>
+  <fieldset id="pay"><legend>Payment</legend>
+    <label class="check"><input type="radio" name="pm" value="twint" {{ 'checked' if not (user.group and user.group.payment_method == 'kostenstelle') }}> TWINT - pay after placing the order</label>
+    <label class="check"><input type="radio" name="pm" value="kostenstelle" {{ 'checked' if user.group and user.group.payment_method == 'kostenstelle' }}> ETH Kostenstelle - charged with the monthly internal accounting</label>
+    <div class="field" id="ks-field" hidden><label for="ks">Kostenstelle number</label><input id="ks" type="text" autocomplete="off" value="{{ user.group.cost_center if user.group and user.group.cost_center else '' }}" placeholder="e.g. 1-234567">
+      <small id="ks-msg" aria-live="polite"></small></div>
+  </fieldset>
   <div class="row">
     <div><label for="desired">Desired date (optional; standard: {{ lead }} working days)</label><input type="date" id="desired"></div>
     <div><label for="comment">Comment (text on the part, special wishes)</label><input type="text" id="comment" maxlength="4000"></div>
     <div class="auto"><button class="go" id="place" disabled>Place order</button></div>
   </div>
-  <p class="muted" id="sum-note"><span class="placeholder-note">Placeholder prices</span> · Payment: {% if user.group %}{{ 'Kostenstelle ' ~ user.group.cost_center ~ ' (approved by your group admin)' if user.group.payment_method == 'kostenstelle' else 'TWINT after placing the order' }}{% else %}depends on your group{% endif %} · Current lead time PA12 {{ w.materials.PA12.lead_time_workdays }}, TPU {{ w.materials.TPU.lead_time_workdays }} working days.</p>
+  <p class="muted"><span class="placeholder-note">Placeholder prices</span> · Current lead time PA12 {{ w.materials.PA12.lead_time_workdays }}, TPU {{ w.materials.TPU.lead_time_workdays }} working days. You get an email when the order is accepted and when it is ready for pickup.</p>
   <div class="note bad" id="err" hidden role="alert"></div>
 </div>
-<script type="application/json" id="order-data">{{ {'uploads': uploads|map(attribute='id')|list, 'matrix': matrix, 'materials': materials, 'finishes': finishes}|tojson }}</script>
+<script type="application/json" id="order-data">{{ {'mode': 'order', 'uploads': uploads|map(attribute='id')|list, 'matrix': matrix, 'materials': materials, 'finishes': finishes}|tojson }}</script>
 {% endblock %}
 {% block scripts %}<script src="/static/order_new.js" type="module"></script>{% endblock %}

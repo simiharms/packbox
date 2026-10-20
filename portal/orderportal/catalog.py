@@ -20,6 +20,9 @@ FINISHES = {
                                                          "washable, slightly glossy."),
 }
 
+SIG = ("\n\n-- \nYour 3D print service (HP Multi Jet Fusion)\nThis email was sent automatically; answer on the "
+       "order page: {url}\n")
+
 DEFAULTS = {
     # SPEC 10: which finish goes with which material, with the reason shown to customers
     "finish_matrix": {
@@ -73,6 +76,94 @@ DEFAULTS = {
         "finish_extra_h": 4.0,
         "qm_h": 4.0,
         "default_height_mm": 250.0,
+    },
+    "kostenstelle": {
+        "approval": "auto",               # auto: a Kostenstelle found in the registry is approved at once
+                                          # group_admin: orders of a group with approval wait for its group admin
+        "require_registry": True,         # the number must be in the imported ETH list (Admin > Kostenstellen)
+        "notify_owner": True,             # the Kostenstelle's responsible person gets an information email
+    },
+    "pickup": {
+        "location": "Print room, building XYZ, room E 12 (PLACEHOLDER - set the real place)",
+        "hours": "Mon-Fri 09:00-12:00 and 13:30-17:00",
+        "note": "Bring your order number. Parts are kept for 30 days.",
+    },
+    "qm": {
+        "random_dims": 3,                  # dimensions the portal picks at random per item (besides the customer's)
+        "tol_abs_mm": 0.3,                 # shop default tolerance: the larger of 0.3 mm and 0.3 % of the nominal
+        "tol_rel": 0.003,                  # (PLACEHOLDER - set your measured process capability)
+    },
+    # automatic emails (Settings > Emails); placeholders: {name} {order} {url} {total} {payment} {cost_center}
+    # {cost_center_name} {due} {estimate} {reason} {customer} {customer_email} {pickup_location} {pickup_hours}
+    # {pickup_note} {message} {author}
+    "emails": {
+        "placed": {"subject": "Order {order} received",
+                   "body": "Hello {name},\n\nthank you - we received your order {order} ({items} item(s), {total}, "
+                           "payment: {payment}). We check the files and confirm the order by email." + SIG},
+        "accepted": {"subject": "Order {order} accepted",
+                     "body": "Hello {name},\n\nyour order {order} is accepted ({payment}) and waits for the next "
+                             "build. Expected ready for pickup around {estimate} (due date {due}). We email you as "
+                             "soon as it is ready." + SIG},
+        "approval_needed": {"subject": "Approval needed: order {order}",
+                            "body": "Hello {name},\n\n{customer} ({customer_email}) placed order {order} for {total} "
+                                    "on Kostenstelle {cost_center}. Please approve or reject it: {approvals}" + SIG},
+        "ks_owner": {"subject": "Information: order {order} on Kostenstelle {cost_center}",
+                     "body": "Hello {name},\n\n{customer} ({customer_email}) placed print order {order} for {total} "
+                             "on your Kostenstelle {cost_center} ({cost_center_name}). It is charged with the monthly "
+                             "internal accounting. If this order is not authorised, reply to this email or call us "
+                             "before {due}." + SIG},
+        "rejected": {"subject": "Order {order} rejected",
+                     "body": "Hello {name},\n\nwe are sorry - your order {order} was rejected: {reason}" + SIG},
+        "cancelled": {"subject": "Order {order} cancelled",
+                      "body": "Hello {name},\n\nyour order {order} was cancelled. {reason}" + SIG},
+        "ready": {"subject": "Order {order} is ready for pickup",
+                  "body": "Hello {name},\n\nyour order {order} passed the quality check and is ready for pickup.\n\n"
+                          "Where: {pickup_location}\nWhen: {pickup_hours}\n{pickup_note}\n\nThe QM report is "
+                          "attached and in your account." + SIG},
+        "shipped": {"subject": "Order {order} picked up",
+                    "body": "Hello {name},\n\nyour order {order} was picked up / handed over. Thank you!" + SIG},
+        "message": {"subject": "New message about order {order}",
+                    "body": "Hello {name},\n\n{author} wrote about your order {order}:\n\n{message}\n\nAnswer on "
+                            "the order page: {url}" + SIG},
+    },
+    # the 3D tour of "Our workflow": camera position / target per step (mm, the site's coordinates); with an
+    # uploaded model of the real site (Settings > Workflow model) set the views to its coordinates
+    "workflow": {
+        "room": {"w": 11600, "d": 6800},
+        "overview": {"cam": [5800, -7600, 9800], "target": [5800, 3400, 0],
+                     "text": "One HP Jet Fusion 5600 prints PA12 and TPU. Two build units serve PA12, one serves TPU, "
+                             "and each material has its own processing station, so the powders never mix. Press "
+                             "Play, or pick a step."},
+        "steps": [
+            {"short": "Upload", "title": "Upload and design check", "cam": [-1010, -3680, 4340], "target": [1200, 1000, 700],
+             "part": [1200, 1000, 760], "text": "You upload STEP, STL or 3MF. knapsack measures the part and picks its "
+                                                  "print orientation from HP's rule book; the Design check shows tips."},
+            {"short": "Order", "title": "Quote, payment, acceptance", "cam": [3540, -3160, 3690], "target": [1200, 1000, 700],
+             "part": [1100, 850, 1200], "text": "You order with TWINT or your ETH Kostenstelle (checked against ETH's "
+                                                  "list). We check the files and you get the acceptance by email."},
+            {"short": "Pack", "title": "Queue and packing", "cam": [-1110, -3830, 4590], "target": [1100, 850, 950],
+             "part": [1100, 850, 1200], "text": "Parts wait in the queue of their material. When a build is full or a due "
+                                                  "date comes close, knapsack packs it: every part in its best "
+                                                  "orientation, at least 5 mm apart, traceable by its order number."},
+            {"short": "Release", "title": "Release to the printer", "cam": [2390, -3380, 4540], "target": [4600, 1300, 900],
+             "part": [4300, 1300, 700], "text": "An operator reviews the layout and releases it; the 3MF goes to HP's "
+                                                  "print software."},
+            {"short": "Print", "title": "Printing", "cam": [2090, -3380, 4840], "target": [4300, 1300, 1200],
+             "part": [4300, 1300, 700], "text": "The build unit is filled and printed layer by layer (80 µm): the "
+                                                  "carriage sweeps across, fusing the parts."},
+            {"short": "Cool", "title": "Cooling", "cam": [700, 1500, 3300], "target": [4600, 4000, 500],
+             "part": [3500, 4200, 600], "text": "The build unit rolls into the cooling bay; the parts cool slowly in the "
+                                                  "powder - longer for flat and long parts, against warpage."},
+            {"short": "Finish", "title": "Unpacking and post-processing", "cam": [6390, -2480, 4540], "target": [8600, 2200, 900],
+             "part": [8200, 1200, 1720], "text": "At the station of the material the parts are unpacked, bead blasted and "
+                                                   "finished - dyed (PA12) or vapor smoothed if ordered."},
+            {"short": "QM", "title": "Quality check", "cam": [6090, 920, 4440], "target": [8300, 5600, 800],
+             "part": [8300, 5600, 830], "text": "We check every part and measure your critical dimensions plus a few "
+                                                  "picked at random; everything goes into your QM report."},
+            {"short": "Pickup", "title": "Ready for pickup", "cam": [8490, 620, 4640], "target": [10700, 5300, 1000],
+             "part": [10700, 5300, 1080], "text": "You get an email with the QM report and the pickup place; collect the "
+                                                   "parts here."},
+        ],
     },
     "room": {"printers": 1, "build_units": {"PA12": 2, "TPU": 1}, "stations": {"PA12": 1, "TPU": 1}},
 }

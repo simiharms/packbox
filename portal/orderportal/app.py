@@ -213,7 +213,12 @@ def render(ctx: Ctx, name, code=200, **kw):
             fl = json.loads(base64.urlsafe_b64decode(raw.encode()))
         except Exception:
             fl = None
-    data = dict(request=ctx.request, user=ctx.user, csrf=ctx.csrf, flash=fl, cfg=ctx.portal.cfg,
+    try:
+        from . import workload
+        nxt = workload.compute(ctx.db)["next_print"]
+    except Exception:
+        nxt = None
+    data = dict(request=ctx.request, user=ctx.user, csrf=ctx.csrf, flash=fl, cfg=ctx.portal.cfg, next_print=nxt,
                 popups=active_popups(ctx.db, ctx.user) if ctx.user else [], STATE=STATE_LABELS,
                 PAYMENT=PAYMENT_LABELS, BUILD=BUILD_LABELS, path=ctx.request.url.path, importmap=IMPORTMAP)
     data.update(kw)
@@ -223,8 +228,27 @@ def render(ctx: Ctx, name, code=200, **kw):
     return resp
 
 
+TZ = {"zone": None}
+
+
+def local(v):
+    """a stored (naive UTC) time in the portal's time zone"""
+    from datetime import timezone as _tz
+    if v is None:
+        return None
+    z = TZ["zone"]
+    return v.replace(tzinfo=_tz.utc).astimezone(z) if z else v
+
+
+def to_utc(v):
+    """a local time typed in a form -> naive UTC"""
+    from datetime import timezone as _tz
+    z = TZ["zone"]
+    return v.replace(tzinfo=z).astimezone(_tz.utc).replace(tzinfo=None) if z else v
+
+
 def fmt_dt(v, f="%d.%m.%Y %H:%M"):
-    return v.strftime(f) if v else "–"
+    return local(v).strftime(f) if v else "–"
 
 
 def fmt_chf(v):
@@ -248,12 +272,18 @@ def item_sugs(it, notes=False):
 
 def create_app(portal: Portal | None = None, start_worker=None):
     portal = portal or Portal()
+    try:
+        from zoneinfo import ZoneInfo
+        TZ["zone"] = ZoneInfo(portal.cfg.timezone)
+    except Exception:
+        TZ["zone"] = None
     app = FastAPI(title="3D print order portal", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.portal = portal
     tpl = Jinja2Templates(directory=str(HERE / "templates"))
     tpl.env.filters["dt"] = fmt_dt
     tpl.env.filters["chf"] = fmt_chf
     tpl.env.filters["d"] = lambda v: fmt_dt(v, "%d.%m.%Y")
+    tpl.env.filters["local"] = local
     tpl.env.globals["now"] = now
     tpl.env.globals["item_sugs"] = item_sugs
     app.state.templates = tpl

@@ -62,6 +62,9 @@ def register(c: Ctx = Depends(csrf_ctx), name: str = Form(""), email: str = Form
         err = "Please enter your name."
     elif not sec.valid_email(email):
         err = "Please enter a valid email address."
+    elif not sec.email_allowed(email, c.portal.cfg.allowed_email_domains):
+        err = "Registration is open to ETH addresses only (" + ", ".join(
+            "@" + d for d in c.portal.cfg.allowed_email_domains) + ")."
     elif password != password2:
         err = "The two passwords differ."
     elif not accept:

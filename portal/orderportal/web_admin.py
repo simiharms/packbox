@@ -30,15 +30,29 @@ def dashboard(c: Ctx = Depends(get_ctx)):
     bcounts = dict(c.db.execute(select(Build.status, func.count()).group_by(Build.status)).all())
     jobs = c.db.scalars(select(Job).order_by(Job.id.desc()).limit(12)).all()
     to_check = c.db.scalars(select(Order).where(Order.status == "received").order_by(Order.id)).all()
+    from .models import Message
+    unread = c.db.scalars(select(Order).where(Order.messages.any((Message.read_by_staff.is_(False)) &
+                                                                  (Message.author_id.is_not(None))))
+                          .order_by(Order.id.desc()).limit(20)).all()
+    me = c.need_user()
+    mine = c.db.scalars(select(Order).where(Order.assignee_id == me.id, Order.status.notin_(
+        ("shipped", "rejected", "cancelled"))).order_by(Order.due_date)).all()
     return render(c, "admin/dashboard.html", counts=counts, bcounts=bcounts, jobs=jobs, to_check=to_check,
+                  unread=unread, mine=mine,
                   w=workload.compute(c.db), states=ORDER_STATES, bstates=BUILD_STATES)
 
 
 # ------------------------------------------------------------------ orders
 @router.get("/orders")
-def orders(c: Ctx = Depends(get_ctx), status: str = "", material: str = "", group: int = 0):
-    staff(c)
+def orders(c: Ctx = Depends(get_ctx), status: str = "", material: str = "", group: int = 0, mine: int = 0,
+           unread: int = 0):
+    u = staff(c)
     q = select(Order).order_by(Order.id.desc())
+    if mine:
+        q = q.where(Order.assignee_id == u.id)
+    if unread:
+        from .models import Message
+        q = q.where(Order.messages.any((Message.read_by_staff.is_(False)) & (Message.internal.is_(False))))
     if status:
         q = q.where(Order.status == status)
     if group:
@@ -48,6 +62,7 @@ def orders(c: Ctx = Depends(get_ctx), status: str = "", material: str = "", grou
     rows = c.db.scalars(q.limit(300)).all()
     groups = c.db.scalars(select(Group).order_by(Group.name)).all()
     return render(c, "admin/orders.html", orders=rows, status=status, material=material, group=group, groups=groups,
+                  mine=mine, unread=unread,
                   states=list(ORDER_STATES) + ["rejected", "cancelled"])
 
 
@@ -58,11 +73,15 @@ def order(oid: int, c: Ctx = Depends(get_ctx)):
     if o is None:
         raise HTTPError(404, "Order not found.")
     events = c.db.scalars(select(AuditLog).where(AuditLog.target == o.number).order_by(AuditLog.id)).all()
-    return render(c, "admin/order.html", o=o, events=events)
+    staff_users = c.db.scalars(select(User).where(User.role.in_(("operator", "admin")), User.active.is_(True))
+                               .order_by(User.name)).all()
+    return render(c, "admin/order.html", o=o, events=events, staff_users=staff_users,
+                  all_states=list(ORDER_STATES) + ["rejected", "cancelled"])
 
 
 @router.post("/orders/{oid}/action")
-def order_action(oid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), note: str = Form("")):
+def order_action(oid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), note: str = Form(""),
+                 assignee: int = Form(0), status: str = Form("")):
     u = staff(c)
     o = c.db.get(Order, oid)
     if o is None:
@@ -78,6 +97,17 @@ def order_action(oid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), n
             services.finish_qm(c.db, o, u, c.ip)
         elif action == "ship":
             services.ship(c.db, o, u, note, c.ip)
+        elif action == "assign":
+            a = c.db.get(User, assignee) if assignee else None
+            if a is not None and not a.staff:
+                raise services.Refused("only staff can be assigned")
+            services.assign(c.db, o, a, u, c.ip)
+        elif action == "take":
+            services.assign(c.db, o, u, u, c.ip)
+        elif action == "next_step":
+            services.set_next_step(c.db, o, note, u, c.ip)
+        elif action == "set_status":
+            services.set_status(c.db, o, status, u, note, c.ip)
         elif action == "report":
             services.enqueue(c.db, "report", ref=o.id, send=False)
         elif action == "mark_paid" and u.role == "admin":
@@ -144,6 +174,15 @@ def build(bid: int, c: Ctx = Depends(get_ctx)):
     b = get_build(c, bid)
     orders = services.orders_of_build(c.db, b)
     recs = c.db.scalars(select(QMRecord).where(QMRecord.build_id == b.id).order_by(QMRecord.id)).all()
+    if b.status in ("post_processing", "qm", "done"):
+        from . import qm
+        made = False
+        for it in {cp.item.id: cp.item for cp in b.copies if cp.placed}.values():
+            if not it.plan:
+                qm.make_plan(c.db, it)
+                made = True
+        if made:
+            c.db.commit()
     return render(c, "admin/build.html", b=b, orders=orders, recs=recs, S=b.summary or {},
                   nxt=services.BUILD_NEXT.get(b.status))
 
@@ -208,7 +247,7 @@ async def build_save(bid: int, request: Request, c: Ctx = Depends(csrf_ctx)):
 
 @router.post("/builds/{bid}/action")
 def build_action(bid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), unit: str = Form(""),
-                 notes: str = Form("")):
+                 notes: str = Form(""), start: str = Form("")):
     u = staff(c)
     b = get_build(c, bid)
     try:
@@ -216,6 +255,16 @@ def build_action(bid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), u
             packing.release(c.portal, c.db, b, u)
         elif action == "notes":
             b.operator_notes = notes[:5000]
+        elif action == "plan_start":
+            from .app import to_utc
+            if start:
+                try:
+                    b.planned_start = to_utc(datetime.strptime(start[:16], "%Y-%m-%dT%H:%M"))
+                except ValueError:
+                    raise services.Refused("date and time expected")
+            else:
+                b.planned_start = None
+            services.audit(c.db, u, "build.planned_start", b.number, c.ip, start=start)
         elif action == "unit":
             b.build_unit = unit[:50]
         elif action == "cancel":
@@ -292,6 +341,35 @@ async def qm(bid: int, request: Request, c: Ctx = Depends(csrf_ctx)):
         return redirect(f"/admin/builds/{bid}#qm", "Numbers expected for nominal, value and tolerance.", "bad")
     c.db.commit()
     return redirect(f"/admin/builds/{bid}#qm", "Saved.")
+
+
+@router.post("/builds/{bid}/measure")
+async def measure(bid: int, request: Request, c: Ctx = Depends(csrf_ctx)):
+    """the measured values of the QM plan (fields m_<id>; empty = not measured)"""
+    u = staff(c)
+    b = get_build(c, bid)
+    from . import qm
+    from .models import Measurement
+    form = await request.form()
+    items = {cp.order_item_id for cp in b.copies}
+    n = 0
+    for k, v in form.items():
+        if not k.startswith("m_"):
+            continue
+        m = c.db.get(Measurement, int(k[2:]) if k[2:].isdigit() else -1)
+        if m is None or m.order_item_id not in items:
+            raise HTTPError(400, "unknown measurement")
+        v = str(v).replace(",", ".").strip()
+        try:
+            val = float(v) if v else None
+        except ValueError:
+            return redirect(f"/admin/builds/{bid}#qm", f"Not a number: {v}", "bad")
+        if val != m.value:
+            qm.record(c.db, m, val, u)
+            n += 1
+    services.audit(c.db, u, "qm.measured", b.number, c.ip, values=n)
+    c.db.commit()
+    return redirect(f"/admin/builds/{bid}#qm", f"{n} value(s) saved.")
 
 
 @router.get("/photos/{rid}")
@@ -439,11 +517,102 @@ def materials(c: Ctx = Depends(get_ctx)):
 @router.get("/settings")
 def settings(c: Ctx = Depends(get_ctx)):
     staff(c, admin=True)
-    return render(c, "admin/settings_all.html", packing=catalog.get(c.db, "packing"),
-                  durations=catalog.get(c.db, "durations"), room=catalog.get(c.db, "room"))
+    return render(c, "admin/settings_all.html", sets=[(k, catalog.get(c.db, k)) for k in
+                                                      ("pickup", "kostenstelle", "qm", "packing", "durations", "room", "workflow")],
+                  site_model=(c.portal.cfg.data_dir / "site" / "site.glb").exists())
 
 
-VALID_KEYS = ("prices", "finish_matrix", "packing", "durations", "room")
+@router.get("/emails")
+def emails(c: Ctx = Depends(get_ctx)):
+    staff(c, admin=True)
+    return render(c, "admin/settings.html", key="emails", title="Automatic emails", value=catalog.get(c.db, "emails"),
+                  help="Sent automatically by the worker: placed, accepted (paid or Kostenstelle accepted), "
+                       "approval_needed (group-admin mode only), ks_owner (information to the Kostenstelle's "
+                       "responsible person), rejected, cancelled, ready (ready for pickup, with the QM report), "
+                       "shipped (picked up), message (a new chat message from the print service). Placeholders: "
+                       "{name} {order} {url} {total} {payment} {cost_center} {cost_center_name} {due} {estimate} "
+                       "{reason} {customer} {customer_email} {pickup_location} {pickup_hours} {pickup_note} "
+                       "{message} {author}.")
+
+
+@router.get("/costcenters")
+def costcenters_page(c: Ctx = Depends(get_ctx), q: str = ""):
+    staff(c, admin=True)
+    from . import costcenters
+    from .models import CostCenter
+    s_ = select(CostCenter).order_by(CostCenter.number)
+    if q:
+        s_ = s_.where(CostCenter.number.contains(costcenters.norm(q)) | CostCenter.name.contains(q) |
+                      CostCenter.unit.contains(q))
+    return render(c, "admin/costcenters.html", rows=c.db.scalars(s_.limit(300)).all(), q=q,
+                  total=costcenters.count(c.db), sql=bool(c.portal.cfg.ks_sql_url),
+                  pol=catalog.get(c.db, "kostenstelle"))
+
+
+@router.post("/costcenters/import")
+async def costcenters_import(request: Request, c: Ctx = Depends(csrf_ctx)):
+    u = staff(c, admin=True)
+    from . import costcenters
+    form = await request.form()
+    f = form.get("file")
+    data = await f.read(20_000_001) if f is not None and hasattr(f, "read") else b""
+    if not data or len(data) > 20_000_000:
+        return redirect("/admin/costcenters", "A CSV file of at most 20 MB expected.", "bad")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    try:
+        rows = costcenters.parse_csv(text)
+        res = costcenters.upsert(c.db, rows, "csv", replace=bool(form.get("replace")))
+    except ValueError as ex:
+        return redirect("/admin/costcenters", f"Not imported: {ex}", "bad")
+    services.audit(c.db, u, "costcenters.imported", "csv", c.ip, **res)
+    c.db.commit()
+    return redirect("/admin/costcenters", f"Imported: {res['new']} new, {res['updated']} updated, "
+                                          f"{res['deactivated']} deactivated.")
+
+
+@router.post("/costcenters/sync")
+def costcenters_sync(c: Ctx = Depends(csrf_ctx)):
+    u = staff(c, admin=True)
+    from . import costcenters
+    cfg = c.portal.cfg
+    if not cfg.ks_sql_url or not cfg.ks_sql_query:
+        return redirect("/admin/costcenters", "Set PORTAL_KS_SQL_URL and PORTAL_KS_SQL_QUERY for the sync.", "bad")
+    try:
+        res = costcenters.sync_sql(c.db, cfg.ks_sql_url, cfg.ks_sql_query)
+    except Exception as ex:
+        return redirect("/admin/costcenters", f"Sync failed: {type(ex).__name__}: {str(ex)[:200]}", "bad")
+    services.audit(c.db, u, "costcenters.synced", "sql", c.ip, **res)
+    c.db.commit()
+    return redirect("/admin/costcenters", f"Synced: {res['new']} new, {res['updated']} updated, "
+                                          f"{res['deactivated']} deactivated.")
+
+
+@router.post("/workflow-model")
+async def workflow_model_upload(request: Request, c: Ctx = Depends(csrf_ctx)):
+    """a 3D model of the real production site (GLB) for "Our workflow" (replaces the built-in drawing)"""
+    u = staff(c, admin=True)
+    form = await request.form()
+    f = form.get("file")
+    d = c.portal.cfg.data_dir / "site"
+    d.mkdir(parents=True, exist_ok=True)
+    if form.get("remove"):
+        (d / "site.glb").unlink(missing_ok=True)
+        services.audit(c.db, u, "workflow.model_removed", "site", c.ip)
+        c.db.commit()
+        return redirect("/admin/settings", "The built-in drawing is shown again.")
+    data = await f.read(50_000_001) if f is not None and hasattr(f, "read") else b""
+    if not data.startswith(b"glTF") or len(data) > 50_000_000:
+        return redirect("/admin/settings", "A binary glTF (.glb) of at most 50 MB expected.", "bad")
+    (d / "site.glb").write_bytes(data)
+    services.audit(c.db, u, "workflow.model_uploaded", "site", c.ip, size=len(data))
+    c.db.commit()
+    return redirect("/admin/settings", "Model saved - set the camera views of the steps in the 'workflow' setting.")
+
+
+VALID_KEYS = ("workflow", "prices", "finish_matrix", "packing", "durations", "room", "emails", "pickup", "kostenstelle", "qm")
 
 
 @router.post("/settings/{key}")
@@ -451,7 +620,8 @@ def settings_save(key: str, c: Ctx = Depends(csrf_ctx), value: str = Form("")):
     u = staff(c, admin=True)
     if key not in VALID_KEYS:
         raise HTTPError(404, "unknown setting")
-    back = {"prices": "/admin/prices", "finish_matrix": "/admin/materials"}.get(key, "/admin/settings")
+    back = {"prices": "/admin/prices", "finish_matrix": "/admin/materials", "emails": "/admin/emails"}.get(
+        key, "/admin/settings")
     try:
         v = json.loads(value)
         if not isinstance(v, dict):
@@ -495,6 +665,22 @@ def _check_setting(key, v):
     elif key == "durations":
         for k, x in v.items():
             pos(x, k)
+    elif key == "emails":
+        from .services import _Safe
+        for ev, t in v.items():
+            if not isinstance(t, dict) or not isinstance(t.get("subject"), str) or not isinstance(t.get("body"), str):
+                raise ValueError(f"{ev}: subject and body (text) expected")
+            try:
+                t["subject"].format_map(_Safe()); t["body"].format_map(_Safe())
+            except (ValueError, IndexError, AttributeError) as ex:
+                raise ValueError(f"{ev}: placeholder error ({ex}) - use {{name}}, write {{{{ for a brace")
+    elif key == "kostenstelle":
+        if v.get("approval") not in ("auto", "group_admin"):
+            raise ValueError("approval: auto or group_admin")
+    elif key == "qm":
+        pos(v["random_dims"], "random_dims"); pos(v["tol_abs_mm"], "tol_abs_mm"); pos(v["tol_rel"], "tol_rel")
+        if v["random_dims"] > 10:
+            raise ValueError("random_dims: at most 10")
 
 
 # ------------------------------------------------------------------ popup messages

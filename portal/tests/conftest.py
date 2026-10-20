@@ -71,6 +71,10 @@ def make_group(portal, name="Lab", kind="eth", cost_center="1-111111", payment_m
         g = Group(name=name, kind=kind, cost_center=cost_center, payment_method=payment_method,
                   approval_required=approval_required, invite_code=code or services.invite_code())
         db.add(g)
+        if cost_center:                                   # the number is in the Kostenstellen registry
+            from orderportal import costcenters
+            costcenters.upsert(db, [dict(number=cost_center, name=f"{name} KS", owner_email="owner@ks.example.org")],
+                               "csv")
         db.commit()
         return g.id
 

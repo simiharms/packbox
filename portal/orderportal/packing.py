@@ -193,11 +193,18 @@ def pack_build(portal, build_id, log_fn=None):
         for iid, copy_nos in by_item.items():
             it = db.get(OrderItem, iid)
             base = load_part(portal.cfg.data_dir, it.upload, it.part_index, cache)
-            t = pc.clone_template(base, share=False)
-            t.info = dict(base.info)
+            locked = bool((it.orientation or {}).get("locked"))
+            if locked:                                       # the customer's orientation: turned, then upright
+                from .analysis import rotate_template
+                t = rotate_template(base, it.orientation["R"])
+            else:
+                t = pc.clone_template(base, share=False)
+                t.info = dict(base.info)
             t.name = f"{it.part_id}_{slug(it.name)}"
             t.uid = f"item{it.id}"
             t.qty, t.rules = len(copy_nos), item_rules(it)
+            if locked:
+                t.rules["orientation"] = "upright"           # keeps the customer's up side, spins about Z only
             t.source = base.source
             templates.append(t)
             mapping[t.name] = (it.id, sorted(copy_nos))
@@ -280,12 +287,16 @@ def apply_poses(db, b, placed, summary, mapping=None):
             if p is None:
                 c.placed = False
                 continue
-            e, up = euler_up(p.R)
+            Rw = np.asarray(p.R, float)
+            o = c.item.orientation or {}
+            if o.get("locked"):                     # the packer turned the pre-rotated part: back to the file's frame
+                Rw = Rw @ np.asarray(o["R"], float)
+            e, up = euler_up(Rw)
             c.placed, c.knapsack_name = True, p.name
-            c.pose = dict(R=np.round(np.asarray(p.R, float), 6).tolist(), t=np.round(np.asarray(p.t, float), 3).tolist(),
+            c.pose = dict(R=np.round(Rw, 6).tolist(), t=np.round(np.asarray(p.t, float), 3).tolist(),
                           lo=np.round(np.asarray(p.lo, float), 2).tolist(), hi=np.round(np.asarray(p.hi, float), 2).tolist(),
                           euler=e, up=up, nested_in=hosts.get(p.name) or "",
-                          in_cage=bool((p.template.info or {}).get("in_cage")))
+                          in_cage=bool((p.template.info or {}).get("in_cage")), locked=bool(o.get("locked")))
             n += 1
     b.n_copies = n
 

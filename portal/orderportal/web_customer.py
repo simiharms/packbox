@@ -27,12 +27,30 @@ def home(c: Ctx = Depends(get_ctx)):
 
 @router.get("/workflow")
 def workflow(c: Ctx = Depends(get_ctx)):
-    return render(c, "workflow.html")
+    site = catalog.get(c.db, "workflow")
+    if (c.portal.cfg.data_dir / "site" / "site.glb").exists():
+        site = dict(site, model="/workflow/site.glb")
+    return render(c, "workflow.html", site=site)
+
+
+@router.get("/workflow/site.glb")
+def workflow_model(c: Ctx = Depends(get_ctx)):
+    f = c.portal.cfg.data_dir / "site" / "site.glb"
+    if not f.exists():
+        raise HTTPError(404, "no site model")
+    return FileResponse(f, media_type="model/gltf-binary")
 
 
 @router.get("/workload")
 def workload_page(c: Ctx = Depends(get_ctx)):
     return render(c, "workload.html", w=workload.compute(c.db))
+
+
+@router.get("/api/next-print")
+def next_print(c: Ctx = Depends(get_ctx)):
+    n = dict(workload.compute(c.db)["next_print"])
+    n["at"] = n["at"].isoformat() + "Z" if n.get("at") else None
+    return n
 
 
 @router.get("/api/workload")
@@ -61,6 +79,25 @@ def orders(c: Ctx = Depends(get_ctx)):
         q = select(Order).where(or_(Order.user_id == u.id, Order.group_id == u.membership.group_id))
     rows = c.db.scalars(q.order_by(Order.id.desc())).all()
     return render(c, "orders.html", orders=rows)
+
+
+@router.get("/reports")
+def reports(c: Ctx = Depends(get_ctx)):
+    u = c.need_user()
+    q = select(Order).where(Order.user_id == u.id)
+    if u.is_group_admin:
+        q = select(Order).where(or_(Order.user_id == u.id, Order.group_id == u.membership.group_id))
+    rows = [o for o in c.db.scalars(q.order_by(Order.id.desc())).all() if o.report_path]
+    return render(c, "reports.html", orders=rows)
+
+
+@router.get("/design-check")
+def design_check(c: Ctx = Depends(get_ctx)):
+    u = c.need_user()
+    pending = c.db.scalars(select(Upload).where(Upload.user_id == u.id, Upload.order_id.is_(None))
+                           .order_by(Upload.id)).all()
+    return render(c, "design_check.html", uploads=pending, materials=catalog.MATERIALS, finishes=catalog.FINISHES,
+                  matrix=catalog.get(c.db, "finish_matrix"), max_mb=c.portal.cfg.max_upload_mb)
 
 
 @router.get("/orders/new")
@@ -161,6 +198,74 @@ def upload_image(uid: int, name: str, c: Ctx = Depends(get_ctx)):
     return FileResponse(c.portal.cfg.data_dir / "uploads" / name, media_type="image/png")
 
 
+@router.get("/api/uploads/{uid}/part/{k}.glb")
+def upload_glb(uid: int, k: int, c: Ctx = Depends(get_ctx)):
+    """the part's 3D view (made at the analysis; for older uploads made now, once)"""
+    up = own_upload(c, uid)
+    if up.status != "ready" or not 0 <= k < len(up.parts or []):
+        raise HTTPError(404, "no 3D view")
+    base = c.portal.cfg.data_dir / "uploads"
+    name = (up.parts[k] or {}).get("glb") or f"{up.stored_name}_p{k}.glb"
+    f = base / name
+    if not f.exists():
+        from . import analysis, packing
+        try:
+            t = packing.load_part(c.portal.cfg.data_dir, up, k, {})
+            if analysis.write_glb(t, f) is None:
+                raise HTTPError(404, "the part is too large for the 3D view")
+        except HTTPError:
+            raise
+        except Exception:
+            raise HTTPError(404, "no 3D view")
+    return FileResponse(f, media_type="model/gltf-binary")
+
+
+from collections import OrderedDict as _OD
+import threading as _th
+_PARTS, _PARTS_LOCK = _OD(), _th.Lock()
+
+
+def cached_part(portal, up, k):
+    """the knapsack template of an uploaded part (a few kept in memory for the orientation checks)"""
+    from . import packing
+    key = (up.id, k)
+    with _PARTS_LOCK:
+        t = _PARTS.get(key)
+        if t is not None:
+            _PARTS.move_to_end(key)
+            return t
+    cache = {}
+    t = packing.load_part(portal.cfg.data_dir, up, k, cache)
+    with _PARTS_LOCK:
+        _PARTS[key] = t
+        while len(_PARTS) > 8:
+            _PARTS.popitem(last=False)
+    return t
+
+
+@router.post("/api/uploads/{uid}/part/{k}/orient")
+async def orient_check(uid: int, k: int, request: Request, c: Ctx = Depends(csrf_ctx)):
+    """the print risks of the part in the customer's orientation, compared with the rule book's"""
+    from . import analysis
+    up = own_upload(c, uid)
+    c.limit("quote", f"orient{c.user.id}")
+    if up.status != "ready" or not 0 <= k < len(up.parts or []):
+        raise HTTPError(404, "unknown part")
+    body = await request.json()
+    mat = body.get("material") if body.get("material") in catalog.MATERIALS else "PA12"
+    try:
+        R = analysis.clean_rotation(body.get("R"))
+    except ValueError as ex:
+        raise HTTPError(400, str(ex))
+    t = cached_part(c.portal, up, k)
+    return packing_json(analysis.issues_in(t, R, mat))
+
+
+def packing_json(d):
+    from .packing import jsonable
+    return jsonable(d)
+
+
 def _lines(body):
     lines = body.get("lines") if isinstance(body, dict) else None
     if not isinstance(lines, list) or len(lines) > 100:
@@ -174,7 +279,9 @@ def _lines(body):
                             material=str(ln.get("material", "")), qty=int(ln.get("qty", 1)),
                             finishes=[str(f) for f in (ln.get("finishes") or [])][:2],
                             goal=str(ln.get("goal", "balanced")), holes_critical=bool(ln.get("holes_critical")),
-                            grouped=bool(ln.get("grouped"))))
+                            grouped=bool(ln.get("grouped")),
+                            critical_dims=ln.get("critical_dims") if isinstance(ln.get("critical_dims"), list) else [],
+                            orientation=ln.get("orientation") if isinstance(ln.get("orientation"), dict) else {}))
         except (KeyError, TypeError, ValueError):
             raise HTTPError(400, "bad line")
     return out
@@ -184,13 +291,27 @@ def _lines(body):
 async def quote(request: Request, c: Ctx = Depends(csrf_ctx)):
     u = c.need_user()
     c.limit("quote", f"u{u.id}")
-    lines = _lines(await request.json())
-    pm = u.group.payment_method if u.group else "twint"
+    body = await request.json()
+    lines = _lines(body)
+    pm = body.get("payment_method") if body.get("payment_method") in ("twint", "kostenstelle") else \
+        (u.group.payment_method if u.group else "twint")
     try:
         q, _, _ = services.quote_lines(c.db, u, lines, pm)
     except services.Refused as ex:
         raise HTTPError(400, str(ex))
     return dict(q, payment_method=pm)
+
+
+@router.get("/api/costcenter")
+def costcenter_check(number: str = "", c: Ctx = Depends(get_ctx)):
+    """is a Kostenstelle in the registry? Only its name and unit are shown (rate limited against enumeration)"""
+    from . import costcenters
+    u = c.need_user()
+    c.limit("quote", f"ks{u.id}")
+    cc, why = costcenters.lookup(c.db, number)
+    if cc is None:
+        return {"ok": False, "error": why}
+    return {"ok": True, "number": cc.number, "name": cc.name, "unit": cc.unit}
 
 
 @router.post("/api/orders")
@@ -205,7 +326,9 @@ async def place(request: Request, c: Ctx = Depends(csrf_ctx)):
         except ValueError:
             raise HTTPError(400, "bad date")
     try:
-        o = services.place_order(c.db, u, lines, desired, str(body.get("comment") or ""), c.ip)
+        o = services.place_order(c.db, u, lines, desired, str(body.get("comment") or ""), c.ip,
+                                 payment_method=str(body.get("payment_method") or "") or None,
+                                 cost_center=str(body.get("cost_center") or "")[:40] or None, cfg=c.portal.cfg)
     except services.Refused as ex:
         raise HTTPError(400, str(ex))
     c.db.commit()
@@ -408,3 +531,113 @@ def approve(oid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), reason
     c.db.commit()
     workload.invalidate()
     return redirect("/approvals", msg)
+
+
+# ------------------------------------------------------------------ chat (v0.2)
+def message_json(m, staff):
+    return dict(id=m.id, body=m.body, internal=m.internal, kind=m.kind, time=m.created_at.strftime("%d.%m.%Y %H:%M"),
+                author=(m.author.name if m.author else "system"),
+                side=("system" if m.author is None else "staff" if m.author.staff else "customer"),
+                mine=False)
+
+
+@router.get("/api/orders/{oid}/messages")
+def messages(oid: int, c: Ctx = Depends(get_ctx)):
+    o = visible_order(c, oid)
+    staff = c.user.staff
+    rows = [m for m in o.messages if staff or not m.internal]
+    changed = False
+    for m in rows:
+        if staff and not m.read_by_staff:
+            m.read_by_staff, changed = True, True
+        if not staff and o.user_id == c.user.id and not m.read_by_customer:
+            m.read_by_customer, changed = True, True
+    if changed:
+        c.db.commit()
+    out = []
+    for m in rows:
+        d = message_json(m, staff)
+        d["mine"] = m.author_id == c.user.id
+        out.append(d)
+    return {"messages": out, "staff": staff}
+
+
+@router.post("/api/orders/{oid}/messages")
+async def message_post(oid: int, request: Request, c: Ctx = Depends(csrf_ctx)):
+    o = visible_order(c, oid)
+    c.limit("quote", f"msg{c.user.id}")
+    body = await request.json()
+    try:
+        services.post_message(c.db, o, c.user, str(body.get("body") or ""), bool(body.get("internal")))
+    except services.Refused as ex:
+        raise HTTPError(400, str(ex))
+    c.db.commit()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ the interactive tutorial (v0.2)
+TUTORIAL = Path(__file__).parent / "static" / "tutorial" / "sample.json"
+_SAMPLE = {}
+
+
+def sample_part():
+    if "p" not in _SAMPLE:
+        import json as _j
+        _SAMPLE["p"] = _j.loads(TUTORIAL.read_text())
+    return _SAMPLE["p"]
+
+
+@router.get("/tutorial")
+def tutorial(c: Ctx = Depends(get_ctx)):
+    """a sandbox of the ordering pages with a sample part and coach marks: nothing is saved or ordered"""
+    if c.user is not None and c.user.tutorial_done_at is None:
+        c.user.tutorial_done_at = now()
+        c.db.commit()
+    pk = catalog.get(c.db, "packing")
+    return render(c, "tutorial.html", sample=sample_part(), materials=catalog.MATERIALS, finishes=catalog.FINISHES,
+                  matrix=catalog.get(c.db, "finish_matrix"), lead=pk["standard_lead_workdays"],
+                  w=workload.compute(c.db))
+
+
+@router.post("/tutorial/done")
+def tutorial_done(c: Ctx = Depends(csrf_ctx)):
+    u = c.need_user()
+    if u.tutorial_done_at is None:
+        u.tutorial_done_at = now()
+        c.db.commit()
+    return {"ok": True}
+
+
+@router.post("/api/tutorial/quote")
+async def tutorial_quote(request: Request, c: Ctx = Depends(csrf_ctx)):
+    """the real price logic for the tutorial's sample part (no upload, no account needed)"""
+    c.limit("quote", f"tq:{c.ip}")
+    body = await request.json()
+    p = sample_part()
+    items = []
+    for ln in (body.get("lines") or [])[:3]:
+        items.append(dict(material=str(ln.get("material", "PA12")), finishes=[str(f) for f in (ln.get("finishes") or [])][:2],
+                          qty=max(1, min(1000, int(ln.get("qty", 1) or 1))), volume_cm3=float(p["volume_cm3"]),
+                          box_cm3=float(p["box_cm3"]), area_cm2=float(p["area_cm2"]), name=p["name"]))
+    pm = "kostenstelle" if body.get("payment_method") == "kostenstelle" else "twint"
+    try:
+        q = catalog.quote(c.db, items, pm)
+    except ValueError as ex:
+        raise HTTPError(400, str(ex))
+    return dict(q, payment_method=pm)
+
+
+@router.post("/api/tutorial/orient")
+async def tutorial_orient(request: Request, c: Ctx = Depends(csrf_ctx)):
+    from . import analysis
+    import knapsack_core as _pc
+    c.limit("quote", f"to:{c.ip}")
+    body = await request.json()
+    try:
+        R = analysis.clean_rotation(body.get("R"))
+    except ValueError as ex:
+        raise HTTPError(400, str(ex))
+    mat = body.get("material") if body.get("material") in catalog.MATERIALS else "PA12"
+    if "t" not in _SAMPLE:
+        _SAMPLE["t"] = _pc.load_file(Path(__file__).parent / "tutorial_sample.stl", 1, "solid", None, "sample_bracket")[0]
+    return packing_json(analysis.issues_in(_SAMPLE["t"], R, mat))

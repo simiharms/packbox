@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}QM reports{% endblock %}
+{% block main %}
+<h1>Your QM reports</h1>
+<p class="lead">After the quality check every order gets a report: how your parts were printed, the checks of the build, the measurements and photos.</p>
+{% if not orders %}<div class="card"><p>No report yet - it appears here when your first order is ready.</p></div>{% else %}
+<table><thead><tr><th>Order</th><th>Ready</th><th>Items</th><th>QM</th><th></th></tr></thead><tbody>
+{% for o in orders %}<tr><td><a href="/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.ready_at|d }}</td><td>{% for it in o.items %}{{ it.qty }}× {{ it.name }}{{ ', ' if not loop.last }}{% endfor %}</td>
+<td>{% for it in o.items %}<span class="chip {{ 'ok' if it.qm_status == 'pass' else 'bad' if it.qm_status == 'fail' else '' }}">{{ it.qm_status }}</span> {% endfor %}</td>
+<td><a class="btn small primary" href="/orders/{{ o.id }}/report.pdf">Download PDF</a></td></tr>{% endfor %}
+</tbody></table>{% endif %}
+{% endblock %}

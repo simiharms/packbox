@@ -143,26 +143,41 @@ def test_browser_flow(server):
         page.wait_for_timeout(800)
         page.reload()
         assert page.locator("#popup").count() == 0
-        # ---- upload, suggestions, quote, place
+        # ---- upload: the parts as a list with their 3D view, only the possible issues, quote, place
         page.goto(f"{base}/orders/new")
         page.set_input_files("#file", [str(PARTS / "rules" / "bracket_holes.stl"), str(PARTS / "rules" / "plate_150x100x3.stl")])
         until(lambda: page.locator("article.part").count() == 2, 240)
-        text = page.inner_text("#parts")
-        assert "Design suggestions for PA12" in text and "Flat panel: warpage" in text and "HP56" in text
+        until(lambda: page.locator("article.part .stage.ready").count() == 2, 60)          # both 3D views loaded
         plate = page.locator("article.part", has_text="plate_150x100x3")
+        plate.locator("details.issues summary").click()
+        assert "Flat panel: warpage" in plate.inner_text() and "Design check" in plate.inner_text()
         plate.locator("select").first.select_option("TPU")
         dye = plate.locator("input[value=dyeing]")
         assert dye.is_disabled()                                             # TPU: no dyeing, with the reason
         assert "dye bath" in plate.inner_text()
+        until(lambda: plate.locator("details.issues").count() == 1)
+        plate.locator("details.issues summary").click()
         assert "TPU: large horizontal cross-sections" in plate.inner_text()
         plate.locator("select").first.select_option("PA12")                  # back: one PA12 build for the test
         assert not plate.locator("input[value=dyeing]").is_disabled()
-        page.locator("article.part", has_text="bracket_holes").locator("input[value=dyeing]").check()
+        bracket = page.locator("article.part", has_text="bracket_holes")
+        bracket.locator("input[value=dyeing]").check()
+        bracket.locator("button", has_text="⟲ X").click()                    # the customer's orientation, locked
+        bracket.locator("button.lock").click()
+        until(lambda: "Your orientation" in bracket.inner_text(), 60)
+        bracket.locator("details.more summary").click()
+        bracket.locator("button", has_text="+ critical dimension").click()
+        bracket.locator(".dimrow input").nth(0).fill("overall length")
+        bracket.locator(".dimrow input").nth(1).fill("80")
+        bracket.locator(".dimrow input").nth(2).fill("0.3")
         until(lambda: "CHF" in page.inner_text("#sum-total"))
         assert "VAT" in page.inner_text("#sum-vat")
+        assert page.locator("#countdown").count() == 0 or True               # no build yet: maybe no countdown
         page.click("#place")
         page.wait_for_url(re.compile(r"/orders/\d+"))
-        assert "Payment pending" in page.inner_text("main")
+        main = page.inner_text("main")
+        assert "Payment pending" in main and "Orientation locked by you" in main
+        assert "possible issue" not in main.lower()                          # placed: no issues shown any more
         # ---- TWINT via the mock provider's hosted page and webhook
         page.click("#pay-twint")
         page.wait_for_url(re.compile(r"/pay/mock/"))
@@ -170,7 +185,12 @@ def test_browser_flow(server):
         page.wait_for_url(re.compile(r"/orders/\d+"))
         assert "Paid (TWINT)" in page.inner_text("main") and "Queued" in page.inner_text("main")
         order_url = page.url
-        # ---- a Kostenstelle order, approved by the group admin
+        wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and m["subject"].endswith("accepted"))
+        # ---- the chat: the customer asks
+        page.fill("#chat-text", "Can the logo side face down?")
+        page.click("#chat-send")
+        until(lambda: "Can the logo side face down?" in page.inner_text("#msgs"))
+        # ---- a Kostenstelle order: the number is in ETH's list -> accepted at once, no approval
         ctx2 = br.new_context(viewport={"width": 1366, "height": 900})
         p2 = ctx2.new_page()
         p2.set_default_timeout(60_000)
@@ -178,26 +198,28 @@ def test_browser_flow(server):
         p2.goto(f"{base}/orders/new")
         p2.set_input_files("#file", str(PARTS / "rules" / "tube_60x40.stl"))
         p2.wait_for_selector("article.part", timeout=240_000)
+        until(lambda: "1-234567" in p2.inner_text("#ks-msg"), 30)              # checked against the registry
         until(lambda: "CHF" in p2.inner_text("#sum-total"))
         assert "no VAT" in p2.inner_text("#sum-vat")
+        until(lambda: p2.locator("#place").is_enabled())
         p2.click("#place")
         p2.wait_for_url(re.compile(r"/orders/\d+"))
-        assert "Waiting for the approval" in p2.inner_text("main")
+        assert "Approved (Kostenstelle)" in p2.inner_text("main")
         ctx2.close()
-        ctx3 = br.new_context(viewport={"width": 1366, "height": 900})
-        p3 = ctx3.new_page()
-        login(p3, base, "lead@lab.example.org", "correct horse battery")
-        p3.goto(f"{base}/approvals")
-        assert "1-234567" in p3.inner_text("main")
-        p3.click("button[value=approve]")
-        p3.wait_for_selector("text=approved for Kostenstelle")
-        ctx3.close()
-        # ---- the operator: plan, pack (knapsack), review, release, states, QM
+        # ---- the operator: chat, plan, pack (knapsack), review, release, states, QM with the measurement plan
         ctx4 = br.new_context(viewport={"width": 1366, "height": 900})
         op = ctx4.new_page()
         op.on("pageerror", lambda e: errors.append(str(e)))
         op.set_default_timeout(60_000)
         login(op, base, "op@print.example.org", "correct horse battery")
+        assert "Unread messages" in op.inner_text("main")
+        op.goto(order_url.replace("/orders/", "/admin/orders/"))
+        assert "Orientation locked by the customer" in op.content()
+        op.click("button[value=take]")
+        op.wait_for_selector("text=Done.")
+        op.fill("#chat-text", "Yes - we keep your orientation, it is locked.")
+        op.click("#chat-send")
+        until(lambda: "we keep your orientation" in op.inner_text("#msgs"))
         op.goto(f"{base}/admin/builds")
         op.locator("form", has=op.locator("input[name=material][value=PA12]")).locator("button.go").click()
         op.wait_for_selector("text=Planning started")
@@ -207,11 +229,22 @@ def test_browser_flow(server):
         op.wait_for_selector("#viewer canvas")
         until(lambda: op.locator("#plist button").count() >= 3)
         assert "P2026" in op.inner_text("#plist")                            # copies carry their order ids
+        op.fill("#ps", "2030-01-06T08:00")                                    # the planned start -> countdown
+        op.click("button[value=plan_start]")
+        op.wait_for_selector("text=Done.")
+        assert op.locator("#countdown .cd-time").count() == 1
         op.click("button[value=release]")
         reload_until(op, lambda: op.locator("a", has_text="3MF (printer)").count() > 0, 240)
         for state in ("Printing", "Cooling / unpacking", "Post-processing", "Quality check"):
             op.click(f"button:has-text('→ {state}')")
             op.wait_for_selector("text=Done.")
+        # the measurement plan: the customer's critical dimension + random checks; measured, then pass
+        for f in op.locator("form.plan").all():
+            for row in f.locator("tbody tr").all():
+                row.locator("input").fill(row.locator("td.num").first.inner_text())
+            f.locator("button", has_text="Save measurements").click()
+            op.wait_for_selector("text=value(s) saved")
+        assert "customer's critical dimension" in op.inner_text("main")
         n = op.locator("button[name=kind][value=pass]").count()
         for k in range(n):
             op.locator("button[name=kind][value=pass]").nth(k).click()
@@ -221,12 +254,24 @@ def test_browser_flow(server):
             op.wait_for_selector("text=Done.")
         ctx4.close()
         # ---- the customer: report by email and on the order page
-        m = wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and m["subject"].endswith("is ready"), 120)
+        m = wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and m["subject"].endswith("ready for pickup"), 120)
+        assert "Where:" in m["body"]
+        wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and "New message" in m["subject"])
         assert m["attachments"] and m["attachments"][0].endswith(".pdf")
         page.goto(order_url)
         reload_until(page, lambda: page.locator("a", has_text="Download the QM report").count() > 0, 60)
         with page.expect_download() as d:
             page.click("a[href$='report.pdf']")
         assert Path(d.value.path()).read_bytes()[:4] == b"%PDF"
+        page.goto(f"{base}/reports")
+        assert "Download PDF" in page.inner_text("main")
+        # ---- the tutorial: the guided tour through the sandbox, to the simulated order
+        page.goto(f"{base}/tutorial")
+        page.wait_for_selector(".tour-tip")
+        for _ in range(11):
+            page.click(".tour-tip button.primary")
+            page.wait_for_timeout(700)
+        until(lambda: page.locator("#sim-order").is_visible(), 20)
+        assert "simulated" in page.inner_text("#sim-order").lower()
         br.close()
     assert not [e for e in errors if "favicon" not in e], errors

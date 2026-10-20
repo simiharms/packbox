@@ -170,13 +170,16 @@ class Worker:
                 db.commit()
         return dict(path=str(path))
 
-    def email(self, ref, event=None, order_id=None, to_user=None, **_):
+    def email(self, ref, event=None, order_id=None, to_user=None, to_email=None, to_name=None, extra=None, **_):
         from .models import User
         P = self.portal
         with P.Session() as db:
             o = db.get(Order, int(order_id))
             u = db.get(User, int(to_user)) if to_user else None
-            to, subj, body, cc = services.email_text(db, P.cfg, event, o, u)
+            ex = dict(extra or {})
+            if to_email:
+                ex.update(to_email=to_email, name=to_name or to_email)
+            to, subj, body, cc = services.email_text(db, P.cfg, event, o, u, ex)
             P.mailer.send(to, subj, body, cc=cc)
         return {}
 

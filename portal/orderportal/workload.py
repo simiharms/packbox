@@ -55,8 +55,11 @@ def compute(db, use_cache=True):
                              kind="running", ref=b.number))
         for b in planned:
             ph = print_h(b.height_mm)
-            jobs.append(dict(mat=mat, ready=0.0, print=ph, cool=ph * du["cooling_factor"], post=post, done=0.0,
-                             kind="planned", ref=b.number))
+            ready = 0.0
+            if b.planned_start is not None:                # the operator's planned start
+                ready = max(0.0, (b.planned_start - t0).total_seconds() / 3600.0)
+            jobs.append(dict(mat=mat, ready=ready, print=ph, cool=ph * du["cooling_factor"], post=post, done=0.0,
+                             kind="planned", ref=b.number, planned=b.planned_start))
         # the queue: a build fills up at the recent rate; without a rate, wait until it is due (or 1 week)
         for k in range(n_q):
             ph = print_h(None)
@@ -90,6 +93,7 @@ def compute(db, use_cache=True):
             continue
         u = min(range(len(units[m])), key=lambda i: units[m][i])
         start = max(j["ready"], printer_free, units[m][u])
+        j["start"] = start
         printer_free = start + j["print"]
         cooled = start + j["print"] + j["cool"]
         units[m][u] = cooled
@@ -108,7 +112,19 @@ def compute(db, use_cache=True):
         d["estimate_ready"] = t0 + timedelta(hours=new_h)
         d["load"] = "high" if d["builds_queue"] + d["builds_planned"] >= 3 else "medium" \
             if d["builds_queue"] + d["builds_planned"] >= 1 else "low"
-    res = dict(materials=mats, computed_at=t0, placeholder=True, per_build_cm3=round(per_build))
+    # the next print (the countdown of the menu): a build printing now, else the earliest start of the simulation
+    # (exact when the operator planned it)
+    nxt = dict(kind="none", at=None, material=None, build=None)
+    printing = db.scalars(select(Build).where(Build.status == "printing")).all()
+    starts = [j for j in jobs if j["kind"] != "running" and "start" in j]
+    if starts:
+        j = min(starts, key=lambda j: j["start"])
+        exact = j["kind"] == "planned" and j.get("planned") is not None and abs(j["start"] - j["ready"]) < 1e-6
+        nxt = dict(kind="planned" if exact else "estimated", at=t0 + timedelta(hours=j["start"]), material=j["mat"],
+                   build=j["ref"] if j["kind"] == "planned" else None)
+    if printing:
+        nxt["printing_now"] = [b.number for b in printing]
+    res = dict(materials=mats, computed_at=t0, placeholder=True, per_build_cm3=round(per_build), next_print=nxt)
     _CACHE.update(t=time.time(), v=res)
     return res
 

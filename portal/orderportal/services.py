@@ -87,27 +87,83 @@ def quote_lines(db, user, lines, payment_method):
     return q, figs, items
 
 
-def place_order(db, user, lines, desired_date=None, comment="", ip=""):
+def clean_orientation(o):
+    """the customer's locked orientation of a line: {R, locked: true} or {} (not locked)"""
+    if not isinstance(o, dict) or not o.get("locked"):
+        return {}
+    from .analysis import clean_rotation
+    try:
+        R = clean_rotation(o.get("R"))
+    except ValueError as ex:
+        raise Refused(f"Orientation: {ex}")
+    return dict(R=[[round(float(x), 6) for x in r] for r in R], locked=True)
+
+
+def clean_dims(dims):
+    """the customer's critical dimensions of a part: [{text, nominal, tol}] (at most 10, numbers > 0)"""
+    out = []
+    for d in (dims or [])[:10]:
+        try:
+            nom, tol = float(d.get("nominal")), float(d.get("tol") or 0)
+        except (TypeError, ValueError, AttributeError):
+            raise Refused("A critical dimension needs a number (mm).")
+        if not 0 < nom < 1000 or not 0 <= tol < 50:
+            raise Refused("A critical dimension must be between 0 and 1000 mm, its tolerance below 50 mm.")
+        out.append(dict(text=str(d.get("text") or "dimension")[:200], nominal=round(nom, 3), tol=round(tol, 3)))
+    return out
+
+
+def payment_choice(db, cfg, user, payment_method, cost_center):
+    """(method, Kostenstelle row or None) of a new order - TWINT for everyone, Kostenstelle only when it is in the
+    registry (or, without registry, the user's group's number)"""
+    from . import costcenters
+    g = user.group
+    pm = payment_method or (g.payment_method if g else "twint")
+    if pm not in ("twint", "kostenstelle"):
+        raise Refused("Choose TWINT or Kostenstelle.")
+    if pm == "twint":
+        return pm, None
+    pol = catalog.get(db, "kostenstelle")
+    number = cost_center or (g.cost_center if g else "")
+    if pol.get("require_registry", True):
+        cc, why = costcenters.lookup(db, number)
+        if cc is None:
+            raise Refused(why)
+        return pm, cc
+    if not costcenters.norm(number):
+        raise Refused("Please enter your Kostenstelle.")
+    return pm, None
+
+
+def place_order(db, user, lines, desired_date=None, comment="", ip="", payment_method=None, cost_center=None,
+                cfg=None):
+    from . import costcenters
     if not user.email_verified_at:
         raise Refused("Please confirm your email address first.")
+    domains = cfg.allowed_email_domains if cfg is not None else ("*",)
+    from .security import email_allowed
+    if not user.staff and not email_allowed(user.email, domains):
+        raise Refused("Orders are open to ETH addresses only (" + ", ".join("@" + d for d in domains) + ").")
     g = user.group
-    if g is None:
-        raise Refused("Your account is not in a group yet. Enter your group's invite code on your account page, "
-                      "or ask us to add you.")
-    if not g.active:
+    if g is not None and not g.active:
         raise Refused("Your group is deactivated; please contact us.")
     if not lines:
         raise Refused("The order has no parts.")
-    pm = g.payment_method
+    pm, cc = payment_choice(db, cfg, user, payment_method, cost_center)
     q, figs, items = quote_lines(db, user, lines, pm)
+    dims = [clean_dims(ln.get("critical_dims")) for ln in lines]
+    orients = [clean_orientation(ln.get("orientation")) for ln in lines]
     pk = catalog.get(db, "packing")
     placed = now()
     due = add_workdays(placed, int(pk["standard_lead_workdays"]))
     if desired_date and desired_date > due:
         due = desired_date
-    o = Order(number=next_number(db, "P", Order, Order.number), user_id=user.id, group_id=g.id, status="received",
-              payment_method=pm, payment_status="pending" if pm == "twint" else "awaiting_approval",
-              cost_center=g.cost_center if pm == "kostenstelle" else None, due_date=due, desired_date=desired_date,
+    number = cc.number if cc is not None else (costcenters.norm(cost_center or (g.cost_center if g else "")) or None)
+    o = Order(number=next_number(db, "P", Order, Order.number), user_id=user.id, group_id=g.id if g else None,
+              status="received", payment_method=pm,
+              payment_status="pending" if pm == "twint" else "awaiting_approval",
+              cost_center=number if pm == "kostenstelle" else None,
+              cost_center_name=(cc.name if cc is not None else "")[:200], due_date=due, desired_date=desired_date,
               comment=(comment or "")[:4000], totals=q, placed_at=placed)
     db.add(o)
     db.flush()
@@ -118,20 +174,27 @@ def place_order(db, user, lines, desired_date=None, comment="", ip=""):
                          goal=ln.get("goal") if ln.get("goal") in ("balanced", "look", "accuracy", "mechanical")
                          else "balanced", holes_critical=bool(ln.get("holes_critical")),
                          grouped=bool(ln.get("grouped")), volume_cm3=f["volume_cm3"], unit_price=row["unit"],
-                         line_total=row["total"], analysis=f["part"], status="received"))
+                         line_total=row["total"], analysis=f["part"], status="received", critical_dims=dims[k - 1],
+                         orientation=orients[k - 1]))
     for up, _ in figs:
         up.order_id = o.id
     db.flush()
     db.refresh(o)
-    audit(db, user, "order.placed", o.number, ip, total=q["gross"], payment=pm)
+    audit(db, user, "order.placed", o.number, ip, total=q["gross"], payment=pm, cost_center=o.cost_center)
     notify(db, "placed", o)
     if pm == "kostenstelle":
-        if not g.approval_required or user.is_group_admin:
-            approve(db, o, user, auto=True)
-        else:
+        pol = catalog.get(db, "kostenstelle")
+        waits = pol.get("approval") == "group_admin" and g is not None and g.cost_center == o.cost_center \
+            and g.approval_required and not user.is_group_admin
+        if waits:
             for m in g.members:
                 if m.is_group_admin and m.user.active:
                     notify(db, "approval_needed", o, to=m.user)
+        else:
+            approve(db, o, user, auto=True)
+        if cc is not None and cc.owner_email and pol.get("notify_owner", True):
+            enqueue(db, "email", ref=f"ks_owner:{o.id}", event="ks_owner", order_id=o.id, to_email=cc.owner_email,
+                    to_name=cc.owner_name)
     auto_check(db, o)
     return o
 
@@ -189,8 +252,6 @@ def approve(db, o, by, auto=False, ip=""):
         raise Refused("this order is closed")
     o.payment_status, o.approved_by, o.approved_at = "approved", by.id, now()
     audit(db, by, "order.approved", o.number, ip, auto=auto, cost_center=o.cost_center)
-    if not auto:
-        notify(db, "approved", o)
     maybe_queue(db, o)
 
 
@@ -211,7 +272,6 @@ def mark_paid(db, o, payment, ip=""):
     o.payment_status, o.paid_at = "paid", now()
     audit(db, None, "order.paid", o.number, ip, provider=payment.provider, ref=payment.provider_ref,
           amount=payment.amount_rappen)
-    notify(db, "paid", o)
     maybe_queue(db, o)
 
 
@@ -221,6 +281,10 @@ def maybe_queue(db, o):
         for it in o.items:
             it.status = "queued"
         audit(db, None, "order.queued", o.number)
+        if o.accepted_at is None:
+            o.accepted_at = now()
+            notify(db, "accepted", o)
+            system_message(db, o, "Status: Accepted - waiting for the next build")
         enqueue(db, "plan", ref="auto", delay_s=2)
         return True
     return False
@@ -271,8 +335,7 @@ def roll_up(db, o):
     o.status = st
     if st != old:
         audit(db, None, "order.state", o.number, old=old, new=st)
-        if st == "packed" and RANK[old] < RANK["packed"]:
-            notify(db, "packed", o)
+        system_message(db, o, f"Status: {STATE_LABELS.get(st, st)}")
     return st
 
 
@@ -306,9 +369,21 @@ def set_build_status(db, b, new, by=None, ip=""):
         roll_up(db, o)
     if new == "cancelled":
         enqueue(db, "plan", ref="auto", delay_s=2)
+    if new in ("post_processing", "qm"):
+        from . import qm
+        for it in {c.item.id: c.item for c in b.copies if c.placed}.values():
+            qm.make_plan(db, it)
 
 
 def qm_item(db, it, ok, by, note="", ip=""):
+    from . import qm
+    if ok:
+        qm.make_plan(db, it)
+        if qm.open_rows(it):
+            raise Refused(f"Item {it.pos}: measure the {len(qm.open_rows(it))} planned dimension(s) first.")
+        if qm.failed_rows(it) and not (note or "").strip():
+            raise Refused(f"Item {it.pos}: a planned dimension is out of tolerance - pass it only with a note "
+                          f"(why it is acceptable).")
     it.qm_status = "pass" if ok else "fail"
     if note:
         it.qm_notes = (it.qm_notes + "\n" if it.qm_notes else "") + note
@@ -326,6 +401,7 @@ def finish_qm(db, o, by, ip=""):
     for it in o.items:
         it.status = "ready"
     audit(db, by, "order.ready", o.number, ip)
+    system_message(db, o, "Status: Ready for pickup")
     enqueue(db, "report", ref=o.id, send=True)
 
 
@@ -336,6 +412,7 @@ def ship(db, o, by, note="", ip=""):
     for it in o.items:
         it.status = "shipped"
     audit(db, by, "order.shipped", o.number, ip, note=note)
+    system_message(db, o, "Status: Picked up / shipped")
     notify(db, "shipped", o)
 
 
@@ -368,42 +445,125 @@ def join_by_code(db, user, code):
 
 
 # ------------------------------------------------------------------ emails
-def notify(db, event, o, to=None):
-    """queue the customer email of an order event (sent by the worker)"""
+def notify(db, event, o, to=None, extra=None):
+    """queue the email of an order event (sent by the worker; the templates are in Settings > Emails)"""
     enqueue(db, "email", ref=f"{event}:{o.id}:{getattr(to, 'id', '')}:{secrets.token_hex(3)}", event=event,
-            order_id=o.id, to_user=getattr(to, "id", None))
+            order_id=o.id, to_user=getattr(to, "id", None), extra=extra or {})
 
 
-def email_text(db, cfg, event, o, to_user=None):
-    """(to, subject, body, cc) of an order event"""
+class _Safe(dict):
+    def __missing__(self, k):
+        return "{" + k + "}"
+
+
+def email_text(db, cfg, event, o, to_user=None, extra=None):
+    """(to, subject, body, cc) of an order event, from the templates in Settings > Emails"""
+    tpl = catalog.get(db, "emails").get(event)
+    if tpl is None:
+        raise KeyError(f"no email template {event}")
     u = to_user or o.user
-    url = f"{cfg.base_url}/orders/{o.id}"
-    total = f"{o.totals.get('currency', 'CHF')} {o.totals.get('gross', 0):.2f}"
-    T = {
-        "placed": (f"Order {o.number} received",
-                   f"Thank you - we received your order {o.number} ({len(o.items)} item(s), {total}).\n"
-                   + ("Your group admin approves it (Kostenstelle {}).".format(o.cost_center)
-                      if o.payment_status == "awaiting_approval" else
-                      "Please pay it with TWINT on the order page." if o.payment_method == "twint" else "")),
-        "approval_needed": (f"Approval needed: order {o.number}",
-                            f"{o.user.name} ({o.user.email}) placed order {o.number} for {total} on Kostenstelle "
-                            f"{o.cost_center}. Please approve or reject it: {cfg.base_url}/approvals"),
-        "approved": (f"Order {o.number} approved", f"Your order {o.number} was approved for Kostenstelle {o.cost_center}."),
-        "paid": (f"Payment received for {o.number}", f"We received your TWINT payment of {total} for order {o.number}."),
-        "rejected": (f"Order {o.number} rejected", f"Your order {o.number} was rejected: {o.rejected_reason}"),
-        "cancelled": (f"Order {o.number} cancelled", f"Your order {o.number} was cancelled. {o.rejected_reason}"),
-        "packed": (f"Order {o.number} is scheduled", f"Your parts of order {o.number} are packed into a build and "
-                                                      f"wait for the printer. Due date: {o.due_date:%d.%m.%Y}."),
-        "ready": (f"Order {o.number} is ready", f"Your order {o.number} passed the quality check and is ready. The "
-                                                 f"QM report is attached and on the order page."),
-        "shipped": (f"Order {o.number} shipped", f"Your order {o.number} was shipped / handed over."),
-    }
-    subj, body = T[event]
-    body = f"Hello {u.name},\n\n{body}\n\nOrder page: {url}\n\n-- \nYour 3D print service (HP Multi Jet Fusion)\n"
+    pk = catalog.get(db, "pickup")
+    est = ""
+    try:
+        from . import workload
+        w = workload.compute(db)
+        mats = {it.material for it in o.items}
+        est = max(w["materials"][m]["estimate_ready"] for m in mats).strftime("%d.%m.%Y")
+    except Exception:
+        pass
+    vals = _Safe(name=u.name, order=o.number, url=f"{cfg.base_url}/orders/{o.id}", items=len(o.items),
+                 total=f"{o.totals.get('currency', 'CHF')} {o.totals.get('gross', 0):.2f}",
+                 cost_center=o.cost_center or "", cost_center_name=o.cost_center_name or "",
+                 payment="Kostenstelle " + (o.cost_center or "") if o.payment_method == "kostenstelle" else "TWINT",
+                 due=o.due_date.strftime("%d.%m.%Y"), estimate=est or o.due_date.strftime("%d.%m.%Y"),
+                 reason=o.rejected_reason or "", customer=o.user.name, customer_email=o.user.email,
+                 pickup_location=pk.get("location", ""), pickup_hours=pk.get("hours", ""),
+                 pickup_note=pk.get("note", ""), approvals=f"{cfg.base_url}/approvals")
+    vals.update(extra or {})
+    subj = tpl["subject"].format_map(vals)
+    body = tpl["body"].format_map(vals)
+    to = (extra or {}).get("to_email") or u.email
     cc = []
     if event == "ready" and o.payment_method == "kostenstelle" and o.group:
         cc = [m.user.email for m in o.group.members if m.is_group_admin and m.user_id != o.user_id]
-    return u.email, subj, body, cc
+    return to, subj, body, cc
 
 
 STATE_TEXT = STATE_LABELS
+
+
+# ------------------------------------------------------------------ chat, handover, manual status (v0.2)
+def post_message(db, o, author, body, internal=False):
+    """a chat message on the order; the customer is emailed when the print service writes (not for internal
+    notes), the assigned operator when the customer writes"""
+    body = (body or "").strip()
+    if not body:
+        raise Refused("The message is empty.")
+    if len(body) > 4000:
+        raise Refused("The message is too long (4000 characters at most).")
+    staff = bool(author and author.staff)
+    if internal and not staff:
+        raise Refused("Only staff write internal notes.")
+    from .models import Message
+    m = Message(order_id=o.id, author_id=author.id if author else None, body=body, internal=bool(internal),
+                kind="note" if internal else "message", read_by_staff=staff, read_by_customer=not staff)
+    db.add(m)
+    db.flush()
+    if staff and not internal:
+        notify(db, "message", o, extra=dict(message=body, author=f"{author.name} (print service)"))
+    elif not staff and o.assignee is not None and o.assignee.active:
+        notify(db, "message", o, to=o.assignee, extra=dict(message=body, author=f"{author.name} (customer)"))
+    audit(db, author, "order.note" if internal else "order.message", o.number, chars=len(body))
+    return m
+
+
+def system_message(db, o, text):
+    from .models import Message
+    db.add(Message(order_id=o.id, author_id=None, body=text, internal=False, kind="status", read_by_staff=True,
+                   read_by_customer=False))
+
+
+def assign(db, o, staff_user, by, ip=""):
+    o.assignee_id = staff_user.id if staff_user else None
+    audit(db, by, "order.assigned", o.number, ip, to=staff_user.email if staff_user else None)
+
+
+def set_next_step(db, o, text, by, ip=""):
+    o.next_step = (text or "").strip()[:2000]
+    audit(db, by, "order.next_step", o.number, ip, text=o.next_step)
+
+
+def set_status(db, o, new, by, reason="", ip=""):
+    """an operator sets the order's state by hand (any state, with a reason): the items follow, the customer is
+    told (a status line in the chat; the emails of accepted / ready / picked up / rejected / cancelled)"""
+    from .models import ORDER_STATES, END_STATES, STATE_LABELS
+    if new not in ORDER_STATES and new not in END_STATES:
+        raise Refused("unknown state")
+    if not (reason or "").strip():
+        raise Refused("Please give a reason for setting the state by hand.")
+    old = o.status
+    if new == old:
+        return
+    o.status = new
+    for it in o.items:
+        it.status = new
+    t = now()
+    if new == "checked" and not o.checked_at:
+        o.checked_at = t
+    if new in ("rejected", "cancelled"):
+        o.rejected_reason = reason
+        if new == "cancelled":
+            o.cancelled_at = t
+    audit(db, by, "order.state_manual", o.number, ip, old=old, new=new, reason=reason)
+    system_message(db, o, f"Status: {STATE_LABELS[new]}")
+    if new == "queued" and o.accepted_at is None:
+        o.accepted_at = t
+        notify(db, "accepted", o)
+    elif new == "ready":
+        o.ready_at = o.ready_at or t
+        enqueue(db, "report", ref=o.id, send=True)
+    elif new == "shipped":
+        o.shipped_at = o.shipped_at or t
+        notify(db, "shipped", o)
+    elif new in ("rejected", "cancelled"):
+        notify(db, new, o)

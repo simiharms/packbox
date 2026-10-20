@@ -193,6 +193,7 @@ def test_twint_flow_mock_provider(client, portal):
     tok = login(client)
     u = analysed_upload(client, portal, tok)
     p = u["parts"][0]
+    assert client.get(f"/api/uploads/{u['id']}/part/0.glb").content[:4] == b"glTF"      # the 3D view
     assert p["suggestions"]["general"] and "PA12" in p["materials"] and p["materials"]["PA12"]["up"]
     line = dict(upload_id=u["id"], part_index=0, material="PA12", qty=3, finishes=["dyeing"])
     q = client.post("/api/quote", json={"lines": [line]}, headers={"X-CSRF-Token": tok}).json()
@@ -229,47 +230,9 @@ def test_twint_flow_mock_provider(client, portal):
         assert client.post("/payments/webhook/mock", content=body, headers={"x-mock-signature": sig}).status_code == 200
     with portal.Session() as db:
         assert db.get(Order, oid).payment_status == "paid"
-    assert any("Payment received" in m["subject"] for m in portal.mailer.sent) is False   # emails go via the worker
+    assert not any(m["subject"].endswith("accepted") for m in portal.mailer.sent)      # emails go via the worker
     portal.worker.drain(kinds=["email"])
-    assert any("Payment received" in m["subject"] for m in portal.mailer.sent)
-
-
-def test_kostenstelle_approval(client, portal):
-    g = make_group(portal)
-    make_user(portal, "admin@lab.example.org", group=g, admin=True)
-    make_user(portal, "member@lab.example.org", group=g)
-    make_user(portal, "other@lab.example.org", group=make_group(portal, "Other", cost_center="9-999999"), admin=True)
-    tok = login(client, "member@lab.example.org")
-    u = analysed_upload(client, portal, tok)
-    r = client.post("/api/orders", json={"lines": [dict(upload_id=u["id"], part_index=0, material="PA12", qty=1)]},
-                    headers={"X-CSRF-Token": tok})
-    oid = int(re.search(r"/orders/(\d+)", r.json()["url"]).group(1))
-    from orderportal.models import Order
-    with portal.Session() as db:
-        o = db.get(Order, oid)
-        assert o.payment_status == "awaiting_approval" and o.cost_center == "1-111111" and o.totals["vat"] == 0
-    assert client.get("/approvals").status_code == 403                  # not a group admin
-    # the admin of another group cannot approve it
-    client.cookies.clear()
-    tok = login(client, "other@lab.example.org")
-    assert client.post(f"/approvals/{oid}", data=dict(action="approve", csrf_token=tok)).status_code == 404
-    assert client.get(f"/orders/{oid}").status_code == 404
-    client.cookies.clear()
-    tok = login(client, "admin@lab.example.org")
-    assert "1-111111" in client.get("/approvals").text
-    client.post(f"/approvals/{oid}", data=dict(action="approve", csrf_token=tok))
-    with portal.Session() as db:
-        o = db.get(Order, oid)
-        assert o.payment_status == "approved" and o.status == "queued" and o.approver.email == "admin@lab.example.org"
-
-
-def test_order_needs_group_and_verified_email(client, portal):
-    make_user(portal, "nogroup@example.org")
-    tok = login(client, "nogroup@example.org")
-    u = analysed_upload(client, portal, tok)
-    r = client.post("/api/orders", json={"lines": [dict(upload_id=u["id"], part_index=0, material="PA12", qty=1)]},
-                    headers={"X-CSRF-Token": tok})
-    assert r.status_code == 400 and "group" in r.json()["error"]
+    assert any(m["subject"] == f"Order {o.number} accepted" for m in portal.mailer.sent)
 
 
 def test_deactivated_group_cannot_order(client, portal):

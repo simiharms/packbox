@@ -35,7 +35,8 @@ class QMDoc(kr._Doc):
 
 
 def _d(dt, fmt="%d.%m.%Y %H:%M"):
-    return dt.strftime(fmt) + " UTC" if dt else "-"
+    from .app import local
+    return local(dt).strftime(fmt) if dt else "-"
 
 
 def _views(placed, mine, box, walls):
@@ -181,6 +182,19 @@ def make_report(portal, order_id) -> Path:
             p.h2(f"Item {it.pos}: {it.name}", f"{it.part_id} · QM {it.qm_status.upper()}")
             if it.qm_notes:
                 p.y = p.para(kr.MX, p.y + 3, kr.CW, it.qm_notes, 7.4) + 2
+            if it.plan:
+                doc.need(20)
+                doc.cur.y = doc.cur.para(kr.MX, doc.cur.y + 3, kr.CW, "Measurement plan: your critical dimensions "
+                                         "and dimensions picked at random by the portal, measured by the operator.",
+                                         7.2, color=kr.MUTED) + 1
+                kr.table(doc, [kr._Col("t", "Dimension", 62), kr._Col("s", "Why", 30), kr._Col("c", "Copy", 12),
+                               kr._Col("n", "Nominal", 20, "right"), kr._Col("tol", "Tol. ±", 16, "right"),
+                               kr._Col("v", "Measured", 20, "right"), kr._Col("r", "Result", 18)],
+                         [dict(t=m.feature, s="your critical dim." if m.source == "customer" else "random check",
+                               c=f"#{m.copy_no}", n=f"{m.nominal:.2f}", tol=f"{m.tol:.2f}",
+                               v=f"{m.value:.2f}" if m.value is not None else "-",
+                               r={"text": "", "status": "INFO" if m.ok is None else "PASS" if m.ok else "FAIL"})
+                          for m in it.plan])
             meas = [r for r in recs if r.order_item_id == it.id and r.kind == "measurement"]
             if meas:
                 kr.table(doc, [kr._Col("t", "Feature", 70), kr._Col("n", "Nominal", 24, "right"),
@@ -199,25 +213,6 @@ def make_report(portal, order_id) -> Path:
         for r in [r for r in brecs if r.kind == "note"]:
             doc.need(10)
             doc.cur.y = doc.cur.para(kr.MX, doc.cur.y + 3, kr.CW, f"Build note ({r.author.name}): {r.text}", 7.2) + 1
-        # ---------------------------------------------------------- suggestions given at upload
-        p = doc.page("Design notes", "From the upload", section="Design notes")
-        p.intro("The design suggestions and print risks shown when you uploaded the parts (rule book of knapsack: HP "
-                "Jet Fusion 5600 process recommendations and HP partner documents; 'shop default' marks our own "
-                "numbers).")
-        for it in o.items:
-            sug = (it.analysis or {}).get("suggestions") or {}
-            rows = [r for r in (sug.get("general") or []) + ((sug.get("material") or {}).get(it.material) or [])
-                    if r["severity"] != "info"]
-            for f in it.finishes:
-                rows += [r for r in (sug.get("finish") or {}).get(f) or []]
-            doc.need(14)
-            doc.cur.h2(f"Item {it.pos}: {it.name}")
-            if not rows:
-                doc.cur.y = doc.cur.para(kr.MX, doc.cur.y + 3, kr.CW, "No warnings.", 7.2) + 1
-            kr.table(doc, [kr._Col("t", "Topic", 40), kr._Col("w", "What could happen / how to improve", 100),
-                           kr._Col("s", "Source", 38)],
-                     [dict(t={"text": r["title"], "status": {"warn": "WARN", "block": "FAIL"}.get(r["severity"], "INFO")},
-                           w=r["what"] + " " + r["fix"], s=r["source"] or r["basis"]) for r in rows]) if rows else None
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_suffix(".tmp.pdf")
         with PdfPages(tmp) as pdf:

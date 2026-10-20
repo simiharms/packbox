@@ -47,7 +47,7 @@ def export_csv(db, year, month, mark=True):
         net = float(o.totals.get("net", 0.0))
         total += net
         w.writerow([cell(x) for x in [o.number, o.placed_at.strftime("%Y-%m-%d"), o.ready_at.strftime("%Y-%m-%d"), o.cost_center or "",
-                    o.group.name if o.group else "", o.user.name, o.user.email,
+                    o.cost_center_name or (o.group.name if o.group else ""), o.user.name, o.user.email,
                     o.approver.name if o.approver else "", o.approved_at.strftime("%Y-%m-%d") if o.approved_at else "",
                     items, f"{net:.2f}", "yes" if o.accounting_exported_at else "no"]])
         if mark and o.accounting_exported_at is None:

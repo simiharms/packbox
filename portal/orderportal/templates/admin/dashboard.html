@@ -6,6 +6,12 @@
 {% for s in ['received','queued','packed','printing','post_processing','qm','ready'] %}<a class="tile" href="/admin/orders?status={{ s }}"><div class="k">{{ STATE[s] }}</div><div class="v">{{ counts.get(s, 0) }}</div><div class="s">orders</div></a>{% endfor %}
 </div>
 <div class="grid2">
+<div class="card handover"><h2>My orders</h2>
+{% if not mine %}<p class="muted">No open order is assigned to you. <a href="/admin/orders">All orders</a></p>{% endif %}
+<table>{% for o in mine %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ status_chip(o.status, STATE) }}</td><td class="muted">{{ o.next_step|truncate(70) or '–' }}</td><td>due {{ o.due_date|d }}</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>Unread messages</h2>
+{% if not unread %}<p class="muted">No unread customer messages.</p>{% endif %}
+<table>{% for o in unread %}<tr><td><a href="/admin/orders/{{ o.id }}#chat">{{ o.number }}</a></td><td>{{ o.user.name }}</td><td>{{ o.assignee.name if o.assignee else 'not assigned' }}</td></tr>{% endfor %}</table></div>
 <div class="card"><h2>To check by hand</h2>
 {% if not to_check %}<p class="muted">Nothing - every received order passed the automatic check or waits for payment.</p>{% endif %}
 <table>{% for o in to_check %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td class="muted">{{ o.check_notes|truncate(80) }}</td></tr>{% endfor %}</table></div>

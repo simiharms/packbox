@@ -1,0 +1,264 @@
+{
+ "index": 0,
+ "name": "sample_bracket",
+ "qty": 1,
+ "dims": [
+  80.0,
+  53.0,
+  40.0
+ ],
+ "volume_cm3": 29.88,
+ "volume_estimated": false,
+ "area_cm2": 122.6,
+ "box_cm3": 169.6,
+ "classes": [],
+ "wall_mm": 4.9,
+ "thick_max_mm": 8.0,
+ "holes": 2,
+ "cavities": 0,
+ "thin_share": 0.0,
+ "watertight": true,
+ "brep": false,
+ "triangles": 1036,
+ "fits": true,
+ "hole_list": [
+  {
+   "d": 8.0,
+   "depth": 6.0,
+   "axis": [
+    0.0,
+    1.0,
+    -0.0
+   ]
+  },
+  {
+   "d": 8.0,
+   "depth": 6.0,
+   "axis": [
+    0.0,
+    1.0,
+    -0.0
+   ]
+  }
+ ],
+ "bbox_import": [
+  80.0,
+  53.0,
+  40.0
+ ],
+ "materials": {
+  "PA12": {
+   "R": [
+    [
+     0.11448,
+     0.057617,
+     0.991753
+    ],
+    [
+     0.897342,
+     0.422331,
+     -0.128117
+    ],
+    [
+     -0.42623,
+     0.904609,
+     -0.003354
+    ]
+   ],
+   "penalty": 0.705,
+   "euler": [
+    90.21,
+    25.23,
+    82.73
+   ],
+   "up": "tilted (-0.43, 0.90, -0.00)",
+   "height_mm": 50.6,
+   "extent_mm": [
+    51.9,
+    99.3,
+    50.6
+   ],
+   "issues": [
+    {
+     "key": "hole",
+     "label": "Hole / pin not vertical",
+     "rule": "O-HOLES",
+     "share": 0.0246,
+     "what": "cylinder axis more than 15 deg from Z: oval holes, faceted pins",
+     "fix": "stand the axis upright"
+    }
+   ],
+   "terms": [
+    {
+     "term": "cyl",
+     "rule": "O-HOLES",
+     "value": 0.283,
+     "weight": 1.0,
+     "contribution": 0.283
+    },
+    {
+     "term": "height",
+     "rule": "O-HEIGHT",
+     "value": 0.633,
+     "weight": 0.433,
+     "contribution": 0.274
+    },
+    {
+     "term": "xsec",
+     "rule": "O-XSEC",
+     "value": 0.212,
+     "weight": 0.7,
+     "contribution": 0.148
+    }
+   ],
+   "image": "sample_PA12.png"
+  },
+  "TPU": {
+   "R": [
+    [
+     -0.938315,
+     -0.343677,
+     -0.038101
+    ],
+    [
+     0.038752,
+     0.004978,
+     -0.999236
+    ],
+    [
+     0.343604,
+     -0.939075,
+     0.008647
+    ]
+   ],
+   "penalty": 0.663,
+   "euler": [
+    -89.47,
+    -20.1,
+    177.64
+   ],
+   "up": "tilted (0.34, -0.94, 0.01)",
+   "height_mm": 52.2,
+   "extent_mm": [
+    94.8,
+    43.3,
+    52.2
+   ],
+   "issues": [
+    {
+     "key": "hole",
+     "label": "Hole / pin not vertical",
+     "rule": "O-HOLES",
+     "share": 0.0246,
+     "what": "cylinder axis more than 15 deg from Z: oval holes, faceted pins",
+     "fix": "stand the axis upright"
+    }
+   ],
+   "terms": [
+    {
+     "term": "height",
+     "rule": "O-HEIGHT",
+     "value": 0.652,
+     "weight": 0.433,
+     "contribution": 0.283
+    },
+    {
+     "term": "cyl",
+     "rule": "O-HOLES",
+     "value": 0.225,
+     "weight": 1.0,
+     "contribution": 0.225
+    },
+    {
+     "term": "xsec",
+     "rule": "O-XSEC",
+     "value": 0.223,
+     "weight": 0.7,
+     "contribution": 0.156
+    }
+   ],
+   "image": "sample_TPU.png"
+  }
+ },
+ "glb": "sample.glb",
+ "suggestions": {
+  "general": [
+   {
+    "severity": "info",
+    "title": "Holes and pins",
+    "what": "Holes and pins are most accurate and round when their axis is vertical in the build; in other directions they can come out slightly oval and faceted.",
+    "fix": "Tick 'holes / threads critical' when a bore must be precise: we then keep its axis vertical. Leave about 0.2-0.3 mm machining allowance on precision fits (shop default).",
+    "rule": "O-HOLES, U-HOLES",
+    "source": "HP56 p11 Fig 7, HP56 p16",
+    "basis": "HP"
+   },
+   {
+    "severity": "info",
+    "title": "Text and logos",
+    "what": "Text cannot be detected automatically. Raised (embossed) text is printed facing down, recessed (debossed) text facing up for the cleanest letters.",
+    "fix": "Make letters at least 1 mm high / deep and strokes at least 0.5 mm wide (shop default); tell us in the comment which face carries text.",
+    "rule": "U-FACE",
+    "source": "HP56 p7-8 Fig 4; letter sizes: shop default",
+    "basis": "shop default"
+   }
+  ],
+  "material": {
+   "PA12": [
+    {
+     "severity": "info",
+     "title": "Hole / pin not vertical",
+     "what": "2 % of the surface in the print orientation: cylinder axis more than 15 deg from Z: oval holes, faceted pins.",
+     "fix": "Holes that must be round: tick 'holes / threads critical' so we keep their axis vertical, or allow reaming after printing.",
+     "rule": "O-HOLES",
+     "source": "HP56 p11 Fig 7, p16",
+     "basis": "HP"
+    }
+   ],
+   "TPU": [
+    {
+     "severity": "info",
+     "title": "Hole / pin not vertical",
+     "what": "2 % of the surface in the print orientation: cylinder axis more than 15 deg from Z: oval holes, faceted pins.",
+     "fix": "Holes that must be round: tick 'holes / threads critical' so we keep their axis vertical, or allow reaming after printing.",
+     "rule": "O-HOLES",
+     "source": "HP56 p11 Fig 7, p16",
+     "basis": "HP"
+    },
+    {
+     "severity": "info",
+     "title": "TPU: flexible material",
+     "what": "TPU parts are flexible (Shore about 88A); thin sections bend easily and dimensions are less stable than PA12.",
+     "fix": "Design walls of at least 1.5-2 mm for TPU and avoid tight press fits (shop default).",
+     "rule": "",
+     "source": "shop default",
+     "basis": "shop default"
+    }
+   ]
+  },
+  "finish": {
+   "dyeing": [
+    {
+     "severity": "info",
+     "title": "Dyeing",
+     "what": "The dye colours the surface layer only: machining after dyeing, deep scratches or chipped edges show the grey core. Very fine features can look lighter.",
+     "fix": "Machine and drill before dyeing (tell us in the comment); avoid sharp edges where wear shows.",
+     "rule": "",
+     "source": "shop default (process note)",
+     "basis": "shop default"
+    }
+   ],
+   "vapor_smoothing": [
+    {
+     "severity": "info",
+     "title": "Vapor smoothing",
+     "what": "Smoothing melts the surface skin: sharp edges and fine text become rounded, small holes (below about 3 mm) get narrower, dimensions change by a few hundredths of a mm; the surface becomes sealed.",
+     "fix": "Leave fine text at least 1 mm deep, keep precision holes larger or ream them after smoothing; enclosed cavities need escape holes.",
+     "rule": "",
+     "source": "HP-AMT post-processing alliance (PA12, TPU01; excerpt); numbers: shop default",
+     "basis": "shop default"
+    }
+   ]
+  }
+ },
+ "blocking": []
+}

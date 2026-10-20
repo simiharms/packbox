@@ -1,0 +1,121 @@
+# Security and going live
+
+This guide is for the owner. It covers how to turn the portal into a public website (section 1) and how to keep it
+secure (sections 2-5). Section 6 lists what the portal itself already does and what is still open.
+
+## 1. Making a website out of it
+
+You need four things. Step-by-step commands are in [README.md, "Deployment behind HTTPS"](README.md#deployment-behind-https).
+
+1. **A server.** A small Linux VM (Ubuntu LTS or Debian) is enough for one printer: 4 vCPU, 8 GB RAM and 100 GB
+   disk. Packing uses all cores for a few minutes per build. Where to get it:
+   * **At ETH (recommended).** Ask your department's IT support or ETH IT Services for a VM. This keeps customer
+     files and Kostenstelle data inside ETH, with ETH's backups and network protection, and the internal accounting
+     data never leaves ETH.
+   * **A Swiss cloud provider.** Choose one with data centres in Switzerland and a data processing agreement, so the
+     revised Swiss data protection act (nDSG / revDSG) is easy to meet.
+2. **A name.** For example `print.<your-department>.ethz.ch`, from your department's IT, or a domain of your own.
+3. **A TLS certificate.** Let's Encrypt (free, automatic with Caddy) or the certificate your IT provides. The portal
+   only runs behind HTTPS in production: secure cookies, HSTS, and the payment provider requires it.
+4. **The portal as a service.** It runs behind a reverse proxy (Caddy or nginx) with these settings:
+   * `PORTAL_ENV=production` and a random `PORTAL_SECRET_KEY`;
+   * `PORTAL_BASE_URL=https://print...`;
+   * SMTP credentials of your mail server (`PORTAL_MAIL_BACKEND=smtp`);
+   * the payment provider (`PORTAL_PAYMENT_PROVIDER=payrexx` plus your credentials);
+   * `PORTAL_TRUST_PROXY=1`.
+
+   With `PORTAL_ENV=production` the portal refuses to start with the development secret or the mock payment
+   provider.
+
+Before you announce the URL:
+
+* switch on the real mail backend and send yourself a test order;
+* import the Kostenstellen list (Admin ▸ Kostenstellen);
+* replace the placeholder prices, durations and pickup place (Admin ▸ Prices / Settings);
+* run the payment provider in test mode once;
+* get a security review (section 5).
+
+## 2. Accounts and login
+
+* **ETH single sign-on is the strongest option.** It is not built yet; it is the recommended next step. Instead of
+  the portal's own passwords, users would log in with their ETH account or SWITCH edu-ID through SAML / OpenID
+  Connect. That proves the ETH affiliation better than the email domain rule, adds ETH's two-factor login, and
+  removes password resets from the portal. Ask your IT for an SSO client registration; the portal then needs a small
+  OIDC login module (about one to two days of work).
+* **Until then:**
+  * accounts are open only to `@ethz.ch` / `@student.ethz.ch` addresses (`PORTAL_ALLOWED_EMAIL_DOMAINS`), and the
+    address must be confirmed;
+  * passwords are stored with Argon2id;
+  * accounts are locked for a while after 10 failed logins, and logins are rate limited.
+* **Staff accounts** (operator, admin): give them only to people who need them, use long unique passwords, and
+  remove the role when someone leaves (Admin ▸ Users). Review Admin ▸ Audit log from time to time: every login,
+  role change, approval, payment and status change is recorded.
+
+## 3. Running the server safely
+
+| what | how | how often |
+|---|---|---|
+| OS updates | `unattended-upgrades` (Debian / Ubuntu) for security patches; reboot for kernel updates | automatic, check monthly |
+| Python packages | `pip-audit` in the portal's environment (see below); update and run the tests before you deploy | monthly, and when an advisory is published |
+| Firewall | only ports 80 / 443 open to the internet; SSH only from the ETH network / VPN, keys only (no passwords) | once, and on every change |
+| Least privilege | the portal runs as its own user (`portal`), not root; `/etc/print-portal.env` readable by root only (mode 600); the data folder owned by `portal` | once |
+| Backups | the database (SQLite file or `pg_dump`) and `PORTAL_DATA_DIR` (uploads, builds, reports, photos), encrypted, kept in a second place; **test a restore** | daily backup, test the restore twice a year |
+| Monitoring | an uptime check on `/healthz`, disk-space alerts (uploads and builds grow), the proxy's access log; optionally fail2ban on repeated login failures | continuous |
+| Certificates | Caddy renews automatically; with nginx use certbot's timer | automatic |
+| Data retention | delete old uploads and builds you no longer need (e.g. 12 months after pickup); keep the accounting exports as your rules require | yearly |
+
+Dependency check (no known vulnerability on 2026-10-20 after pinning `certifi>=2026.10.19`):
+
+```
+~/.knapsack/venv/bin/pip install pip-audit
+~/.knapsack/venv/bin/pip-audit -r portal/requirements.txt -r requirements.txt
+```
+
+## 4. Data protection (nDSG)
+
+* **Personal data the portal stores:** name, email, group or Kostenstelle, orders, chat messages, the uploaded CAD
+  files (which can be confidential designs) and QM photos.
+* **Before going live:**
+  * publish a privacy notice: what is stored, why, for how long, and who receives it (the payment provider, the
+    email server and ETH accounting);
+  * have a data processing agreement with every external provider;
+  * keep the server in Switzerland.
+* **Who sees uploads:** only the customer, staff, and, for group admins, their group's orders. The tutorial and the
+  Design check never share files. The knapsack learning data stays off in the portal (`learn_log=False`).
+
+## 5. A review before launch
+
+Ask ETH's IT security team (or an external tester) for a short web application test (a pentest) before the URL is
+public, especially of the login, the uploads, the payment webhook and the admin area. Repeat it after large changes.
+The portal's own security tests (`pytest portal/tests`) cover:
+
+* CSRF, cookie flags, session rotation, lockout and rate limits;
+* user enumeration and open redirects;
+* access to other customers' orders, uploads and chats, and the staff and admin roles;
+* upload content checks (fake STEP files, executables, zip bombs, path traversal, size limits);
+* forged and repeated payment webhooks;
+* formula injection in the accounting CSV.
+
+## 6. What the portal does already, and what is open
+
+**Done:**
+
+* HTTPS-only cookies in production, `HttpOnly` and `SameSite`; only a hash of each session token is stored, and the
+  session is rotated at login, with idle and absolute timeouts.
+* CSRF tokens on every form and API call.
+* Security headers: a strict Content-Security-Policy (no inline scripts or styles; the only inline script, the 3D
+  view's import map, is allowed by its hash), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, and HSTS in
+  production.
+* Every object is checked against the logged-in user.
+* Uploads: checked by content, stored under random names outside the web folder, and parsed only by the worker.
+* Payment webhooks are never trusted alone: the status is fetched from the provider.
+* An audit log, and secrets taken only from the environment.
+
+**Open:**
+
+* **SSO and two-factor login** (section 2).
+* **Shared rate limits:** the limits are kept per process; with several web processes, add them at the proxy too.
+* **Virus scan of uploads:** optional, e.g. ClamAV in the worker. CAD files are not executed, but scanning
+  documents the check.
+* **Schema migrations:** the portal adds new columns itself between minor versions; for larger changes, introduce
+  Alembic.

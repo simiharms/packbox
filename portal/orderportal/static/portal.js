@@ -35,3 +35,30 @@ if (pop) {
 document.querySelectorAll('form[data-confirm]').forEach((f) => f.addEventListener('submit', (e) => {
   if (!confirm(f.dataset.confirm)) e.preventDefault();
 }));
+
+// the countdown to the next print (header): ticks every second, refreshed from the server every 5 minutes
+const cd = document.getElementById('countdown');
+if (cd) {
+  const out = document.getElementById('cd-time');
+  let at = cd.dataset.at ? Date.parse(cd.dataset.at) : NaN;
+  const two = (n) => String(n).padStart(2, '0');
+  const tick = () => {
+    if (Number.isNaN(at)) return;
+    let s = Math.max(0, Math.floor((at - Date.now()) / 1000));
+    const d = Math.floor(s / 86400); s -= d * 86400;
+    const h = Math.floor(s / 3600); s -= h * 3600;
+    const m = Math.floor(s / 60); s -= m * 60;
+    out.textContent = at <= Date.now() ? 'any minute' : (d ? `${d} d ` : '') + `${two(h)}:${two(m)}:${two(s)}`;
+  };
+  tick(); setInterval(tick, 1000);
+  setInterval(async () => {
+    try { const r = await api('/api/next-print'); if (r.at) at = Date.parse(r.at); } catch (e) { /* keep the last */ }
+  }, 300000);
+}
+
+// the tutorial offer for first-time users
+const ft = document.getElementById('first-tut-no');
+if (ft) ft.addEventListener('click', async () => {
+  try { await api('/tutorial/done', { method: 'POST' }); } catch (e) { /* shown again next time */ }
+  document.getElementById('first-tut').remove();
+});

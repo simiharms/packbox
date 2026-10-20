@@ -1,15 +1,22 @@
-// New order: upload, analysis status, design suggestions per material / finish, live quote, place the order.
+// New order and Design check.
+//  - order mode (/orders/new): the parts as a list with their 3D view (turning; drag / zoom), material, finish with
+//    its preview, quantity, critical dimensions, only the issues that could occur (warnings, short), live quote,
+//    payment (TWINT or a Kostenstelle checked against ETH's list), place the order;
+//  - check mode (/design-check): the full design feedback of knapsack's rule book, without prices - a playground.
 // Every text from the server or the user goes through textContent (no HTML injection).
 import { api, csrf } from './portal.js';
+import { mountPart, finishBar } from './part_view.js';
 
 const data = JSON.parse(document.getElementById('order-data').textContent);
+const MODE = data.mode || 'order';
 const MATRIX = data.matrix, MATERIALS = data.materials, FINISHES = data.finishes;
 const partsEl = document.getElementById('parts');
 const sumEl = document.getElementById('sum');
 const errEl = document.getElementById('err');
 const placeBtn = document.getElementById('place');
-const uploads = new Map();        // id -> upload json
-const lines = new Map();          // `${upload}:${index}` -> settings
+const uploads = new Map();
+const lines = new Map();
+const viewers = new Map();
 let quoteTimer = null, quoteSeq = 0;
 
 const el = (tag, attrs = {}, ...kids) => {
@@ -22,9 +29,10 @@ const el = (tag, attrs = {}, ...kids) => {
   return e;
 };
 const fmt = (x) => Number(x || 0).toLocaleString('de-CH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-function combo(fin) { return fin.length === 2 ? 'both' : fin[0]; }
-function finishOK(mat, fin) { if (!fin.length) return { ok: true, note: '' }; return MATRIX[mat]?.[combo(fin)] || { ok: false, note: 'not offered' }; }
+const combo = (fin) => (fin.length === 2 ? 'both' : fin[0]);
+const finishOK = (mat, fin) => (!fin.length ? { ok: true, note: '' } : MATRIX[mat]?.[combo(fin)] || { ok: false, note: 'not offered' });
+const imgUrl = (u, name) => (MODE === 'tutorial' ? `/static/tutorial/${name}` : `/api/uploads/${u.id}/image/${name}`);
+const previewKey = (fin) => (!fin.length ? 'raw' : fin.length === 2 ? 'both' : fin[0] === 'dyeing' ? 'dyed' : 'vapor_smoothing');
 
 // ---------------------------------------------------------------- upload
 async function uploadFile(f) {
@@ -43,125 +51,279 @@ async function uploadFile(f) {
     setTimeout(() => card.remove(), 12000);
   }
 }
-
 function track(u) {
   uploads.set(u.id, u);
   render(u);
   if (u.status === 'pending' || u.status === 'analysing') setTimeout(() => poll(u.id), 1500);
 }
+async function poll(id) { try { track(await api(`/api/uploads/${id}`)); } catch (e) { setTimeout(() => poll(id), 4000); } }
 
-async function poll(id) {
-  try { const u = await api(`/api/uploads/${id}`); track(u); } catch (e) { setTimeout(() => poll(id), 4000); }
-}
-
-// ---------------------------------------------------------------- part cards
+// ---------------------------------------------------------------- cards
 function render(u) {
   let box = document.getElementById(`up-${u.id}`);
   if (!box) { box = el('section', { id: `up-${u.id}` }); partsEl.append(box); }
-  box.replaceChildren();
   if (u.status !== 'ready') {
-    const msg = u.status === 'failed' ? el('div', { class: 'note bad', text: u.error || 'The file could not be read.' })
-      : el('div', {}, el('p', { class: 'muted', text: 'Analysing with knapsack’s rule book (size, walls, holes, cavities, orientation)… this takes a few seconds per part.' }), el('progress', {}));
-    box.append(el('div', { class: 'part' }, el('div', { class: 'pic' }, el('span', { class: 'muted', text: u.status === 'failed' ? '✕' : '…' })),
-      el('div', { class: 'body' }, el('div', { class: 'head' }, el('h3', { text: u.name }), removeBtn(u)), msg)));
+    box.replaceChildren(el('div', { class: 'part' }, el('div', { class: 'pic' }, el('span', { class: 'muted', text: u.status === 'failed' ? '✕' : '…' })),
+      el('div', { class: 'body' }, el('div', { class: 'head' }, el('h3', { text: u.name }), removeBtn(u)),
+        u.status === 'failed' ? el('div', { class: 'note bad', text: u.error || 'The file could not be read.' })
+          : el('div', {}, el('p', { class: 'muted', text: 'Reading the part (size, walls, holes, print orientation)… a few seconds per part.' }), el('progress', {})))));
     return;
   }
-  u.parts.forEach((p, i) => box.append(partCard(u, p, i)));
+  if (box.dataset.done) return;
+  box.dataset.done = '1';
+  box.replaceChildren(...u.parts.map((p, i) => (MODE === 'check' ? checkCard(u, p, i) : orderCard(u, p, i))));
+  updateCount();
   scheduleQuote();
 }
-
 function removeBtn(u) {
+  if (MODE === 'tutorial') return null;
   return el('button', { class: 'small link', type: 'button', text: 'Remove', onclick: async () => {
     try { await api(`/api/uploads/${u.id}`, { method: 'DELETE' }); } catch (e) { /* already gone */ }
-    uploads.delete(u.id); [...lines.keys()].filter((k) => k.startsWith(`${u.id}:`)).forEach((k) => lines.delete(k));
-    document.getElementById(`up-${u.id}`)?.remove(); scheduleQuote();
+    uploads.delete(u.id);
+    [...lines.keys()].filter((k) => k.startsWith(`${u.id}:`)).forEach((k) => { lines.delete(k); viewers.get(k)?.dispose(); viewers.delete(k); });
+    document.getElementById(`up-${u.id}`)?.remove(); updateCount(); scheduleQuote();
   } });
 }
-
-function partCard(u, p, i) {
-  const key = `${u.id}:${i}`;
-  if (!lines.has(key)) lines.set(key, { upload_id: u.id, part_index: i, material: 'PA12', finishes: [], qty: Math.max(1, p.qty || 1), goal: 'balanced', holes_critical: false, grouped: false, include: true });
-  const s = lines.get(key);
-  const card = el('article', { class: 'part' + (p.blocking && p.blocking.length ? ' blocked' : ''), 'data-part': key });
-  const img = el('img', { alt: `${p.name} in the print orientation for ${s.material}, print risks coloured` });
-  const pic = el('div', { class: 'pic' }, img);
-  const setImg = () => { const m = p.materials[s.material] || {}; if (m.image) img.src = `/api/uploads/${u.id}/image/${m.image}`; };
-  setImg();
+function updateCount() {
+  const n = document.getElementById('part-count');
+  if (n) { const k = [...uploads.values()].reduce((a, u) => a + (u.parts || []).length, 0); n.textContent = k ? `${k} part${k > 1 ? 's' : ''}` : ''; }
+}
+function facts(p) {
   const dims = (p.dims || []).map((x) => Math.round(x)).join(' × ');
-  const facts = `${dims} mm · ${p.volume_cm3 != null ? p.volume_cm3.toFixed(1) + ' cm³' : 'volume unknown'}${p.volume_estimated ? ' (estimated)' : ''}` +
-    (p.classes.length ? ' · ' + p.classes.join(', ').replace(/_/g, ' ') : '') + (p.holes ? ` · ${p.holes} hole(s)` : '');
+  return `${dims} mm · ${p.volume_cm3 != null ? p.volume_cm3.toFixed(1) + ' cm³' : 'volume unknown'}${p.volume_estimated ? ' (estimated)' : ''}`;
+}
+function viewerBox(u, p, i, key, s, orient = false, onRotate = null) {
+  const pic = el('div', { class: 'pic view' });
+  const stage = el('div', { class: 'stage', 'data-tour': 'view', 'aria-label': `3D view of ${p.name}: drag to turn, scroll to zoom` });
+  pic.append(stage);
+  const cap = el('small', { class: 'muted look' });
+  const R0 = orient ? (s.orientation?.R || (p.materials[s.material] || {}).R || null) : null;
+  const v = mountPart(stage, u.glb ? u.glb(i) : `/api/uploads/${u.id}/part/${i}.glb`, { material: s.material, finish: previewKey(s.finishes),
+    orient: !!R0, R: R0, onRotate,
+    onLook: (t) => { cap.textContent = `${t} - illustration`; },
+    onError: () => { const m = p.materials[s.material] || {}; if (m.image) stage.replaceChildren(el('img', { src: imgUrl(u, m.image), alt: p.name })); } });
+  viewers.set(key, v);
+  pic.append(el('div', { class: 'viewtools' }, el('small', { class: 'muted', text: 'drag to turn · scroll to zoom · double-click: fit' })), cap);
+  return pic;
+}
+function issueRows(p, material, finishes, full) {
+  const sug = p.suggestions || {};
+  let rows = [...(sug.general || []), ...((sug.material || {})[material] || []), ...finishes.flatMap((f) => (sug.finish || {})[f] || [])];
+  if (!full) rows = rows.filter((r) => r.severity !== 'info');
+  const order = { block: 0, warn: 1, info: 2 };
+  return rows.sort((a, b) => order[a.severity] - order[b.severity]);
+}
+function sugList(rows, full) {
+  return el('ul', { class: 'sugs' + (full ? '' : ' short') }, ...rows.map((r) => el('li', { class: r.severity },
+    el('span', { class: 't', text: r.title }), r.severity === 'block' ? el('span', { class: 'chip bad', text: ' we check this by hand' }) : null,
+    full ? ` — ${r.what}` : null, el('span', { class: 'fix', text: r.fix }),
+    full ? el('span', { class: 'src', text: [r.rule, r.source].filter(Boolean).join(' · ') + (r.basis !== 'HP' && !(r.source || '').includes(r.basis) ? ` (${r.basis})` : '') }) : null)));
+}
+
+function lockIcon(closed) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '16'); svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true'); svg.classList.add('lock-ico');
+  const body = document.createElementNS(ns, 'rect'); body.setAttribute('x', '5'); body.setAttribute('y', '11'); body.setAttribute('width', '14'); body.setAttribute('height', '10'); body.setAttribute('rx', '2');
+  const shackle = document.createElementNS(ns, 'path');
+  shackle.setAttribute('d', closed ? 'M8 11V8a4 4 0 0 1 8 0v3' : 'M8 11V8a4 4 0 0 1 7.6-1.7');
+  for (const e of [body, shackle]) { e.setAttribute('fill', 'none'); e.setAttribute('stroke', 'currentColor'); e.setAttribute('stroke-width', '2'); e.setAttribute('stroke-linecap', 'round'); }
+  svg.append(body, shackle);
+  return svg;
+}
+
+// the customer's orientation: turn the part (90° steps or a face down) and lock it; knapsack keeps that side up
+function orientTools(u, p, i, key, s, onChange) {
+  const v = () => viewers.get(key);
+  const note = el('small', { class: 'muted orient-note' });
+  const lockBtn = el('button', { type: 'button', class: 'small lock', 'aria-pressed': 'false' });
+  const ruleBtn = el('button', { type: 'button', class: 'small link', text: 'Use the rule book' });
+  function paint() {
+    const locked = !!s.orientation?.locked;
+    lockBtn.replaceChildren(lockIcon(locked), document.createTextNode(locked ? ' Orientation locked' : ' Lock this orientation'));
+    lockBtn.classList.toggle('primary', locked); lockBtn.setAttribute('aria-pressed', String(locked));
+    note.textContent = locked ? 'This side stays up in the build (we may still turn the part about the vertical axis to fit it).'
+      : s.custom ? 'Not locked yet - lock it, or we print the part in the rule book\'s orientation.'
+        : 'Shown in the print orientation our rule book picks. Turn it and lock it if you need another one.';
+  }
+  const turn = (ax) => () => { if (s.orientation?.locked) return; v().turn(ax, 90); };
+  const tools = el('div', { class: 'orient', role: 'group', 'aria-label': 'Print orientation', 'data-tour': 'orient' },
+    el('button', { type: 'button', class: 'small', text: '⟲ X', title: 'turn 90° about X', onclick: turn('x') }),
+    el('button', { type: 'button', class: 'small', text: '⟲ Y', title: 'turn 90° about Y', onclick: turn('y') }),
+    el('button', { type: 'button', class: 'small', text: '⟲ Z', title: 'turn 90° about the vertical axis', onclick: turn('z') }),
+    el('button', { type: 'button', class: 'small', text: 'Lay a face down', title: 'then click the face that should lie on the plate',
+      onclick: () => { if (!s.orientation?.locked) { v().pickFace(true); note.textContent = 'Click the face that should lie on the build plate.'; } } }),
+    lockBtn, ruleBtn, note);
+  lockBtn.addEventListener('click', () => {
+    if (s.orientation?.locked) { s.orientation = null; s.custom = v().getRotation(); }
+    else { s.orientation = { R: v().getRotation(), locked: true }; }
+    paint(); onChange();
+  });
+  ruleBtn.addEventListener('click', () => {
+    s.orientation = null; s.custom = null; v().setRotation((p.materials[s.material] || {}).R); paint(); onChange();
+  });
+  paint();
+  return { el: tools, rotated: (R) => { s.custom = R; if (s.orientation?.locked) s.orientation = null; paint(); onChange(); }, paint };
+}
+
+// the playground: the whole feedback, no prices
+function checkCard(u, p, i) {
+  const key = `${u.id}:${i}`;
+  const s = { material: 'PA12', finishes: [] };
+  const card = el('article', { class: 'part', 'data-part': key });
+  const pic = viewerBox(u, p, i, key, s);
+  const fb = el('div', {});
+  const risk = el('div', { class: 'riskpic' });
+  const matSel = el('select', { onchange: () => { s.material = matSel.value; s.finishes = []; viewers.get(key).setMaterial(s.material); bar(); refresh(); } },
+    ...Object.keys(MATERIALS).map((m) => el('option', { value: m, text: m })));
+  const barBox = el('div', {});
+  function bar() { barBox.replaceChildren(finishBar(viewers.get(key), s.material, 'raw', (f) => { s.finishes = f === 'raw' ? [] : f === 'both' ? ['dyeing', 'vapor_smoothing'] : f === 'dyed' ? ['dyeing'] : ['vapor_smoothing']; refresh(); })); }
+  function refresh() {
+    const rows = issueRows(p, s.material, s.finishes, true);
+    const m = p.materials[s.material] || {};
+    fb.replaceChildren(el('p', { class: 'muted', text: `Print orientation from the rule book: ${m.up || '?'} faces up, ${m.height_mm || '?'} mm tall.` }), sugList(rows, true));
+    risk.replaceChildren(m.image ? el('figure', {}, el('img', { src: imgUrl(u, m.image), alt: `${p.name}: print risks coloured` }),
+      el('figcaption', { class: 'muted', text: 'Faces with a print risk in the print orientation are coloured.' })) : '');
+  }
+  card.append(pic, el('div', { class: 'body' },
+    el('div', { class: 'head' }, el('h3', { text: p.name }), i === 0 ? removeBtn(u) : null),
+    el('div', { class: 'facts', text: facts(p) + (p.classes.length ? ' · ' + p.classes.join(', ').replace(/_/g, ' ') : '') }),
+    el('div', { class: 'opts' }, el('div', {}, el('label', { text: 'Material' }), matSel), el('div', {}, el('label', { text: 'Finish preview' }), barBox)),
+    el('div', { class: 'check-cols' }, fb, risk)));
+  setTimeout(() => { bar(); refresh(); }, 0);
+  return card;
+}
+
+// ordering: a compact list
+function orderCard(u, p, i) {
+  const key = `${u.id}:${i}`;
+  if (!lines.has(key)) lines.set(key, { upload_id: u.id, part_index: i, material: 'PA12', finishes: [], qty: Math.max(1, p.qty || 1), goal: 'balanced', holes_critical: false, grouped: false, include: true, critical_dims: [] });
+  const s = lines.get(key);
+  const card = el('article', { class: 'part', 'data-part': key });
+  let ot = null;
+  const pic = viewerBox(u, p, i, key, s, true, (R) => ot && ot.rotated(R));
+  ot = orientTools(u, p, i, key, s, () => refreshIssues());
+  pic.append(ot.el);
   const price = el('div', { class: 'price', text: '–', 'data-price': key });
-  // options
-  const matSel = el('select', { id: `m-${key}`, onchange: () => { s.material = matSel.value; fixFinishes(); setImg(); refreshSug(); scheduleQuote(); } },
-    ...Object.keys(MATERIALS).map((m) => el('option', { value: m, text: `${m}`, selected: s.material === m })));
-  const finBox = el('div', {});
-  const finNote = el('small', { class: 'muted' });
+  const matSel = el('select', { id: `m-${key}`, onchange: () => {
+    s.material = matSel.value; fixFinishes(); viewers.get(key).setMaterial(s.material); preview();
+    if (!s.orientation?.locked && !s.custom) viewers.get(key).setRotation((p.materials[s.material] || {}).R);
+    refreshIssues(); scheduleQuote(); } },
+    ...Object.keys(MATERIALS).map((m) => el('option', { value: m, text: m, selected: s.material === m })));
+  const finBox = el('div', {}), finNote = el('small', { class: 'muted fin-note' });
   const finChecks = Object.entries(FINISHES).map(([f, d]) => {
-    const cb = el('input', { type: 'checkbox', value: f, checked: s.finishes.includes(f), onchange: () => {
-      s.finishes = finChecks.filter((c) => c.checked).map((c) => c.value); fixFinishes(); refreshSug(); scheduleQuote(); } });
+    const cb = el('input', { type: 'checkbox', value: f, checked: s.finishes.includes(f), onchange: () => { fixFinishes(); preview(); refreshIssues(); scheduleQuote(); } });
     finBox.append(el('label', { class: 'check' }, cb, ` ${d.name}`));
     return cb;
   });
   function fixFinishes() {
-    // a finish that does not go with the material is unticked and disabled, with the reason
     const notes = [];
-    for (const cb of finChecks) {
-      const alone = finishOK(s.material, [cb.value]);
-      cb.disabled = !alone.ok;
-      if (!alone.ok && cb.checked) { cb.checked = false; }
-      if (!alone.ok) notes.push(alone.note);
-    }
+    for (const cb of finChecks) { const a = finishOK(s.material, [cb.value]); cb.disabled = !a.ok; if (!a.ok) { cb.checked = false; notes.push(a.note); } }
     s.finishes = finChecks.filter((c) => c.checked).map((c) => c.value);
     const both = finishOK(s.material, s.finishes);
     if (!both.ok) { finChecks[finChecks.length - 1].checked = false; s.finishes = finChecks.filter((c) => c.checked).map((c) => c.value); notes.push(both.note); }
-    else if (s.finishes.length) notes.push(both.note);
     finNote.textContent = notes.join(' ');
   }
+  function preview() { viewers.get(key).setFinish(previewKey(s.finishes)); }
   const qty = el('input', { type: 'number', min: 1, max: 1000, value: s.qty, id: `q-${key}`, oninput: () => { s.qty = Math.max(1, Math.min(1000, parseInt(qty.value || '1', 10))); scheduleQuote(); } });
   const goal = el('select', { id: `g-${key}`, onchange: () => { s.goal = goal.value; } },
-    ...[['balanced', 'Balanced'], ['look', 'Look & feel'], ['accuracy', 'Dimensional accuracy'], ['mechanical', 'Mechanical strength']]
-      .map(([v, t]) => el('option', { value: v, text: t, selected: s.goal === v })));
-  const holes = el('input', { type: 'checkbox', checked: s.holes_critical, onchange: () => { s.holes_critical = holes.checked; } });
-  const grouped = el('input', { type: 'checkbox', checked: s.grouped, onchange: () => { s.grouped = grouped.checked; } });
-  const sugBox = el('div', {});
-  function refreshSug() {
-    const sug = p.suggestions || {};
-    const rows = [...(sug.general || []), ...((sug.material || {})[s.material] || []), ...s.finishes.flatMap((f) => (sug.finish || {})[f] || [])];
-    const order = { block: 0, warn: 1, info: 2 };
-    rows.sort((a, b) => order[a.severity] - order[b.severity]);
-    const nw = rows.filter((r) => r.severity === 'warn').length, nb = rows.filter((r) => r.severity === 'block').length;
-    const det = el('details', { class: 'sug', open: nb > 0 || nw > 0 ? true : false },
-      el('summary', { text: `Design suggestions for ${s.material}${s.finishes.length ? ' + ' + s.finishes.map((f) => FINISHES[f].name.toLowerCase()).join(' + ') : ''}: ` +
-        (nb ? `${nb} blocking, ` : '') + `${nw} warning${nw === 1 ? '' : 's'}, ${rows.length - nw - nb} note${rows.length - nw - nb === 1 ? '' : 's'}` }),
-      el('ul', { class: 'sugs' }, ...rows.map((r) => el('li', { class: r.severity },
-        el('span', { class: 't', text: r.title }), r.severity === 'block' ? el('span', { class: 'chip bad', text: ' needs a manual check' }) : null,
-        ` — ${r.what}`, el('span', { class: 'fix', text: r.fix }),
-        el('span', { class: 'src', text: [r.rule, r.source].filter(Boolean).join(' · ') + (r.basis !== 'HP' && !(r.source || '').includes(r.basis) ? ` (${r.basis})` : '') })))));
-    const m = p.materials[s.material] || {};
-    if (m.up) det.append(el('p', { class: 'legend-risk', text: `Print orientation from the rule book: ${m.up} faces up, ${m.height_mm} mm tall in the build. The picture colours faces with a print risk in that orientation.` }));
-    sugBox.replaceChildren(det);
+    ...[['balanced', 'Balanced'], ['look', 'Look & feel'], ['accuracy', 'Dimensional accuracy'], ['mechanical', 'Mechanical strength']].map(([v, t]) => el('option', { value: v, text: t })));
+  const holes = el('input', { type: 'checkbox', onchange: () => { s.holes_critical = holes.checked; } });
+  const grouped = el('input', { type: 'checkbox', onchange: () => { s.grouped = grouped.checked; } });
+  // the customer's critical dimensions: measured in QM and part of the report
+  const dimsBox = el('div', { class: 'dims' });
+  function dimRow(d = { text: '', nominal: '', tol: '' }) {
+    const r = { ...d }; s.critical_dims.push(r);
+    const row = el('div', { class: 'dimrow' },
+      el('input', { type: 'text', placeholder: 'e.g. bore Ø (left hole)', value: r.text, 'aria-label': 'dimension', oninput: (e) => { r.text = e.target.value; } }),
+      el('input', { type: 'text', inputmode: 'decimal', placeholder: 'nominal mm', 'aria-label': 'nominal (mm)', oninput: (e) => { r.nominal = e.target.value.replace(',', '.'); } }),
+      el('input', { type: 'text', inputmode: 'decimal', placeholder: '± tol mm', 'aria-label': 'tolerance (mm)', oninput: (e) => { r.tol = e.target.value.replace(',', '.'); } }),
+      el('button', { type: 'button', class: 'small link', text: 'remove', onclick: () => { s.critical_dims.splice(s.critical_dims.indexOf(r), 1); row.remove(); } }));
+    dimsBox.append(row);
   }
-  fixFinishes(); refreshSug();
+  const issues = el('div', { 'data-tour': 'issues' });
+  let orientSeq = 0;
+  async function refreshIssues() {
+    let rows = issueRows(p, s.material, s.finishes, false);
+    let verdict = null;
+    if (s.orientation?.locked) {
+      // the risks in the customer's orientation replace the rule book's orientation-specific ones
+      const seq = ++orientSeq;
+      try {
+        const r = await orientCheck(u, i, s.material, s.orientation.R);
+        if (seq !== orientSeq) return;
+        const general = rows.filter((x) => !((p.suggestions.material || {})[s.material] || []).includes(x));
+        rows = [...r.issues.filter((x) => x.severity !== 'info'), ...general];
+        verdict = `${r.verdict} ${r.up.startsWith('tilted') ? 'The part stands tilted' : `Its ${r.up} side faces up`}, ${Math.round(r.height_mm)} mm tall in the build.`;
+      } catch (e) { verdict = `Orientation not checked: ${e.message}`; }
+    }
+    issues.replaceChildren(...(verdict ? [el('p', { class: 'muted orient-verdict', text: `Your orientation: ${verdict}` })] : []), rows.length ? el('details', { class: 'sug issues' },
+      el('summary', { text: `${rows.length} possible issue${rows.length > 1 ? 's' : ''} in print - how to avoid ${rows.length > 1 ? 'them' : 'it'}` }), sugList(rows, false),
+      el('p', { class: 'muted' }, el('small', {}, 'Optional reading - we print the part as uploaded. More detail: ', el('a', { href: '/design-check', text: 'Design check' }), '.')))
+      : el('p', { class: 'ok-line', text: '✓ No issue expected for this material and finish.' }));
+  }
+  fixFinishes(); refreshIssues();
   const inc = el('input', { type: 'checkbox', checked: s.include, onchange: () => { s.include = inc.checked; card.classList.toggle('dim', !inc.checked); scheduleQuote(); } });
+  const fbar = el('div', {});
   card.append(pic, el('div', { class: 'body' },
     el('div', { class: 'head' }, el('h3', { text: p.name }), el('div', {}, el('label', { class: 'check' }, inc, ' order this part'), i === 0 ? removeBtn(u) : null)),
-    el('div', { class: 'facts', text: facts }),
-    !p.fits ? el('div', { class: 'note bad', text: 'This part does not fit the build volume as it is - see below.' }) : null,
+    el('div', { class: 'facts', text: facts(p) }),
     el('div', { class: 'opts' },
-      el('div', {}, el('label', { for: `m-${key}`, text: 'Material' }), matSel),
-      el('div', {}, el('label', { text: 'Finish' }), finBox),
-      el('div', {}, el('label', { for: `q-${key}`, text: 'Quantity' }), qty),
-      el('div', {}, el('label', { for: `g-${key}`, text: 'What matters most' }), goal),
-      el('div', {}, el('label', { class: 'check' }, holes, ' Holes / threads critical'), el('label', { class: 'check' }, grouped, ' Keep copies together')),
-      el('div', {}, el('label', { text: 'Price' }), price)),
-    finNote, sugBox));
+      el('div', { 'data-tour': 'material' }, el('label', { for: `m-${key}`, text: 'Material' }), matSel),
+      el('div', { 'data-tour': 'finish' }, el('label', { text: 'Finish' }), finBox),
+      el('div', { 'data-tour': 'qty' }, el('label', { for: `q-${key}`, text: 'Quantity' }), qty),
+      el('div', { 'data-tour': 'price' }, el('label', { text: 'Price' }), price)),
+    finNote,
+    el('details', { class: 'more', 'data-tour': 'more' }, el('summary', { text: 'More options: what matters most, critical dimensions' }),
+      el('div', { class: 'opts' },
+        el('div', {}, el('label', { for: `g-${key}`, text: 'What matters most' }), goal),
+        el('div', {}, el('label', { class: 'check' }, holes, ' Holes / threads critical'), el('label', { class: 'check' }, grouped, ' Keep copies together'))),
+      el('p', { class: 'muted' }, el('small', { text: 'Critical dimensions: we measure them after printing and put the values in your QM report.' })),
+      dimsBox, el('button', { type: 'button', class: 'small', text: '+ critical dimension', onclick: () => dimRow() })),
+    issues));
   return card;
 }
 
-// ---------------------------------------------------------------- quote and order
-function activeLines() { return [...lines.values()].filter((s) => s.include && uploads.get(s.upload_id)?.status === 'ready'); }
-function scheduleQuote() { clearTimeout(quoteTimer); quoteTimer = setTimeout(quote, 250); }
+// ---------------------------------------------------------------- quote, payment and order
+const payBox = document.getElementById('pay');
+const ksIn = document.getElementById('ks'), ksMsg = document.getElementById('ks-msg');
+let ksTimer = null, ksOk = false;
+function payment() { const r = document.querySelector('input[name=pm]:checked'); return r ? r.value : 'twint'; }
+function syncPay() {
+  if (!payBox) return;
+  const k = payment() === 'kostenstelle';
+  document.getElementById('ks-field').hidden = !k;
+  scheduleQuote();
+}
+document.querySelectorAll('input[name=pm]').forEach((r) => r.addEventListener('change', () => {
+  syncPay(); if (payment() === 'kostenstelle' && ksIn && ksIn.value.trim()) ksIn.dispatchEvent(new Event('input'));
+}));
+if (ksIn) ksIn.addEventListener('input', () => {
+  clearTimeout(ksTimer); ksOk = false; ksMsg.textContent = ''; ksTimer = setTimeout(async () => {
+    if (!ksIn.value.trim()) return;
+    if (MODE === 'tutorial') {             // the sandbox: no lookup, every number is accepted
+      ksOk = true; ksMsg.textContent = `✓ ${ksIn.value.trim()} · (in the tutorial every number is accepted; the real page checks it against ETH's list)`;
+      ksMsg.className = 'ok-line'; scheduleQuote(); return;
+    }
+    try {
+      const r = await api(`/api/costcenter?number=${encodeURIComponent(ksIn.value)}`);
+      ksOk = r.ok; ksMsg.textContent = r.ok ? `✓ ${r.number} · ${r.name}${r.unit ? ' · ' + r.unit : ''}` : r.error;
+      ksMsg.className = r.ok ? 'ok-line' : 'bad-line';
+      scheduleQuote();
+    } catch (e) { ksMsg.textContent = e.message; }
+  }, 400);
+});
 
+function activeLines() {
+  return [...lines.values()].filter((s) => s.include && uploads.get(s.upload_id)?.status === 'ready')
+    .map((s) => ({ ...s, custom: undefined, orientation: s.orientation?.locked ? s.orientation : null,
+      critical_dims: s.critical_dims.filter((d) => d.nominal !== '' && d.nominal != null) }));
+}
+async function orientCheck(u, i, material, R) {
+  if (MODE === 'tutorial') return api('/api/tutorial/orient', { json: { material, R } });
+  return api(`/api/uploads/${u.id}/part/${i}/orient`, { json: { material, R } });
+}
+function scheduleQuote() { if (MODE === 'check') return; clearTimeout(quoteTimer); quoteTimer = setTimeout(quote, 250); }
 async function quote() {
   const ls = activeLines();
   sumEl.hidden = !ls.length && !uploads.size;
@@ -169,35 +331,70 @@ async function quote() {
   if (!ls.length) { document.getElementById('sum-total').textContent = '–'; document.getElementById('sum-lines').textContent = 'No part selected.'; return; }
   const seq = ++quoteSeq;
   try {
-    const q = await api('/api/quote', { json: { lines: ls } });
+    const q = await api(MODE === 'tutorial' ? '/api/tutorial/quote' : '/api/quote', { json: { lines: ls, payment_method: payment() } });
     if (seq !== quoteSeq) return;
     errEl.hidden = true;
-    ls.forEach((s, k) => { const e = document.querySelector(`[data-price="${s.upload_id}:${s.part_index}"]`); if (e) e.textContent = `CHF ${fmt(q.lines[k].total)} (${fmt(q.lines[k].unit)} each)`; });
+    ls.forEach((s, k) => { const e = document.querySelector(`[data-price="${s.upload_id}:${s.part_index}"]`); if (e) e.textContent = `CHF ${fmt(q.lines[k].total)}` + (s.qty > 1 ? ` (${fmt(q.lines[k].unit)} each)` : ''); });
     document.getElementById('sum-lines').textContent = `${ls.length} part${ls.length > 1 ? 's' : ''} · order fee CHF ${fmt(q.order_fee)} · net CHF ${fmt(q.net)}`;
     document.getElementById('sum-total').textContent = `CHF ${fmt(q.gross)}`;
     document.getElementById('sum-vat').textContent = q.vat ? `incl. VAT ${(q.vat_rate * 100).toFixed(1)} % (CHF ${fmt(q.vat)})` : 'no VAT (internal Kostenstelle)';
-    placeBtn.disabled = false;
+    placeBtn.disabled = payment() === 'kostenstelle' && !ksOk;
   } catch (e) {
     if (seq !== quoteSeq) return;
     errEl.textContent = e.message; errEl.hidden = false;
   }
 }
-
-placeBtn.addEventListener('click', async () => {
+if (placeBtn) placeBtn.addEventListener('click', async () => {
+  if (MODE === 'tutorial') { simulateOrder(); return; }
   placeBtn.disabled = true;
   try {
-    const r = await api('/api/orders', { json: { lines: activeLines(), desired_date: document.getElementById('desired').value || null, comment: document.getElementById('comment').value } });
+    const r = await api('/api/orders', { json: { lines: activeLines(), payment_method: payment(), cost_center: ksIn ? ksIn.value : '',
+      desired_date: document.getElementById('desired').value || null, comment: document.getElementById('comment').value } });
     location.href = r.url;
   } catch (e) { errEl.textContent = e.message; errEl.hidden = false; placeBtn.disabled = false; }
 });
 
+// ---------------------------------------------------------------- the tutorial's simulated order
+function simulateOrder() {
+  const sim = document.getElementById('sim-order');
+  if (!sim) return;
+  sim.hidden = false;
+  const steps = [...sim.querySelectorAll('ol.steps li')];
+  const pm = payment();
+  document.getElementById('sim-pay').textContent = pm === 'twint'
+    ? 'TWINT: you would now be taken to the TWINT payment page; after paying, the order is accepted and you get an email.'
+    : 'Kostenstelle: the number is in ETH\'s list, so the order is accepted at once (and the responsible person gets an information email).';
+  let k = 0;
+  steps.forEach((li) => li.classList.remove('done', 'now'));
+  const t = setInterval(() => {
+    steps.forEach((li, j) => { li.classList.toggle('done', j < k); li.classList.toggle('now', j === k); });
+    if (++k > steps.length - 1) clearInterval(t);
+  }, 700);
+  sim.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.dispatchEvent(new CustomEvent('tutorial:placed'));
+}
+
 // ---------------------------------------------------------------- drop zone
 const drop = document.getElementById('drop'), input = document.getElementById('file');
-const take = (files) => { sumEl.hidden = false; [...files].forEach(uploadFile); };
+if (MODE === 'tutorial') {
+  const load = () => {
+    if (uploads.has('sample')) return;
+    track({ id: 'sample', name: 'sample_bracket.stl', status: 'ready', parts: [data.sample], glb: () => '/static/tutorial/sample.glb' });
+    if (sumEl) sumEl.hidden = false;
+    document.dispatchEvent(new CustomEvent('tutorial:loaded'));
+  };
+  document.getElementById('load-sample').addEventListener('click', load);
+  document.addEventListener('tutorial:load', load);
+  document.addEventListener('tutorial:place', simulateOrder);
+  input.disabled = true;
+}
+const take = (files) => { if (sumEl) sumEl.hidden = false; [...files].forEach(uploadFile); };
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); take(e.dataTransfer.files); });
-drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (MODE !== 'tutorial') take(e.dataTransfer.files); });
+drop.addEventListener('keydown', (e) => { if (MODE !== 'tutorial' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); input.click(); } });
 input.addEventListener('change', () => { take(input.files); input.value = ''; });
-for (const id of data.uploads) poll(id);
-if (data.uploads.length) sumEl.hidden = false;
+for (const id of data.uploads || []) poll(id);
+if ((data.uploads || []).length && sumEl) sumEl.hidden = false;
+syncPay();
+if (ksIn && ksIn.value.trim() && payment() === 'kostenstelle') ksIn.dispatchEvent(new Event('input'));   // a prefilled number

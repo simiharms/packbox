@@ -24,17 +24,41 @@
 </div></form>
 {% if o.report_path %}<p><a href="/orders/{{ o.id }}/report.pdf">QM report (PDF)</a>{% if o.report_sent_at %} · emailed {{ o.report_sent_at|dt }}{% endif %}</p>{% endif %}
 </div></div>
+<div class="grid2">
+<div class="card handover"><h2>Handover</h2>
+<p class="muted"><small>Who works on this order and what comes next - so an operator who takes over knows where it stands. The history below lists every step with its operator.</small></p>
+<p>Assigned to: <b>{{ o.assignee.name if o.assignee else 'nobody' }}</b></p>
+<form method="post" action="/admin/orders/{{ o.id }}/action" class="row">{{ csrf_field(csrf) }}
+<div><label for="as">Assign</label><select id="as" name="assignee"><option value="0">– nobody –</option>{% for s_ in staff_users %}<option value="{{ s_.id }}" {{ 'selected' if o.assignee_id == s_.id }}>{{ s_.name }}</option>{% endfor %}</select></div>
+<div class="auto"><button name="action" value="assign">Assign</button> <button class="go" name="action" value="take">Take it myself</button></div></form>
+<form method="post" action="/admin/orders/{{ o.id }}/action">{{ csrf_field(csrf) }}
+<div class="field"><label for="ns">Next step / state of the work</label><textarea id="ns" name="note" placeholder="e.g. waiting for the customer's answer about the wall thickness; build B... released">{{ o.next_step }}</textarea></div>
+<button name="action" value="next_step">Save next step</button></form>
+<h3>Set the status by hand</h3>
+<form method="post" action="/admin/orders/{{ o.id }}/action" class="row">{{ csrf_field(csrf) }}
+<div><label for="st">Status</label><select id="st" name="status">{% for s_ in all_states %}<option value="{{ s_ }}" {{ 'selected' if s_ == o.status }}>{{ STATE[s_] }}</option>{% endfor %}</select></div>
+<div><label for="rs">Reason (required)</label><input id="rs" name="note" type="text" required></div>
+<div class="auto"><button name="action" value="set_status">Set status</button></div></form>
+<p class="muted"><small>Normally the status follows the builds automatically (build buttons on the build page). Setting it here tells the customer (chat line; emails for accepted, ready for pickup, picked up, rejected, cancelled).</small></p>
+</div>
+{% include "chat.html" %}
+</div>
+
 <h2>Items</h2>
 <div class="scroll"><table><thead><tr><th>#</th><th>Part id</th><th>File</th><th>Material / finish</th><th class="num">Qty</th><th>Goal</th><th>Copies</th><th>Status</th><th>QM</th></tr></thead><tbody>
 {% for it in o.items %}<tr><td>{{ it.pos }}</td><td class="mono">{{ it.part_id }}</td><td><a href="/admin/uploads/{{ it.upload_id }}/file">{{ it.upload.original_name }}</a>{% if it.upload.parts|length > 1 %} (part {{ it.part_index + 1 }}){% endif %}</td>
 <td>{{ it.material }} {{ it.finishes|join('+') }}</td><td class="num">{{ it.qty }}</td><td>{{ it.goal }}{{ ' · holes critical' if it.holes_critical }}{{ ' · grouped' if it.grouped }}</td>
 <td>{% for c in it.copies %}{% if c.placed %}<a href="/admin/builds/{{ c.build_id }}">{{ c.build.number }}</a>#{{ c.copy_no }} {% endif %}{% endfor %}</td><td>{{ status_chip(it.status, STATE) }}</td><td>{{ it.qm_status }}</td></tr>{% endfor %}
 </tbody></table></div>
-{% for it in o.items %}{% set sug = it.analysis.suggestions or {} %}
-<details class="sug"><summary>Item {{ it.pos }}: analysis and suggestions</summary>
+{% for it in o.items %}
+<details class="sug" {{ 'open' if loop.first }}><summary>Item {{ it.pos }}: 3D view, analysis and suggestions</summary>
+<div class="itemview"><div><div class="pv-host" data-part-view="/api/uploads/{{ it.upload_id }}/part/{{ it.part_index }}.glb" data-material="{{ it.material }}" data-bar="1" data-finish="raw"{% if it.orientation and it.orientation.locked %} data-r="{{ it.orientation.R|tojson }}"{% endif %}></div></div>
+<div>{% if it.orientation and it.orientation.locked %}<p><span class="chip warn locked-badge">🔒 Orientation locked by the customer</span> (packed upright in it: spins about Z only)</p>{% endif %}
+{% if it.critical_dims %}<p><b>Customer's critical dimensions:</b> {% for d in it.critical_dims %}{{ d.text }} {{ d.nominal }} ± {{ d.tol }} mm{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
 <p class="muted">{{ it.analysis.dims|join(' × ') }} mm · {{ it.analysis.volume_cm3 }} cm³ · classes {{ it.analysis.classes|join(', ') or '–' }} · {{ it.analysis.triangles }} triangles · {{ 'B-rep' if it.analysis.brep else 'mesh' }}{{ ' · not watertight' if not it.analysis.watertight }}</p>
-{{ sug_list(item_sugs(it, True)) }}</details>
+{{ sug_list(item_sugs(it, True)) }}</div></div></details>
 {% endfor %}
 <h2>History</h2>
 <ul class="events">{% for e in events %}<li><time>{{ e.created_at|dt }}</time><span>{{ e.action }}{% if e.user %} · {{ e.user.name }}{% endif %} <span class="muted mono">{{ e.detail|tojson|truncate(160) }}</span></span></li>{% endfor %}</ul>
 {% endblock %}
+{% block scripts %}<script src="/static/chat.js" type="module"></script><script src="/static/order_page.js" type="module"></script>{% endblock %}

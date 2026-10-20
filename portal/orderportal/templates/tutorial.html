@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Tutorial: how to order{% endblock %}
+{% block main %}
+<div class="tut-banner" id="tut-intro" role="note"><b>Tutorial</b> - a safe copy of the order page with a sample part. Nothing you do here is saved, ordered or paid.
+  <button class="small primary" id="tut-start" type="button">Start the guided tour</button> <a class="btn small" href="/workflow">Production site tour</a></div>
+<h1>New order <small class="muted">(tutorial)</small></h1>
+<div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload area (in the tutorial: load the sample part)">
+  <p><b>Drop files here</b> - in the tutorial: <button class="small go" id="load-sample" type="button">Load the sample part</button></p>
+  <input id="file" type="file" hidden>
+  <small>STEP / STP, STL, 3MF · several files at once</small>
+</div>
+<h2 class="parts-h">Your parts <small class="muted" id="part-count"></small></h2>
+<div id="parts" aria-live="polite"></div>
+<div class="sum" id="sum" hidden>
+  <div class="row">
+    <div><div class="kicker">Quote</div><div class="lines" id="sum-lines"></div></div>
+    <div class="auto"><div class="total" id="sum-total">–</div><div class="muted" id="sum-vat"></div></div>
+  </div>
+  <fieldset id="pay"><legend>Payment</legend>
+    <label class="check"><input type="radio" name="pm" value="twint" checked> TWINT - pay after placing the order</label>
+    <label class="check"><input type="radio" name="pm" value="kostenstelle"> ETH Kostenstelle - charged with the monthly internal accounting</label>
+    <div class="field" id="ks-field" hidden><label for="ks">Kostenstelle number</label><input id="ks" type="text" autocomplete="off" placeholder="e.g. 1-234567"><small id="ks-msg" aria-live="polite"></small></div>
+  </fieldset>
+  <div class="row">
+    <div><label for="desired">Desired date (optional; standard: {{ lead }} working days)</label><input type="date" id="desired"></div>
+    <div><label for="comment">Comment (text on the part, special wishes)</label><input type="text" id="comment"></div>
+    <div class="auto"><button class="go" id="place" disabled>Place order</button></div>
+  </div>
+  <div class="note bad" id="err" hidden role="alert"></div>
+</div>
+<section class="card sim" id="sim-order" hidden>
+  <div class="kicker">Simulated - your order page</div>
+  <h2>Order P-2026-DEMO</h2>
+  <ol class="steps" aria-label="Order progress">{% for s in ['Received','Checked','Queued','Packed','Printing','Cooling / unpacking','Post-processing','QM','Ready for pickup','Picked up'] %}<li>{{ s }}</li>{% endfor %}</ol>
+  <p id="sim-pay"></p>
+  <div class="grid2">
+    <div><h3>Emails you get automatically</h3><ul><li>Order received</li><li>Order accepted - with the expected date</li><li>Ready for pickup - where and when, with the QM report</li><li>A new message from the print service</li></ul></div>
+    <div><h3>Messages</h3><div class="msgs"><div class="msg customer"><div class="meta">You · 10:02</div><div class="body">Can the logo side face down?</div></div>
+      <div class="msg staff"><div class="meta">Print service · 10:15</div><div class="body">Yes - we turned it, it is locked now.</div></div></div></div>
+  </div>
+  <p><a class="btn primary" href="/orders/new">Go to the real order page</a> <a class="btn" href="/design-check">Design check</a> <a class="btn" href="/workflow">Production site tour</a></p>
+</section>
+<script type="application/json" id="order-data">{{ {'mode': 'tutorial', 'uploads': [], 'sample': sample, 'matrix': matrix, 'materials': materials, 'finishes': finishes}|tojson }}</script>
+{% endblock %}
+{% block scripts %}<script src="/static/order_new.js" type="module"></script><script src="/static/tutorial.js" type="module"></script>{% endblock %}

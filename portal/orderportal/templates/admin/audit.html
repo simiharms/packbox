@@ -2,7 +2,7 @@
 {% block title %}Audit log · backend{% endblock %}
 {% block main %}
 <h1>Audit log</h1>
-<div class="scroll"><table><thead><tr><th>Time (UTC)</th><th>User</th><th>Action</th><th>Target</th><th>Detail</th><th>IP</th></tr></thead><tbody>
+<div class="scroll"><table><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Target</th><th>Detail</th><th>IP</th></tr></thead><tbody>
 {% for r in rows %}<tr><td>{{ r.created_at|dt }}</td><td>{{ r.user.email if r.user else 'system' }}</td><td>{{ r.action }}</td><td>{{ r.target }}</td><td class="mono"><small>{{ r.detail|tojson|truncate(140) }}</small></td><td class="mono">{{ r.ip }}</td></tr>{% endfor %}
 </tbody></table></div>
 {% endblock %}

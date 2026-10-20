@@ -62,6 +62,14 @@ def valid_email(e: str) -> bool:
     return bool(EMAIL_RE.match(e or "")) and len(e) <= 254
 
 
+def email_allowed(email: str, domains) -> bool:
+    """the address belongs to one of the domains or a subdomain of one ('*' or an empty list: every domain)"""
+    if not domains or "*" in domains:
+        return True
+    dom = (email or "").rsplit("@", 1)[-1].lower()
+    return any(dom == d or dom.endswith("." + d) for d in domains)
+
+
 def new_token(n=32) -> str:
     return secrets.token_urlsafe(n)
 

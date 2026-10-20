@@ -6,6 +6,7 @@
 <title>{% block title %}3D print service{% endblock %} · HP MJF order portal</title>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/portal.css">
+{{ importmap|safe }}
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <meta name="csrf-token" content="{{ csrf }}">
 </head>
@@ -16,10 +17,20 @@
   <nav class="main" aria-label="Main">
     {% if user %}<a href="/orders" class="{{ 'on' if path.startswith('/orders') and path != '/orders/new' }}">Orders</a>
     <a href="/orders/new" class="{{ 'on' if path == '/orders/new' }}">New order</a>
+    <a href="/design-check" class="{{ 'on' if path == '/design-check' }}">Design check</a>
+    <a href="/reports" class="{{ 'on' if path == '/reports' }}">QM reports</a>
     {% if user.is_group_admin %}<a href="/approvals" class="{{ 'on' if path.startswith('/approvals') }}">Approvals</a>{% endif %}{% endif %}
     <a href="/workload" class="{{ 'on' if path == '/workload' }}">Workload</a>
-    <a href="/workflow" class="{{ 'on' if path == '/workflow' }}">Our workflow</a>
+    <span class="navmenu"><a href="/workflow" class="{{ 'on' if path in ['/workflow', '/tutorial'] }}" aria-haspopup="true">Our workflow ▾</a>
+      <span class="sub" role="menu"><a role="menuitem" href="/workflow">Production site tour (3D)</a><a role="menuitem" href="/tutorial">Tutorial: how to order</a></span></span>
   </nav>
+  {% if next_print and (next_print.at or next_print.printing_now) %}
+  <a class="countdown" href="/workload" id="countdown" data-at="{{ next_print.at.isoformat() ~ 'Z' if next_print.at else '' }}" data-kind="{{ next_print.kind }}"
+     title="{{ 'Planned start of build ' ~ next_print.build if next_print.kind == 'planned' else 'Estimated from the queue' }}{{ ' (' ~ next_print.material ~ ')' if next_print.material }}">
+    <span class="cd-label">{% if next_print.printing_now %}<span class="cd-live">● printing now</span> · next{% else %}Next print{% endif %}</span>
+    <span class="cd-time" id="cd-time">{{ next_print.at.strftime('%d.%m. %H:%M') if next_print.at else '' }}</span>
+    {% if next_print.kind == 'estimated' %}<span class="cd-est">est.</span>{% endif %}
+  </a>{% endif %}
   <div class="tools">
     <button type="button" class="small" id="theme-toggle" aria-label="Switch light / navy theme">◐</button>
     {% if user %}
@@ -41,6 +52,8 @@
   <a href="/admin/users" class="{{ 'on' if path.startswith('/admin/users') }}">Users</a>
   <a href="/admin/prices" class="{{ 'on' if path == '/admin/prices' }}">Prices</a>
   <a href="/admin/materials" class="{{ 'on' if path == '/admin/materials' }}">Materials &amp; finishes</a>
+  <a href="/admin/costcenters" class="{{ 'on' if path == '/admin/costcenters' }}">Kostenstellen</a>
+  <a href="/admin/emails" class="{{ 'on' if path == '/admin/emails' }}">Emails</a>
   <a href="/admin/settings" class="{{ 'on' if path == '/admin/settings' }}">Settings</a>
   <a href="/admin/popups" class="{{ 'on' if path == '/admin/popups' }}">Popups</a>
   <a href="/admin/accounting" class="{{ 'on' if path == '/admin/accounting' }}">Accounting</a>
@@ -57,6 +70,13 @@
   <a href="/workflow">Our workflow</a><a href="/workload">Workload</a>
   <span class="faint">Prices shown are placeholders until the service goes live.</span>
 </div></footer>
+{% if user and not user.staff and not user.tutorial_done_at and path != '/tutorial' and not popups %}
+<aside class="card first-tut" id="first-tut" aria-label="Tutorial offer">
+  <div class="kicker">New here?</div>
+  <p>A 3-minute interactive tutorial shows every setting of an order with a sample part - nothing is ordered.</p>
+  <p><a class="btn go small" href="/tutorial">Start the tutorial</a> <button class="small" id="first-tut-no" type="button">No thanks</button></p>
+  <p class="muted"><small>Always available under <b>Our workflow ▸ Tutorial</b>.</small></p>
+</aside>{% endif %}
 {% for p in popups[:1] %}
 <div class="modal-back" id="popup" data-id="{{ p.id }}">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="popup-title">

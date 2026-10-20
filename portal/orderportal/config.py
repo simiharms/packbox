@@ -51,6 +51,11 @@ class Config:
     secure_cookies: bool = False
     trust_proxy: bool = False                  # read X-Forwarded-For / -Proto (behind a reverse proxy only)
     rate_limits: bool = True
+    # who may register and order (decision 12: the ETH email domains; subdomains such as d-mavt.ethz.ch count too)
+    allowed_email_domains: tuple = ("ethz.ch", "student.ethz.ch")
+    timezone: str = "Europe/Zurich"              # dates are stored in UTC and shown in this zone
+    ks_sql_url: str = ""                        # optional: ETH's Kostenstellen database (read-only), for the sync
+    ks_sql_query: str = ""
     extra: dict = field(default_factory=dict)
 
     @property
@@ -86,6 +91,14 @@ def load(**over) -> Config:
         secure_cookies=_bool(e("PORTAL_SECURE_COOKIES"), e("PORTAL_ENV") == "production"),
         trust_proxy=_bool(e("PORTAL_TRUST_PROXY")),
         rate_limits=_bool(e("PORTAL_RATE_LIMITS"), True),
+        # production: ETH only; development also allows the demo data's example.org
+        allowed_email_domains=tuple(x.strip().lower().lstrip("@") for x in e(
+            "PORTAL_ALLOWED_EMAIL_DOMAINS",
+            "ethz.ch,student.ethz.ch" if e("PORTAL_ENV") == "production" else "ethz.ch,student.ethz.ch,example.org")
+            .split(",") if x.strip()),
+        timezone=e("PORTAL_TIMEZONE", "Europe/Zurich"),
+        ks_sql_url=e("PORTAL_KS_SQL_URL", ""),
+        ks_sql_query=e("PORTAL_KS_SQL_QUERY", ""),
     )
     for k, v in over.items():
         setattr(c, k, Path(v) if k == "data_dir" else v)

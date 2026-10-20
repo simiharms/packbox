@@ -1,5 +1,6 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, timeline, sug_list %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, timeline %}
 {% block title %}Order {{ o.number }}{% endblock %}
+{% block scripts %}<script src="/static/chat.js" type="module"></script><script src="/static/order_page.js" type="module"></script>{% endblock %}
 {% block main %}
 <div class="kicker">Order</div>
 <div class="row"><h1>{{ o.number }}</h1><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }}</div></div>
@@ -43,11 +44,17 @@
   <div class="auto">{{ status_chip(it.status, STATE) }}{% if it.qm_status != 'open' %} <span class="chip {{ 'ok' if it.qm_status == 'pass' else 'bad' }}">QM {{ it.qm_status }}</span>{% endif %}</div></div>
   {% set placed = it.copies|selectattr('placed')|list %}
   {% if placed %}<p class="muted">In build{{ 's' if placed|map(attribute='build_id')|unique|list|length > 1 }}: {% for c in placed %}{{ c.build.number }} (copy {{ c.copy_no }}, {{ BUILD[c.build.status] }}){{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
-  <details class="sug"><summary>Design suggestions and print risks for {{ it.material }}{% for f in it.finishes %} + {{ f|replace('_',' ') }}{% endfor %}</summary>
-  {{ sug_list(item_sugs(it)) }}
-  </details>
+  <div class="itemview">
+    <div><div class="pv-host" data-part-view="/api/uploads/{{ it.upload_id }}/part/{{ it.part_index }}.glb" data-material="{{ it.material }}" data-finish="{{ 'both' if it.finishes|length == 2 else ('dyed' if 'dyeing' in it.finishes else ('vapor_smoothing' if it.finishes else 'raw')) }}"{% if it.orientation and it.orientation.locked %} data-r="{{ it.orientation.R|tojson }}"{% endif %}></div>
+    <small class="muted look"></small></div>
+    <div>{% if it.orientation and it.orientation.locked %}<p><span class="chip info locked-badge">🔒 Orientation locked by you</span> - shown on the build plate as it will be printed.</p>{% endif %}
+    {% if it.critical_dims %}<p><b>Your critical dimensions</b> (measured in QM):</p><ul>{% for d in it.critical_dims %}<li>{{ d.text }}: {{ d.nominal }} mm ± {{ d.tol or 'shop tolerance' }}</li>{% endfor %}</ul>{% endif %}
+    <p class="muted"><small>The view shows how the finished surface will look ({{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothed')|replace('dyeing','dyed') or 'as printed' }}) - an illustration, not a photo. Drag to turn, scroll to zoom.</small></p></div>
+  </div>
 </div>
 {% endfor %}
+{% include "chat.html" %}
+
 <h2>History</h2>
 <ul class="events">{% for e in events %}<li><time>{{ e.created_at|dt }}</time><span>{{ e.action|replace('order.','')|replace('.',' ')|replace('_',' ') }}{% if e.detail.new %}: {{ STATE.get(e.detail.new, e.detail.new) }}{% endif %}{% if e.detail.reason %} – {{ e.detail.reason }}{% endif %}</span></li>{% endfor %}</ul>
 {% endblock %}

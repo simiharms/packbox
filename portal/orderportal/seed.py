@@ -94,6 +94,17 @@ def run(portal, log=print):
                      "surface). PA12 parts can be dyed black and vapor smoothed.", starts_at=now() - timedelta(days=1),
                      ends_at=now() + timedelta(days=7), target="groups", group_ids=[flex.id, alp.id]))
         db.commit()
+        from . import costcenters
+        costcenters.upsert(db, [
+            dict(number="1-234567", name="Product Development Lab", unit="D-MAVT (demo)", owner_name="Anna Keller",
+                 owner_email="anna@pdl.example.org"),
+            dict(number="3-456789", name="Space Systems Lab", unit="D-MAVT (demo)", owner_name="Lena Frei",
+                 owner_email="lena@space.example.org"),
+            dict(number="2-222222", name="Materials Testing (demo)", unit="D-MATL (demo)", owner_name="Max Muster",
+                 owner_email="max@matl.example.org"),
+            dict(number="9-999999", name="Closed project (demo)", unit="demo", active="0"),
+        ], "csv")
+        db.commit()
         ids = {k: v.id for k, v in ups.items()}
     log("seed: analysing the demo parts with knapsack (about a minute) ...")
     W.drain(kinds=["analyse"])
@@ -107,8 +118,9 @@ def run(portal, log=print):
         o1 = services.place_order(db, g("ben@pdl.example.org"), [line("bracket", "PA12", 6, ["dyeing"], "accuracy", True),
                                                                    line("plate", "PA12", 2)],
                                   comment="Brackets for the test rig; bores are press fits.")
-        services.approve(db, o1, g("anna@pdl.example.org"))
-        o2 = services.place_order(db, g("clara@alpine.example.org"), [line("tube", "PA12", 4, ["vapor_smoothing"], "look"),
+        tube = line("tube", "PA12", 4, ["vapor_smoothing"], "look")
+        tube["critical_dims"] = [dict(text="outer diameter", nominal=60, tol=0.3)]
+        o2 = services.place_order(db, g("clara@alpine.example.org"), [tube,
                                                                         line("ring", "PA12", 6, ["dyeing", "vapor_smoothing"])])
         o3 = services.place_order(db, g("dana@flexgrip.example.org"), [line("cup", "TPU", 8, ["vapor_smoothing"], grouped=True)])
         for o in (o2, o3):
@@ -119,6 +131,14 @@ def run(portal, log=print):
             db.flush()
             services.mark_paid(db, o, p)
         o4 = services.place_order(db, g("anna@pdl.example.org"), [line("block", "PA12", 2, goal="mechanical")])
+        opu = g("operator@print.example.org")
+        services.post_message(db, o3, g("dana@flexgrip.example.org"), "Hi! Can you print the cups in a darker "
+                              "colour? Smoothing is fine as it is.")
+        services.post_message(db, o3, opu, "Hello Dana - TPU is not dyed in our shop (the TPU station has no dye "
+                              "bath), so they stay light grey. We vapor smooth them as ordered.")
+        services.post_message(db, o3, opu, "Answered colour question; customer OK with light grey.", internal=True)
+        services.assign(db, o3, opu, opu)
+        services.set_next_step(db, o3, "Review the TPU build layout (cups grouped), then release.", opu)
         services.place_order(db, g("ben@pdl.example.org"), [line("box", "PA12", 1)], comment="Housing, must stay closed.")
         services.place_order(db, g("eva@space.example.org"), [line("rod", "PA12", 10, goal="accuracy")])
         db.commit()
@@ -149,12 +169,11 @@ def run(portal, log=print):
                                "Bead blasted; dyed parts 90 min in the dye bath."
             db.commit()
             o2 = db.get(Order, o2_id)
+            from . import qm
             for it in o2.items:
                 if any(c.build_id == b.id for c in it.copies):
-                    db.add(QMRecord(build_id=b.id, order_item_id=it.id, author_id=op.id, kind="measurement",
-                                    text="outer diameter", nominal=60.0 if it.pos == 1 else 50.0,
-                                    value=60.12 if it.pos == 1 else 49.9,
-                                    tol=0.3, unit="mm"))
+                    for k, m in enumerate(qm.make_plan(db, it)):        # the plan: measured close to nominal
+                        qm.record(db, m, m.nominal + (0.08, -0.05, 0.12, -0.1)[k % 4], op)
                     db.add(QMRecord(build_id=b.id, order_item_id=it.id, author_id=op.id, kind="note",
                                     text="Surface even, no sinks, edges slightly rounded by the smoothing."))
                     services.qm_item(db, it, True, op, "visual check and measurement OK")
@@ -163,6 +182,18 @@ def run(portal, log=print):
             if o2.status == "qm":
                 services.finish_qm(db, o2, op)
                 db.commit()
+    with P.Session() as db:
+        from datetime import datetime as _dt
+        bt = db.scalar(select(Build).where(Build.material == "TPU", Build.status == "review"))
+        if bt is not None:                                   # the countdown of the menu: the next print planned
+            d = now() + timedelta(days=1)
+            while d.weekday() >= 5:
+                d += timedelta(days=1)
+            bt.planned_start = d.replace(hour=6, minute=0, second=0, microsecond=0)      # 08:00 in Zurich (summer)
+        for u in db.scalars(select(User)).all():             # the tutorial offer: only for the newest demo customer
+            if u.email != "clara@alpine.example.org":
+                u.tutorial_done_at = now()
+        db.commit()
     W.drain(kinds=["report", "email"])
     P.cfg.pack_profile = old_profile
     log("seed: done. Logins (password for customers: %s, for staff: %s):" % (PASSWORD, STAFF_PASSWORD))
