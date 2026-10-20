@@ -26,6 +26,10 @@ rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and le
 **[LEARNING.md](LEARNING.md)**; the learning data platform for a data scientist and the collection server:
 **[docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)**.
 
+**Order portal** (branch `order-portal`): a web order management system for the print service built on knapsack -
+accounts and groups, uploads with design suggestions, quotes, TWINT / Kostenstelle, automatic builds, QM reports:
+**[portal/README.md](portal/README.md)** (specification: [portal/SPEC.md](portal/SPEC.md)).
+
 ## What is new in 5.0
 
 knapsack 5 is made to be handed to customers: easier to read and to correct by hand, and every run can teach the

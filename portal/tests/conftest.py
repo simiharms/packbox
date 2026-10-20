@@ -21,6 +21,8 @@ def portal(tmp_path, monkeypatch):
     from orderportal.context import Portal
     p = Portal(data_dir=tmp_path / "data", worker="off", pack_profile="test", mail_backend="file",
                base_url="http://testserver")
+    from orderportal.worker import Worker
+    p.worker = Worker(p)                      # not started: the tests drain its jobs by hand
     return p
 
 

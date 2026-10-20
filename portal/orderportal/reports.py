@@ -12,7 +12,7 @@ from . import config  # noqa: F401
 import knapsack_report as kr
 from matplotlib.backends.backend_pdf import PdfPages
 
-from .models import Build, Order, QMRecord, STATE_LABELS, PAYMENT_LABELS
+from .models import now, Build, Order, QMRecord, STATE_LABELS, PAYMENT_LABELS
 from . import packing
 from sqlalchemy import select
 
@@ -59,7 +59,7 @@ def make_report(portal, order_id) -> Path:
     with P.Session() as db:
         o = db.get(Order, order_id)
         out = P.cfg.data_dir / "reports" / f"QM-report-{o.number}.pdf"
-        doc = QMDoc(o.number, f"Order {o.number} · made {_d(__import__('datetime').datetime.utcnow())}")
+        doc = QMDoc(o.number, f"Order {o.number} · made {_d(now())}")
         builds = {}
         for it in o.items:
             for c in it.copies:

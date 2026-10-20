@@ -291,21 +291,20 @@ def create_app(portal: Portal | None = None, start_worker=None):
         return {"ok": True}
 
     mode = portal.cfg.worker if start_worker is None else ("thread" if start_worker else "off")
+    if portal.worker is None:
+        from .worker import Worker
+        portal.worker = Worker(portal)                 # mode off: not started, tests drive it with drain()
     if mode == "thread":
-        from .worker import Worker
+        from contextlib import asynccontextmanager
 
-        @app.on_event("startup")
-        def _start():
-            portal.worker = Worker(portal)
+        @asynccontextmanager
+        async def lifespan(_app):
             portal.worker.start()
-
-        @app.on_event("shutdown")
-        def _stop():
-            if portal.worker:
+            try:
+                yield
+            finally:
                 portal.worker.stop()
-    elif portal.worker is None:
-        from .worker import Worker
-        portal.worker = Worker(portal)                 # not started: tests drive it with drain()
+        app.router.lifespan_context = lifespan
     return app
 
 

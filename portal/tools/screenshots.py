@@ -22,9 +22,9 @@ def login(page, base, email, password):
     page.fill("#password", password)
     page.click("button.primary")
     page.wait_for_load_state("networkidle")
-    if page.locator("#popup-ok").count():
+    while page.locator("#popup-ok").count() and page.locator("#popup-ok").is_visible():
         page.click("#popup-ok")
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(800)
 
 
 def main(argv=None):
@@ -68,7 +68,7 @@ def main(argv=None):
         pg.click("button.primary"); pg.wait_for_load_state("networkidle")
         if pg.locator("#popup-ok").count():
             shot(pg, "05_popup_after_login", full=False)
-        while pg.locator("#popup-ok").count():
+        while pg.locator("#popup-ok").count() and pg.locator("#popup-ok").is_visible():
             pg.click("#popup-ok"); pg.wait_for_timeout(800)
         pg.goto(f"{a.base}/orders"); shot(pg, "06_orders")
         pg.goto(f"{a.base}/orders/new")

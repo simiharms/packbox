@@ -1,0 +1,232 @@
+"""the whole flow in Chromium (Playwright): register -> confirm email -> popup -> upload -> design suggestions ->
+quote -> place -> pay with TWINT (mock provider) ; a Kostenstelle order approved by the group admin ; the operator
+plans a build (knapsack packs it), opens the layout, releases it, takes it through the states and QM ; the
+customer's QM report arrives by email and is downloadable.
+
+    pytest portal/tests/e2e            (Chromium at /opt/pw-browsers/chromium, or Playwright's own)
+"""
+from __future__ import annotations
+
+import re
+import socket
+import sys
+import threading
+import time
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from conftest import PARTS, make_group, make_user  # noqa: E402
+
+pw = pytest.importorskip("playwright.sync_api")
+CHROMIUM = "/opt/pw-browsers/chromium"
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    import os
+    for k in list(os.environ):
+        if k.startswith("PORTAL_"):
+            monkeypatch.delenv(k, raising=False)
+    import uvicorn
+    from orderportal.app import create_app
+    from orderportal.context import Portal
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    portal = Portal(data_dir=tmp_path / "data", worker="thread", pack_profile="test", mail_backend="file",
+                    base_url=base, plan_interval_s=3600)
+    app = create_app(portal)
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    for _ in range(100):
+        if srv.started:
+            break
+        time.sleep(0.1)
+    yield portal, base
+    srv.should_exit = True
+    th.join(10)
+
+
+def wait_mail(portal, pred, timeout=60):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        for m in reversed(portal.mailer.sent):
+            if pred(m):
+                return m
+        time.sleep(0.3)
+    raise AssertionError("mail not sent: " + "; ".join(m["subject"] for m in portal.mailer.sent))
+
+
+def reload_until(page, pred, timeout=180):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return
+        time.sleep(1.0)
+        page.reload()
+    raise AssertionError(f"timeout on {page.url}")
+
+
+def until(pred, timeout=60):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return
+        time.sleep(0.3)
+    raise AssertionError("timeout")
+
+
+def login(page, base, email, password):
+    page.goto(f"{base}/login")
+    page.fill("#email", email)
+    page.fill("#password", password)
+    page.click("main button.primary")
+    page.wait_for_load_state("networkidle")
+    while page.locator("#popup-ok").count() and page.locator("#popup-ok").is_visible():
+        page.click("#popup-ok")
+        page.wait_for_timeout(600)
+
+
+def test_browser_flow(server):
+    portal, base = server
+    gs = make_group(portal, "Alpine Robotics", "startup", None, "twint", code="START001")
+    gk = make_group(portal, "ETH Lab", "eth", "1-234567", "kostenstelle", code="ETHLAB01")
+    make_user(portal, "lead@lab.example.org", "Lea Lead", group=gk, admin=True)
+    make_user(portal, "member@lab.example.org", "Max Member", group=gk)
+    make_user(portal, "op@print.example.org", "Olga Operator", role="admin")
+    from orderportal.models import Popup, now
+    with portal.Session() as db:
+        db.add(Popup(title="Holiday break", body="Closed 23 Dec - 5 Jan.", starts_at=now() - timedelta(hours=1),
+                     ends_at=now() + timedelta(days=7)))
+        db.commit()
+    errors = []
+    with pw.sync_playwright() as p:
+        br = p.chromium.launch(executable_path=CHROMIUM if Path(CHROMIUM).exists() else None,
+                               args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+        ctx = br.new_context(viewport={"width": 1366, "height": 900})
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        page.set_default_timeout(60_000)
+        # ---- register with the startup's invite code, confirm the email
+        page.goto(f"{base}/register")
+        page.fill("#name", "Clara Customer")
+        page.fill("#email", "clara@startup.example.org")
+        page.fill("#password", "a long secret phrase")
+        page.fill("#password2", "a long secret phrase")
+        page.fill("#code", "START001")
+        page.check("input[name=accept]")
+        page.click("main button.primary")
+        page.wait_for_selector("text=Check your inbox")
+        m = wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and "Confirm" in m["subject"])
+        page.goto(re.search(r"https?://\S+/verify/\S+", m["body"]).group(0))
+        page.wait_for_selector("text=is confirmed")
+        # ---- login: the popup message, "Got it" stores the seen state
+        page.fill("#email", "clara@startup.example.org")
+        page.fill("#password", "a long secret phrase")
+        page.click("main button.primary")
+        page.wait_for_selector("#popup-title")
+        assert "Holiday break" in page.inner_text("#popup-title")
+        page.click("#popup-ok")
+        page.wait_for_timeout(800)
+        page.reload()
+        assert page.locator("#popup").count() == 0
+        # ---- upload, suggestions, quote, place
+        page.goto(f"{base}/orders/new")
+        page.set_input_files("#file", [str(PARTS / "rules" / "bracket_holes.stl"), str(PARTS / "rules" / "plate_150x100x3.stl")])
+        until(lambda: page.locator("article.part").count() == 2, 240)
+        text = page.inner_text("#parts")
+        assert "Design suggestions for PA12" in text and "Flat panel: warpage" in text and "HP56" in text
+        plate = page.locator("article.part", has_text="plate_150x100x3")
+        plate.locator("select").first.select_option("TPU")
+        dye = plate.locator("input[value=dyeing]")
+        assert dye.is_disabled()                                             # TPU: no dyeing, with the reason
+        assert "dye bath" in plate.inner_text()
+        assert "TPU: large horizontal cross-sections" in plate.inner_text()
+        plate.locator("select").first.select_option("PA12")                  # back: one PA12 build for the test
+        assert not plate.locator("input[value=dyeing]").is_disabled()
+        page.locator("article.part", has_text="bracket_holes").locator("input[value=dyeing]").check()
+        until(lambda: "CHF" in page.inner_text("#sum-total"))
+        assert "VAT" in page.inner_text("#sum-vat")
+        page.click("#place")
+        page.wait_for_url(re.compile(r"/orders/\d+"))
+        assert "Payment pending" in page.inner_text("main")
+        # ---- TWINT via the mock provider's hosted page and webhook
+        page.click("#pay-twint")
+        page.wait_for_url(re.compile(r"/pay/mock/"))
+        page.click("#mock-pay")
+        page.wait_for_url(re.compile(r"/orders/\d+"))
+        assert "Paid (TWINT)" in page.inner_text("main") and "Queued" in page.inner_text("main")
+        order_url = page.url
+        # ---- a Kostenstelle order, approved by the group admin
+        ctx2 = br.new_context(viewport={"width": 1366, "height": 900})
+        p2 = ctx2.new_page()
+        p2.set_default_timeout(60_000)
+        login(p2, base, "member@lab.example.org", "correct horse battery")
+        p2.goto(f"{base}/orders/new")
+        p2.set_input_files("#file", str(PARTS / "rules" / "tube_60x40.stl"))
+        p2.wait_for_selector("article.part", timeout=240_000)
+        until(lambda: "CHF" in p2.inner_text("#sum-total"))
+        assert "no VAT" in p2.inner_text("#sum-vat")
+        p2.click("#place")
+        p2.wait_for_url(re.compile(r"/orders/\d+"))
+        assert "Waiting for the approval" in p2.inner_text("main")
+        ctx2.close()
+        ctx3 = br.new_context(viewport={"width": 1366, "height": 900})
+        p3 = ctx3.new_page()
+        login(p3, base, "lead@lab.example.org", "correct horse battery")
+        p3.goto(f"{base}/approvals")
+        assert "1-234567" in p3.inner_text("main")
+        p3.click("button[value=approve]")
+        p3.wait_for_selector("text=approved for Kostenstelle")
+        ctx3.close()
+        # ---- the operator: plan, pack (knapsack), review, release, states, QM
+        ctx4 = br.new_context(viewport={"width": 1366, "height": 900})
+        op = ctx4.new_page()
+        op.on("pageerror", lambda e: errors.append(str(e)))
+        op.set_default_timeout(60_000)
+        login(op, base, "op@print.example.org", "correct horse battery")
+        op.goto(f"{base}/admin/builds")
+        op.locator("form", has=op.locator("input[name=material][value=PA12]")).locator("button.go").click()
+        op.wait_for_selector("text=Planning started")
+        reload_until(op, lambda: op.locator("a[href^='/admin/builds/']").count() > 0, 120)
+        op.locator("a[href^='/admin/builds/']").first.click()
+        reload_until(op, lambda: "Release to the printer" in op.inner_text("main"), 240)
+        op.wait_for_selector("#viewer canvas")
+        until(lambda: op.locator("#plist button").count() >= 3)
+        assert "P2026" in op.inner_text("#plist")                            # copies carry their order ids
+        op.click("button[value=release]")
+        reload_until(op, lambda: op.locator("a", has_text="3MF (printer)").count() > 0, 240)
+        for state in ("Printing", "Cooling / unpacking", "Post-processing", "Quality check"):
+            op.click(f"button:has-text('→ {state}')")
+            op.wait_for_selector("text=Done.")
+        n = op.locator("button[name=kind][value=pass]").count()
+        for k in range(n):
+            op.locator("button[name=kind][value=pass]").nth(k).click()
+            op.wait_for_selector("text=Saved.")
+        while op.locator("button[value=qm_done]").count():
+            op.locator("button[value=qm_done]").first.click()
+            op.wait_for_selector("text=Done.")
+        ctx4.close()
+        # ---- the customer: report by email and on the order page
+        m = wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and m["subject"].endswith("is ready"), 120)
+        assert m["attachments"] and m["attachments"][0].endswith(".pdf")
+        page.goto(order_url)
+        reload_until(page, lambda: page.locator("a", has_text="Download the QM report").count() > 0, 60)
+        with page.expect_download() as d:
+            page.click("a[href$='report.pdf']")
+        assert Path(d.value.path()).read_bytes()[:4] == b"%PDF"
+        br.close()
+    assert not [e for e in errors if "favicon" not in e], errors

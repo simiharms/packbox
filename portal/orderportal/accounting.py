@@ -15,6 +15,12 @@ COLUMNS = ["order", "order_date", "completed", "kostenstelle", "group", "orderer
            "approved_at", "items", "net_chf", "previously_exported"]
 
 
+def cell(v):
+    """a CSV cell that a spreadsheet never runs as a formula (names and part names come from customers)"""
+    v = str(v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
 def month_range(year, month):
     start = datetime(year, month, 1)
     end = datetime(year + (month == 12), month % 12 + 1, 1)
@@ -40,10 +46,10 @@ def export_csv(db, year, month, mark=True):
                                                                     if it.finishes else "") for it in o.items)
         net = float(o.totals.get("net", 0.0))
         total += net
-        w.writerow([o.number, o.placed_at.strftime("%Y-%m-%d"), o.ready_at.strftime("%Y-%m-%d"), o.cost_center or "",
+        w.writerow([cell(x) for x in [o.number, o.placed_at.strftime("%Y-%m-%d"), o.ready_at.strftime("%Y-%m-%d"), o.cost_center or "",
                     o.group.name if o.group else "", o.user.name, o.user.email,
                     o.approver.name if o.approver else "", o.approved_at.strftime("%Y-%m-%d") if o.approved_at else "",
-                    items, f"{net:.2f}", "yes" if o.accounting_exported_at else "no"])
+                    items, f"{net:.2f}", "yes" if o.accounting_exported_at else "no"]])
         if mark and o.accounting_exported_at is None:
             o.accounting_exported_at = now()
     w.writerow(["TOTAL", "", "", "", "", "", "", "", "", f"{len(rows)} orders", f"{total:.2f}", ""])

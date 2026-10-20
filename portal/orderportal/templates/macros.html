@@ -20,5 +20,5 @@
 {%- endmacro %}
 {% macro sug_list(rows) %}
 <ul class="sugs">{% for r in rows %}<li class="{{ r.severity }}"><span class="t">{{ r.title }}</span>{% if r.severity == 'block' %} <span class="chip bad">needs a manual check</span>{% endif %}
- — {{ r.what }}<span class="fix">{{ r.fix }}</span><span class="src">{{ r.rule }}{% if r.rule %} · {% endif %}{{ r.source }}{% if r.basis != 'HP' %} ({{ r.basis }}){% endif %}</span></li>{% endfor %}</ul>
+ — {{ r.what }}<span class="fix">{{ r.fix }}</span><span class="src">{{ r.rule }}{% if r.rule %} · {% endif %}{{ r.source }}{% if r.basis != 'HP' and r.basis not in (r.source or '') %} ({{ r.basis }}){% endif %}</span></li>{% endfor %}</ul>
 {% endmacro %}

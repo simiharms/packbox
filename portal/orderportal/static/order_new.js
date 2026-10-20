@@ -136,7 +136,7 @@ function partCard(u, p, i) {
       el('ul', { class: 'sugs' }, ...rows.map((r) => el('li', { class: r.severity },
         el('span', { class: 't', text: r.title }), r.severity === 'block' ? el('span', { class: 'chip bad', text: ' needs a manual check' }) : null,
         ` — ${r.what}`, el('span', { class: 'fix', text: r.fix }),
-        el('span', { class: 'src', text: [r.rule, r.source].filter(Boolean).join(' · ') + (r.basis !== 'HP' ? ` (${r.basis})` : '') })))));
+        el('span', { class: 'src', text: [r.rule, r.source].filter(Boolean).join(' · ') + (r.basis !== 'HP' && !(r.source || '').includes(r.basis) ? ` (${r.basis})` : '') })))));
     const m = p.materials[s.material] || {};
     if (m.up) det.append(el('p', { class: 'legend-risk', text: `Print orientation from the rule book: ${m.up} faces up, ${m.height_mm} mm tall in the build. The picture colours faces with a print risk in that orientation.` }));
     sugBox.replaceChildren(det);
