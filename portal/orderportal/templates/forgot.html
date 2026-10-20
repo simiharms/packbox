@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Reset password{% endblock %}
+{% block main %}
+<div class="narrow card"><h1>Reset your password</h1>
+<form method="post" action="/password/forgot">{{ csrf_field(csrf) }}
+<div class="field"><label for="email">Email</label><input id="email" type="email" name="email" required autofocus></div>
+<button class="primary">Send the reset link</button></form></div>
+{% endblock %}

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Our workflow{% endblock %}
+{% block main %}
+<div class="kicker">Our workflow</div>
+<h1>From your upload to the finished part</h1>
+<p class="lead">One HP Jet Fusion 5600 prints PA12 and TPU. Two build units serve PA12, one serves TPU, and each material has its own processing station - so the powders never mix. This is the way your order takes through the room.</p>
+{% include "printroom_svg.html" %}
+<p class="muted"><small>Sketch of the room, top view, not to scale. Blue: PA12, orange: TPU. The dashed path with the numbers is your order's journey.</small></p>
+<div class="grid2">
+<ol class="journey">
+<li><b>Upload and design suggestions</b>You upload STEP, STL or 3MF. knapsack measures every part and shows the print risks and how to improve the design, from HP's process recommendations for the 5600.</li>
+<li><b>Check, quote and payment</b>The part is checked automatically (an operator looks at anything unusual). Startups pay with TWINT; ETH orders are charged to the group's Kostenstelle after the group admin approves.</li>
+<li><b>Queue and packing</b>Paid and approved parts wait in the queue of their material. When enough parts are queued, or a due date comes close, knapsack packs a build: every part in its best orientation, at least 5 mm apart, each one traceable by its order number.</li>
+<li><b>Release to the printer</b>An operator reviews the layout - and moves parts by hand if needed - then releases it; the 3MF goes to HP's print software.</li>
+<li><b>Printing</b>The build unit of the material is filled and printed layer by layer (80 µm) in the 5600.</li>
+</ol>
+<ol class="journey second">
+<li><b>Cooling</b>The build unit rolls into the cooling bay; the parts cool slowly in the powder (longer for flat and long parts, against warpage).</li>
+<li><b>Unpacking and post-processing</b>At the station of the material the parts are unpacked, bead blasted and finished - dyed or vapor smoothed if you ordered it.</li>
+<li><b>Quality check</b>We check every part, measure what matters and note it in your QM report with photos.</li>
+<li><b>Ready</b>You get an email with the QM report; pick the parts up or we ship them.</li>
+</ol>
+</div>
+<p><a class="btn go" href="/orders/new">Start an order</a> <a class="btn" href="/workload">See the current workload</a></p>
+{% endblock %}

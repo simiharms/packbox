@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}{{ title }} · backend{% endblock %}
+{% block main %}
+<h1>{{ title }}</h1>
+<p class="muted">{{ help }}</p>
+{% if key == 'prices' and value.placeholder %}<p><span class="placeholder-note">These are placeholder prices. Set "placeholder": false when the real prices are in.</span></p>{% endif %}
+{% if key == 'finish_matrix' %}
+<table class="matrix"><thead><tr><th>Material</th><th>Dyeing</th><th>Vapor smoothing</th><th>Both</th></tr></thead><tbody>
+{% for mat, row in value.items() %}<tr><td>{{ mat }}</td>{% for f in ['dyeing','vapor_smoothing','both'] %}<td>{% if row[f].ok %}<span class="yes">yes</span>{% else %}<span class="no">no</span>{% endif %}<br><small class="muted">{{ row[f].note }}</small></td>{% endfor %}</tr>{% endfor %}
+</tbody></table><br>{% endif %}
+<form method="post" action="/admin/settings/{{ key }}">{{ csrf_field(csrf) }}
+<label for="v">JSON</label><textarea class="json" id="v" name="value" spellcheck="false">{{ value|tojson(indent=2) }}</textarea>
+<p><button class="primary">Save</button></p></form>
+{% endblock %}

@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Settings · backend{% endblock %}
+{% block main %}
+<h1>Settings</h1>
+<div class="grid2">
+{% for key, title, value, help in [('packing', 'Packing and batching', packing, 'fill_target: propose a build when the queued part volume reaches this share of the box volume; candidate_cap: at most this share is handed to the packer at once; due_margin_days: propose a build when the earliest due date minus print, cooling, post-processing and QM time is this close; standard_lead_workdays: the due date of a new order; run_time: knapsack normal / quick.'),
+ ('durations', 'Durations (lead-time estimate)', durations, 'PLACEHOLDER hours: print = print_base_h + print_h_per_cm × build height; cooling = cooling_factor × print time; post-processing and QM per build.'),
+ ('room', 'Print room', room, 'Build units and processing stations per material (one printer).')] %}
+<form class="card" method="post" action="/admin/settings/{{ key }}">{{ csrf_field(csrf) }}
+<h2>{{ title }}</h2><p class="muted"><small>{{ help }}</small></p>
+<textarea class="json" name="value" aria-label="{{ title }} (JSON)" spellcheck="false">{{ value|tojson(indent=2) }}</textarea>
+<p><button class="primary">Save</button></p></form>
+{% endfor %}
+</div>
+{% endblock %}

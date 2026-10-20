@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Log in{% endblock %}
+{% block main %}
+<div class="narrow card">
+<h1>Log in</h1>
+{% if error %}<div class="note bad" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/login">
+  {{ csrf_field(csrf) }}<input type="hidden" name="next" value="{{ next }}">
+  <div class="field"><label for="email">Email</label><input id="email" type="email" name="email" value="{{ email }}" autocomplete="username" required autofocus></div>
+  <div class="field"><label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required></div>
+  <button class="primary">Log in</button>
+</form>
+<p class="muted"><br><a href="/password/forgot">Forgot your password?</a> · <a href="/register">Create an account</a></p>
+</div>
+{% endblock %}

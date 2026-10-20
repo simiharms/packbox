@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip %}
+{% block title %}Approvals{% endblock %}
+{% block main %}
+<h1>Approvals</h1>
+<p class="lead">Kostenstelle orders of {{ user.group.name }} ({{ user.group.cost_center or 'no Kostenstelle' }}) wait for your approval before they are printed.</p>
+{% if not orders %}<div class="card"><p>Nothing to approve.</p></div>{% endif %}
+{% for o in orders %}
+<div class="card">
+  <div class="row"><div><h2>{{ o.number }}</h2><p class="muted">{{ o.user.name }} · {{ o.placed_at|dt }} · Kostenstelle {{ o.cost_center }}</p></div>
+  <div class="auto"><span class="total">CHF {{ o.totals.net|chf }}</span></div></div>
+  <table><thead><tr><th>Part</th><th>Material</th><th>Finish</th><th class="num">Qty</th><th class="num">Total</th></tr></thead><tbody>
+  {% for it in o.items %}<tr><td>{{ it.name }}</td><td>{{ it.material }}</td><td>{{ it.finishes|join(', ') or '–' }}</td><td class="num">{{ it.qty }}</td><td class="num">{{ it.line_total|chf }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% if o.comment %}<p class="muted">Comment: {{ o.comment }}</p>{% endif %}
+  <form method="post" action="/approvals/{{ o.id }}" class="row">{{ csrf_field(csrf) }}
+    <div><label for="r{{ o.id }}">Reason (for a rejection)</label><input id="r{{ o.id }}" name="reason" type="text"></div>
+    <div class="auto"><button class="go" name="action" value="approve">Approve</button> <button class="danger" name="action" value="reject">Reject</button></div>
+  </form>
+</div>
+{% endfor %}
+{% if done %}<h2>Decided</h2><table><thead><tr><th>Order</th><th>By</th><th>Decision</th><th>Status</th><th class="num">Net</th></tr></thead><tbody>
+{% for o in done %}<tr><td><a href="/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td>{{ status_chip(o.status, STATE) }}</td><td class="num">{{ o.totals.net|chf }}</td></tr>{% endfor %}
+</tbody></table>{% endif %}
+{% endblock %}

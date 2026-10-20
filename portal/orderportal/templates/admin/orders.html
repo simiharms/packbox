@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip %}
+{% block title %}Orders · backend{% endblock %}
+{% block main %}
+<h1>Orders</h1>
+<form method="get" class="row">
+<div><label for="st">Status</label><select id="st" name="status"><option value="">all</option>{% for s in states %}<option value="{{ s }}" {{ 'selected' if s == status }}>{{ STATE[s] }}</option>{% endfor %}</select></div>
+<div><label for="mt">Material</label><select id="mt" name="material"><option value="">all</option>{% for m in ['PA12','TPU'] %}<option {{ 'selected' if m == material }}>{{ m }}</option>{% endfor %}</select></div>
+<div><label for="gr">Group</label><select id="gr" name="group"><option value="0">all</option>{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if g.id == group }}>{{ g.name }}</option>{% endfor %}</select></div>
+<div class="auto"><button>Filter</button></div></form>
+<div class="scroll"><table>
+<thead><tr><th>Order</th><th>Placed</th><th>Customer</th><th>Group</th><th>Items</th><th>Status</th><th>Payment</th><th class="num">Net CHF</th><th>Due</th></tr></thead><tbody>
+{% for o in orders %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.placed_at|d }}</td><td>{{ o.user.name }}</td><td>{{ o.group.name if o.group }}</td>
+<td>{% for it in o.items %}{{ it.qty }}× {{ it.material }}{{ ', ' if not loop.last }}{% endfor %}</td><td>{{ status_chip(o.status, STATE) }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td class="num">{{ o.totals.net|chf }}</td><td>{{ o.due_date|d }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

@@ -1,0 +1,33 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Account{% endblock %}
+{% block main %}
+<h1>Your account</h1>
+{% if error %}<div class="note bad" role="alert">{{ error }}</div>{% endif %}
+{% if not user.email_verified_at %}
+<div class="note warn">Please confirm your email address ({{ user.email }}) with the link we sent you - you can upload and get quotes, but ordering needs a confirmed address.
+<form method="post" action="/verify/resend" class="inline">{{ csrf_field(csrf) }} <button class="small">Send the link again</button></form></div>
+{% endif %}
+<div class="grid2">
+<div class="card">
+  <h2>Profile</h2>
+  <table><tr><th>Name</th><td>{{ user.name }}</td></tr><tr><th>Email</th><td>{{ user.email }} {% if user.email_verified_at %}<span class="chip ok">confirmed</span>{% else %}<span class="chip warn">not confirmed</span>{% endif %}</td></tr>
+  <tr><th>Role</th><td>{{ user.role }}</td></tr></table>
+  <h2>Group</h2>
+  {% if user.group %}
+    <p><b>{{ user.group.name }}</b> · {{ 'ETH Kostenstelle ' ~ user.group.cost_center if user.group.kind == 'eth' else 'Startup' }}<br>
+    Payment: {{ 'Kostenstelle (approved by your group admin)' if user.group.payment_method == 'kostenstelle' else 'TWINT' }}
+    {% if user.is_group_admin %}<br><span class="chip info">You are a group admin</span> - invite code <code>{{ user.group.invite_code }}</code>{% endif %}</p>
+  {% elif not user.staff %}
+    <div class="note">You are not in a group yet. Enter your group's invite code, or ask us to add you.</div>
+    <form method="post" action="/account/join">{{ csrf_field(csrf) }}<div class="row"><div><label for="code">Invite code</label><input id="code" name="code" type="text" required></div><div class="auto"><button class="primary">Join</button></div></div></form>
+  {% else %}<p class="muted">Staff accounts need no group.</p>{% endif %}
+</div>
+<div class="card">
+  <h2>Change password</h2>
+  <form method="post" action="/account/password">{{ csrf_field(csrf) }}
+  <div class="field"><label for="current">Current password</label><input id="current" type="password" name="current" autocomplete="current-password" required></div>
+  <div class="field"><label for="np">New password</label><input id="np" type="password" name="password" autocomplete="new-password" required></div>
+  <div class="field"><label for="np2">Again</label><input id="np2" type="password" name="password2" autocomplete="new-password" required></div>
+  <button>Change password</button></form>
+</div></div>
+{% endblock %}

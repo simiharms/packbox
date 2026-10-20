@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Users · backend{% endblock %}
+{% block main %}
+<h1>Users</h1>
+<form method="get" class="row"><div><label for="q">Search</label><input id="q" name="q" type="search" value="{{ q }}"></div><div class="auto"><button>Search</button></div></form>
+<div class="scroll"><table><thead><tr><th>User</th><th>Registered</th><th>Role</th><th>Group</th><th>Group admin</th><th>Active</th><th></th></tr></thead><tbody>
+{% for u in users %}<tr><td>{{ u.name }}<br><small class="muted">{{ u.email }}{% if not u.email_verified_at %} · not confirmed{% endif %}</small></td><td>{{ u.created_at|d }}</td>
+<td colspan="5"><form method="post" action="/admin/users/{{ u.id }}" class="row">{{ csrf_field(csrf) }}
+<div><label for="r{{ u.id }}">Role</label><select id="r{{ u.id }}" name="role">{% for r in roles %}<option {{ 'selected' if r == u.role }}>{{ r }}</option>{% endfor %}</select></div>
+<div><label for="g{{ u.id }}">Group</label><select id="g{{ u.id }}" name="group_id"><option value="0">– none –</option>{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if u.membership and u.membership.group_id == g.id }}>{{ g.name }}</option>{% endfor %}</select></div>
+<div class="auto"><label class="check"><input type="checkbox" name="group_admin" value="1" {{ 'checked' if u.is_group_admin }}> group admin</label>
+<label class="check"><input type="checkbox" name="active" value="1" {{ 'checked' if u.active }}> active</label>
+{% if not u.email_verified_at %}<label class="check"><input type="checkbox" name="verify" value="1"> confirm email</label>{% endif %}</div>
+<div class="auto"><button class="small">Save</button></div></form></td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip %}
+{% block title %}Backend{% endblock %}
+{% block main %}
+<h1>Dashboard</h1>
+<div class="tiles">
+{% for s in ['received','queued','packed','printing','post_processing','qm','ready'] %}<a class="tile" href="/admin/orders?status={{ s }}"><div class="k">{{ STATE[s] }}</div><div class="v">{{ counts.get(s, 0) }}</div><div class="s">orders</div></a>{% endfor %}
+</div>
+<div class="grid2">
+<div class="card"><h2>To check by hand</h2>
+{% if not to_check %}<p class="muted">Nothing - every received order passed the automatic check or waits for payment.</p>{% endif %}
+<table>{% for o in to_check %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td class="muted">{{ o.check_notes|truncate(80) }}</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>Builds</h2>
+<div class="tiles">{% for s in ['packing','review','released','printing','cooling','post_processing','qm'] %}<a class="tile" href="/admin/builds?status={{ s }}"><div class="k">{{ BUILD[s] }}</div><div class="v">{{ bcounts.get(s, 0) }}</div></a>{% endfor %}</div>
+<p><a class="btn" href="/admin/builds">Builds and queue</a></p></div>
+<div class="card"><h2>Workload</h2>
+<table><thead><tr><th>Material</th><th class="num">Parts queued</th><th class="num">Next build</th><th class="num">Builds planned</th><th class="num">Lead time</th></tr></thead><tbody>
+{% for m, d in w.materials.items() %}<tr><td>{{ m }}</td><td class="num">{{ d.queued_copies }}</td><td class="num">{{ '%.0f'|format(d.fill_share * 100) }} %</td><td class="num">{{ d.builds_planned + d.builds_queue }}</td><td class="num">{{ d.lead_time_workdays }} wd</td></tr>{% endfor %}
+</tbody></table></div>
+<div class="card"><h2>Worker jobs</h2>
+<table><tbody>{% for j in jobs %}<tr class="{{ 'dim' if j.status == 'done' }}"><td>{{ j.kind }}</td><td class="mono">{{ j.ref|truncate(22) }}</td><td><span class="chip {{ {'done':'ok','failed':'bad','running':'info'}.get(j.status, 'warn') }}">{{ j.status }}</span></td><td>{{ j.created_at|dt }}</td></tr>{% if j.status == 'failed' %}<tr><td colspan="4" class="muted mono">{{ j.error|truncate(200) }}</td></tr>{% endif %}{% endfor %}</tbody></table></div>
+</div>
+{% endblock %}

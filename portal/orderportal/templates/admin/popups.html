@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Popup messages · backend{% endblock %}
+{% block main %}
+<h1>Popup messages</h1>
+<p class="muted">Shown once after login, during the period, to all users or to the chosen groups; "Got it" marks a message seen for that user.</p>
+<form class="card" method="post" action="/admin/popups">{{ csrf_field(csrf) }}
+<h2>New message</h2>
+<div class="field"><label for="t">Title</label><input id="t" name="title" type="text" required></div>
+<div class="field"><label for="b">Text</label><textarea id="b" name="body" required></textarea></div>
+<div class="row"><div><label for="s">From</label><input id="s" name="starts_at" type="date" value="{{ today }}" required></div>
+<div><label for="e">Until (one week by default)</label><input id="e" name="ends_at" type="date" value="{{ week }}" required></div>
+<div><label for="tg">Show to</label><select id="tg" name="target"><option value="all">all users</option><option value="groups">the chosen groups</option></select></div></div>
+<fieldset><legend>Groups</legend>{% for g in groups %}<label class="check"><input type="checkbox" name="group_ids" value="{{ g.id }}"> {{ g.name }}</label>{% endfor %}</fieldset>
+<button class="primary">Publish</button></form>
+<h2>Messages</h2>
+<table><thead><tr><th>Title</th><th>Period</th><th>Target</th><th class="num">Seen by</th><th>Status</th><th></th></tr></thead><tbody>
+{% for p in popups %}<tr class="{{ 'dim' if not p.active or p.ends_at < now() }}"><td><b>{{ p.title }}</b><br><small class="muted">{{ p.body|truncate(120) }}</small></td><td>{{ p.starts_at|d }} – {{ p.ends_at|d }}</td>
+<td>{% if p.target == 'all' %}all{% else %}{% for g in groups if g.id in p.group_ids %}{{ g.name }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}</td><td class="num">{{ seen.get(p.id, 0) }}</td>
+<td>{% if not p.active %}<span class="chip">off</span>{% elif p.ends_at < now() %}<span class="chip">ended</span>{% elif p.starts_at > now() %}<span class="chip info">scheduled</span>{% else %}<span class="chip ok">showing</span>{% endif %}</td>
+<td><form method="post" action="/admin/popups">{{ csrf_field(csrf) }}<input type="hidden" name="id" value="{{ p.id }}"><button class="small" name="action" value="toggle">{{ 'Switch off' if p.active else 'Switch on' }}</button></form></td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}3D print service{% endblock %} · HP MJF order portal</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/portal.css">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<meta name="csrf-token" content="{{ csrf }}">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="in">
+  <a class="brand" href="/">print<b>·</b>room</a>
+  <nav class="main" aria-label="Main">
+    {% if user %}<a href="/orders" class="{{ 'on' if path.startswith('/orders') and path != '/orders/new' }}">Orders</a>
+    <a href="/orders/new" class="{{ 'on' if path == '/orders/new' }}">New order</a>
+    {% if user.is_group_admin %}<a href="/approvals" class="{{ 'on' if path.startswith('/approvals') }}">Approvals</a>{% endif %}{% endif %}
+    <a href="/workload" class="{{ 'on' if path == '/workload' }}">Workload</a>
+    <a href="/workflow" class="{{ 'on' if path == '/workflow' }}">Our workflow</a>
+  </nav>
+  <div class="tools">
+    <button type="button" class="small" id="theme-toggle" aria-label="Switch light / navy theme">◐</button>
+    {% if user %}
+      <a class="who" href="/account" title="{{ user.email }}">{{ user.name }}{% if user.group %} · {{ user.group.name }}{% endif %}</a>
+      <form method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="small">Log out</button></form>
+    {% else %}
+      <a class="btn small" href="/login">Log in</a><a class="btn small primary" href="/register">Register</a>
+    {% endif %}
+  </div>
+</div></header>
+{% if user and user.staff %}
+<div class="staffbar"><div class="in">
+  <span class="lbl">Backend</span>
+  <a href="/admin" class="{{ 'on' if path == '/admin' }}">Dashboard</a>
+  <a href="/admin/orders" class="{{ 'on' if path.startswith('/admin/orders') }}">Orders</a>
+  <a href="/admin/builds" class="{{ 'on' if path.startswith('/admin/builds') }}">Builds &amp; QM</a>
+  {% if user.role == 'admin' %}
+  <a href="/admin/groups" class="{{ 'on' if path.startswith('/admin/groups') }}">Groups</a>
+  <a href="/admin/users" class="{{ 'on' if path.startswith('/admin/users') }}">Users</a>
+  <a href="/admin/prices" class="{{ 'on' if path == '/admin/prices' }}">Prices</a>
+  <a href="/admin/materials" class="{{ 'on' if path == '/admin/materials' }}">Materials &amp; finishes</a>
+  <a href="/admin/settings" class="{{ 'on' if path == '/admin/settings' }}">Settings</a>
+  <a href="/admin/popups" class="{{ 'on' if path == '/admin/popups' }}">Popups</a>
+  <a href="/admin/accounting" class="{{ 'on' if path == '/admin/accounting' }}">Accounting</a>
+  <a href="/admin/audit" class="{{ 'on' if path == '/admin/audit' }}">Audit log</a>
+  {% endif %}
+</div></div>
+{% endif %}
+<main id="main">
+{% if flash %}<div class="flash {{ 'bad' if flash[0] == 'bad' }}" role="status">{{ flash[1] }}</div>{% endif %}
+{% block main %}{% endblock %}
+</main>
+<footer class="bot"><div class="in">
+  <span>HP Jet Fusion 5600 print service · packed by knapsack 5.0</span>
+  <a href="/workflow">Our workflow</a><a href="/workload">Workload</a>
+  <span class="faint">Prices shown are placeholders until the service goes live.</span>
+</div></footer>
+{% for p in popups[:1] %}
+<div class="modal-back" id="popup" data-id="{{ p.id }}">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="popup-title">
+    <div class="kicker">Message from the print service</div>
+    <h2 id="popup-title">{{ p.title }}</h2>
+    <div class="body">{{ p.body }}</div>
+    <div class="foot"><span>Shown until {{ p.ends_at|d }}{% if popups|length > 1 %} · {{ popups|length - 1 }} more{% endif %}</span>
+      <button class="primary" id="popup-ok">Got it</button></div>
+  </div>
+</div>
+{% endfor %}
+<script src="/static/portal.js" type="module"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

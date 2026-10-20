@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}TWINT (mock){% endblock %}
+{% block main %}
+<div class="narrow card">
+<div class="kicker">Mock payment provider · development only</div>
+<h1>Pay with TWINT</h1>
+<p>Order <b>{{ st.order }}</b><br>Amount <b>{{ st.currency }} {{ '%.2f'|format(st.amount / 100) }}</b></p>
+<p class="muted">This page stands in for the provider's hosted payment page (Payrexx / Datatrans / Wallee). In production the customer scans the TWINT QR code there; the provider then confirms the payment with a webhook.</p>
+<form method="post" action="/pay/mock/{{ ref }}">{{ csrf_field(csrf) }}
+<button class="go" name="action" value="pay" id="mock-pay">Pay with TWINT (mock)</button>
+<button name="action" value="cancel">Cancel</button>
+<button class="link" name="action" value="fail">Simulate a failure</button>
+</form></div>
+{% endblock %}

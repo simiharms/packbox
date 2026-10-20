@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Groups · backend{% endblock %}
+{% block main %}
+<div class="row"><h1>Groups</h1><div class="auto"><a class="btn go" href="/admin/groups/0">New group</a></div></div>
+<p class="muted">Every customer belongs to a group: a startup, or an ETH Kostenstelle (one group per Kostenstelle).</p>
+<div class="scroll"><table><thead><tr><th>Name</th><th>Kind</th><th>Kostenstelle</th><th>Payment</th><th>Approval</th><th class="num">Members</th><th>Invite code</th><th>Status</th></tr></thead><tbody>
+{% for g in groups %}<tr class="{{ 'dim' if not g.active }}"><td><a href="/admin/groups/{{ g.id }}">{{ g.name }}</a></td><td>{{ 'ETH' if g.kind == 'eth' else 'Startup' }}</td><td class="mono">{{ g.cost_center or '–' }}</td><td>{{ g.payment_method }}</td><td>{{ 'yes' if g.approval_required and g.payment_method == 'kostenstelle' else '–' }}</td>
+<td class="num">{{ g.members|length }}</td><td class="mono">{{ g.invite_code }}</td><td>{% if g.active %}<span class="chip ok">active</span>{% else %}<span class="chip bad">deactivated</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

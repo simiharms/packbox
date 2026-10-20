@@ -1,0 +1,53 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, timeline, sug_list %}
+{% block title %}Order {{ o.number }}{% endblock %}
+{% block main %}
+<div class="kicker">Order</div>
+<div class="row"><h1>{{ o.number }}</h1><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }}</div></div>
+{% if o.status not in ['rejected', 'cancelled'] %}{{ timeline(o) }}{% else %}<div class="note bad">{{ STATE[o.status] }}{% if o.rejected_reason %}: {{ o.rejected_reason }}{% endif %}</div>{% endif %}
+
+<div class="grid2">
+<div class="card">
+  <h2>Payment</h2>
+  {% if o.payment_method == 'twint' %}
+    {% if o.payment_status in ['pending', 'failed'] and o.status not in ['rejected','cancelled'] %}
+      <p>Please pay <b>CHF {{ o.totals.gross|chf }}</b> with TWINT. The order is packed once the payment is confirmed.</p>
+      {% if o.user_id == user.id %}<form method="post" action="/orders/{{ o.id }}/pay">{{ csrf_field(csrf) }}<button class="go" id="pay-twint">Pay with TWINT</button></form>{% endif %}
+    {% elif o.payment_status == 'paid' %}<p>Paid with TWINT on {{ o.paid_at|dt }}.</p>{% endif %}
+  {% else %}
+    <p>Charged to Kostenstelle <b>{{ o.cost_center }}</b> ({{ o.group.name if o.group }}).</p>
+    {% if o.payment_status == 'awaiting_approval' %}<div class="note warn">Waiting for the approval of your group admin.</div>
+      {% if can_approve %}<form method="post" action="/approvals/{{ o.id }}" class="row">{{ csrf_field(csrf) }}<div><label for="rr">Reason (for a rejection)</label><input id="rr" name="reason" type="text"></div><div class="auto"><button class="go" name="action" value="approve">Approve</button> <button class="danger" name="action" value="reject">Reject</button></div></form>{% endif %}
+    {% elif o.payment_status == 'approved' %}<p>Approved by {{ o.approver.name if o.approver }} on {{ o.approved_at|dt }}.</p>{% endif %}
+  {% endif %}
+  <table>
+  {% for ln in o.totals.lines %}<tr><td>{{ ln.name }} × {{ ln.qty }}</td><td class="num">{{ ln.total|chf }}</td></tr>{% endfor %}
+  <tr><td>Order fee</td><td class="num">{{ o.totals.order_fee|chf }}</td></tr>
+  {% if o.totals.vat %}<tr><td>VAT {{ '%.1f'|format(o.totals.vat_rate * 100) }} %</td><td class="num">{{ o.totals.vat|chf }}</td></tr>{% endif %}
+  <tr><th>Total {{ o.totals.currency }}</th><th class="num">{{ o.totals.gross|chf }}</th></tr></table>
+  {% if o.totals.placeholder %}<p><span class="placeholder-note">Placeholder prices</span></p>{% endif %}
+</div>
+<div class="card">
+  <h2>Dates</h2>
+  <table><tr><th>Placed</th><td>{{ o.placed_at|dt }}</td></tr><tr><th>Due</th><td>{{ o.due_date|d }}{% if o.desired_date %} (you asked for {{ o.desired_date|d }}){% endif %}</td></tr>
+  {% if o.ready_at %}<tr><th>Ready</th><td>{{ o.ready_at|dt }}</td></tr>{% endif %}{% if o.shipped_at %}<tr><th>Shipped</th><td>{{ o.shipped_at|dt }}</td></tr>{% endif %}</table>
+  {% if o.report_path %}<p><a class="btn primary" href="/orders/{{ o.id }}/report.pdf">Download the QM report (PDF)</a></p>{% endif %}
+  {% if o.comment %}<p class="muted">Your comment: {{ o.comment }}</p>{% endif %}
+  {% if o.status in ['received','checked'] and o.user_id == user.id %}
+  <form method="post" action="/orders/{{ o.id }}/cancel">{{ csrf_field(csrf) }}<button class="danger small">Cancel this order</button></form>{% endif %}
+</div></div>
+
+<h2>Items</h2>
+{% for it in o.items %}
+<div class="card">
+  <div class="row"><div><h3>{{ it.pos }}. {{ it.name }}</h3><p class="muted">Part id <code>{{ it.part_id }}</code> · {{ it.material }} · {{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothing') or 'no finish' }} · {{ it.qty }} pcs · {{ '%.1f'|format(it.volume_cm3) }} cm³ each</p></div>
+  <div class="auto">{{ status_chip(it.status, STATE) }}{% if it.qm_status != 'open' %} <span class="chip {{ 'ok' if it.qm_status == 'pass' else 'bad' }}">QM {{ it.qm_status }}</span>{% endif %}</div></div>
+  {% set placed = it.copies|selectattr('placed')|list %}
+  {% if placed %}<p class="muted">In build{{ 's' if placed|map(attribute='build_id')|unique|list|length > 1 }}: {% for c in placed %}{{ c.build.number }} (copy {{ c.copy_no }}, {{ BUILD[c.build.status] }}){{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+  <details class="sug"><summary>Design suggestions and print risks for {{ it.material }}{% for f in it.finishes %} + {{ f|replace('_',' ') }}{% endfor %}</summary>
+  {{ sug_list(item_sugs(it)) }}
+  </details>
+</div>
+{% endfor %}
+<h2>History</h2>
+<ul class="events">{% for e in events %}<li><time>{{ e.created_at|dt }}</time><span>{{ e.action|replace('order.','')|replace('.',' ')|replace('_',' ') }}{% if e.detail.new %}: {{ STATE.get(e.detail.new, e.detail.new) }}{% endif %}{% if e.detail.reason %} – {{ e.detail.reason }}{% endif %}</span></li>{% endfor %}</ul>
+{% endblock %}

@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip %}
+{% block title %}Orders{% endblock %}
+{% block main %}
+<div class="row"><h1>{{ 'Orders of your group' if user.is_group_admin else 'Your orders' }}</h1><div class="auto"><a class="btn go" href="/orders/new">New order</a></div></div>
+{% if not orders %}<div class="card"><p>No orders yet. <a href="/orders/new">Upload your first parts.</a></p></div>{% else %}
+<div class="scroll"><table>
+<thead><tr><th>Order</th><th>Placed</th><th>By</th><th>Items</th><th>Status</th><th>Payment</th><th class="num">Total</th><th>Due</th></tr></thead><tbody>
+{% for o in orders %}<tr><td><a href="/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.placed_at|d }}</td><td>{{ o.user.name }}</td>
+<td>{{ o.items|length }} · {{ o.items|map(attribute='material')|unique|join(', ') }}</td><td>{{ status_chip(o.status, STATE) }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td>
+<td class="num">{{ o.totals.currency }} {{ o.totals.gross|chf }}</td><td>{{ o.due_date|d }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+{% endblock %}

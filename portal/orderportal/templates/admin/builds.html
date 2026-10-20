@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field, build_chip %}
+{% block title %}Builds · backend{% endblock %}
+{% block main %}
+<h1>Builds and queue</h1>
+<div class="grid2">
+{% for m, q in queues.items() %}{% set vol = q|map('first')|map(attribute='volume_cm3')|list %}
+<div class="card"><div class="kicker">{{ m }} queue</div>
+{% set ns = namespace(v=0, n=0) %}{% for it, cs in q %}{% set ns.v = ns.v + it.volume_cm3 * cs|length %}{% set ns.n = ns.n + cs|length %}{% endfor %}
+<h2>{{ ns.n }} copies · {{ '%.0f'|format(ns.v) }} cm³</h2>
+<label for="f{{ m }}">Towards the fill target ({{ '%.0f'|format(pk.fill_target * vb) }} cm³ = {{ '%.0f'|format(pk.fill_target * 100) }} % of the box)</label>
+<meter id="f{{ m }}" min="0" max="1" value="{{ [ns.v / (pk.fill_target * vb), 1]|min }}"></meter>
+<table><tbody>{% for it, cs in q[:8] %}<tr><td><a href="/admin/orders/{{ it.order_id }}">{{ it.part_id }}</a></td><td>{{ it.name|truncate(28) }}</td><td class="num">{{ cs|length }}×</td><td>due {{ it.order.due_date|d }}</td></tr>{% endfor %}</tbody></table>
+{% if q|length > 8 %}<p class="muted">… and {{ q|length - 8 }} more items</p>{% endif %}
+<form method="post" action="/admin/builds/plan" class="row">{{ csrf_field(csrf) }}<input type="hidden" name="material" value="{{ m }}">
+<div class="auto"><button name="force" value="" title="propose a build only when full or due">Plan if full or due</button></div>
+<div class="auto"><button class="go" name="force" value="1" {{ 'disabled' if not q }}>Plan a {{ m }} build now</button></div></form>
+</div>{% endfor %}
+</div>
+<h2>Builds</h2>
+<p>{% for s in ['', 'packing','review','released','printing','cooling','post_processing','qm','done','failed'] %}<a class="btn small {{ 'primary' if s == status }}" href="/admin/builds{{ '?status=' ~ s if s }}">{{ BUILD.get(s, 'all') }}</a> {% endfor %}</p>
+<div class="scroll"><table><thead><tr><th>Build</th><th>Material</th><th>Status</th><th>Reason</th><th class="num">Copies</th><th class="num">Height</th><th class="num">Density</th><th>Created</th></tr></thead><tbody>
+{% for b in builds %}<tr><td><a href="/admin/builds/{{ b.id }}">{{ b.number }}</a></td><td>{{ b.material }}</td><td>{{ build_chip(b.status, BUILD) }}</td><td>{{ b.reason }}</td><td class="num">{{ b.n_copies }}</td><td class="num">{{ '%.0f'|format(b.height_mm) }} mm</td><td class="num">{{ '%.1f'|format(b.density * 100) }} %</td><td>{{ b.created_at|dt }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

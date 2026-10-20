@@ -1,0 +1,19 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Register{% endblock %}
+{% block main %}
+<div class="narrow card">
+<h1>Create an account</h1>
+<p class="muted">Every account belongs to a group: a startup or an ETH Kostenstelle. Enter your group's invite code if you have one; otherwise we add you to your group.</p>
+{% if error %}<div class="note bad" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/register">
+  {{ csrf_field(csrf) }}
+  <div class="field"><label for="name">Name</label><input id="name" type="text" name="name" value="{{ form.name }}" autocomplete="name" required></div>
+  <div class="field"><label for="email">Email</label><input id="email" type="email" name="email" value="{{ form.email }}" autocomplete="email" required></div>
+  <div class="field"><label for="password">Password (at least 10 characters)</label><input id="password" type="password" name="password" autocomplete="new-password" minlength="10" required></div>
+  <div class="field"><label for="password2">Password again</label><input id="password2" type="password" name="password2" autocomplete="new-password" minlength="10" required></div>
+  <div class="field"><label for="code">Group invite code (optional)</label><input id="code" type="text" name="code" value="{{ invite or form.code }}" autocomplete="off"></div>
+  <div class="field"><label class="check"><input type="checkbox" name="accept" value="1" required> I accept the terms of the print service (uploads are used to quote, pack and print my order).</label></div>
+  <button class="primary">Create account</button>
+</form>
+</div>
+{% endblock %}

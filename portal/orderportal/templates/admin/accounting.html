@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Accounting · backend{% endblock %}
+{% block main %}
+<h1>Kostenstelle accounting</h1>
+<p class="muted">Approved Kostenstelle orders that became ready in the month - the CSV for ETH internal accounting (UTF-8, ";" separated). No ETH interface is used: hand the file to accounting.</p>
+<form method="get" class="row"><div><label for="m">Month</label><input id="m" name="month" type="text" value="{{ month }}" pattern="[0-9]{4}-[0-9]{2}"></div><div class="auto"><button>Show</button></div></form>
+<table><thead><tr><th>Order</th><th>Ready</th><th>Kostenstelle</th><th>Group</th><th>Orderer</th><th>Approved by</th><th class="num">Net CHF</th><th>Exported</th></tr></thead><tbody>
+{% for o in rows %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.ready_at|d }}</td><td class="mono">{{ o.cost_center }}</td><td>{{ o.group.name }}</td><td>{{ o.user.name }}</td><td>{{ o.approver.name if o.approver }}</td><td class="num">{{ o.totals.net|chf }}</td><td>{{ o.accounting_exported_at|d if o.accounting_exported_at else '–' }}</td></tr>{% endfor %}
+<tr><th colspan="6">{{ rows|length }} orders</th><th class="num">{{ total|chf }}</th><th></th></tr></tbody></table>
+<form method="post" action="/admin/accounting/export">{{ csrf_field(csrf) }}<input type="hidden" name="month" value="{{ month }}"><p><button class="primary" {{ 'disabled' if not rows }}>Download CSV and mark as exported</button></p></form>
+{% endblock %}

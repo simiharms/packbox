@@ -1,0 +1,28 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}{{ g.name if g else 'New group' }} · backend{% endblock %}
+{% block main %}
+<div class="kicker">Group</div><h1>{{ g.name if g else 'New group' }}</h1>
+<div class="grid2">
+<form class="card" method="post" action="/admin/groups/{{ g.id if g else 0 }}">{{ csrf_field(csrf) }}
+<div class="field"><label for="name">Name</label><input id="name" name="name" type="text" value="{{ g.name if g }}" required></div>
+<div class="row"><div><label for="kind">Kind</label><select id="kind" name="kind"><option value="startup" {{ 'selected' if g and g.kind == 'startup' }}>Startup</option><option value="eth" {{ 'selected' if g and g.kind == 'eth' }}>ETH Kostenstelle</option></select></div>
+<div><label for="cc">Kostenstelle number</label><input id="cc" name="cost_center" type="text" value="{{ g.cost_center or '' if g }}"></div></div>
+<div class="row"><div><label for="pm">Payment</label><select id="pm" name="payment_method"><option value="">by kind (ETH: Kostenstelle, startup: TWINT)</option><option value="kostenstelle" {{ 'selected' if g and g.payment_method == 'kostenstelle' }}>Kostenstelle</option><option value="twint" {{ 'selected' if g and g.payment_method == 'twint' }}>TWINT</option></select></div>
+<div><label class="check"><input type="checkbox" name="approval_required" value="1" {{ 'checked' if not g or g.approval_required }}> Orders need the group admin's approval</label></div></div>
+<div class="row"><div><label for="bn">Billing name</label><input id="bn" name="billing_name" type="text" value="{{ g.billing_name if g }}"></div><div><label for="be">Billing email</label><input id="be" name="billing_email" type="email" value="{{ g.billing_email if g }}"></div></div>
+<div class="field"><label for="ba">Billing address</label><textarea id="ba" name="billing_address">{{ g.billing_address if g }}</textarea></div>
+<div class="field"><label for="no">Notes</label><textarea id="no" name="notes">{{ g.notes if g }}</textarea></div>
+{% if g %}<div class="field"><label class="check"><input type="checkbox" name="active" value="1" {{ 'checked' if g.active }}> Active (a deactivated group cannot place orders; nothing is deleted)</label></div>{% endif %}
+<button class="primary">Save group</button></form>
+{% if g %}
+<div class="card"><h2>Members</h2>
+<p>Invite code <code>{{ g.invite_code }}</code></p>
+<form method="post" action="/admin/groups/{{ g.id }}/members" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="user_id" value="{{ user.id }}"><button class="small" name="action" value="new_code">New invite code</button></form>
+<table><tbody>{% for m in g.members %}<tr><td>{{ m.user.name }}<br><small class="muted">{{ m.user.email }}</small></td><td>{% if m.is_group_admin %}<span class="chip info">group admin</span>{% endif %}</td>
+<td><form method="post" action="/admin/groups/{{ g.id }}/members">{{ csrf_field(csrf) }}<input type="hidden" name="user_id" value="{{ m.user_id }}">
+<button class="small" name="action" value="{{ 'admin_off' if m.is_group_admin else 'admin_on' }}">{{ 'Remove admin' if m.is_group_admin else 'Make group admin' }}</button>
+<button class="small danger" name="action" value="remove">Remove</button></form></td></tr>{% endfor %}</tbody></table>
+{% if free %}<form method="post" action="/admin/groups/{{ g.id }}/members" class="row">{{ csrf_field(csrf) }}<div><label for="add">Add a customer without a group</label><select id="add" name="user_id">{% for u in free %}<option value="{{ u.id }}">{{ u.name }} ({{ u.email }})</option>{% endfor %}</select></div><div class="auto"><button name="action" value="add">Add</button></div></form>{% endif %}
+</div>{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,40 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, timeline, sug_list %}
+{% block title %}{{ o.number }} · backend{% endblock %}
+{% block main %}
+<div class="kicker">Order · backend</div>
+<div class="row"><h1>{{ o.number }}</h1><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }}</div></div>
+{{ timeline(o) }}
+<div class="grid2">
+<div class="card"><h2>Customer</h2>
+<table><tr><th>Name</th><td>{{ o.user.name }} &lt;{{ o.user.email }}&gt;</td></tr><tr><th>Group</th><td>{% if o.group %}<a href="/admin/groups/{{ o.group.id }}">{{ o.group.name }}</a>{% endif %}</td></tr>
+<tr><th>Payment</th><td>{{ o.payment_method }}{% if o.cost_center %} · Kostenstelle {{ o.cost_center }}{% endif %}</td></tr>
+<tr><th>Total</th><td>net CHF {{ o.totals.net|chf }} · gross {{ o.totals.gross|chf }}</td></tr>
+<tr><th>Due</th><td>{{ o.due_date|d }}</td></tr><tr><th>Comment</th><td>{{ o.comment or '–' }}</td></tr>
+<tr><th>Check</th><td>{{ o.check_notes or '–' }}</td></tr></table></div>
+<div class="card"><h2>Actions</h2>
+<form method="post" action="/admin/orders/{{ o.id }}/action">{{ csrf_field(csrf) }}
+<div class="field"><label for="note">Note / reason</label><input id="note" name="note" type="text"></div>
+<div class="row">
+{% if o.status == 'received' %}<div class="auto"><button class="go" name="action" value="check">Mark checked</button></div><div class="auto"><button class="danger" name="action" value="reject">Reject</button></div>{% endif %}
+{% if o.status == 'qm' %}<div class="auto"><button class="go" name="action" value="qm_done">QM passed → ready, send report</button></div>{% endif %}
+{% if o.status == 'ready' %}<div class="auto"><button class="go" name="action" value="ship">Mark shipped / picked up</button></div>{% endif %}
+{% if o.status in ['ready','shipped'] %}<div class="auto"><button name="action" value="report">Make the report again</button></div>{% endif %}
+{% if o.status in ['received','checked','queued'] %}<div class="auto"><button class="danger" name="action" value="cancel">Cancel order</button></div>{% endif %}
+{% if user.role == 'admin' and o.payment_method == 'twint' and o.payment_status in ['pending','failed'] %}<div class="auto"><button name="action" value="mark_paid">Mark paid (manual)</button></div>{% endif %}
+</div></form>
+{% if o.report_path %}<p><a href="/orders/{{ o.id }}/report.pdf">QM report (PDF)</a>{% if o.report_sent_at %} · emailed {{ o.report_sent_at|dt }}{% endif %}</p>{% endif %}
+</div></div>
+<h2>Items</h2>
+<div class="scroll"><table><thead><tr><th>#</th><th>Part id</th><th>File</th><th>Material / finish</th><th class="num">Qty</th><th>Goal</th><th>Copies</th><th>Status</th><th>QM</th></tr></thead><tbody>
+{% for it in o.items %}<tr><td>{{ it.pos }}</td><td class="mono">{{ it.part_id }}</td><td><a href="/admin/uploads/{{ it.upload_id }}/file">{{ it.upload.original_name }}</a>{% if it.upload.parts|length > 1 %} (part {{ it.part_index + 1 }}){% endif %}</td>
+<td>{{ it.material }} {{ it.finishes|join('+') }}</td><td class="num">{{ it.qty }}</td><td>{{ it.goal }}{{ ' · holes critical' if it.holes_critical }}{{ ' · grouped' if it.grouped }}</td>
+<td>{% for c in it.copies %}{% if c.placed %}<a href="/admin/builds/{{ c.build_id }}">{{ c.build.number }}</a>#{{ c.copy_no }} {% endif %}{% endfor %}</td><td>{{ status_chip(it.status, STATE) }}</td><td>{{ it.qm_status }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% for it in o.items %}{% set sug = it.analysis.suggestions or {} %}
+<details class="sug"><summary>Item {{ it.pos }}: analysis and suggestions</summary>
+<p class="muted">{{ it.analysis.dims|join(' × ') }} mm · {{ it.analysis.volume_cm3 }} cm³ · classes {{ it.analysis.classes|join(', ') or '–' }} · {{ it.analysis.triangles }} triangles · {{ 'B-rep' if it.analysis.brep else 'mesh' }}{{ ' · not watertight' if not it.analysis.watertight }}</p>
+{{ sug_list(item_sugs(it, True)) }}</details>
+{% endfor %}
+<h2>History</h2>
+<ul class="events">{% for e in events %}<li><time>{{ e.created_at|dt }}</time><span>{{ e.action }}{% if e.user %} · {{ e.user.name }}{% endif %} <span class="muted mono">{{ e.detail|tojson|truncate(160) }}</span></span></li>{% endfor %}</ul>
+{% endblock %}

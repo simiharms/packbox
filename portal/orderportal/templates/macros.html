@@ -1,0 +1,24 @@
+{% macro status_chip(s, STATE) -%}
+{%- set cls = {'ready':'ok','shipped':'ok','rejected':'bad','cancelled':'bad','received':'info','checked':'info','queued':'info'}.get(s, 'warn') -%}
+<span class="chip {{ cls }}">{{ STATE.get(s, s) }}</span>
+{%- endmacro %}
+{% macro pay_chip(s, PAYMENT) -%}
+{%- set cls = {'paid':'ok','approved':'ok','rejected':'bad','failed':'bad','pending':'warn','awaiting_approval':'warn'}.get(s, '') -%}
+<span class="chip {{ cls }}">{{ PAYMENT.get(s, s) }}</span>
+{%- endmacro %}
+{% macro build_chip(s, BUILD) -%}
+{%- set cls = {'done':'ok','failed':'bad','cancelled':'bad','review':'warn','packing':'info'}.get(s, 'info') -%}
+<span class="chip {{ cls }}">{{ BUILD.get(s, s) }}</span>
+{%- endmacro %}
+{% macro csrf_field(csrf) %}<input type="hidden" name="csrf_token" value="{{ csrf }}">{% endmacro %}
+{% macro timeline(o) -%}
+{%- set order = ['received','checked','queued','packed','printing','cooling','post_processing','qm','ready','shipped'] -%}
+{%- set idx = order.index(o.status) if o.status in order else -1 -%}
+<ol class="steps" aria-label="Order progress">
+{% for s in order %}<li class="{{ 'done' if loop.index0 < idx }}{{ ' now' if loop.index0 == idx }}">{{ {'received':'Received','checked':'Checked','queued':'Queued','packed':'Packed','printing':'Printing','cooling':'Cooling / unpacking','post_processing':'Post-processing','qm':'QM','ready':'Ready','shipped':'Shipped'}[s] }}</li>{% endfor %}
+</ol>
+{%- endmacro %}
+{% macro sug_list(rows) %}
+<ul class="sugs">{% for r in rows %}<li class="{{ r.severity }}"><span class="t">{{ r.title }}</span>{% if r.severity == 'block' %} <span class="chip bad">needs a manual check</span>{% endif %}
+ — {{ r.what }}<span class="fix">{{ r.fix }}</span><span class="src">{{ r.rule }}{% if r.rule %} · {% endif %}{{ r.source }}{% if r.basis != 'HP' %} ({{ r.basis }}){% endif %}</span></li>{% endfor %}</ul>
+{% endmacro %}
