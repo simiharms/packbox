@@ -202,13 +202,13 @@ def run(portal, log=print):
         production.create_job(db, "TPU", picks(db, "cup"), op, planned_start=day(1, 13, 0), notify=True)
         db.commit()
         jobs = {"j1": j1.id, "j2": j2.id, "j3": j3.id, "j4": j4.id}
-    W.drain(kinds=["report", "email"])
     with P.Session() as db:
-        backdate(db, oid, jobs)
+        backdate(db, oid, jobs)                              # before the QM reports are written: their dates
         for u in db.scalars(select(User)).all():             # the tutorial offer: only for the newest demo customer
             if u.email != "clara@alpine.example.org":
                 u.tutorial_done_at = now()
         db.commit()
+    W.drain(kinds=["report", "email"])
     log("seed: done. Logins (password for customers: %s, for staff: %s):" % (PASSWORD, STAFF_PASSWORD))
     for e in ("admin@print.example.org (admin)", "operator@print.example.org (operator)",
               "olga@print.example.org (operator)", "anna@pdl.example.org (ETH group admin)", "ben@pdl.example.org",

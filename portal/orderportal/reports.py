@@ -101,12 +101,13 @@ def make_report(portal, order_id) -> Path:
                     continue
                 for k, label in item_steps(it):
                     d = (it.steps or {}).get(k) or {}
+                    from .app import fmt_stamp
                     steps.append(dict(i=f"{it.pos} · {it.name}"[:44], s=label,
-                                      w=(d.get("at", "")[:16].replace("T", " ") + (f" · {d.get('by')}" if d else "")) or "-"))
+                                      w=fmt_stamp(d, f="%d.%m.%Y %H:%M") or "-"))
             if steps:
                 doc.need(20)
                 doc.cur.h2("Finishing steps")
-                kr.table(doc, [kr._Col("i", "Item", 70), kr._Col("s", "Step", 50), kr._Col("w", "Done (UTC) · by", 60)],
+                kr.table(doc, [kr._Col("i", "Item", 70), kr._Col("s", "Step", 50), kr._Col("w", "Done · by", 60)],
                          steps)
             adv = [anonymise(a, o) for a in (S.get("advice") or []) if not a.startswith("Environment")][:5]
             if adv:

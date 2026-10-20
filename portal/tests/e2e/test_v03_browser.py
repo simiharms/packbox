@@ -7,6 +7,7 @@ nothing covers the page, the simulated order appears).
 """
 from __future__ import annotations
 
+import re
 import sys
 import time
 from pathlib import Path
@@ -131,7 +132,7 @@ def test_upload_and_order(demo, gl, width):
         assert until(lambda: "✓" in page.inner_text("#ks-msg"), 20)
         assert until(lambda: page.locator("#place").is_enabled(), 20)
         page.click("#place")
-        page.wait_for_url("**/orders/*")
+        page.wait_for_url(re.compile(r"/orders/\d+$"))                    # the new order's page
         assert until(lambda: page.locator(".pv.ready").count() == 3, 60)
         assert "Accepted" in page.inner_text("main")
         # Remove all
