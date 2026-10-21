@@ -20,7 +20,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import or_, select
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import security as sec
+from . import __version__, security as sec
 from .context import Portal
 from .models import (BUILD_LABELS, PAYMENT_LABELS, STATE_LABELS, Popup, PopupSeen, Session, User, now)
 
@@ -106,6 +106,15 @@ def load_session(request, db):
 
 
 # ------------------------------------------------------------------ middleware
+def csp(cfg, frame_src=None):
+    """the Content-Security-Policy of the portal's pages (frame_src: the knapsack page embeds knapsack's app)"""
+    return ("default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; "
+            "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+            + (" https://*.payrexx.com" if cfg.payment_provider == "payrexx" else "") + "; "
+            + (f"frame-src {frame_src}; " if frame_src else "")
+            + "frame-ancestors 'none'")
+
+
 class Headers(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         cfg = request.app.state.portal.cfg
@@ -116,11 +125,7 @@ class Headers(BaseHTTPMiddleware):
             resp.set_cookie(ANON_CSRF, request.state.anon_csrf, httponly=True, samesite="strict",
                             secure=cfg.secure_cookies, path="/")
         h = resp.headers
-        h.setdefault("Content-Security-Policy",
-                     "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; "
-                     "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
-                     + (" https://*.payrexx.com" if cfg.payment_provider == "payrexx" else "") + "; "
-                     "frame-ancestors 'none'")
+        h.setdefault("Content-Security-Policy", csp(cfg))
         h.setdefault("X-Frame-Options", "DENY")
         h.setdefault("X-Content-Type-Options", "nosniff")
         h.setdefault("Referrer-Policy", "same-origin")
@@ -219,7 +224,8 @@ def render(ctx: Ctx, name, code=200, **kw):
     except Exception:
         nxt = None
     data = dict(request=ctx.request, user=ctx.user, csrf=ctx.csrf, flash=fl, cfg=ctx.portal.cfg, next_print=nxt,
-                popups=active_popups(ctx.db, ctx.user) if ctx.user and ctx.request.url.path != "/tutorial" else [],
+                popups=active_popups(ctx.db, ctx.user) if ctx.user and ctx.request.url.path != "/tutorial"
+                and ctx.request.query_params.get("tour") != "1" else [],            # no popup over a tour
                 STATE=STATE_LABELS,
                 PAYMENT=PAYMENT_LABELS, BUILD=BUILD_LABELS, path=ctx.request.url.path)
     data.update(kw)
@@ -298,6 +304,7 @@ def create_app(portal: Portal | None = None, start_worker=None):
     tpl.env.filters["local"] = local
     tpl.env.filters["stamp"] = fmt_stamp
     tpl.env.globals["now"] = now
+    tpl.env.globals["version"] = __version__
     tpl.env.globals["item_sugs"] = item_sugs
     app.state.templates = tpl
     app.add_middleware(Headers)
@@ -335,9 +342,10 @@ def create_app(portal: Portal | None = None, start_worker=None):
     async def _redirect(request: Request, ex: Redirect):
         return RedirectResponse(ex.url, status_code=303)
 
-    from . import web_auth, web_customer, web_admin
+    from . import web_auth, web_customer, web_admin, web_knapsack
     app.include_router(web_auth.router)
     app.include_router(web_customer.router)
+    app.include_router(web_knapsack.router)
     app.include_router(web_admin.router)
 
     @app.get("/favicon.ico", include_in_schema=False)
@@ -346,6 +354,22 @@ def create_app(portal: Portal | None = None, start_worker=None):
 
     @app.get("/healthz")
     def healthz():
+        """run_portal.py asks it whether the program on its port is an order portal (and which)"""
+        return {"ok": True, "app": "order-portal", "version": __version__,
+                "control": bool(getattr(app.state, "control_token", None))}
+
+    @app.post("/api/control/shutdown", include_in_schema=False)
+    def control_shutdown(request: Request):
+        """a newer start (run_portal.py) stops this portal: only from this computer, with the token run_portal.py
+        wrote to the data folder (portal.pid, readable by this user only)"""
+        tok = getattr(app.state, "control_token", None)
+        server = getattr(app.state, "server", None)
+        host = request.client.host if request.client else ""
+        if not tok or server is None or host not in ("127.0.0.1", "::1") \
+                or not sec.same(request.headers.get("x-portal-control", ""), tok):
+            raise HTTPError(404, "not found")
+        log.warning("stopped by a newer start of the portal")
+        server.should_exit = True
         return {"ok": True}
 
     mode = portal.cfg.worker if start_worker is None else ("thread" if start_worker else "off")

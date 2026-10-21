@@ -1,19 +1,25 @@
 # knapsack order portal
 
-**Version 0.3** (2026-10-21): the operator's overview (orders and parts per process step, a board, open orders on
-top and the history below), print jobs made by hand with every step stamped (who, when), the **Plan print** page
-for netfabb (zip download, the print job, parts that did not fit moved into the next job with an email to the
-customer), and fixes for uploading, the tutorial and the overlapping buttons. **knapsack's packing is not
-integrated** for now (the owner's decision) - see [SPEC.md, section 17](SPEC.md#17-version-03--the-owners-review-of-v02-2026-10-21).
-Version 0.2: [section 16](SPEC.md#16-version-02--the-owners-requests-of-2026-10-20). Security and going live:
+**Version 0.4** (2026-10-21): **knapsack 5 is back, under the operator's control** - the backend's **knapsack** page
+pulls the waiting orders you choose into knapsack's own app (unchanged, embedded in the page), you pack there as in
+knapsack 5, and you take the result over as a print job (parts that did not fit wait or go into the next print job,
+with an email to their customers). The portal never packs by itself. A build is **worth printing** when its parts
+fill **half the build height at 5 % packing density** (1025 cm³ in the 5600's build unit) - the meters, knapsack's
+result and Production say so - and so is a build with an order **due within 2 days** (orders are due **7 days** after
+they are placed; flagged orders say "print now"). The customer's QM report shows **where their parts were in the build
+unit - only their parts**, never the other customers'. **Guided tours** on every backend page (one leads to the next)
+and on the customer's main pages. A start no longer fails with *"[Errno 48] address already in use"* (below). See
+[SPEC.md, section 18](SPEC.md#18-version-04--knapsack-under-the-operators-control-2026-10-21), which also has the
+review of every request of the session. Version 0.3: [section 17](SPEC.md#17-version-03--the-owners-review-of-v02-2026-10-21),
+0.2: [section 16](SPEC.md#16-version-02--the-owners-requests-of-2026-10-20). Security and going live:
 **[SECURITY.md](SECURITY.md)**.
 
 A web order management system for our HP Multi Jet Fusion 5600 print service, in the knapsack 5.0 repository.
 Customers upload STEP / STL / 3MF files, get design feedback (knapsack's rule book, used read-only, with knapsack
 unchanged), a quote, and pay by ETH Kostenstelle (checked against ETH's list) or TWINT. Accepted orders wait for
-print. When enough parts justify a build, an operator ticks them on Plan print, downloads them for netfabb, makes
-the print job and takes it through printing, cooling, post-processing and QM, and the customer gets a QM report.
-The full specification, with every decision you can overrule, is in **[SPEC.md](SPEC.md)**.
+print. When enough parts justify a build, an operator pulls them into knapsack (or downloads them for netfabb), packs
+them, makes the print job and takes it through printing, cooling, post-processing and QM, and the customer gets a QM
+report. The full specification, with every decision you can overrule, is in **[SPEC.md](SPEC.md)**.
 
 ## Start (one command)
 
@@ -30,10 +36,25 @@ printing, two planned, with two parts that did not fit moved into the next job),
 popup. Creating it takes about 30 seconds.
 
 Manual start: `python portal/run_portal.py` (options: `--port`, `--host`, `--no-seed`, `--seed-only`,
-`--no-browser`).
+`--no-browser`, `--no-knapsack`, `--keep-old`, `--stop`).
 
-**Updating from 0.2:** the portal changes its database on start (new columns; v0.2 builds in review / released become
-planned print jobs, unfinished packings are cancelled). To start fresh with the new demo data, delete `portal/data`.
+**"[Errno 48] error while attempting to bind on address ('127.0.0.1', 8770): address already in use"** (macOS; 98 on
+Linux, 10048 on Windows) meant that another program already listened on port 8770 - nearly always the portal of an
+earlier start, still running in its Terminal window (closing the browser tab does not stop it). Since 0.4 a start
+handles it: an order portal on the port (any version) is stopped and the new one takes its place, so the version in
+the folder you started is the one that opens; another program keeps its port and the portal uses the next free one
+(it says which). To stop the portal: press Ctrl+C in its window, close the window, or double-click
+`stop_portal.command` (Windows `stop_portal.bat`; or `python portal/run_portal.py --stop`). In production
+(`PORTAL_ENV=production`) nothing is stopped: the next free port is used.
+
+**knapsack next to the portal.** The start also starts knapsack's app (knapsack 5, unchanged: its own work folder
+`portal/data/knapsack`, its usual learning folder) on http://127.0.0.1:8765, for the backend's knapsack page - or
+uses a knapsack that runs already (started with `start_knapsack`, for example). It stops with the portal. Without
+it: `--no-knapsack` or `PORTAL_KNAPSACK=off`; the page can start it later.
+
+**Updating from 0.3:** nothing to do (the database gets the new settings on start). From 0.2: the portal changes its
+database on start (new columns; v0.2 builds in review / released become planned print jobs, unfinished packings are
+cancelled). To start fresh with the new demo data, delete `portal/data`.
 
 **Demo logins.** Customers use the password `demo-portal-2026`, staff use `demo-staff-2026!`. The demo addresses
 are on example.org, which only the development default allows. Demo customers are offered the tutorial once.
@@ -41,7 +62,7 @@ are on example.org, which only the development default allows. Demo customers ar
 | login | role |
 |---|---|
 | `admin@print.example.org` | admin (everything) |
-| `operator@print.example.org`, `olga@print.example.org` | operators (orders, Plan print, print jobs, QM) |
+| `operator@print.example.org`, `olga@print.example.org` | operators (orders, Plan print, knapsack, print jobs, QM) |
 | `anna@pdl.example.org` | group admin of an ETH Kostenstelle group (approvals) |
 | `ben@pdl.example.org`, `eva@space.example.org` | ETH members (Kostenstelle) |
 | `clara@alpine.example.org`, `dana@flexgrip.example.org` | startups (TWINT, mock provider) |
@@ -61,31 +82,50 @@ are found there. The data folder is `portal/data`; delete it to start over.
     print service, QM report.
   * **QM reports**, and **Approvals** (only for groups in group-admin mode).
   * **Workload:** waiting parts, print jobs and estimated lead time per material.
-  * **Our workflow ▸ Production site tour (3D)** and **▸ Tutorial: how to order**.
+  * **Our workflow ▸ Production site tour (3D)** and **▸ Tutorial: how to order** (also on the home page).
   * The account page, and the **countdown to the next print** in the menu.
+  * **? Tour of this page** on the home page, Orders, an order, New order and the Design check.
 * Backend (`/admin`), the bar under the menu:
+  * Every page has **? Tour of this page**; the tours of Production, Orders, Plan print, knapsack and Print jobs lead
+    from one to the next (start at Production).
   * **Production:** the process banner (orders, parts and print jobs per step - a step is a link to its orders),
-    *Needs you*, *Waiting for print* per material with a fill meter, the print jobs in progress, the board of open
-    orders, *Assigned to me*, the background jobs.
+    *Needs you* (with "a build is worth printing" and "print now" for orders due within 2 days), *Waiting for print*
+    per material with a meter towards a build worth printing and the flagged orders, the print jobs in progress, the
+    board of open orders (flags: unread, due in 2 days, overdue, split), *Assigned to me*, the background jobs.
   * **Orders:** open orders first (by step, new on top), the history below; search and filters. The order page: its
     steps with date and operator, the next step, its print jobs, the finishing steps per item, handover, chat with
     internal notes, the history.
   * **Plan print:** tick waiting parts, **Download for netfabb** (zip), **Create the print job** (with the print date
-    and an email to the customers) or add to a planned one.
-  * **Print jobs:** in progress and history. A job's page: the steps with who and when, one button for the next step
-    with what to do, undo, the print date, *Did not fit → Move to the next print job*, the finishing steps, QM with
-    the measurement plan, notes.
+    and an email to the customers) or add to a planned one - or *Pull into knapsack instead*.
+  * **knapsack:** whether knapsack runs (start it here), the parts it holds; **1 Pull orders into knapsack** (tick
+    whole orders or single parts and copies; the meter of the ticked parts; the parts go in with the customer's
+    settings: locked orientation upright, goal, critical holes, keep together); **2 Pack in knapsack** - knapsack's
+    own page in the portal (or its own tab): material, settings, Pack, the layout in 3D, the layout editor, exports,
+    ratings for its learning; **3 Take the result over**: the verdict (worth printing or not yet: its parts against
+    half the build height at 5 % packing density, the used height, the packing density), the parts that fit
+    become the print job with its print date, the others wait or go into the next print job (their customers get an
+    email with that date); knapsack's 3MF (for HP SmartStream) and its report are saved with the job.
+  * **Print jobs:** in progress and history. A job's page: knapsack's layout (3MF, report, verdict) when it came from
+    knapsack, the steps with who and when, one button for the next step with what to do, undo, the print date,
+    *Did not fit → Move to the next print job*, the finishing steps, QM with the measurement plan, notes.
   * **Admin ▾** (admins): groups, users, **Kostenstellen** (CSV import / SQL sync), prices, materials & finishes,
-    **emails**, settings (pickup, Kostenstelle policy, QM, packing fill, durations, room, workflow tour and its 3D
-    model), popup messages, the accounting CSV and the audit log.
+    **emails**, settings (pickup, Kostenstelle policy, QM, packing - the worth-it rule `worth_height_share` 0.5 and
+    `worth_density` 0.05, the deadline `deadline_days` 7 and the flag `flag_days` 2 -, durations, room, workflow tour
+    and its 3D model), popup messages, the accounting CSV and the audit log.
 
-Screenshots (1440 × 900, navy theme): [docs/screenshots](docs/screenshots).
+Screenshots (1440 × 900, navy theme): [docs/screenshots](docs/screenshots). Sample QM reports from the demo data:
+[a print job packed in netfabb](docs/sample_qm_report.pdf) and
+[one packed with knapsack](docs/sample_qm_report_knapsack.pdf) (with *Where your parts were in the build unit* -
+only the customer's parts).
 
 ## Configuration (environment variables)
 
 | variable | default | meaning |
 |---|---|---|
 | `PORTAL_ENV` | `development` | `production` enforces a real secret, a real payment provider and secure cookies |
+| `PORTAL_HOST`, `PORTAL_PORT` | `127.0.0.1`, `8770` | where the portal listens (`--host`, `--port`) |
+| `PORTAL_KNAPSACK` | `auto` | `auto`: start knapsack's app next to the portal or use one that runs on this computer (127.0.0.1:8765 …; in production only when set); `off`; or knapsack's URL, e.g. `http://127.0.0.1:8765` |
+| `PORTAL_KNAPSACK_PUBLIC_URL` | – | where the operator's browser opens knapsack (default: knapsack's URL when the portal is opened on the same computer) |
 | `PORTAL_SECRET_KEY` | dev value | at least 32 random characters in production (`python -c "import secrets; print(secrets.token_urlsafe(48))"`) |
 | `PORTAL_BASE_URL` | `http://127.0.0.1:8770` | public URL, used in emails and payment return URLs (e.g. `https://print.example.org`) |
 | `PORTAL_DATA_DIR` | `portal/data` | uploads, builds, reports, photos, mails, the SQLite database |
@@ -177,6 +217,11 @@ Notes:
   `python -m orderportal.worker` as its own service). Use PostgreSQL, and add the login and upload rate limits at
   the proxy, because the portal's limiter is per process.
 * The analysis of an upload takes seconds (the portal does not pack builds). 2-4 cores and 4-8 GB are enough.
+* knapsack is a local, single-user app: it answers only on its own computer (127.0.0.1). On a server, the portal's
+  knapsack page works where knapsack runs next to the portal and the operator's browser reaches it - typically the
+  print room PC that runs both (the default start). For a portal on a server: run knapsack on the server
+  (`PORTAL_KNAPSACK=auto` or its URL) and give the operator a tunnel (e.g. `ssh -L 8765:127.0.0.1:8765 server`,
+  then `PORTAL_KNAPSACK_PUBLIC_URL=http://127.0.0.1:8765`), or use Plan print and netfabb.
 * Backups: the database, and `PORTAL_DATA_DIR` (uploads, builds, reports, photos).
 * The portal creates its tables on start. Schema changes in later versions need a migration step (Alembic is the
   natural next step; none is needed for 0.1).
@@ -184,8 +229,8 @@ Notes:
 ## Tests
 
 ```
-python -m pytest portal/tests --ignore=portal/tests/e2e   # unit, API, security, v0.2 / v0.3 features, the production flow (~1 min)
-python -m pytest portal/tests/e2e             # the browser flow and the layout check in Chromium (~4 min)
+python -m pytest portal/tests --ignore=portal/tests/e2e   # unit, API, security, v0.2 - v0.4 features, real knapsack (~2.5 min)
+python -m pytest portal/tests/e2e             # the browser flow, layout check, tutorial, uploads, tours, knapsack page (~10 min)
 PORTAL_RATE_LIMITS=0 python portal/run_portal.py --no-browser &
 python portal/tools/screenshots.py            # screenshots of the running portal with the demo data
 ```
@@ -215,14 +260,30 @@ python portal/tools/screenshots.py            # screenshots of the running porta
   * the three.js files (no import map, `script-src 'self'`, no path traversal);
   * forged and repeated webhooks;
   * formula injection in the accounting CSV and the netfabb manifest.
-* knapsack's learning data stays untouched (a test fails if the portal would read or write it, or pack).
+* v0.4: the worth-it rule (the owner's example: half the build height at 5 % packing density is worth it); the 7-day
+  deadline and the flag 2 days before (Production, Plan print, knapsack, the board, knapsack's verdict "print now");
+  the QM report's picture of the build unit with only the customer's own copies; pulling
+  orders into knapsack (file names, the customer's settings, the locked part turned, a STEP as it was uploaded,
+  pulled again = new copies, the portal never asks knapsack to pack); knapsack's result mapped to the orders, a
+  wrong material refused, the take-over with the next print job and the emails, knapsack's 3MF and report saved, the
+  taken parts removed from knapsack; the knapsack page and its frame (CSP `frame-src` on this page only); against a
+  stand-in of knapsack's API and **against knapsack 5's real app** (pull, Quick pack, take over, 3MF, its learning
+  data in its own folder); the tours (every step's element is on its page, the chain of the backend's tours) and in
+  Chromium at desktop and phone widths; the start: a second start replaces the first, `--stop`, another program on
+  the port means the next port, a v0.3 portal is recognised, the shutdown needs the token.
+* knapsack's learning data: the portal process never reads or writes it (a test fails if it would, or if it would
+  pack). knapsack's own app keeps its learning data as in knapsack 5.
 * knapsack itself is unchanged, and its unit tests and testbench stay green.
 
 ## Known limits
 
-* knapsack's packing is not integrated (the owner's decision for v0.3): builds are packed in netfabb. The v0.2
-  integration (automatic batching, layout editor, 3MF / STEP / PDF exports) is in the git history (commit 7ad87af)
-  for when both are ready.
+* knapsack's page in the portal needs knapsack on the operator's computer (see Deployment). knapsack's own page
+  sits in a frame of the portal page; parts pulled while it is open show after *Reload knapsack*.
+* The take-over reads knapsack's latest finished result. A layout edited in knapsack after the take-over is not
+  followed: pack and take over again (or move parts on the job's page). Parts are matched by their file names
+  (`<part id>_…`), so parts that came into knapsack another way (a file of the netfabb download) match too; parts
+  without a part id stay out of the print job.
+* Tested in Chromium only (with and without WebGL); please try Safari and Firefox.
 * The Payrexx adapter is untested against the real API (see above). After a restart, the mock provider forgets its
   open checkouts (development only).
 * The workload estimate and the expected pickup dates use placeholder durations (*Settings*) until you set

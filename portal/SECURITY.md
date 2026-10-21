@@ -112,6 +112,20 @@ The portal's own security tests (`pytest portal/tests`) cover:
 * Uploads: checked by content, stored under random names outside the web folder, and parsed only by the worker.
 * Payment webhooks are never trusted alone: the status is fetched from the provider.
 * An audit log, and secrets taken only from the environment.
+* v0.4, the start: the shutdown endpoint that lets a new start stop an older portal answers only requests from this
+  computer that carry the control token; the token is random per start and lies in the data folder (`portal.pid`,
+  readable by the user only). Without it the endpoint does not exist (404). A process is ended only when it listens
+  on the portal's port and its command line is `run_portal.py`; production never stops one.
+* v0.4, knapsack: the portal talks to knapsack's app on this computer only (127.0.0.1, no proxy), with knapsack's
+  own guard header; knapsack's address comes from the configuration, never from a request. Its page is embedded
+  only on the knapsack page (CSP `frame-src` for that one address; every other page keeps `frame-src` closed and
+  the portal itself can never be framed: `frame-ancestors 'none'`). Starting knapsack from the page is for staff
+  (CSRF-checked) and runs a fixed command. knapsack's app trusts its own computer: anyone who can open
+  127.0.0.1:8765 there can use it - as with knapsack by itself.
+* v0.4, the customers' designs: a QM report shows only the customer's own parts - their place in the build unit is
+  drawn from knapsack's layout without the other parts (not even their outlines), and other orders' part ids in
+  knapsack's advice read "another part". knapsack's 3MF and report of the whole build, and the parts' geometry kept
+  for the pictures, are files of the print job for staff only (the backend, `PORTAL_DATA_DIR/builds`).
 
 **Open:**
 

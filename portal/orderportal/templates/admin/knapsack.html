@@ -1,0 +1,93 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field, fill_meter %}
+{% block title %}knapsack · backend{% endblock %}
+{% block main %}
+<div class="row headrow"><div><div class="kicker">Backend</div><h1>knapsack</h1></div>
+<div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
+<p class="lead">You decide what is printed when: pull the waiting orders you want in the next build into knapsack, pack them in knapsack (below, as in knapsack 5) and take the result over as a print job. Nothing is packed until you press <b>Pack</b> in knapsack.</p>
+<ol class="howto" data-tour="howto"><li><b>Pull</b> the orders for the next build into knapsack.</li><li><b>Pack</b> in knapsack: material, settings, Pack - edit the layout, rate it for knapsack's learning, as you know it.</li><li><b>Take the result over</b>: the parts that fit become the print job, the others wait or go into the next one.</li></ol>
+
+<section class="card ks-status" id="ks-status" data-tour="status" aria-labelledby="ksh" data-state-url="/admin/knapsack/state{{ '?pull=' ~ pull_id if pull_id }}">
+<h2 id="ksh" class="sr">knapsack's status</h2>
+{% if not st.enabled %}<p>knapsack is switched off for this portal (<code>PORTAL_KNAPSACK=off</code>). Pack in netfabb on <a href="/admin/plan">Plan print</a>.</p>
+{% elif st.running %}
+<div class="row"><div><p class="ks-on"><span class="dot on" aria-hidden="true"></span> <b>knapsack {{ st.version }}</b> runs at <span class="mono">{{ st.url }}</span><span id="ks-busy" {{ 'hidden' if not st.busy }}> · <b>packing now …</b></span></p>
+<p class="muted"><small id="ks-parts">It holds {{ st.parts|length }} part{{ 's' if st.parts|length != 1 }}{% set mine = st.parts|selectattr('item')|list %}{% if st.parts %} ({{ mine|length }} from the portal){% endif %}{% if st.parts %}: {% for h in st.parts[:12] %}<span class="mono">{{ h.part_id or h.name }}</span> ×{{ h.qty }}{{ ', ' if not loop.last }}{% endfor %}{{ ' …' if st.parts|length > 12 }}{% endif %}.</small></p></div>
+<div class="auto ks-btns">{% if pub %}<a class="btn small" href="{{ pub }}/" target="_blank" rel="noopener">Open knapsack in its own tab ↗</a>{% endif %}
+{% if st.parts %}<form method="post" action="/admin/knapsack/remove" data-confirm="Remove every part from knapsack?">{{ csrf_field(csrf) }}<input type="hidden" name="which" value="all"><button class="small">Remove all parts from knapsack</button></form>{% endif %}</div></div>
+{% if st.error %}<p class="bad-line">{{ st.error }}</p>{% endif %}
+{% elif st.starting %}<p class="ks-on"><span class="dot wait" aria-hidden="true"></span> knapsack is starting … (up to a minute; this page updates by itself)</p>
+{% else %}
+<div class="row"><div><p><span class="dot off" aria-hidden="true"></span> <b>knapsack is not running.</b>{% if st.start_error %} <span class="bad-line">{{ st.start_error }}</span>{% endif %}</p>
+<p class="muted"><small>{% if st.mode == 'auto' %}The portal starts knapsack next to itself (knapsack 5, unchanged - its own window of settings, its own learning data). Or start knapsack yourself (start_knapsack): the portal finds it.{% else %}The portal looks for knapsack at <span class="mono">{{ st.mode }}</span> (PORTAL_KNAPSACK).{% endif %}</small></p></div>
+{% if st.mode == 'auto' %}<div class="auto"><form method="post" action="/admin/knapsack/start">{{ csrf_field(csrf) }}<button class="go">Start knapsack</button></form></div>{% endif %}</div>
+{% endif %}
+</section>
+
+<h2 id="pull"><span class="stepno">1</span> Pull orders into knapsack</h2>
+{% if pull %}<div class="note pull-note" id="pull-progress" aria-live="polite" data-status="{{ pull.status }}">
+{% if pull.status == 'running' %}Pulling {{ pull.done }} of {{ pull.total }} part(s){{ ': ' ~ pull.current if pull.current }} …{% else %}Pulled {{ pull.total - pull.errors|length }} of {{ pull.total }} part(s) ({{ pull.copies }} copies) into knapsack.{% endif %}
+{% for e in pull.errors %}<br><span class="bad-line">{{ e }}</span>{% endfor %}</div>{% endif %}
+{% for m, rows in waiting.items() %}{% set d = summary[m] %}
+<section class="card plan-mat" id="ks-{{ m }}" aria-labelledby="kh{{ m }}" {{ 'data-tour=pull' if loop.first }}>
+<div class="row"><div><h3 id="kh{{ m }}">{{ m }} <span class="muted">waiting: {{ d.parts }} part{{ 's' if d.parts != 1 }} · {{ d.orders }} order{{ 's' if d.orders != 1 }}</span></h3></div>
+<div class="auto">{% if d.planned_jobs %}<small class="muted">Planned: {% for b in d.planned_jobs %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a>{{ ' ' ~ P.fmt_day(b.planned_start) if b.planned_start }} ({{ b.n_copies }}){{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}</div></div>
+{% if not rows %}<p class="muted">No {{ m }} part is waiting for print.</p>{% else %}
+<form method="post" action="/admin/knapsack/pull" class="planform" data-worth="{{ worth }}">{{ csrf_field(csrf) }}<input type="hidden" name="material" value="{{ m }}">
+<div class="fillrow"><div class="grow"><label>All waiting {{ m }} parts</label>{{ fill_meter(d.fill) }}</div>
+<div class="grow"><label>Ticked</label><div class="fill sel-fill" data-sel-fill><span class="bar"><i class="w0"></i></span><span class="pct">0 %</span></div></div>
+<div class="auto sel-sum" aria-live="polite"><b data-sel-n>0</b> parts · <span data-sel-v>0</span> cm³</div></div>
+<p class="muted"><small>100 % = {{ '%.0f'|format(worth) }} cm³ of parts = {{ rule }}: from there a build is worth printing - and so is a build with an order due within {{ d.flag_days|int }} days (⚑). knapsack's result below says how full the packed build really is.</small></p>
+<div class="selbar"><button type="button" class="small" data-sel="all">Tick all</button> <button type="button" class="small" data-sel="due" data-days="{{ d.flag_days }}">Tick the flagged ones (due within {{ d.flag_days|int }} days)</button> <button type="button" class="small" data-sel="none">Untick all</button></div>
+<div class="scroll"><table class="plantable">
+<thead><tr><th><span class="sr">Tick</span></th><th>Part</th><th>Finish</th><th class="num">Copies</th><th class="num">cm³</th><th>Due</th><th>Waiting</th></tr></thead>
+{% for o, its in groups[m] %}
+<tbody class="og" data-order="{{ o.id }}">
+<tr class="oh"><td><input type="checkbox" data-order-tick aria-label="tick every part of {{ o.number }}" id="ot{{ m }}{{ o.id }}"></td>
+<td colspan="6"><label for="ot{{ m }}{{ o.id }}"><a href="/admin/orders/{{ o.id }}"><b>{{ o.number }}</b></a> · {{ o.user.name }}{% if o.group %} · {{ o.group.name }}{% endif %}</label> <span class="muted">due {{ o.due_date|d }}</span>{% set ou = P.urgency(o) %}{% if ou %} <span class="chip {{ 'bad' if ou == 'overdue' else 'warn' }}">⚑ {{ P.due_text(o) }} - print now</span>{% endif %}{% if P.is_split(o) %} <span class="chip warn">split</span>{% endif %}</td></tr>
+{% for it, free in its %}
+{% set u = P.urgency(o) %}<tr data-vol="{{ it.volume_cm3 }}" data-due="{{ ((o.due_date - now()).total_seconds() / 86400)|round(2) }}" class="{{ 'due-row' if u }}">
+<td><input type="checkbox" name="sel" value="{{ it.id }}" id="k{{ it.id }}" aria-label="tick {{ it.part_id }}"></td>
+<td><label for="k{{ it.id }}" class="pname"><b class="mono">{{ it.part_id }}</b> {{ it.name|truncate(34) }}</label>
+{% if (it.orientation or {}).locked %}<span class="chip warn">🔒 locked</span>{% endif %}{% if it.grouped %} <span class="chip">keep together</span>{% endif %}
+{% if held.get(it.id) %}<br><small class="ok-line">✓ in knapsack: {{ held[it.id].qty }} cop{{ 'y' if held[it.id].qty == 1 else 'ies' }}{% if (it.steps or {}).knapsack %} · pulled {{ it.steps.knapsack|stamp }}{% endif %}</small>
+{% elif (it.steps or {}).knapsack %}<br><small class="muted">pulled into knapsack {{ it.steps.knapsack|stamp }}</small>{% endif %}</td>
+<td>{{ it.finishes|join(' + ')|replace('vapor_smoothing','smoothed')|replace('dyeing','dyed') or '–' }}</td>
+<td class="num"><input type="number" name="n_{{ it.id }}" value="{{ free|length }}" min="0" max="{{ free|length }}" class="ncopies" aria-label="copies of {{ it.part_id }}"> <small class="muted">/ {{ it.qty }}</small></td>
+<td class="num">{{ '%.1f'|format(it.volume_cm3) }}</td>
+<td class="{{ 'bad-line' if u == 'overdue' else ('warn-line' if u == 'due') }}">{{ o.due_date|d }}{% if u %}<br><small>⚑ {{ P.due_text(o) }}</small>{% endif %}</td>
+<td>{{ ((now() - (o.accepted_at or o.placed_at)).total_seconds() / 86400)|round(0)|int }} d</td></tr>
+{% endfor %}</tbody>
+{% endfor %}</table></div>
+<div class="plan-actions ks-actions">
+<div><label class="check"><input type="checkbox" name="replace" value="1"> Remove the parts knapsack holds first{% if st.parts %} ({{ st.parts|length }}){% endif %}</label>
+<p class="muted"><small>A part knapsack holds already gets the new number of copies. Each part goes in with the customer's settings: a locked orientation stays upright, the goal (look, accuracy, strength), critical holes, keep copies together.</small></p></div>
+<div class="auto"><button name="action" value="pull" class="go" {{ 'disabled' if not st.running }}>Pull the ticked parts into knapsack</button>
+{% if not st.running %}<br><small class="muted">Start knapsack first (above).</small>{% endif %}</div>
+</div>
+</form>{% endif %}
+</section>
+{% endfor %}
+
+<h2 id="pack"><span class="stepno">2</span> Pack in knapsack</h2>
+<div class="ks-pack" data-tour="pack">
+{% if st.running and pub %}
+<p class="muted"><small>knapsack as in knapsack 5: check the <b>material</b> and the build settings, press <b>Pack</b>; edit the layout, export, rate the result for knapsack's learning. Parts pulled while knapsack is open: <button type="button" class="small" id="ks-reload">Reload knapsack</button> · <a href="{{ pub }}/" target="_blank" rel="noopener">open it in its own tab ↗</a> for more room.</small></p>
+<iframe class="ks-frame" id="ks-frame" src="{{ pub }}/" title="knapsack - MJF build packer"></iframe>
+{% elif st.running %}
+<p>knapsack's page opens only on the computer that runs it: <span class="mono">{{ st.url }}</span>. Pack there; the result appears below. (A portal on a server: set <code>PORTAL_KNAPSACK_PUBLIC_URL</code> to where your browser reaches knapsack.)</p>
+{% else %}<p class="muted">knapsack's page appears here when knapsack runs.</p>{% endif %}
+</div>
+
+<h2 id="result"><span class="stepno">3</span> Take the result over</h2>
+<section class="card" data-tour="result" aria-live="polite" id="result-box" data-result-url="/admin/knapsack/result">
+{% include "admin/_knapsack_result.html" %}
+</section>
+{% endblock %}
+{% block tour %}{{ {'name': 'knapsack', 'title': 'knapsack', 'steps': [
+  {'sel': '[data-tour=howto]', 'title': 'Three steps', 'text': 'Pull the orders you want in the next build, pack them in knapsack, take the result over as a print job. You decide when: the portal never packs by itself.'},
+  {'sel': '#ks-status', 'title': 'knapsack next to the portal', 'text': 'knapsack 5 runs as its own program next to the portal (start_portal starts it, or start it yourself). Here you see whether it runs, whether it is packing and which parts it holds.'},
+  {'sel': '[data-tour=pull]', 'title': '1 · Pull orders', 'text': 'Tick whole orders (the order line) or single parts, and the copies. The meter shows how close the ticked parts come to a build worth printing: ' ~ rule ~ '. Then press Pull: the parts go into knapsack with the customer\'s settings (locked orientation, goal, critical holes).'},
+  {'sel': '[data-tour=pack]', 'title': '2 · Pack in knapsack', 'text': 'This is knapsack itself: set the material and the build, press Pack, look at the layout in 3D, edit it, export it. Your ratings and edits go into knapsack\'s learning data as always - the portal does not touch them.'},
+  {'sel': '[data-tour=result]', 'title': '3 · Take the result over', 'text': 'When knapsack has packed, its result appears here with the verdict: worth printing or not yet (' ~ rule ~ '). The copies that fit become the print job; those that did not fit wait, or go into the next print job and their customers get an email with that date.'}],
+  'next': {'href': '/admin/builds', 'label': 'Print jobs'}}|tojson }}{% endblock %}
+{% block scripts %}<script src="/static/plan.js" type="module"></script><script src="/static/knapsack.js" type="module"></script>{% endblock %}

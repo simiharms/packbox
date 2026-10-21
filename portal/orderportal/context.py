@@ -10,6 +10,9 @@ from .models import Base, make_engine, make_sessionmaker
 from .security import RateLimiter
 
 log = logging.getLogger("portal")
+# knapsack's own learning folder, before a Portal points KNAPSACK_LEARN_DIR at its private one: knapsack's app, which
+# runs next to the portal (knapsack_bridge), starts with it - as when knapsack is started by itself
+ORIGINAL_LEARN_DIR = os.environ.get("KNAPSACK_LEARN_DIR")
 
 
 def upgrade_schema(engine):
@@ -52,8 +55,9 @@ def migrate_data(engine):
 class Portal:
     def __init__(self, cfg=None, **over):
         self.cfg = cfg or config_mod.load(**over)
-        # the portal uses knapsack's rule book read-only (design check) and never packs; its learning data must stay
-        # untouched: should any knapsack call try to log or read learning data, it lands in an unused private folder
+        # the portal process uses knapsack's rule book read-only (design check) and never packs; knapsack's learning
+        # data must stay untouched by it: should a knapsack call in this process try to log or read learning data, it
+        # lands in an unused private folder. (Packing happens in knapsack's own app, with its own learning folder.)
         os.environ["KNAPSACK_LEARN_DIR"] = str(self.cfg.data_dir / "knapsack-learning-unused")
         self.engine = make_engine(self.cfg.db_url)
         Base.metadata.create_all(self.engine)
@@ -65,6 +69,8 @@ class Portal:
         self.limiter.enabled = self.cfg.rate_limits
         self._provider = None
         self.worker = None
+        self.knapsack_url = None                       # knapsack's app (run_portal.py, knapsack_bridge)
+        self.knapsack_proc = None
 
     @property
     def provider(self):

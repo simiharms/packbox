@@ -1,0 +1,39 @@
+{% from "macros.html" import csrf_field, fill_meter, worth_box %}
+<div id="result-panel" data-job="{{ res.id if res else '' }}">
+{% if res_err %}<div class="note bad" role="alert">{{ res_err }}</div>{% endif %}
+{% if not st.running %}<p class="muted">The result appears here when knapsack runs and has packed.</p>
+{% elif not res %}<p class="muted">No packing result yet: press <b>Pack</b> in knapsack. The result appears here by itself.</p>
+{% else %}{% set v = res.verdict %}{% set s = res.summary %}
+<div class="row"><div><h3>knapsack's result <span class="mono muted">{{ res.name }}</span></h3></div>
+<div class="auto"><small class="muted">{{ s.placed }} of {{ s.requested }} copies placed · {{ s.runtime_s }} s{% if res.knapsack_material %} · material {{ res.knapsack_material }}{% endif %}</small></div></div>
+{{ worth_box(v) }}
+{% if res.taken %}<div class="note">Taken over: this result is print job <a href="/admin/builds/{{ res.taken.id }}"><b>{{ res.taken.number }}</b></a>. Pull the next orders and pack again for the next build.</div>
+{% else %}
+{% if res.foreign %}<p class="muted"><small>knapsack also packed parts that are not from the portal ({{ res.foreign|join(', ')|truncate(120) }}): they are not part of the print job.</small></p>{% endif %}
+{% if res.rows %}
+<div class="scroll"><table class="olist">
+<thead><tr><th>Part</th><th>Order · customer</th><th class="num">Placed</th><th class="num">Did not fit</th><th class="num">Still waiting</th><th class="num">Into the print job</th><th></th></tr></thead><tbody>
+{% for x in res.rows %}{% set it = x.item %}
+<tr class="{{ 'bad-line' if x.problem and not x.take }}"><td><b class="mono">{{ x.part_id }}</b>{% if it %} {{ it.name|truncate(28) }}{% endif %}</td>
+<td>{% if it %}<a href="/admin/orders/{{ it.order.id }}">{{ it.order.number }}</a><br><small class="muted">{{ it.order.user.name }}</small>{% else %}–{% endif %}</td>
+<td class="num">{{ x.placed }}</td><td class="num">{{ x.unplaced or '–' }}</td><td class="num">{{ x.free }}</td><td class="num"><b>{{ x.take }}</b></td>
+<td>{% if x.problem %}<small class="{{ 'bad-line' if not x.take else 'muted' }}">{{ x.problem }}</small>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+{% if not res.material_ok %}<div class="note bad" role="alert">{% if res.material %}knapsack packed for <b>{{ res.knapsack_material }}</b>, the parts are <b>{{ res.material }}</b>: set the material in knapsack's build settings and press Pack again.{% else %}The result mixes materials ({{ res.materials|join(', ') }}) - a print job holds one: remove the others in knapsack and pack again.{% endif %}</div>{% endif %}
+<form method="post" action="/admin/knapsack/take-over" class="takeover">{{ csrf_field(csrf) }}<input type="hidden" name="job" value="{{ res.id }}">
+<div class="row">
+<div class="auto"><label for="ks-start">Print start</label><input id="ks-start" type="datetime-local" name="start" value="{{ default_start }}"></div>
+<div><fieldset class="plain"><legend>The copies that did not fit ({{ res.rows|sum(attribute='rest') }})</legend>
+<label class="check"><input type="radio" name="overflow" value="waiting" checked> stay waiting for a later print</label>
+<label class="check"><input type="radio" name="overflow" value="next"> go into the next print job (made for the next print day) - their customers get an email with that date</label></fieldset></div>
+</div>
+<label class="check"><input type="checkbox" name="notify" value="1" checked> Email the customers their print date</label>
+<label class="check"><input type="checkbox" name="tidy" value="1" checked> Then remove the parts from knapsack that have no copy left waiting</label>
+<p><button class="go" {{ 'disabled' if not res.material_ok or not res.placed }}>Create the print job from knapsack's layout ({{ res.placed }} parts)</button>
+{% if not v.print_now %}<small class="warn-line">Not worth printing yet - you can still print it.</small>{% endif %}</p>
+<p class="muted"><small>The print job keeps knapsack's numbers and saves knapsack's 3MF (for HP SmartStream) and its report (PDF). The portal never packs by itself: what you take over is the layout you see in knapsack.</small></p>
+</form>
+{% else %}<p class="muted">knapsack's result holds no part of the portal. Pull parts into knapsack above and pack again.</p>{% endif %}
+{% endif %}
+{% endif %}
+</div>

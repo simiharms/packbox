@@ -59,10 +59,16 @@ DEFAULTS = {
     },
     "packing": {
         "box": [380.0, 284.0, 380.0],     # HP Jet Fusion 5600 build unit (mm)
-        "fill_target": 0.08,              # a build is worth printing when the waiting part volume reaches 8 % of the
-                                          # build volume (HP's typical packing density 8-12 %; the overview's meter)
-        "due_margin_days": 1.0,           # the overview warns when an order's due date is this close
-        "standard_lead_workdays": 10,
+        # a build is worth printing when its parts fill half the build height at 5 % packing density (the owner's
+        # rule, v0.4): part volume >= worth_density x worth_height_share x build volume (1025 cm³ here); the meters
+        # of Production, Plan print and knapsack show it, and knapsack's result is judged by it
+        "worth_density": 0.05,
+        "worth_height_share": 0.5,
+        "full_density": 0.08,             # what a full build typically holds (HP: 8-12 %) - the workload estimate
+        "deadline_days": 7,               # the due date of a new order: 7 days after it is placed (the owner's
+                                          # deadline; a weekend moves it to the Monday); a later desired date wins
+        "flag_days": 2,                   # an order is flagged 2 days before its due date: its build is worth
+                                          # printing now, full or not (Production, Plan print, knapsack, the board)
     },
     "durations": {                        # PLACEHOLDER durations for the lead-time estimate
         "print_base_h": 2.0,
@@ -99,7 +105,8 @@ DEFAULTS = {
                            "payment: {payment}). We check the files and confirm the order by email." + SIG},
         "accepted": {"subject": "Order {order} accepted",
                      "body": "Hello {name},\n\nyour order {order} is accepted ({payment}) and waits for the next "
-                             "print job - we print as soon as a build is full enough. Expected ready for pickup around "
+                             "print job - we print as soon as a build is worth it (its parts fill half the build height at "
+                             "5 % packing density). Expected ready for pickup around "
                              "{estimate} (due date {due}). We email you as soon as it is ready." + SIG},
         "planned": {"subject": "Order {order}: printing planned for {print_date}",
                     "body": "Hello {name},\n\nyour order {order} is planned for printing on {print_date} (print job "
@@ -148,9 +155,11 @@ DEFAULTS = {
              "part": [1100, 850, 1200], "text": "You order with TWINT or your ETH Kostenstelle (checked against ETH's "
                                                   "list). We check the files and you get the acceptance by email."},
             {"short": "Pack", "title": "Waiting and packing", "cam": [-1110, -3830, 4590], "target": [1100, 850, 950],
-             "part": [1100, 850, 1200], "text": "Accepted parts wait with the other parts of their material. When there "
-                                                  "are enough for a build (or a due date comes close), an operator packs "
-                                                  "them: every part at least 5 mm apart, traceable by its order number."},
+             "part": [1100, 850, 1200], "text": "Accepted parts wait with the other parts of their material. When a build "
+                                                  "is worth it - its parts fill half the build height at 5 % packing "
+                                                  "density - or a due date comes close, an operator packs them with "
+                                                  "knapsack or netfabb: every part at least 5 mm apart, traceable by its "
+                                                  "order number."},
             {"short": "Plan", "title": "The print job", "cam": [2390, -3380, 4540], "target": [4600, 1300, 900],
              "part": [4300, 1300, 700], "text": "The packed build becomes a print job with a print date - shown as the "
                                                   "countdown in the menu. Parts that do not fit go into the next job, and "

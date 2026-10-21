@@ -47,6 +47,7 @@
   <a href="/admin" class="{{ 'on' if path == '/admin' }}">Production</a>
   <a href="/admin/orders" class="{{ 'on' if path.startswith('/admin/orders') }}">Orders</a>
   <a href="/admin/plan" class="{{ 'on' if path.startswith('/admin/plan') }}">Plan print</a>
+  <a href="/admin/knapsack" class="{{ 'on' if path.startswith('/admin/knapsack') }}">knapsack</a>
   <a href="/admin/builds" class="{{ 'on' if path.startswith('/admin/builds') }}">Print jobs</a>
   {% if user.role == 'admin' %}{% set ns = namespace(on=false) %}{% for href, _ in admin_links %}{% if path.startswith(href) %}{% set ns.on = true %}{% endif %}{% endfor %}
   <span class="navmenu"><a href="/admin/settings" class="{{ 'on' if ns.on }}" aria-haspopup="true">Admin ▾</a>
@@ -62,6 +63,7 @@
   <span>HP Jet Fusion 5600 print service</span>
   <a href="/workflow">Our workflow</a><a href="/workload">Workload</a>
   <span class="faint">Prices shown are placeholders until the service goes live.</span>
+  <span class="faint">order portal {{ version }}</span>
 </div></footer>
 {% if user and not user.staff and not user.tutorial_done_at and path != '/tutorial' and not popups %}
 <aside class="card first-tut" id="first-tut" aria-label="Tutorial offer">
@@ -81,6 +83,9 @@
   </div>
 </div>
 {% endfor %}
+{# a page's guided tour (tour.js): the page fills the block with {name, title, steps: [{sel, title, text}], next} #}
+{% if false %}{% block tour %}{% endblock %}{% endif %}{% set tour_json = self.tour()|trim %}
+{% if tour_json %}<script type="application/json" id="page-tour">{{ tour_json }}</script><script src="/static/tour.js" type="module"></script>{% endif %}
 <script src="/static/portal.js" type="module"></script>
 {% block scripts %}{% endblock %}
 </body>

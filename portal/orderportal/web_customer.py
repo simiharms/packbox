@@ -106,7 +106,7 @@ def new_order(c: Ctx = Depends(get_ctx)):
     pk = catalog.get(c.db, "packing")
     return render(c, "order_new.html", uploads=pending, materials=catalog.MATERIALS, finishes=catalog.FINISHES,
                   matrix=catalog.get(c.db, "finish_matrix"), prices=catalog.get(c.db, "prices"),
-                  lead=pk["standard_lead_workdays"], w=workload.compute(c.db), max_mb=c.portal.cfg.max_upload_mb)
+                  lead=pk["deadline_days"], w=workload.compute(c.db), max_mb=c.portal.cfg.max_upload_mb)
 
 
 def open_uploads(db, u, purpose):
@@ -649,7 +649,7 @@ def tutorial(c: Ctx = Depends(get_ctx)):
         c.db.commit()
     pk = catalog.get(c.db, "packing")
     return render(c, "tutorial.html", sample=sample_part(), materials=catalog.MATERIALS, finishes=catalog.FINISHES,
-                  matrix=catalog.get(c.db, "finish_matrix"), lead=pk["standard_lead_workdays"],
+                  matrix=catalog.get(c.db, "finish_matrix"), lead=pk["deadline_days"],
                   w=workload.compute(c.db))
 
 

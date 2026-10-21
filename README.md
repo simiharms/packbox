@@ -27,7 +27,8 @@ rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and le
 **[docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)**.
 
 **Order portal** (branch `order-portal`): a web order management system for the print service built on knapsack -
-accounts and groups, uploads with design suggestions, quotes, TWINT / Kostenstelle, automatic builds, QM reports:
+accounts and groups, uploads with design suggestions, quotes, TWINT / Kostenstelle, print jobs packed in knapsack
+(the operator pulls the orders into knapsack's app, which runs next to the portal unchanged) or netfabb, QM reports:
 **[portal/README.md](portal/README.md)** (specification: [portal/SPEC.md](portal/SPEC.md)).
 
 ## What is new in 5.0

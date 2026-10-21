@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}New order{% endblock %}
 {% block main %}
-<div class="row"><h1>New order</h1><div class="auto"><a class="btn" href="/design-check">Design check (no order)</a></div></div>
+<div class="row"><h1>New order</h1><div class="auto"><a class="btn" href="/design-check">Design check (no order)</a> <a class="btn" href="/tutorial">Tutorial</a> <button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 {% if not user.email_verified_at %}<div class="note warn">Confirm your email address to place the order (you can upload and get a quote now). <a href="/account">Account</a></div>{% endif %}
 <p class="lead">Upload your STEP, STL or 3MF files, choose material, finish and quantity, and order. Want feedback on a design first? Try the <a href="/design-check">Design check</a>.</p>
 <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
@@ -24,7 +24,7 @@
       <small id="ks-msg" aria-live="polite"></small></div>
   </fieldset>
   <div class="row">
-    <div><label for="desired">Desired date (optional; standard: {{ lead }} working days)</label><input type="date" id="desired"></div>
+    <div><label for="desired">Desired date (optional; standard: {{ lead }} days)</label><input type="date" id="desired"></div>
     <div><label for="comment">Comment (text on the part, special wishes)</label><input type="text" id="comment" maxlength="4000"></div>
     <div class="auto"><button class="go" id="place" disabled>Place order</button></div>
   </div>
@@ -33,4 +33,8 @@
 </div>
 <script type="application/json" id="order-data">{{ {'mode': 'order', 'uploads': uploads|map(attribute='id')|list, 'matrix': matrix, 'materials': materials, 'finishes': finishes}|tojson }}</script>
 {% endblock %}
+{% block tour %}{{ {'name': 'new-order', 'title': 'New order', 'steps': [
+  {'sel': '#drop', 'title': 'Upload', 'text': 'Drop STEP, STL or 3MF files here or choose them - several at once. Each part is analysed in a few seconds.'},
+  {'sel': '#parts', 'title': 'Your parts', 'text': 'Each part gets a card: the 3D view on the build plate, material, finish, quantity, the orientation (and the lock) and possible print issues. For every setting step by step: the Tutorial (button above).'},
+  {'sel': '#sum', 'title': 'Quote and payment', 'text': 'The price updates at once. Pay with TWINT or charge your ETH Kostenstelle, choose a desired date and place the order.'}]}|tojson }}{% endblock %}
 {% block scripts %}<script src="/static/order_new.js" type="module"></script>{% endblock %}

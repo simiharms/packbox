@@ -1,13 +1,13 @@
 {% extends "base.html" %}{% from "macros.html" import build_chip %}
 {% block title %}Print jobs · backend{% endblock %}
 {% block main %}
-<div class="row headrow"><div><div class="kicker">Backend</div><h1>Print jobs</h1></div><div class="auto"><a class="btn go" href="/admin/plan">Plan print ›</a></div></div>
+<div class="row headrow"><div><div class="kicker">Backend</div><h1>Print jobs</h1></div><div class="auto"><a class="btn go" href="/admin/knapsack">knapsack ›</a> <a class="btn" href="/admin/plan">Plan print ›</a></div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 <nav class="pipe jobs-pipe" aria-label="Print jobs per state">
 {% for s in ['planned','printing','cooling','post_processing','qm','done'] %}<a class="pstep{{ ' on' if s == status }}{{ ' empty' if not counts.get(s) }}" href="/admin/builds?status={{ s }}"><span class="pl">{{ BUILD[s] }}</span><span class="pn">{{ counts.get(s, 0) }}</span><span class="ps">job{{ 's' if counts.get(s, 0) != 1 }}</span></a>{% endfor %}
 </nav>
 {% if status %}<p><a class="btn small link" href="/admin/builds">all print jobs</a></p>{% endif %}
 
-<h2 class="list-h">In progress <span class="muted">{{ active|length }}</span></h2>
+<h2 class="list-h" data-tour="active">In progress <span class="muted">{{ active|length }}</span></h2>
 <p class="muted"><small>The furthest along first; planned jobs by their print date.</small></p>
 {% if not active %}<p class="muted">No print job is planned or running.</p>{% else %}
 <div class="scroll"><table class="olist">
@@ -20,10 +20,14 @@
 <td class="muted">{{ P.BUTTON.get(P.NEXT.get(b.status), '') }}{% if b.status == 'post_processing' and P.open_steps_count(b) %} · {{ P.open_steps_count(b) }} step(s) to tick{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 
-<h2 class="list-h">History <span class="muted">{{ n_done }}</span></h2>
+<h2 class="list-h" id="history">History <span class="muted">{{ n_done }}</span></h2>
 {% if not done %}<p class="muted">No finished print job yet.</p>{% else %}
 <div class="scroll"><table class="olist history"><thead><tr><th>Print job</th><th>Material</th><th>Result</th><th>Printed</th><th>Closed</th><th class="num">Parts</th><th class="num">Orders</th></tr></thead><tbody>
 {% for b in done %}<tr><td><a href="/admin/builds/{{ b.id }}">{{ b.number }}</a></td><td>{{ b.material }}</td><td>{{ build_chip(b.status, BUILD) }}</td><td>{{ b.printing_at|d if b.printing_at else '–' }}</td><td>{{ (b.done_at or b.created_at)|d }}</td><td class="num">{{ b.n_copies }}</td><td class="num">{{ b.order_ids|length }}</td></tr>{% endfor %}
 </tbody></table></div>
 {% if n_done > done|length %}<p><a class="btn small" href="?history=1">Show all {{ n_done }}</a></p>{% endif %}{% endif %}
 {% endblock %}
+{% block tour %}{{ {'name': 'builds', 'title': 'Print jobs', 'steps': [
+  {'sel': 'nav.jobs-pipe', 'title': 'Print jobs per step', 'text': 'Planned, printing, cooling, post-processing, quality check, done: how many jobs are in each. Click one to list only those.'},
+  {'sel': '[data-tour=active]', 'title': 'In progress', 'text': 'The furthest along first, the planned ones by print date. Open a job to record its next step - every step is stamped with your name and the time.'},
+  {'sel': '#history', 'title': 'History', 'text': 'Finished and cancelled print jobs below, as the record.'}]}|tojson }}{% endblock %}

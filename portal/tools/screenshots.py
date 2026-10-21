@@ -1,17 +1,20 @@
 """screenshots of the main pages of a running portal with the demo data (seed.py), 1440 x 900, navy theme, plus a
 phone width and a browser without WebGL.
 
-    python portal/run_portal.py --no-browser &          (demo data on the first start)
+    python portal/run_portal.py --no-browser &          (demo data on the first start; knapsack starts next to it)
     python portal/tools/screenshots.py [--base http://127.0.0.1:8770] [--out portal/docs/screenshots]
 
 Also prints every browser console error and failed request (a page with one is reported). Start the portal with
-PORTAL_RATE_LIMITS=0: the tool logs in more often than the login limit allows."""
+PORTAL_RATE_LIMITS=0: the tool logs in more often than the login limit allows. The knapsack pictures pull two
+orders into the knapsack that runs next to the portal and pack them there (Quick) - as the Pack button does."""
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -28,6 +31,15 @@ def until(pred, timeout=60):
             return True
         time.sleep(0.3)
     return False
+
+
+def ks(url, path, data=None):
+    """knapsack's API (the requests its own page sends)"""
+    req = urllib.request.Request(url + path, data=None if data is None else json.dumps(data).encode(),
+                                 headers={"X-Knapsack": "1", "Content-Type": "application/json"},
+                                 method="GET" if data is None else "POST")
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=60) as r:
+        return json.loads(r.read())
 
 
 def main(argv=None):
@@ -137,39 +149,76 @@ def main(argv=None):
         until(lambda: pg.locator(".pv.ready").count() >= 1, 60)
         shot(pg, "12_customer_order_print_dates", wait=1.2)
         c.close()
-        # the operator: Production, Orders, Plan print, print jobs, an order with its steps
+        # the operator: Production (and its tour), Orders, Plan print, knapsack, print jobs, an order with its steps
         c, pg = ctx()
         login(pg, "operator@print.example.org", "demo-staff-2026!")
         pg.goto(f"{B}/admin"); shot(pg, "13_production_overview")
+        pg.goto(f"{B}/admin?tour=1"); time.sleep(1.5)
+        for _ in range(2):
+            pg.click(".tour-tip button.primary"); time.sleep(1.5)
+        shot(pg, "13b_production_tour", full=False, wait=0.3)
         pg.goto(f"{B}/admin/orders"); shot(pg, "14_orders_open_and_history")
         pg.goto(f"{B}/admin/plan")
         form = pg.locator("form.planform").first
         form.locator("button[data-sel=all]").click(); time.sleep(0.4)
         shot(pg, "15_plan_print_netfabb")
-        pg.goto(f"{B}/admin/builds"); shot(pg, "16_print_jobs")
+        # knapsack: pull two PA12 orders, knapsack packs them, the result with its verdict, take it over
+        pg.goto(f"{B}/admin/knapsack")
+        if until(lambda: (pg.reload(), "runs at" in pg.inner_text("#ks-status"))[1], 180):
+            kurl = pg.locator("#ks-status .mono").first.inner_text().strip()
+            form = pg.locator("#ks-PA12 form.planform")
+            for i in range(min(2, form.locator("tbody.og").count())):
+                form.locator("tbody.og").nth(i).locator("[data-order-tick]").check()
+            form.locator("input[name=replace]").check(); time.sleep(0.4)
+            pg.locator("#pull").scroll_into_view_if_needed()
+            pg.evaluate("window.scrollTo(0, document.getElementById('ks-status').getBoundingClientRect().top + scrollY - 70)")
+            shot(pg, "16_knapsack_pull_orders", full=False)
+            form.locator("button[value=pull]").click()
+            pg.wait_for_url(re.compile(r"/admin/knapsack\?pull="))
+            until(lambda: "in knapsack:" in pg.inner_text("#ks-PA12"), 300)
+            parts = ks(kurl, "/api/parts")
+            job = ks(kurl, "/api/pack", dict(settings=dict(material="PA12", run_time="quick"), name="next_build",
+                                             parts=[dict(uid=x["uid"], qty=x["qty"]) for x in parts]))["id"]
+            until(lambda: ks(kurl, f"/api/job/{job}")["status"] != "running", 900)
+            until(lambda: pg.locator(f'#result-panel[data-job="{job}"]').count() == 1, 60)
+            pg.click("#ks-reload"); time.sleep(10)                 # knapsack's page with its new result
+            frame = pg.frame_locator("#ks-frame")
+            frame.locator('button[data-step="result"]').click(); time.sleep(8)
+            pg.locator("#ks-frame").scroll_into_view_if_needed(); time.sleep(1)
+            pg.locator("#ks-frame").screenshot(path=str(out / "16b_knapsack_packed_in_the_portal.png")); print("shot 16b")
+            pg.locator("#result-box").screenshot(path=str(out / "16c_knapsack_result_worth_it.png")); print("shot 16c")
+            pg.locator("#result-panel input[name=overflow][value=next]").check()
+            pg.locator("#result-panel button.go").click()
+            pg.wait_for_url(re.compile(r"/admin/builds/\d+$"))
+            until(lambda: (pg.reload(), "3MF for HP SmartStream" in pg.inner_text("main"))[1], 300)
+            shot(pg, "16d_print_job_from_knapsack")
+        else:
+            problems.append("knapsack did not run next to the portal - no knapsack pictures")
+        pg.goto(f"{B}/admin/builds"); shot(pg, "17_print_jobs")
         pg.goto(f"{B}{link(pg, '/admin/builds', 'PA12-2026-00003')}")
         pg.locator("table.parts input.ncopies").first.fill("2")
-        shot(pg, "17_print_job_planned_did_not_fit")
+        shot(pg, "18_print_job_planned_did_not_fit")
         pg.goto(f"{B}{link(pg, '/admin/builds?status=done', 'PA12-2026-00001')}")
-        shot(pg, "18_print_job_done_steps_qm")
+        shot(pg, "19_print_job_done_steps_qm")
         pg.goto(f"{B}{link(pg, '/admin/orders', 'P-2026-00004')}")
-        shot(pg, "19_admin_order_steps_history")
+        shot(pg, "20_admin_order_steps_history")
         c.close()
         c, pg = ctx()
         login(pg, "admin@print.example.org", "demo-staff-2026!")
-        for path, name, full in [("/admin/costcenters", "20_kostenstellen_registry", True),
-                                 ("/admin/emails", "21_automatic_emails", False),
-                                 ("/admin/settings", "22_settings", False),
-                                 ("/admin/groups", "23_groups", True), ("/admin/popups", "24_popups", True),
-                                 ("/admin/prices", "25_prices", False),
-                                 ("/admin/materials", "26_materials_finishes", False),
-                                 ("/admin/accounting", "27_accounting", True), ("/admin/users", "28_users", True)]:
+        for path, name, full in [("/admin/costcenters", "21_kostenstellen_registry", True),
+                                 ("/admin/emails", "22_automatic_emails", False),
+                                 ("/admin/settings", "23_settings", False),
+                                 ("/admin/groups", "24_groups", True), ("/admin/popups", "25_popups", True),
+                                 ("/admin/prices", "26_prices", False),
+                                 ("/admin/materials", "27_materials_finishes", False),
+                                 ("/admin/accounting", "28_accounting", True), ("/admin/users", "29_users", True)]:
             pg.goto(f"{B}{path}"); shot(pg, name, full=full)
         c.close()
         # a phone: the operator's overview and a customer's order page
         c, pg = ctx(390, 844)
         login(pg, "operator@print.example.org", "demo-staff-2026!")
-        pg.goto(f"{B}/admin"); shot(pg, "29_phone_production", full=False)
+        pg.goto(f"{B}/admin"); shot(pg, "30_phone_production", full=False)
+        pg.goto(f"{B}/admin/knapsack"); shot(pg, "30b_phone_knapsack", full=False)
         c.close()
         br.close()
         # a browser without WebGL: the part's picture instead of the 3D view, ordering works
@@ -180,12 +229,12 @@ def main(argv=None):
         pg.set_input_files("#file", [str(REPO / "test" / "rules" / "block_60.stl")])
         until(lambda: pg.locator("article.part .pv.still").count() >= 1, 120)
         time.sleep(1)
-        shot(pg, "30_upload_without_webgl", full=False)
+        shot(pg, "31_upload_without_webgl", full=False)
         pg.once("dialog", lambda d: d.accept())
         pg.click("#clear-all"); time.sleep(0.8)
         c.close()
         br2.close()
-    problems = [x for x in problems if "WebGL" not in x]
+    problems = [x for x in problems if "WebGL" not in x and "cross-origin subframe" not in x]
     for pr in problems:
         print("PROBLEM", pr)
     return 1 if problems else 0

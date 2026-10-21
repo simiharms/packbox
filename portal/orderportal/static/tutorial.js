@@ -1,6 +1,8 @@
 // The interactive tutorial: coach marks over the sandbox of the order page (a sample part, nothing is saved).
 // Each step highlights a control, explains what it is for and, where useful, does the action for the user.
 // Keys: → / Enter next, ← back, Esc close.
+import { createTour } from './tour.js';
+
 const STEPS = [
   { sel: '#tut-intro', title: 'Welcome', text: 'This is a safe copy of the order page with a sample part. Click around as you like: nothing is saved, ordered or paid. The tour shows each setting and what it does.' },
   { sel: '#drop', title: '1 · Upload', text: 'On the real page you drop STEP, STL or 3MF files here (several at once). In the tutorial we load a sample part for you.', action: 'load' },
@@ -17,57 +19,21 @@ const STEPS = [
   { sel: '#countdown, .brand', title: '12 · The next print', text: 'The countdown in the menu shows when the next build starts printing. Under "QM reports" you find the report of every finished order. That\'s it - enjoy printing!' },
 ];
 
-const back = document.createElement('div'); back.className = 'tour-back'; back.hidden = true;
-const ring = document.createElement('div'); ring.className = 'tour-ring'; ring.hidden = true;
-const tip = document.createElement('div'); tip.className = 'tour-tip'; tip.hidden = true;
-tip.setAttribute('role', 'dialog'); tip.setAttribute('aria-live', 'polite');
-document.body.append(back, ring, tip);
-let k = -1, target = null;
-
-function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
-function place() {
-  if (!target || tip.hidden) return;
-  const r = target.getBoundingClientRect(), pad = 6;
-  ring.style.left = `${r.left - pad}px`; ring.style.top = `${r.top - pad}px`;
-  ring.style.width = `${r.width + 2 * pad}px`; ring.style.height = `${r.height + 2 * pad}px`;
-  const tw = Math.min(380, window.innerWidth - 24), th = tip.offsetHeight;
-  let x = Math.min(Math.max(12, r.left), window.innerWidth - tw - 12);
-  let y = r.bottom + 14;
-  if (y + th > window.innerHeight - 8) y = Math.max(8, r.top - th - 14);
-  tip.style.left = `${x}px`; tip.style.top = `${y}px`; tip.style.width = `${tw}px`;
-}
-function show(i) {
-  k = Math.max(0, Math.min(STEPS.length - 1, i));
-  const s = STEPS[k];
-  if (s.action === 'load') document.dispatchEvent(new CustomEvent('tutorial:load'));
-  setTimeout(() => {
-    target = s.sel.split(',').map((x) => document.querySelector(x.trim())).find(Boolean) || document.body;
-    if (s.action === 'open-more' && target.tagName === 'DETAILS') target.open = true;
-    if (s.action === 'place') { /* the user presses it, or Next does */ }
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    tip.replaceChildren(el('div', 'kicker', `Tutorial · step ${k + 1} of ${STEPS.length}`), el('h3', '', s.title), el('p', '', s.text));
-    const row = el('div', 'tour-btns');
-    const prev = el('button', 'small', 'Back'); prev.type = 'button'; prev.disabled = k === 0; prev.onclick = () => show(k - 1);
-    const next = el('button', 'small primary', k === STEPS.length - 1 ? 'Finish' : 'Next'); next.type = 'button';
-    next.onclick = () => {
-      if (s.action === 'place') { document.dispatchEvent(new CustomEvent('tutorial:place')); return; }   // 'placed' moves on
-      if (k === STEPS.length - 1) close(); else show(k + 1);
-    };
-    const skip = el('button', 'small link', 'Close the tutorial'); skip.type = 'button'; skip.onclick = close;
-    row.append(prev, next, skip); tip.append(row);
-    back.hidden = ring.hidden = tip.hidden = false;
-    setTimeout(place, 350); place();
-    next.focus({ preventScroll: true });
-  }, s.action === 'load' ? 450 : 60);
-}
-function close() { back.hidden = ring.hidden = tip.hidden = true; k = -1; }
-window.addEventListener('resize', place); window.addEventListener('scroll', place, { passive: true });
-document.addEventListener('keydown', (e) => {
-  if (tip.hidden) return;
-  if (e.key === 'Escape') close();
-  else if (e.key === 'ArrowRight') show(k + 1);
-  else if (e.key === 'ArrowLeft') show(k - 1);
+// the coach marks of the tour tool (tour.js); the tutorial's elements appear on the way, so every step stays
+const tour = createTour(STEPS.map((s) => ({ ...s, always: true })), {
+  kicker: 'Tutorial',
+  before: (s) => {
+    if (s.action === 'load') { document.dispatchEvent(new CustomEvent('tutorial:load')); return 450; }
+    return 60;
+  },
+  onNext: (s) => {
+    if (s.action !== 'place') return true;
+    document.dispatchEvent(new CustomEvent('tutorial:place'));           // 'tutorial:placed' moves on
+    return false;
+  },
 });
-document.addEventListener('tutorial:placed', () => { if (k >= 0 && STEPS[k].action === 'place') show(k + 1); });
-document.getElementById('tut-start')?.addEventListener('click', () => show(0));
-show(0);
+document.addEventListener('tutorial:placed', () => {
+  if (tour.index >= 0 && STEPS[tour.index].action === 'place') tour.show(tour.index + 1);
+});
+document.getElementById('tut-start')?.addEventListener('click', () => tour.show(0));
+tour.show(0);

@@ -33,6 +33,14 @@ def enqueue(db, kind, ref="", delay_s=0, **payload):
     return j
 
 
+def standard_due(placed: datetime, pk) -> datetime:
+    """the due date of a new order: Settings ▸ packing deadline_days (7) after it is placed, a weekend moves it on"""
+    d = placed + timedelta(days=int(pk.get("deadline_days", 7)))
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d
+
+
 def add_workdays(d: datetime, n: int) -> datetime:
     k = 0
     while k < n:
@@ -155,7 +163,7 @@ def place_order(db, user, lines, desired_date=None, comment="", ip="", payment_m
     orients = [clean_orientation(ln.get("orientation")) for ln in lines]
     pk = catalog.get(db, "packing")
     placed = now()
-    due = add_workdays(placed, int(pk["standard_lead_workdays"]))
+    due = standard_due(placed, pk)
     if desired_date and desired_date > due:
         due = desired_date
     number = cc.number if cc is not None else (costcenters.norm(cost_center or (g.cost_center if g else "")) or None)

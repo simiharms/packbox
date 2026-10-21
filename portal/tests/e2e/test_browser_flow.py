@@ -44,7 +44,7 @@ def server(tmp_path, monkeypatch):
     from orderportal.context import Portal
     port = free_port()
     base = f"http://127.0.0.1:{port}"
-    portal = Portal(data_dir=tmp_path / "data", worker="thread", mail_backend="file", base_url=base)
+    portal = Portal(data_dir=tmp_path / "data", worker="thread", mail_backend="file", base_url=base, knapsack="off")
     app = create_app(portal)
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     th = threading.Thread(target=srv.run, daemon=True)

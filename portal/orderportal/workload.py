@@ -3,7 +3,8 @@
 A small simulation of the print room: one printer shared by both materials; a build needs a free build unit of its
 material (PA12 2, TPU 1) while it prints and cools; then the material's processing station (one each) for
 post-processing and QM. Print jobs in progress keep their place, planned ones start at their planned time; the
-waiting parts are cut into builds of the fill target."""
+waiting parts are cut into full builds (Settings ▸ packing: full_density), the last one prints once it is worth it
+(worth_density x worth_height_share of the build volume)."""
 from __future__ import annotations
 
 import math
@@ -23,7 +24,8 @@ def compute(db, use_cache=True):
         return _CACHE["v"]
     pk, du, room = catalog.get(db, "packing"), catalog.get(db, "durations"), catalog.get(db, "room")
     vb = production.box_volume_cm3(pk=pk)
-    per_build = pk["fill_target"] * vb
+    per_build = float(pk.get("full_density") or pk.get("fill_target") or 0.08) * vb   # what one build holds
+    worth = production.worth_cm3(pk=pk)                                                # what makes it worth printing
     t0 = now()
     mats = {}
     jobs = []                                         # (material, earliest start h, print h, cool h, post h, kind)
@@ -43,7 +45,7 @@ def compute(db, use_cache=True):
         n_q = math.ceil(vol / per_build) if vol > 0 else 0
         due = min((it.order.due_date for it, _ in q), default=None)
         mats[mat] = dict(material=mat, queued_copies=copies, queued_volume_cm3=round(vol, 1),
-                         fill_share=round(vol / per_build, 2) if per_build else 0.0, builds_planned=len(planned),
+                         fill_share=round(vol / worth, 2) if worth else 0.0, builds_planned=len(planned),
                          builds_running=len(running), builds_queue=n_q, earliest_due=due)
         post = du["post_processing_h"] + du["qm_h"]
         for b in running:
@@ -60,16 +62,18 @@ def compute(db, use_cache=True):
                 ready = max(0.0, (b.planned_start - t0).total_seconds() / 3600.0)
             jobs.append(dict(mat=mat, ready=ready, print=ph, cool=ph * du["cooling_factor"], post=post, done=0.0,
                              kind="planned", ref=b.number, planned=b.planned_start))
-        # the queue: a build fills up at the recent rate; without a rate, wait until it is due (or 1 week)
+        # the queue: full builds print at once; the last one waits until it is worth printing (the parts of half
+        # the build height at 5 % packing density) - or until its earliest due date, at most about a week
         for k in range(n_q):
             ph = print_h(None)
             last = k == n_q - 1
-            frac = vol / per_build - k
+            rest = vol - k * per_build
             wait = 0.0
-            if last and frac < 1.0:
-                wait = 24.0 * 5 * (1.0 - frac)            # PLACEHOLDER: until full or due, at most about a week
-                if due is not None:
-                    slack = (due - t0).total_seconds() / 3600.0 - (ph * (1 + du["cooling_factor"]) + post)
+            if last and rest < worth:
+                wait = 24.0 * 5 * (1.0 - rest / worth)    # PLACEHOLDER: until worth printing or due, at most a week
+                if due is not None:                    # at the latest flag_days before the due date
+                    need = max(ph * (1 + du["cooling_factor"]) + post, 24.0 * production.flag_days(pk=pk))
+                    slack = (due - t0).total_seconds() / 3600.0 - need
                     wait = max(0.0, min(wait, slack))
             jobs.append(dict(mat=mat, ready=wait, print=ph, cool=ph * du["cooling_factor"], post=post, done=0.0,
                              kind="queue", ref=f"queue {k + 1}"))
@@ -128,7 +132,8 @@ def compute(db, use_cache=True):
         nxt = dict(kind="estimated", at=t0 + timedelta(hours=j["start"]), material=j["mat"], build=None)
     if printing:
         nxt["printing_now"] = [b.number for b in printing]
-    res = dict(materials=mats, computed_at=t0, placeholder=True, per_build_cm3=round(per_build), next_print=nxt)
+    res = dict(materials=mats, computed_at=t0, placeholder=True, per_build_cm3=round(per_build), worth_cm3=round(worth),
+               worth_rule=production.worth_rule(pk=pk), next_print=nxt)
     _CACHE.update(t=time.time(), v=res)
     return res
 

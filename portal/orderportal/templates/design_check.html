@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Design check{% endblock %}
 {% block main %}
-<div class="kicker">Playground · no order, no price</div>
-<h1>Design check</h1>
+<div class="row"><div><div class="kicker">Playground · no order, no price</div>
+<h1>Design check</h1></div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 <p class="lead">Upload a part and see how it would print: the print orientation our rule book picks, the faces with a print risk, and concrete tips to improve the design - per material and finish. The rules come from HP's process recommendations for the Jet Fusion 5600 and HP partner documents; our own numbers are marked "shop default".</p>
 <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
   <p><b>Drop files here</b> or <label class="btn small" for="file">choose files</label></p>
@@ -15,4 +15,8 @@
 <p><button type="button" class="go" id="to-order">Order these parts →</button> <small class="muted">Moves the parts above to the order page (they stay private to your account).</small></p>
 <script type="application/json" id="order-data">{{ {'mode': 'check', 'uploads': uploads|map(attribute='id')|list, 'matrix': matrix, 'materials': materials, 'finishes': finishes}|tojson }}</script>
 {% endblock %}
+{% block tour %}{{ {'name': 'design-check', 'title': 'Design check', 'steps': [
+  {'sel': '#drop', 'title': 'Upload a design', 'text': 'Drop a part: nothing is ordered and there is no price - this page is for feedback.'},
+  {'sel': '#parts', 'title': 'How it would print', 'text': 'The orientation our rule book picks, the faces with a print risk in colour, and concrete tips per material and finish, each with its source.'},
+  {'sel': '#to-order', 'title': 'Order them', 'text': 'Happy with the design? Move the checked parts to the order page.'}]}|tojson }}{% endblock %}
 {% block scripts %}<script src="/static/order_new.js" type="module"></script>{% endblock %}

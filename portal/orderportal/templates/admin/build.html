@@ -1,10 +1,24 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, build_chip, status_chip, fill_meter %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, build_chip, status_chip, fill_meter, worth_box %}
 {% block title %}{{ b.number }} · backend{% endblock %}
 {% block main %}
 {% set order_ = ['planned','printing','cooling','post_processing','qm','done'] %}
 <div class="kicker"><a href="/admin/builds">Print jobs</a> › {{ b.material }}</div>
-<div class="row headrow"><div><h1>{{ b.number }}</h1></div><div class="auto">{{ build_chip(b.status, BUILD) }}{% if b.reason == 'overflow' %} <span class="chip warn">next build (parts that did not fit before)</span>{% endif %}</div></div>
+<div class="row headrow"><div><h1>{{ b.number }}</h1></div><div class="auto">{{ build_chip(b.status, BUILD) }}{% if b.reason == 'overflow' %} <span class="chip warn">next build (parts that did not fit before)</span>{% elif b.reason == 'knapsack' %} <span class="chip info">packed with knapsack</span>{% endif %}
+<button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 <p class="facts">{{ b.material }} · <b>{{ b.n_copies }}</b> parts · {{ orders|length }} order{{ 's' if orders|length != 1 }} · {{ '%.0f'|format(b.volume_cm3) }} cm³{% if b.planned_start %} · print {{ P.fmt_day(b.planned_start) }} {{ (b.planned_start|local).strftime('%H:%M') }}{% endif %}{% if ready_est %} · ready around {{ P.fmt_day(ready_est) }}{% endif %}{% if b.build_unit %} · {{ b.build_unit }}{% endif %}</p>
+
+{% set ksum = (b.summary or {}).get('knapsack') %}
+{% if ksum %}
+<section class="card ks-job" aria-labelledby="ksj" data-tour="knapsack">
+<div class="row"><div><h2 id="ksj">knapsack's layout</h2>
+<p class="muted"><small>Packed in knapsack (result <span class="mono">{{ ksum.name }}</span>), taken over by {{ ksum.by }} {{ {'at': ksum.taken}|stamp(false) }}. {{ b.summary.placed }} of {{ b.summary.requested }} copies placed{% if b.summary.unplaced %}; did not fit: {{ b.summary.unplaced|length }}{% endif %}.</small></p></div>
+<div class="auto ks-btns">{% set fl = b.files or {} %}
+{% if fl.get('3mf') %}<a class="btn small primary" href="/admin/builds/{{ b.id }}/file/3mf">↓ 3MF for HP SmartStream</a>{% endif %}
+{% if fl.get('pdf') %}<a class="btn small" href="/admin/builds/{{ b.id }}/file/pdf">↓ knapsack's report (PDF)</a>{% endif %}
+{% if not fl.get('3mf') and not fl.get('fetch_error') %}<small class="muted">knapsack's 3MF and report are being saved … reload in a moment.</small>{% endif %}</div></div>
+{% if fl.get('fetch_error') %}<p class="bad-line"><small>Not saved: {{ fl.fetch_error }} - export it in knapsack (its result {{ ksum.name }}) while knapsack still shows it.</small></p>{% endif %}
+{% if b.summary.worth %}{{ worth_box(b.summary.worth) }}{% endif %}
+</section>{% endif %}
 
 {% if b.status != 'cancelled' %}
 <ol class="steps stamped" aria-label="Steps of the print job with date and operator">
@@ -14,7 +28,7 @@
 
 {% if nxt %}
 <section class="next-box you" aria-labelledby="nx"><div class="kicker" id="nx">Next step</div>
-<p class="nx-text">{{ P.DO[b.status] }}</p>
+<p class="nx-text">{{ P.DO_KNAPSACK if ksum and b.status == 'planned' else P.DO[b.status] }}</p>
 <form method="post" action="/admin/builds/{{ b.id }}/action" class="row">{{ csrf_field(csrf) }}
 {% if nxt == 'printing' %}<div class="auto"><label for="unit">Build unit</label><select id="unit" name="unit">{% for u in (['BU 1 (PA12)','BU 2 (PA12)'] if b.material == 'PA12' else ['BU 3 (TPU)']) %}<option {{ 'selected' if u == b.build_unit }}>{{ u }}</option>{% endfor %}</select></div>{% endif %}
 <div class="auto"><button class="go" name="action" value="{{ nxt }}">{{ P.BUTTON[nxt] }}</button></div>
@@ -31,15 +45,15 @@
 <div class="field"><label for="ps">Planned print start (the countdown in the menu)</label><input id="ps" type="datetime-local" name="start" value="{{ (b.planned_start|local).strftime('%Y-%m-%dT%H:%M') if b.planned_start else '' }}"></div>
 <label class="check"><input type="checkbox" name="notify" value="1"> Email the customers the new date</label>
 <p><button name="action" value="plan_start">Set the date</button></p></form>
-<p class="muted"><small>Fill: {{ '%.0f'|format(fill * 100) }} % of a worthwhile build.</small></p>
+<p class="muted"><small>{{ '%.0f'|format(b.volume_cm3) }} cm³ of parts = {{ '%.0f'|format(fill * 100) }} % of {{ rule }} ({{ '%.0f'|format(worth) }} cm³): {{ 'worth printing ✓' if fill >= 1 else 'not worth printing yet' }}.</small></p>
 <form method="post" action="/admin/builds/{{ b.id }}/action" data-confirm="Cancel this print job? Its parts go back to waiting.">{{ csrf_field(csrf) }}<button class="small danger" name="action" value="cancel">Cancel the print job</button></form>
 </div>
-<div class="card"><h2>Add parts</h2><p>More parts for this build: tick them on <a href="/admin/plan#{{ b.material }}">Plan print</a> and choose "Add to {{ b.number }}".</p>
+<div class="card"><h2>Add parts</h2><p>More parts for this build: tick them on <a href="/admin/plan#{{ b.material }}">Plan print</a> and choose "Add to {{ b.number }}"{% if ksum %} - knapsack's layout then no longer holds every part: pack again in knapsack if they must fit{% endif %}.</p>
 {% if others %}<p class="muted"><small>Other planned {{ b.material }} jobs: {% for x in others %}<a href="/admin/builds/{{ x.id }}">{{ x.number }}</a>{{ ' ' ~ P.fmt_day(x.planned_start) if x.planned_start }}{{ ', ' if not loop.last }}{% endfor %}</small></p>{% endif %}</div>
 </div>{% endif %}
 
 <h2 id="parts">Parts <span class="muted">{{ b.n_copies }}</span></h2>
-{% if b.status == 'planned' %}<p class="muted"><small>Did a part not fit the build in netfabb? Enter its copies under "Did not fit" and move them - to the next print job (made for the next print day if there is none) or back to waiting.</small></p>{% endif %}
+{% if b.status == 'planned' %}<p class="muted" data-tour="move"><small>Did a part not fit the build{{ ' in netfabb' if not ksum }}? Enter its copies under "Did not fit" and move them - to the next print job (made for the next print day if there is none) or back to waiting.</small></p>{% endif %}
 {% if b.status == 'post_processing' %}<p class="muted"><small>Tick every step when it is done - your name and the time are recorded. Tick a step for all parts at once:</small></p>
 <form method="post" action="/admin/builds/{{ b.id }}/action" class="row">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="steps">
 {% for k, label, fin in P.ITEM_STEPS %}<div class="auto"><button class="small" name="step" value="{{ k }}">✓ {{ label }} - all{{ ' that have it' if fin }}</button></div>{% endfor %}</form>{% endif %}
@@ -107,3 +121,10 @@
 </div>
 {% endfor %}
 {% endblock %}
+{% block tour %}{{ {'name': 'build', 'title': 'Print job', 'steps': [
+  {'sel': 'ol.steps.stamped', 'title': 'The steps of a print job', 'text': 'Planned, printing, cooling, post-processing, quality check, done. Every step shows when it was done and by whom.'},
+  {'sel': '.next-box', 'title': 'The next step', 'text': 'What to do now and the one button that records it. Pressed by mistake? Undo the last step with a reason (it stays in the history).'},
+  {'sel': '[data-tour=knapsack]', 'title': "knapsack's layout", 'text': "A print job taken over from knapsack keeps knapsack's numbers, its 3MF for HP SmartStream and its report, and the verdict whether the build is worth printing."},
+  {'sel': '[data-tour=move]', 'title': 'Did not fit?', 'text': 'Enter the copies that did not fit and move them to the next print job: it is made for the next print day if there is none, and the customers get an email with the new date.'},
+  {'sel': '#parts', 'title': 'Parts and finishing steps', 'text': 'After unpacking, tick every finishing step per part (bead blasting, dyeing, smoothing) - or for all parts at once. The quality check starts when every step is ticked.'},
+  {'sel': '#qm', 'title': 'Quality check', 'text': "Measure the planned dimensions (the customer's critical ones and some picked at random), pass or fail every item. An order is ready for pickup when all its items passed; its QM report goes out with the email."}]}|tojson }}{% endblock %}

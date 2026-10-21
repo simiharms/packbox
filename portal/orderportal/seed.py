@@ -14,7 +14,7 @@ from datetime import timedelta
 
 from sqlalchemy import func, select
 
-from . import config, services, production
+from . import catalog, config, services, production
 from .models import AuditLog, Build, Group, Message, Order, Payment, Popup, QMRecord, Upload, User, now
 from .security import hash_password
 
@@ -244,14 +244,14 @@ def _at(days, h=8, m=0):
 def backdate(db, oid, jobs):
     """the demo's history over the last days instead of all at the same minute: the orders were placed some days
     ago, the done print job printed yesterday"""
-    shift_days = {"tube": 5, "ring": 5, "block": 3, "br": 2, "cup": 2, "rod": 1, "pl": 1}
+    shift_days = {"tube": 5, "ring": 5, "block": 3, "br": 2, "cup": 2, "rod": 1, "pl": 5}   # the plate: due tomorrow (flagged)
     for k, days in shift_days.items():
         o = db.get(Order, oid[k])
         dt = timedelta(days=days, hours=3)
         for f in ("placed_at", "created_at", "checked_at", "accepted_at", "paid_at", "approved_at"):
             if getattr(o, f) is not None:
                 setattr(o, f, getattr(o, f) - dt)
-        o.due_date = services.add_workdays(o.placed_at, 10)
+        o.due_date = services.standard_due(o.placed_at, catalog.get(db, "packing"))          # 7 days
         for e in db.scalars(select(AuditLog).where(AuditLog.target == o.number,
                                                    AuditLog.action.in_(("order.placed", "order.checked", "order.paid",
                                                                         "order.approved", "order.queued")))).all():

@@ -413,3 +413,87 @@ Decisions of v0.3 the owner can overrule:
     large mesh) the uploaded file itself.
 28. The countdown shows the operator's planned start whenever a planned job has one (the estimate only without).
 29. Up to 20 files per page (New order, Design check), failed ones not counted.
+
+## 18. Version 0.4 — knapsack under the operator's control (2026-10-21)
+
+The owner's requests: "I do get this error '[Errno 48] error while attempting to bind on address ('127.0.0.1',
+8770)' when trying to open the order portal. Why? Please fix. Also implement the new tour/tutorial tool and
+implement knapsack as it was in v5 into the portal, but let the operator pull the orders from the portal into
+knapsack so he has control over when to print what. Also implement it that the app says that for a print with half
+the height at 5 percent packing density it is 'worth' it. Do not pre pack and review if anything from our tonight's
+session has been left out."
+
+| # | request | what the portal does (v0.4) | where |
+|---|---|---|---|
+| 1 | Errno 48 | **Why:** errno 48 is macOS' "address already in use": another program listened on port 8770 - nearly always the portal of an earlier start, still running in its Terminal window (closing the browser does not stop it), so the new start could not open the port and stopped. **Fix:** a start looks at the port first. An order portal there (any version: v0.4+ answers `/healthz` with its name and version, older ones are recognised by their page) is stopped - v0.4+ through a shutdown endpoint with a token from the data folder (`portal.pid`, readable by the user only), older ones by ending the process listening on the port when its command line is `run_portal.py` - and the new one takes the port. Another program keeps its port; the portal takes the next free one and says so. `--stop` (and `stop_portal.command` / `.bat`) stops a running portal; Ctrl+C, closing the window and SIGTERM stop it cleanly (knapsack too). Production: nothing is stopped (`--keep-old` does the same) | `launch.py`, `run_portal.py`, `app.control_shutdown` |
+| 2 | The tour / tutorial tool | One coach-mark tool (`tour.js`) for the customer's **tutorial** (the sandbox order, 13 steps) and **"? Tour of this page"** on Production, Orders, Plan print, knapsack, Print jobs, a print job, an order (backend) and the home page, Orders, an order, New order and the Design check (customers). The backend's tours lead from one page to the next (Production → Orders → Plan print → knapsack → Print jobs, `?tour=1`); a step whose element is not on the page (nothing planned yet) is left out; a tour button pulses until its tour was seen once; no popup message lies over a tour. The home page shows the tutorial, the 3D site tour and the page tours | `static/tour.js`, `static/tutorial.js`, the templates' `tour` blocks |
+| 3 | knapsack as in v5, the operator pulls the orders | knapsack's app (knapsack 5, **unchanged**) runs as its own program next to the portal: `run_portal.py` starts it (its own work folder `data/knapsack`, knapsack's usual learning folder, never the portal's environment) or uses one that runs already; it stops with the portal. The backend's **knapsack** page: knapsack's status (start it there), **1 Pull orders into knapsack** - the waiting parts per material grouped by order (tick an order or single parts and their copies; a live meter; *remove the parts knapsack holds first*) go into knapsack through its API as `<part id>_<name>.<ext>` (the uploaded STEP when it is a single part, else the part's mesh as STL, turned to a locked orientation) with the customer's settings (locked → upright, goal → priority, critical holes, keep together → grouped) and their copies; a part knapsack holds already gets the new number of copies; the pull is noted on the parts and on the orders' history. **2 Pack in knapsack** - knapsack's own page embedded in the portal page (or in its own tab): its settings, Pack, its 3D result, layout editor, exports, ratings - and its learning data, as in knapsack 5. **3 Take the result over** - knapsack's latest result appears by itself, mapped to the orders by the part ids in its copies' names: per part placed / did not fit / still waiting; the material must match; the copies that fit become a print job (`reason` knapsack, print date, the customers' email); the others stay waiting or go into the next print job (made for the next print day) and their customers get the "next build" email; each copy keeps its place in the layout (name, position, rotation - in the QM report); knapsack's **3MF** (for HP SmartStream) and its **report (PDF)** are saved with the job; the parts with nothing left waiting leave knapsack. Plan print has *Pull into knapsack instead*; Production, the order page and Print jobs link to the page | `knapsack_bridge.py`, `web_knapsack.py`, `admin/knapsack.html`, `admin/_knapsack_result.html`, `static/knapsack.js` |
+| 4 | "Worth it": half the height at 5 % packing density | A build is **worth printing** when its parts fill half the build height at 5 % packing density: part volume ≥ `worth_density` (0.05) × `worth_height_share` (0.5) × build volume = **1025 cm³** in the 380 × 284 × 380 mm unit (Settings ▸ packing). The meters of Production, Plan print and knapsack compare the waiting / ticked parts with it; *Needs you* says "PA12: a build is worth printing"; knapsack's result gets the verdict - *✓ Worth printing* / *✗ Not worth printing yet* with its part volume against the rule, the used height and its share of the build height, the packing density of the used height and of the whole build - which the print job keeps. The workload estimate prints a build once it is worth it. (The same parts lower and denser, or the full height a little less dense, are as worth it: the part volume counts) | `production.worth_cm3`, `production.worth_rule`, `knapsack_bridge.verdict`, `macros.worth_box` |
+| 5 | Do not pre-pack | The portal never asks knapsack to pack (a test fails if it would) and never plans builds by itself: the operator pulls, packs in knapsack and takes over. Pulling does not plan anything (the order stays *waiting for print* until the take-over) | `tests/test_v04.py` |
+| 6 | (later the same night) "worth printing now" should keep the 7-day deadline of orders in mind and flag them 2 days before | A new order is due **7 days** after it is placed (`deadline_days`; a weekend moves it to the Monday; a later desired date wins). **2 days before** its due date (`flag_days`) an order is **flagged** and a build with it is **worth printing now, full or not**: *Needs you* says "PA12: print now - 1 waiting order due within 2 days (P-… due tomorrow)" (red when overdue), the material on Production gets *print now*, the board and the order lists show "due tomorrow" / "overdue", Plan print and knapsack mark the rows (⚑ … - print now) and tick them with *Tick the flagged ones*, knapsack's verdict says *⚑ Print now - for the due dates* with the orders, a planned order due within 2 days asks to start its print job, and the workload estimate prints the last build at the latest 2 days before its earliest due date | `production.urgency`, `production.waiting_summary`, `services.standard_due`, `knapsack_bridge.verdict` |
+| 7 | (later the same night) the report shows where in the build unit the part was packed - without the other parts (an IP issue) | The customer's QM report has **Where your parts were in the build unit**: the build unit as a wire box with **only the customer's own copies**, each in its place from knapsack's layout (its placement matrix applied to the part's geometry as knapsack packed it, saved with the print job at the take-over), in an isometric view, a top view and a front view, labelled item.copy as in the table of positions. The other parts of the build are **not drawn at all** - no outlines, names or boxes - and other orders' part ids in knapsack's advice stay "another part" | `layout_view.py`, `reports.py` |
+
+Data model: no new tables; `order_items.steps.knapsack` (who / when / copies / knapsack's part), `builds.summary`
+keeps knapsack's numbers (`knapsack` job, settings, used height, density, the copies' places, `worth` verdict),
+`builds.files` the saved 3MF / PDF and the parts' geometry (`geom`), `build_copies.knapsack_name` and `pose` (with
+the placement matrix). Settings ▸ packing: `worth_density`, `worth_height_share`, `full_density` (what a full build
+holds, for the workload estimate; it replaces `fill_target`), `deadline_days` (7; it replaces
+`standard_lead_workdays`, 10 working days) and `flag_days` (2; it replaces `due_margin_days`).
+
+### 18.1 The review: every request of the session
+
+| request (when) | status in v0.4 |
+|---|---|
+| **v0.1 brief 1** accounts and groups: registration, login, secure hashing, email verification, password reset, sessions, CSRF, rate limits; groups (startups, one per Kostenstelle), admins manage groups and group admins | done (v0.1); TWINT customers need no group (v0.2 #12) |
+| **brief 2** ordering: STEP / STL / 3MF, PA12 / TPU, quantity, finishes with their compatibility in the UI, quote with configurable placeholder prices, order, status received → … → ready / shipped | done |
+| **brief 3** payment: Kostenstelle (group admin approves, monthly CSV) and TWINT (hosted payment adapter, webhook, env config, mock) | done; a Kostenstelle in ETH's list is accepted at once (v0.2 #5); the Payrexx adapter is untested against the live API |
+| **brief 4** orders into the packer: by material, the customers' part settings, a build proposed when full enough or due, the operator reviews / edits the layout and releases, exports to the printer software, each copy keeps its order id | **v0.4**: superseded by the owner's later decisions (no automatic packing; the operator decides) - pulled into knapsack with the customers' settings; *Needs you* proposes a build when it is worth printing or a due date is close; knapsack's layout editor; the take-over is the release; knapsack's 3MF for the printer; the part id in every copy's name, the copy's place in the report |
+| **brief 5** design suggestions from knapsack's rule book (HP and HP partner sources only) | done; on the order page only the possible issues, the full feedback on the Design check (v0.2 #1) |
+| **brief 6** workload from the real queue | done; uses the worth-it rule (v0.4) |
+| **brief 7** customer QM report (PDF): part ids, orientation and position in the build, the build's checks, process data, notes / measurements / photos; emailed and in the account | done; **v0.4** brings back the position and rotation of each copy and knapsack's numbers for print jobs packed with knapsack |
+| **brief 8** backend: roles, orders, groups, users, builds, prices, materials / finishes, workload, reports, popup messages (period, target, seen) | done |
+| **brief 9** "Our workflow" with a sketch of the print room (1 printer, 2 stations, 3 build units) and the order's journey | done (SVG in v0.1, the 3D fine-line site tour in v0.2); v0.4 texts name knapsack and the worth-it rule |
+| **brief, how to work**: SPEC.md, summary, stack, one-command start and launcher, HTTPS deployment, tests (unit, API, browser flow, security), seed data, git rules, zip and screenshots | done for every version (commits by Simon Harms, branch `order-portal`, no pull request) |
+| **v0.2 #1** a playground for preliminary feedback, only possible issues before ordering | done (Design check; New order shows only the possible issues) |
+| **v0.2 #2** the uploaded parts visible and turning, several listed; operators turn / zoom to inspect | done (3D views on New order, the order page, the backend's order page; a picture without WebGL) |
+| **v0.2 #3** cybersecurity, a website | SECURITY.md, README (HTTPS deployment) |
+| **v0.2 #4** a chat per order; statuses so an operator who jumps in knows what was done | done (chat with internal notes; handover, next step, the stamped steps and the readable history) |
+| **v0.2 #5** check the Kostenstelle against ETH's database, no waiting for the admin; automatic emails (accepted, ready for pickup) | done (registry with CSV import / SQL sync; the emails, editable) |
+| **v0.2 #8** setting the status | done (the steps' buttons, undo, the status by hand with a reason) |
+| **v0.2 #9** automated QM measurement: random dimensions plus the customer's critical ones, measured by the operator, in the report, in the account | done |
+| **v0.2 #10** show the finished look (dyed, smoothed) before printing | done as an illustration from material presets (no photo-trained model) |
+| **v0.2 #11** a 3D fine-line drawing of the production site with camera moves, a 3D model to attach later | done (3D tour; Settings ▸ workflow model upload) |
+| **v0.2 #12** TWINT needs no group; only the email domain ethz.ch / student.ethz.ch | done |
+| **v0.2 (i)** countdown to the next print in the menu | done (the planned start of the next print job, else the estimate) |
+| **v0.2 (ii)** the customer turns and locks the orientation | done; v0.4: knapsack keeps a locked part upright |
+| **v0.2 (iii)** an interactive tutorial | done; v0.4 on the shared tour tool |
+| **v0.3** overlapping buttons, tutorials, uploads | fixed in v0.3 (layout test at five widths, tutorial and uploads with and without WebGL); still checked in v0.4 |
+| **v0.3** the operator registers every step; how many are where; history with done at the bottom | done (v0.3) |
+| **knapsack, 2026-10-21**: "a different header where knapsack is and you can pull selected files of the not-yet-processed / new orders list and pack them" | **v0.4**: the knapsack page in the backend bar |
+| **netfabb overflow**: two print jobs in one session; the customer is told that the order is in another build and takes another day | done (v0.3 *Move to the next print job*; v0.4 the take-over's "next print job" with the same email) |
+| **"don't integrate knapsack because of the learning environment"** | superseded by today's request; knapsack's learning data now stays exactly as in knapsack 5 (knapsack's own app keeps it; the portal process neither reads nor writes it, and never packs) |
+| **v0.4** Errno 48, tours, knapsack with pull, worth-it rule, no pre-packing; the 7-day deadline with the flag 2 days before; where the parts were in the build unit without the others | the table above |
+
+Decisions of v0.4 the owner can overrule:
+
+30. A new start stops an older portal on the same port (development); production never stops one. The stop asks
+    the older portal to shut down (token) and ends the process listening on the port only when it is `run_portal.py`.
+31. knapsack starts with the portal by default (`PORTAL_KNAPSACK=auto`), on 127.0.0.1:8765 or the next free port, and
+    stops with it; a knapsack that runs already is used and left running. In production it starts only when
+    `PORTAL_KNAPSACK` is set.
+32. The pull sends the uploaded STEP file when it holds just that part and no orientation is locked (knapsack's STEP
+    export stays exact), else the part's mesh as STL; a locked part is turned and kept upright (turning about the
+    vertical axis is allowed, as in the netfabb file).
+33. The take-over uses knapsack's latest finished result; the copies knapsack placed beyond what still waits are
+    left out; "did not fit" stays waiting by default (*the next print job* is one click).
+34. Worth it = part volume ≥ 5 % × half the height of the build unit (1025 cm³); a print job is still made when it is
+    not worth it (e.g. for a due date) - the page says so.
+35. knapsack's page is embedded in the knapsack page (CSP `frame-src` for knapsack's address on that page only) and
+    can be opened in its own tab; it works where the operator's browser reaches knapsack (the same computer).
+36. Orders are due 7 calendar days after they are placed (a due date on a weekend moves to the Monday); a customer's
+    later desired date wins. Orders of v0.3 keep their due dates.
+37. An order is flagged 2 days (48 hours) before its due date; flagged or overdue waiting orders make their material
+    "print now" whatever the fill; the portal only says so - it never plans or packs by itself.
+38. The QM report draws only the customer's own copies in the build unit, from knapsack's layout; print jobs packed in
+    netfabb have no recorded layout and show none. The operator's files (knapsack's 3MF and report of the whole
+    build) stay in the backend.

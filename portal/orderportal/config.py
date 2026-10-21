@@ -54,6 +54,11 @@ class Config:
     timezone: str = "Europe/Zurich"              # dates are stored in UTC and shown in this zone
     ks_sql_url: str = ""                        # optional: ETH's Kostenstellen database (read-only), for the sync
     ks_sql_query: str = ""
+    # knapsack 5's app next to the portal (v0.4, the backend's knapsack page): auto = the one run_portal.py started or
+    # found on this computer (127.0.0.1:8765...), off, or its URL; the public URL is the one the operator's browser
+    # opens it at (default: knapsack's URL with the host name of the portal page)
+    knapsack: str = "auto"
+    knapsack_public_url: str = ""
     extra: dict = field(default_factory=dict)
 
     @property
@@ -95,6 +100,8 @@ def load(**over) -> Config:
         timezone=e("PORTAL_TIMEZONE", "Europe/Zurich"),
         ks_sql_url=e("PORTAL_KS_SQL_URL", ""),
         ks_sql_query=e("PORTAL_KS_SQL_QUERY", ""),
+        knapsack=(e("PORTAL_KNAPSACK", "auto") or "auto").strip().rstrip("/"),
+        knapsack_public_url=(e("PORTAL_KNAPSACK_PUBLIC_URL", "") or "").strip().rstrip("/"),
     )
     for k, v in over.items():
         setattr(c, k, Path(v) if k == "data_dir" else v)

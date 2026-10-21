@@ -3,7 +3,7 @@
 {% block scripts %}<script src="/static/chat.js" type="module"></script><script src="/static/order_page.js" type="module"></script>{% endblock %}
 {% block main %}
 <div class="kicker">Order</div>
-<div class="row"><h1>{{ o.number }}</h1><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }}</div></div>
+<div class="row"><h1>{{ o.number }}</h1><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }} <button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 {% if o.status not in ['rejected', 'cancelled'] %}{{ timeline(o) }}{% else %}<div class="note bad">{{ STATE[o.status] }}{% if o.rejected_reason %}: {{ o.rejected_reason }}{% endif %}</div>{% endif %}
 
 <div class="grid2">
@@ -27,7 +27,7 @@
   <tr><th>Total {{ o.totals.currency }}</th><th class="num">{{ o.totals.gross|chf }}</th></tr></table>
   {% if o.totals.placeholder %}<p><span class="placeholder-note">Placeholder prices</span></p>{% endif %}
 </div>
-<div class="card">
+<div class="card" data-tour="dates">
   <h2>Dates</h2>
   <table><tr><th>Placed</th><td>{{ o.placed_at|dt }}</td></tr><tr><th>Due</th><td>{{ o.due_date|d }}{% if o.desired_date %} (you asked for {{ o.desired_date|d }}){% endif %}</td></tr>
   {% for b, n in jobs if b.status == 'planned' and b.planned_start %}<tr><th>{{ 'Printing' if loop.first else '' }}</th><td>{{ P.fmt_day(b.planned_start) }} - print job {{ b.number }}{% if jobs|length > 1 %} ({{ n }} part{{ 's' if n != 1 }}){% endif %}</td></tr>{% endfor %}
@@ -39,7 +39,7 @@
   <form method="post" action="/orders/{{ o.id }}/cancel">{{ csrf_field(csrf) }}<button class="danger small">Cancel this order</button></form>{% endif %}
 </div></div>
 
-<h2>Items</h2>
+<h2 id="items">Items</h2>
 {% for it in o.items %}
 <div class="card">
   <div class="row"><div><h3>{{ it.pos }}. {{ it.name }}</h3><p class="muted">Part id <code>{{ it.part_id }}</code> · {{ it.material }} · {{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothing') or 'no finish' }} · {{ it.qty }} pcs · {{ '%.1f'|format(it.volume_cm3) }} cm³ each</p></div>
@@ -57,6 +57,12 @@
 {% endfor %}
 {% include "chat.html" %}
 
-<h2>History</h2>
+<h2 id="history">History</h2>
 <ul class="events">{% for e in events %}{% set dsc = P.describe(e, o, True) %}<li><time>{{ e.created_at|dt }}</time><span><b>{{ dsc[0] }}</b>{% if dsc[1] and e.action not in ['order.placed'] %} · {{ dsc[1] }}{% endif %}</span></li>{% endfor %}</ul>
 {% endblock %}
+{% block tour %}{{ {'name': 'my-order', 'title': 'Your order', 'steps': [
+  {'sel': 'ol.steps', 'title': 'Where your order is', 'text': 'From received to picked up. You get an email when it is accepted, when its print date is planned (and a new date if it moves to the next build) and when it is ready.'},
+  {'sel': '[data-tour=dates]', 'title': 'Dates', 'text': 'Due date, the print date of each print job your parts are in, the expected pickup - and the QM report when it is ready.'},
+  {'sel': '#items', 'title': 'Your parts', 'text': 'Each part in 3D with the look of its finish, your locked orientation and critical dimensions, and which print job it is in.'},
+  {'sel': '#chat, .chat', 'title': 'Messages', 'text': 'Questions about the order? Write here - the print service answers on this page and you get an email.'},
+  {'sel': '#history', 'title': 'History', 'text': 'Everything that happened to the order, with the date.'}]}|tojson }}{% endblock %}

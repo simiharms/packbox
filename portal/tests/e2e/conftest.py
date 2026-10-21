@@ -22,7 +22,22 @@ make_user, make_group, csrf_of, login = _base.make_user, _base.make_group, _base
 
 
 @pytest.fixture(scope="session")
-def demo(tmp_path_factory):
+def knapsack_app(tmp_path_factory):
+    """knapsack 5's app (unchanged) on a free port, with a work and a learning folder of its own"""
+    import os
+    from test_browser_flow import free_port
+    from orderportal import launch
+    d = tmp_path_factory.mktemp("knapsack")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PORTAL_")}
+    env["KNAPSACK_LEARN_DIR"] = str(d / "learning")
+    proc, url = launch.start_knapsack(REPO, d / "work", env, d / "knapsack.log", port=free_port(), wait_s=180)
+    assert url, (d / "knapsack.log").read_text()[-3000:]
+    yield url
+    launch.stop_child(proc)
+
+
+@pytest.fixture(scope="session")
+def demo(tmp_path_factory, knapsack_app):
     import os
     for k in list(os.environ):
         if k.startswith("PORTAL_"):
@@ -35,7 +50,7 @@ def demo(tmp_path_factory):
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     portal = Portal(data_dir=tmp_path_factory.mktemp("demo") / "data", worker="thread", mail_backend="file",
-                    base_url=base, rate_limits=False)
+                    base_url=base, rate_limits=False, knapsack=knapsack_app)
     seed.run(portal, log=lambda m: None)
     app = create_app(portal)
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -51,6 +66,6 @@ def demo(tmp_path_factory):
         ben = db.scalar(select(User).where(User.email == "ben@pdl.example.org"))
         oid = db.scalar(select(Order.id).where(Order.user_id == ben.id).order_by(Order.id))
         bid = db.scalar(select(Build.id).where(Build.status == "planned").order_by(Build.id))
-    yield dict(base=base, portal=portal, ben_order=oid, planned_job=bid)
+    yield dict(base=base, portal=portal, ben_order=oid, planned_job=bid, knapsack=knapsack_app)
     srv.should_exit = True
     th.join(10)

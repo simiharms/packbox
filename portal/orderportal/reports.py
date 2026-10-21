@@ -88,12 +88,32 @@ def make_report(portal, order_id) -> Path:
                 ("Printer", b.printer + (f" · build unit {b.build_unit}" if b.build_unit else "")),
                 ("Material", b.material + (f" · print profile {(S.get('settings') or {}).get('print_profile')}"
                                            if (S.get("settings") or {}).get("print_profile") else "")),
+                *([("Packed with knapsack", f"build height {S.get('used_height_mm', 0):.0f} mm · packing density "
+                                            f"{100 * float((S.get('density') or {}).get('used') or 0):.1f} % of the used "
+                                            f"height · {S.get('placed')} of {S.get('requested')} parts placed")]
+                  if S.get("knapsack") else []),
                 ("Planned", when("planned", b.created_at)), ("Printing", when("printing", b.printing_at)),
                 ("Cooling / unpacking", when("cooling", b.cooling_at)),
                 ("Post-processing", when("post_processing", b.post_processing_at)),
                 ("Quality check", when("qm", b.qm_at)), ("Done", when("done", b.done_at)),
             ])
             p.y += 60
+            # where the customer's parts were in the build unit: knapsack's layout, only their own parts
+            from . import layout_view
+            mine = sorted(((it, c) for it in o.items for c in it.copies if c.build_id == b.id and c.placed),
+                          key=lambda x: (x[0].pos, x[1].copy_no))
+            parts = layout_view.copies_in_box(b, [(f"{it.pos}.{c.copy_no}", c) for it, c in mine])
+            if parts:
+                doc.need(102)
+                p = doc.cur
+                p.h2("Where your parts were in the build unit", "knapsack's layout of the print job")
+                layout_view.draw(p, kr.MX, p.y + 4, kr.CW, 74, parts,
+                                 (S.get("settings") or {}).get("box") or [380.0, 284.0, 380.0], kr)
+                p.y += 90
+                p.y = p.para(kr.MX, p.y, kr.CW, "Only your parts are shown: the other parts printed in the same build "
+                             "belong to other customers and are left out. Labels: item.copy (see Part copies). The "
+                             "build unit is 380 x 284 x 380 mm; z is the height in the build.", 7.0,
+                             color=kr.MUTED) + 2
             steps = []
             from .production import item_steps
             for it in o.items:
@@ -137,6 +157,22 @@ def make_report(portal, order_id) -> Path:
                                  lock="yes" if (it.orientation or {}).get("locked") else "-"))
         kr.table(doc, [kr._Col("id", "Part", 70), kr._Col("b", "Print job", 34), kr._Col("n", "Copies", 30),
                        kr._Col("d", "Printed", 24), kr._Col("lock", "Orientation lock", 22)], rows, zebra=True)
+        # where each copy lay in the build (print jobs packed with knapsack: its layout)
+        poses = []
+        for it in o.items:
+            for c in sorted(it.copies, key=lambda c: (c.build_id, c.copy_no)):
+                t, e = (c.pose or {}).get("t"), (c.pose or {}).get("euler")
+                if c.placed and c.build.status != "cancelled" and t and None not in t:
+                    poses.append(dict(id=f"{it.pos}.{c.copy_no} · {it.part_id} #{c.copy_no}", b=c.build.number,
+                                      t=" / ".join(f"{float(x):.0f}" for x in t),
+                                      r=" / ".join(f"{float(x):.0f}" for x in (e or [0, 0, 0]) if x is not None),
+                                      n="small-parts cage" if c.pose.get("in_cage") else
+                                      ("inside another part" if c.pose.get("nested_in") else "-")))
+        if poses:
+            doc.need(30)
+            doc.cur.h2("Position in the build", "x / y / z of the part's centre in mm, rotation about x / y / z in °")
+            kr.table(doc, [kr._Col("id", "Copy", 50), kr._Col("b", "Print job", 34), kr._Col("t", "Position (mm)", 40),
+                           kr._Col("r", "Rotation (°)", 36), kr._Col("n", "Note", 30)], poses, zebra=True)
         # ---------------------------------------------------------- QM
         recs = db.scalars(select(QMRecord).where(QMRecord.order_item_id.in_([it.id for it in o.items]))
                           .order_by(QMRecord.id)).all()

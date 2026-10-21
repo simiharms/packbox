@@ -42,9 +42,9 @@ def dashboard(c: Ctx = Depends(get_ctx)):
     unread = unread_orders(db)
     to_check = [o for o in open_orders if o.status == "received" and production.next_action(o)[1] == "you"]
     overdue = [o for o in open_orders if o.due_date < now() and o.status not in ("ready",)]
-    pk = catalog.get(db, "packing")
-    soon = [o for o in open_orders if o not in overdue and o.status in ("queued", "packed")
-            and o.due_date < now() + timedelta(days=float(pk.get("due_margin_days", 1.0)) + 2)]
+    fd = production.flag_days(db)
+    deadline = int(catalog.get(db, "packing")["deadline_days"])
+    soon = [o for o in open_orders if o.status == "packed" and production.urgency(o, fd) == "due"]
     jobs = db.scalars(select(Build).where(Build.status.in_(("planned", "printing", "cooling", "post_processing", "qm")))
                       .order_by(Build.planned_start.is_(None), Build.planned_start, Build.id)).all()
     board = {k: [] for k, _, _ in production.PIPELINE if k != "done"}
@@ -58,7 +58,8 @@ def dashboard(c: Ctx = Depends(get_ctx)):
                   mine=mine, P=production, recent_jobs=recent_jobs, failed_jobs=failed_jobs,
                   ready=[o for o in open_orders if o.status == "ready"],
                   finishing=[b for b in jobs if b.status == "post_processing"],
-                  qm_jobs=[b for b in jobs if b.status == "qm"])
+                  qm_jobs=[b for b in jobs if b.status == "qm"], rule=production.worth_rule(db), fd=fd,
+                  deadline=deadline)
 
 
 # ------------------------------------------------------------------ orders
@@ -193,7 +194,8 @@ def plan_page(c: Ctx = Depends(get_ctx)):
                          .order_by(Build.planned_start.is_(None), Build.planned_start, Build.id)).all()
     return render(c, "admin/plan.html", waiting={m: production.waiting(db, m) for m in catalog.MATERIALS},
                   summary=production.waiting_summary(db), planned=planned, new_orders=production.not_accepted(db),
-                  P=production, worth=production.worth_cm3(db), default_start=default_start())
+                  P=production, worth=production.worth_cm3(db), default_start=default_start(),
+                  rule=production.worth_rule(db))
 
 
 def default_start():
@@ -323,9 +325,24 @@ def build(bid: int, c: Ctx = Depends(get_ctx)):
     events = c.db.scalars(select(AuditLog).where(AuditLog.target == b.number).order_by(AuditLog.id)).all()
     others = c.db.scalars(select(Build).where(Build.status == "planned", Build.material == b.material,
                                               Build.id != b.id).order_by(Build.planned_start, Build.id)).all()
+    worth = production.worth_cm3(c.db)
     return render(c, "admin/build.html", b=b, orders=orders, recs=recs, rows=rows, events=events, P=production,
                   nxt=production.NEXT.get(b.status), others=others, ready_est=production.ready_estimate(c.db, b),
-                  fill=b.volume_cm3 / production.worth_cm3(c.db) if production.worth_cm3(c.db) else 0)
+                  fill=b.volume_cm3 / worth if worth else 0, worth=worth, rule=production.worth_rule(c.db))
+
+
+@router.get("/builds/{bid}/file/{kind}")
+def build_file(bid: int, kind: str, c: Ctx = Depends(get_ctx)):
+    """knapsack's layout of a print job: its 3MF (for HP SmartStream) or its report (PDF), saved at the take-over"""
+    staff(c)
+    b = get_build(c, bid)
+    name = (b.files or {}).get(kind) if kind in ("3mf", "pdf") else None
+    folder = (c.portal.cfg.data_dir / "builds" / b.number).resolve()
+    f = (folder / name).resolve() if name else None
+    if f is None or folder not in f.parents or not f.is_file():
+        raise HTTPError(404, "No such file for this print job.")
+    media = {"3mf": "model/3mf", "pdf": "application/pdf"}[kind]
+    return FileResponse(f, media_type=media, filename=f.name)
 
 
 @router.post("/builds/{bid}/action")
@@ -615,7 +632,8 @@ def settings(c: Ctx = Depends(get_ctx)):
     staff(c, admin=True)
     return render(c, "admin/settings_all.html", sets=[(k, catalog.get(c.db, k)) for k in
                                                       ("pickup", "kostenstelle", "qm", "packing", "durations", "room", "workflow")],
-                  site_model=(c.portal.cfg.data_dir / "site" / "site.glb").exists())
+                  site_model=(c.portal.cfg.data_dir / "site" / "site.glb").exists(),
+                  worth=round(production.worth_cm3(c.db)))
 
 
 @router.get("/emails")
@@ -752,10 +770,18 @@ def _check_setting(key, v):
                 if not isinstance(v[m][k].get("ok"), bool):
                     raise ValueError(f"{m}.{k}.ok must be true or false")
     elif key == "packing":
-        for k in ("fill_target", "due_margin_days", "standard_lead_workdays"):
+        for k in ("worth_density", "worth_height_share", "full_density", "deadline_days", "flag_days"):
             pos(v[k], k)
-        if not 0 < v["fill_target"] <= 0.5:
-            raise ValueError("fill_target: a share of the build volume between 0 and 0.5 (e.g. 0.08 = 8 %)")
+        if not 1 <= v["deadline_days"] <= 120 or int(v["deadline_days"]) != v["deadline_days"]:
+            raise ValueError("deadline_days: whole days between 1 and 120 (7 = a week)")
+        if v["flag_days"] > v["deadline_days"]:
+            raise ValueError("flag_days: at most deadline_days")
+        if not 0 < v["worth_density"] <= 0.5:
+            raise ValueError("worth_density: the packing density of a build worth printing, 0 - 0.5 (0.05 = 5 %)")
+        if not 0 < v["worth_height_share"] <= 1:
+            raise ValueError("worth_height_share: the share of the build height, 0 - 1 (0.5 = half the height)")
+        if not 0 < v["full_density"] <= 0.5:
+            raise ValueError("full_density: what a full build holds, 0 - 0.5 (0.08 = 8 %)")
         if len(v["box"]) != 3 or any(not isinstance(x, (int, float)) or x <= 0 for x in v["box"]):
             raise ValueError("box: [x, y, z] in mm")
     elif key == "durations":

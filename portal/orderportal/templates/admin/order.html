@@ -3,7 +3,7 @@
 {% block main %}
 {% set na = P.next_action(o) %}{% set jobs = P.order_jobs(o) %}
 <div class="kicker"><a href="/admin/orders">Orders</a> › order</div>
-<div class="row headrow"><div><h1>{{ o.number }} <small class="muted">{{ o.user.name }}</small></h1></div><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }} {{ flags(o, P) }}</div></div>
+<div class="row headrow"><div><h1>{{ o.number }} <small class="muted">{{ o.user.name }}</small></h1></div><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }} {{ flags(o, P) }}</div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 
 <ol class="steps stamped" aria-label="Order steps with date and operator">
 {% for r in timeline_rows %}<li class="{{ r.state }}"><span class="sl">{{ r.label }}</span>
@@ -18,7 +18,7 @@
 <div class="auto"><button class="go" name="action" value="check">Mark checked</button> <button class="danger" name="action" value="reject">Reject</button></div>{% endif %}
 {% if o.status == 'qm' %}<div class="auto"><button class="go" name="action" value="qm_done">QM passed → ready for pickup (emails the report)</button></div>{% endif %}
 {% if o.status == 'ready' %}<div><label for="sn">Note (who picked it up)</label><input id="sn" name="note" type="text"></div><div class="auto"><button class="go" name="action" value="ship">Mark picked up</button></div>{% endif %}
-{% if o.status == 'queued' %}<div class="auto"><a class="btn go" href="/admin/plan#{{ o.items[0].material }}">Plan print ›</a></div>{% endif %}
+{% if o.status == 'queued' %}<div class="auto"><a class="btn go" href="/admin/knapsack#ks-{{ o.items[0].material }}">knapsack ›</a> <a class="btn" href="/admin/plan#{{ o.items[0].material }}">Plan print ›</a></div>{% endif %}
 {% for b, n in jobs if b.status not in ['done'] %}<div class="auto"><a class="btn" href="/admin/builds/{{ b.id }}{{ '#parts' if b.status == 'post_processing' else ('#qm' if b.status == 'qm' else '') }}">Open {{ b.number }} ›</a></div>{% endfor %}
 </form>
 {% if o.check_notes and o.status == 'received' %}<p class="muted"><small>{{ o.check_notes }}</small></p>{% endif %}
@@ -41,7 +41,7 @@
 <tr><th>Placed / due</th><td>{{ o.placed_at|dt }} · due <b>{{ o.due_date|d }}</b>{% if o.desired_date %} (asked for {{ o.desired_date|d }}){% endif %}</td></tr><tr><th>Comment</th><td>{{ o.comment or '–' }}</td></tr></table>
 {% if o.report_path %}<p><a href="/orders/{{ o.id }}/report.pdf">QM report (PDF)</a>{% if o.report_sent_at %} · emailed {{ o.report_sent_at|dt }}{% endif %}</p>{% endif %}
 </div>
-<div class="card handover"><h2>Handover</h2>
+<div class="card handover" data-tour="handover"><h2>Handover</h2>
 <p class="muted"><small>Who works on this order and what comes next - so whoever takes over knows where it stands. Every step is in the history below with its operator.</small></p>
 <p>Assigned to: <b>{{ o.assignee.name if o.assignee else 'nobody' }}</b></p>
 <form method="post" action="/admin/orders/{{ o.id }}/action" class="row">{{ csrf_field(csrf) }}
@@ -71,6 +71,7 @@
 <div class="auto">{{ status_chip(it.status, STATE) }} <span class="chip {{ {'pass':'ok','fail':'bad'}.get(it.qm_status, '') }}">QM {{ it.qm_status }}</span></div></div>
 <div class="checklist" role="group" aria-label="Steps of item {{ it.pos }}">
 {% if (it.steps or {}).downloaded %}<span class="ck done" title="downloaded for netfabb">↓ netfabb · {{ it.steps.downloaded|stamp }}</span>{% endif %}
+{% if (it.steps or {}).knapsack %}<span class="ck done" title="pulled into knapsack ({{ it.steps.knapsack.qty }} copies)">→ knapsack · {{ it.steps.knapsack|stamp }}</span>{% endif %}
 {% for k, label in P.item_steps(it) %}{% set d = (it.steps or {}).get(k) %}
 <form method="post" action="/admin/orders/{{ o.id }}/action" class="ckf">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="step"><input type="hidden" name="item" value="{{ it.id }}"><input type="hidden" name="step" value="{{ k }}"><input type="hidden" name="done" value="{{ '0' if d else '1' }}">
 <button class="ck {{ 'done' if d }}" {{ 'disabled' if not finishing and not d }} title="{{ 'undo' if d else ('tick when done' if finishing else 'after unpacking') }}">{{ '✓' if d else '○' }} {{ label }}{% if d %} <small>{{ d|stamp }}</small>{% endif %}</button></form>{% endfor %}
@@ -78,7 +79,7 @@
 <span class="ck {{ 'done' if it.plan and not mopen }}">{{ '✓' if it.plan and not mopen else '○' }} Measured {% if it.plan %}{{ it.plan|length - mopen|length }}/{{ it.plan|length }}{% else %}<small>(plan after unpacking)</small>{% endif %}</span>
 <span class="ck {{ 'done' if it.qm_status == 'pass' else ('bad' if it.qm_status == 'fail' else '') }}">{{ '✓' if it.qm_status == 'pass' else ('✕' if it.qm_status == 'fail' else '○') }} QM {{ 'passed' if it.qm_status == 'pass' else ('failed' if it.qm_status == 'fail' else 'open') }}</span>
 </div>
-{% if it.orientation and it.orientation.locked %}<p><span class="chip warn locked-badge">🔒 Orientation locked by the customer</span> - keep this side up in netfabb (the downloaded file is already turned; spinning about Z is fine).</p>{% endif %}
+{% if it.orientation and it.orientation.locked %}<p><span class="chip warn locked-badge">🔒 Orientation locked by the customer</span> - keep this side up (the netfabb download is already turned, knapsack keeps it upright; spinning about Z is fine).</p>{% endif %}
 {% if it.critical_dims %}<p><b>Customer's critical dimensions:</b> {% for d in it.critical_dims %}{{ d.text }} {{ d.nominal }} ± {{ d.tol }} mm{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
 <details class="sug"><summary>3D view, size and design notes</summary>
 <div class="itemview"><div><div class="pv-host" data-part-view="/api/uploads/{{ it.upload_id }}/part/{{ it.part_index }}.glb" data-material="{{ it.material }}" data-finish="raw"{% set img = ((it.analysis or {}).materials or {}).get(it.material, {}).image %}{% if img %} data-img="/api/uploads/{{ it.upload_id }}/image/{{ img }}"{% endif %}{% if it.orientation and it.orientation.locked %} data-r="{{ it.orientation.R|tojson }}"{% endif %} data-bar="1"></div></div>
@@ -95,3 +96,9 @@
 </section></div>
 {% endblock %}
 {% block scripts %}<script src="/static/chat.js" type="module"></script><script src="/static/order_page.js" type="module"></script>{% endblock %}
+{% block tour %}{{ {'name': 'order', 'title': 'Order', 'steps': [
+  {'sel': 'ol.steps.stamped', 'title': 'The steps of the order', 'text': 'Received to picked up: each step done shows when and by whom.'},
+  {'sel': '.next-box', 'title': 'What comes next', 'text': 'The next step and its button: check and accept, plan the print, QM passed, picked up. Orange: it is your turn.'},
+  {'sel': '[data-tour=handover]', 'title': 'Handover', 'text': 'Take the order yourself or hand it over to a colleague, with a note on the next step - the board and "Assigned to me" show it.'},
+  {'sel': '#items', 'title': 'The items', 'text': "Each part with its material, finish, the customer's settings and possible issues, its print jobs and its finishing steps with who and when."},
+  {'sel': '#hh', 'title': 'History and messages', 'text': 'Everything that happened, readable, and the chat with the customer.'}]}|tojson }}{% endblock %}

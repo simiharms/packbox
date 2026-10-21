@@ -1,11 +1,11 @@
-"""print jobs and the production overview (v0.3, SPEC section 17).
+"""print jobs and the production overview (v0.3/v0.4, SPEC sections 17-18).
 
-Parts of accepted orders wait until an operator puts them into a print job - when enough parts justify a build. On
-the Plan print page the operator ticks waiting parts, downloads them for netfabb (zip with one file per part and a
-manifest) and makes the print job. Every state of a job and every finishing step of an item is stamped with the
+Parts of accepted orders wait until an operator puts them into a print job - when enough parts justify a build (the
+worth-it rule: the parts of half the build height at 5 % packing density, Settings ▸ packing). The operator packs
+them in netfabb (Plan print: a zip with one file per part and a manifest) or pulls them into knapsack (the knapsack
+page, v0.4) and makes the print job. Every state of a job and every finishing step of an item is stamped with the
 operator and the time. Parts that do not fit the build move into the next print job of the material; their
-customers get an email with the new print date. The packing itself happens in netfabb (knapsack is not integrated
-in this version)."""
+customers get an email with the new print date. The portal never packs by itself."""
 from __future__ import annotations
 
 from collections import Counter
@@ -41,8 +41,9 @@ NEXT = {"planned": "printing", "printing": "cooling", "cooling": "post_processin
 PREV = {v: k for k, v in NEXT.items()}
 # what the operator does to finish a state (the instruction next to the job's one button)
 DO = {
-    "planned": "Pack the parts in netfabb (Download the parts below), load the build in HP SmartStream and start the "
-               "print. Parts that did not fit: move them to the next print job below. Then press the button.",
+    "planned": "Pack the parts in netfabb (Download the parts below) or take knapsack's layout (3MF below), load the "
+               "build in HP SmartStream and start the print. Parts that did not fit: move them to the next print job "
+               "below. Then press the button.",
     "printing": "When the printer has finished, move the build unit to cooling and press the button.",
     "cooling": "After cooling: unpack the build unit, take the parts out and press the button.",
     "post_processing": "Bead blast every part and do the finishes that were ordered; tick each step below. Then press "
@@ -50,6 +51,8 @@ DO = {
     "qm": "Measure the planned dimensions and pass or fail every item below. Then close the print job.",
     "done": "Nothing left: hand the orders over when the customers come (Orders ▸ Ready for pickup).",
 }
+DO_KNAPSACK = ("Load knapsack's 3MF (knapsack's layout, above) in HP SmartStream and start the print. Parts that did "
+               "not fit: move them to the next print job below. Then press the button.")
 BUTTON = {"printing": "Print started", "cooling": "Print finished → cooling", "post_processing": "Unpacked → post-processing",
           "qm": "Post-processing done → quality check", "done": "Quality check done → close the job"}
 # the finishing steps of an item (a step is asked only when its finish was ordered)
@@ -118,10 +121,57 @@ def box_volume_cm3(db=None, pk=None):
     return X * Y * Z / 1000.0
 
 
-def worth_cm3(db):
-    """the part volume that makes a build worth printing (Settings ▸ packing: fill_target of the build volume)"""
-    pk = catalog.get(db, "packing")
-    return pk["fill_target"] * box_volume_cm3(pk=pk)
+def worth_cm3(db=None, box=None, pk=None):
+    """the part volume that makes a build worth printing: the parts of half the build height at 5 % packing density
+    (Settings ▸ packing: worth_height_share x worth_density of the build volume; 1025 cm³ in the 380 x 284 x 380 mm
+    build unit of the 5600)"""
+    pk = pk or catalog.get(db, "packing")
+    X, Y, Z = box or pk["box"]
+    return float(pk["worth_density"]) * float(pk["worth_height_share"]) * X * Y * Z / 1000.0
+
+
+def worth_rule(db=None, pk=None):
+    """the rule in words: 'half the build height at 5 % packing density'"""
+    pk = pk or catalog.get(db, "packing")
+    h = round(float(pk["worth_height_share"]), 2)
+    height = {0.5: "half the build height", 1.0: "the full build height", 0.25: "a quarter of the build height",
+              0.75: "three quarters of the build height"}.get(h, f"{h * 100:g} % of the build height")
+    return f"{height} at {float(pk['worth_density']) * 100:g} % packing density"
+
+
+def flag_days(db=None, pk=None):
+    """an order is flagged this many days before its due date (Settings ▸ packing flag_days, 2)"""
+    pk = pk or catalog.get(db, "packing")
+    return float(pk.get("flag_days", 2))
+
+
+def flag_days_of(obj):
+    """flag_days read through the object's own database session (for the templates and next_action)"""
+    from sqlalchemy.orm import object_session
+    db = object_session(obj)
+    return flag_days(db) if db is not None else 2.0
+
+
+def urgency(o, days=None, t=None):
+    """'overdue', 'due' (its due date is at most `days` days away: flagged, print it now) or '' - for an order that
+    is not ready yet"""
+    if o.status in ("ready", "shipped", "rejected", "cancelled") or o.due_date is None:
+        return ""
+    t = t or now()
+    if o.due_date < t:
+        return "overdue"
+    days = flag_days_of(o) if days is None else days
+    return "due" if o.due_date <= t + timedelta(days=days) else ""
+
+
+def due_text(o, t=None):
+    """'due today', 'due tomorrow', 'due in 2 days', 'overdue by 1 day'"""
+    t = t or now()
+    from .app import local
+    d = (local(o.due_date).date() - local(t).date()).days
+    if d < 0:
+        return f"overdue by {-d} day{'s' if d != -1 else ''}"
+    return {0: "due today", 1: "due tomorrow"}.get(d, f"due in {d} days")
 
 
 def fmt_day(t):
@@ -161,8 +211,10 @@ def not_accepted(db):
 
 
 def waiting_summary(db):
-    """per material: parts, orders, volume, fill of a worthwhile build, oldest waiting, earliest due"""
+    """per material: parts, orders, volume, fill of a worthwhile build, oldest waiting, earliest due, the orders due
+    within flag_days (urgent) and whether a build is worth printing now (worth it by volume, or for a due date)"""
     worth = worth_cm3(db)
+    fd = flag_days(db)
     out = {}
     for m in catalog.MATERIALS:
         q = waiting(db, m)
@@ -177,6 +229,9 @@ def waiting_summary(db):
                                                                              default=None),
                       waiting_days=round((now() - min(since)).total_seconds() / 86400.0, 1) if since else 0.0,
                       planned_jobs=planned)
+        urgent = sorted((o for o in orders.values() if urgency(o, fd)), key=lambda o: (o.due_date, o.id))
+        out[m].update(urgent=urgent, overdue=[o for o in urgent if urgency(o, fd) == "overdue"], flag_days=fd,
+                      print_now=bool(q) and (out[m]["fill"] >= 1 or bool(urgent)))
     return out
 
 
@@ -233,6 +288,8 @@ def next_action(o):
     if s == "queued":
         days = (now() - (o.accepted_at or o.placed_at)).days
         jobs = order_jobs(o)
+        if urgency(o):
+            return f"{due_text(o).capitalize()}: put it into a print job now", "you"
         if jobs:
             return f"Partly planned - put the remaining parts into a print job (waiting {days} d)", "you"
         return f"Put into a print job when the build is worth printing (waiting {days} d)", "you"
@@ -632,7 +689,9 @@ VERB = {
     "job.created": "Put into print job", "job.added": "Added to print job", "job.moved": "Moved to the next print job",
     "job.state": "Print job", "job.undo": "Print job step undone", "job.planned_start": "Print date set",
     "parts.downloaded": "Downloaded for netfabb", "order.planned": "Planned for printing",
-    "order.job_moved": "Moved to another print job",
+    "order.job_moved": "Moved to another print job", "order.knapsack": "Pulled into knapsack",
+    "parts.knapsack": "Pulled into knapsack", "job.knapsack": "Taken over from knapsack",
+    "knapsack.start": "knapsack started", "knapsack.removed": "Parts removed from knapsack",
 }
 
 
@@ -686,6 +745,13 @@ def describe(e, o=None, customer=False):
         return what, f"{e.target}: {_day_iso(d['start']) if d.get('start') else 'no date'}"
     if a == "parts.downloaded":
         return what, f"{d.get('items', 0)} part file(s)"
+    if a == "order.knapsack":
+        return what, f"{d.get('copies')} part(s): " + ", ".join(d.get("parts") or [])
+    if a == "job.knapsack":
+        return what, (f"{d.get('placed')} part(s) placed, {d.get('not_placed') or 0} did not fit"
+                      + (f" (→ {d['next_job']})" if d.get("next_job") else "")
+                      + (" · worth printing" if d.get("worth") else
+                         " · print now for the due dates" if d.get("print_now") else " · not worth printing yet"))
     if a == "order.planned":
         return what, f"{d.get('copies')} part(s) in {d.get('job')}" + (f" · print {_day_iso(d['start'])}" if d.get("start") else "")
     if a == "order.job_moved":

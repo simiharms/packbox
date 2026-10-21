@@ -81,7 +81,7 @@ function drawSite() {
   // 1-3 office desk with the PC
   sketchBox(1600, 800, 750, 1200, 1000, 0);
   sketchBox(560, 40, 380, 1100, 850, 750);
-  label('office · netfabb', 1200, 1000, 1700);
+  label('office · knapsack / netfabb', 1200, 1000, 1700);
   // 4-5 the printer with its carriage and the build unit inside
   const P = sketchBox(2200, 1300, 1900, 4600, 1300, 0, INK(), 0.05);
   sketchBox(700, 900, 900, 4300, 1300, 300, PA12(), 0.12);

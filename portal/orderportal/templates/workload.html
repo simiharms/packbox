@@ -2,7 +2,7 @@
 {% block title %}Workload{% endblock %}
 {% block main %}
 <h1>Current workload</h1>
-<p class="lead">Computed from the real waiting list: parts waiting for print, print jobs planned and in progress, and when a part ordered now would be ready. We print when a build is full enough.</p>
+<p class="lead">Computed from the real waiting list: parts waiting for print, print jobs planned and in progress, and when a part ordered now would be ready. We print a build once it is worth it: when its parts fill {{ w.worth_rule }} ({{ w.worth_cm3 }} cm³ of parts).</p>
 <p><span class="placeholder-note">Estimates use placeholder durations until the print service has measured its own.</span></p>
 <div class="grid2">
 {% for m, d in w.materials.items() %}
@@ -11,10 +11,10 @@
   <h2>{{ d.lead_time_workdays }} working day{{ 's' if d.lead_time_workdays != 1 }} <small class="muted">estimated lead time</small></h2>
   <div class="tiles">
     <div class="tile"><div class="k">Parts waiting</div><div class="v">{{ d.queued_copies }}</div><div class="s">{{ '%.0f'|format(d.queued_volume_cm3) }} cm³</div></div>
-    <div class="tile"><div class="k">Next build filled</div><div class="v">{{ '%.0f'|format([d.fill_share * 100, 999]|min) }} %</div><div class="s">of a build ({{ w.per_build_cm3 }} cm³ of parts)</div></div>
+    <div class="tile"><div class="k">Towards the next print</div><div class="v">{{ '%.0f'|format([d.fill_share * 100, 999]|min) }} %</div><div class="s">of {{ w.worth_cm3 }} cm³ - worth printing at 100 %</div></div>
     <div class="tile"><div class="k">Builds planned</div><div class="v">{{ d.builds_planned + d.builds_queue }}</div><div class="s">{{ d.builds_running }} in progress</div></div>
   </div>
-  <label for="fill-{{ m }}">Queue towards the next build</label>
+  <label for="fill-{{ m }}">Waiting parts towards a build worth printing</label>
   <meter id="fill-{{ m }}" min="0" max="1" low="0.5" high="0.9" optimum="1" value="{{ [d.fill_share, 1]|min }}">{{ '%.0f'|format(d.fill_share * 100) }} %</meter>
   <p class="muted"><small>Load: {{ d.load }} · ready about {{ d.estimate_ready|d }} for an order placed now{% if d.earliest_due %} · earliest due date in the queue {{ d.earliest_due|d }}{% endif %}.</small></p>
 </div>

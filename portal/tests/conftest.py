@@ -20,7 +20,7 @@ def portal(tmp_path, monkeypatch):
             monkeypatch.delenv(k, raising=False)
     from orderportal.context import Portal
     p = Portal(data_dir=tmp_path / "data", worker="off", mail_backend="file",
-               base_url="http://testserver")
+               base_url="http://testserver", knapsack="off")     # a test that needs knapsack sets its URL
     from orderportal.worker import Worker
     p.worker = Worker(p)                      # not started: the tests drain its jobs by hand
     return p

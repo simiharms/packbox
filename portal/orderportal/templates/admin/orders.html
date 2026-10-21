@@ -1,9 +1,9 @@
 {% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip, pipeline_banner, ministeps, flags %}
 {% block title %}Orders · backend{% endblock %}
 {% block main %}
-<h1>Orders</h1>
+<div class="row headrow"><div><div class="kicker">Backend</div><h1>Orders</h1></div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 {{ pipeline_banner(pipe, step) }}
-<form method="get" class="row filters" role="search">
+<form method="get" class="row filters" role="search" data-tour="filters">
 <div><label for="q">Order or customer</label><input id="q" type="search" name="q" value="{{ q }}" placeholder="P-2026-00012, name, email, Kostenstelle"></div>
 <div><label for="mt">Material</label><select id="mt" name="material"><option value="">all</option>{% for m in ['PA12','TPU'] %}<option {{ 'selected' if m == material }}>{{ m }}</option>{% endfor %}</select></div>
 <div><label for="gr">Group</label><select id="gr" name="group"><option value="0">all</option>{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if g.id == group }}>{{ g.name }}</option>{% endfor %}</select></div>
@@ -11,7 +11,7 @@
 <div class="auto"><label class="check"><input type="checkbox" name="mine" value="1" {{ 'checked' if mine }}> assigned to me</label><label class="check"><input type="checkbox" name="unread" value="1" {{ 'checked' if unread }}> unread messages</label></div>
 <div class="auto"><button>Filter</button>{% if q or material or group or mine or unread or step %} <a class="btn small link" href="/admin/orders">reset</a>{% endif %}</div></form>
 
-<h2 class="list-h">Open <span class="muted">{{ open_orders|length }}</span>{% if step %} <small class="muted">in "{{ P.STEP_LABEL.get(step, step) }}"</small>{% endif %}</h2>
+<h2 class="list-h" data-tour="open">Open <span class="muted">{{ open_orders|length }}</span>{% if step %} <small class="muted">in "{{ P.STEP_LABEL.get(step, step) }}"</small>{% endif %}</h2>
 <p class="muted"><small>Not handled yet at the top: sorted by process step (new first), then by due date.</small></p>
 {% if not open_orders %}<p class="muted">No open order{{ ' in this step' if step }}.</p>{% else %}
 <div class="scroll"><table class="olist">
@@ -23,10 +23,10 @@
 <td>{{ ministeps(o, P) }}<br><small>{{ STATE[o.status] }}</small></td>
 <td class="next {{ na[1] }}">{{ na[0] }}</td>
 <td>{% for b, n in jobs %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a> <small class="muted">{{ n }}×{{ ' · ' ~ P.fmt_day(b.planned_start) if b.status == 'planned' and b.planned_start }}</small>{{ '<br>'|safe if not loop.last }}{% else %}<span class="faint">–</span>{% endfor %}</td>
-<td class="{{ 'bad-line' if o.due_date < now() }}">{{ o.due_date|d }}</td><td>{{ o.assignee.name if o.assignee else '–' }}</td></tr>
+{% set u = P.urgency(o) %}<td class="{{ 'bad-line' if u == 'overdue' else ('warn-line' if u == 'due') }}">{{ o.due_date|d }}</td><td>{{ o.assignee.name if o.assignee else '–' }}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 
-<h2 class="list-h">History <span class="muted">{{ n_done }}</span></h2>
+<h2 class="list-h" id="history">History <span class="muted">{{ n_done }}</span></h2>
 <p class="muted"><small>Done: picked up, rejected or cancelled - the latest first.</small></p>
 {% if not done %}<p class="muted">Nothing done yet{{ ' in this selection' if step or q }}.</p>{% else %}
 <div class="scroll"><table class="olist history">
@@ -39,3 +39,9 @@
 {% endfor %}</tbody></table></div>
 {% if n_done > done|length %}<p><a class="btn small" href="?history=1{{ '&step=' ~ step if step }}{{ '&q=' ~ q if q }}">Show all {{ n_done }}</a></p>{% endif %}{% endif %}
 {% endblock %}
+{% block tour %}{{ {'name': 'orders', 'title': 'Orders', 'steps': [
+  {'sel': 'nav.pipe', 'title': 'Orders per step', 'text': 'Click a step to see only its orders; the numbers are orders, parts and print jobs in that step.'},
+  {'sel': '[data-tour=filters]', 'title': 'Find and filter', 'text': 'Search by order number, customer, email or Kostenstelle; filter by material, group, assigned to me or unread messages.'},
+  {'sel': '[data-tour=open]', 'title': 'Open orders first', 'text': 'Orders not handled yet are at the top, sorted by step (new first) and due date. Each row says what comes next; orange rows wait for you.'},
+  {'sel': '#history', 'title': 'The history below', 'text': 'Picked up, rejected and cancelled orders - the done ones at the bottom, as a record.'}],
+  'next': {'href': '/admin/plan', 'label': 'Plan print'}}|tojson }}{% endblock %}

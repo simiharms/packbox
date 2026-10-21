@@ -44,6 +44,19 @@
 {%- endmacro %}
 {% macro flags(o, P, unread_ids=()) -%}
 {%- if o.id in unread_ids %}<span class="chip info flag">✉ unread</span>{% endif -%}
-{%- if o.status not in ['ready','shipped','rejected','cancelled'] and o.due_date < now() %}<span class="chip bad flag">overdue</span>{% endif -%}
+{%- set u = P.urgency(o) -%}
+{%- if u == 'overdue' %}<span class="chip bad flag">overdue</span>{% elif u == 'due' %}<span class="chip warn flag" title="flagged {{ P.flag_days_of(o)|int }} days before its due date: print it now">{{ P.due_text(o) }}</span>{% endif -%}
 {%- if P.is_split(o) %}<span class="chip warn flag" title="the parts are in more than one print job, or some still wait">split</span>{% endif -%}
+{%- endmacro %}
+{# the worth-it verdict of a build (knapsack's result, a print job): its part volume against the parts of half the build
+   height at 5 % packing density (Settings ▸ packing) #}
+{% macro worth_box(v) -%}
+{%- set urgent = v.urgent or [] -%}
+<div class="worth {{ 'is-worth' if v.worth else ('print-now' if urgent else 'not-worth') }}" role="status">
+  <div class="w-verdict">{{ '✓ Worth printing' if v.worth else ('⚑ Print now - for the due dates' if urgent else '✗ Not worth printing yet') }}</div>
+  <div class="w-why">{{ '%.0f'|format(v.volume_cm3) }} cm³ of parts = <b>{{ (v.share * 100)|round|int }} %</b> of {{ v.rule }} ({{ v.worth_cm3 }} cm³)</div>
+  {% if urgent %}<div class="w-due">⚑ {% for u in urgent %}<b>{{ u.number }}</b> {{ u.due }}{{ ', ' if not loop.last }}{% endfor %}{{ ' - print the build although it is not full' if not v.worth }} (orders are flagged {{ (v.flag_days or 2)|int }} days before their due date).</div>{% endif %}
+  {{ fill_meter(v.share) }}
+  <div class="w-facts">Used height {{ '%.0f'|format(v.height_mm) }} mm ({{ (v.height_share * 100)|round|int }} % of the build height) · packing density {{ '%.1f'|format(v.density_used * 100) }} % of the used height, {{ '%.1f'|format(v.density_box * 100) }} % of the whole build</div>
+</div>
 {%- endmacro %}

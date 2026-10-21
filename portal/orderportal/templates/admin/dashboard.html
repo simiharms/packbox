@@ -2,20 +2,24 @@
 {% block title %}Production{% endblock %}
 {% block main %}
 <div class="row headrow"><div><div class="kicker">Backend</div><h1>Production</h1></div>
-<div class="auto"><form method="get" action="/admin/orders" class="search" role="search"><label class="sr" for="oq">Find an order</label><input id="oq" type="search" name="q" placeholder="Order number or customer"><button class="small">Find</button></form></div></div>
+<div class="auto"><form method="get" action="/admin/orders" class="search" role="search"><label class="sr" for="oq">Find an order</label><input id="oq" type="search" name="q" placeholder="Order number or customer"><button class="small">Find</button></form></div>
+<div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 
 {{ pipeline_banner(pipe) }}
 <p class="muted small-note">Every box is a process step: the number of orders in it, their parts and print jobs. Click a step for its orders - open ones on top, the history below.</p>
 
 <div class="grid2 dash">
-<section class="card needs" aria-labelledby="nh"><h2 id="nh">Needs you</h2>
-{% set nothing = not (to_check or unread or overdue or finishing or qm_jobs or ready or soon) %}
+<section class="card needs" aria-labelledby="nh" data-tour="needs"><h2 id="nh">Needs you</h2>
+{% set now_mats = waiting.values()|selectattr('print_now')|list %}
+{% set nothing = not (to_check or unread or overdue or finishing or qm_jobs or ready or soon or now_mats) %}
 {% if nothing %}<p class="ok-line">✓ Nothing waits for an operator right now.</p>{% endif %}
 <ul class="todo">
 {% if to_check %}<li><a href="/admin/orders?step=new"><b>{{ to_check|length }}</b> order{{ 's' if to_check|length != 1 }} to check by hand</a> <span class="muted">{{ to_check|map(attribute='number')|join(', ')|truncate(60) }}</span></li>{% endif %}
 {% if unread %}<li><a href="/admin/orders?unread=1"><b>{{ unread|length }}</b> unread customer message{{ 's' if unread|length != 1 }}</a></li>{% endif %}
 {% if overdue %}<li class="bad"><a href="/admin/orders"><b>{{ overdue|length }}</b> order{{ 's' if overdue|length != 1 }} past the due date</a> <span class="muted">{{ overdue|map(attribute='number')|join(', ')|truncate(60) }}</span></li>{% endif %}
-{% if soon %}<li class="warn"><a href="/admin/plan"><b>{{ soon|length }}</b> waiting order{{ 's' if soon|length != 1 }} due within 3 days</a> - plan a print</li>{% endif %}
+{% for d in now_mats %}{% if d.urgent %}<li class="{{ 'bad' if d.overdue else 'warn' }}"><a href="/admin/knapsack#ks-{{ d.material }}"><b>{{ d.material }}: print now</b></a> - {{ d.urgent|length }} waiting order{{ 's' if d.urgent|length != 1 }} due within {{ d.flag_days|int }} days{{ ' or overdue' if d.overdue }} ({% for o in d.urgent[:4] %}{{ o.number }} {{ P.due_text(o) }}{{ ', ' if not loop.last }}{% endfor %}{{ ' …' if d.urgent|length > 4 }}): {{ 'the build is worth printing anyway' if d.fill >= 1 else ('print it' if d.urgent|length == 1 else 'print them') ~ ' even though the build is not full (' ~ (d.fill * 100)|round|int ~ ' % of ' ~ rule ~ ')' }}.</li>
+{% else %}<li class="ok"><a href="/admin/knapsack#ks-{{ d.material }}"><b>{{ d.material }}: a build is worth printing</b></a> - {{ d.parts }} parts wait, {{ (d.fill * 100)|round|int }} % of {{ rule }}. Pull them into knapsack (or Plan print) when you want to print.</li>{% endif %}{% endfor %}
+{% if soon %}<li class="warn"><a href="/admin/orders?step=planned"><b>{{ soon|length }}</b> planned order{{ 's' if soon|length != 1 }} due within {{ fd|int }} days</a> - start {{ 'their print jobs' if soon|length != 1 else 'its print job' }} <span class="muted">{{ soon|map(attribute='number')|join(', ')|truncate(60) }}</span></li>{% endif %}
 {% for b in finishing %}<li><a href="/admin/builds/{{ b.id }}#parts">Post-processing <b>{{ b.number }}</b></a>: {{ P.open_steps_count(b) }} finishing step{{ 's' if P.open_steps_count(b) != 1 }} to tick</li>{% endfor %}
 {% for b in qm_jobs %}<li><a href="/admin/builds/{{ b.id }}#qm">Quality check <b>{{ b.number }}</b></a>: measure and pass / fail</li>{% endfor %}
 {% if ready %}<li><a href="/admin/orders?step=ready"><b>{{ ready|length }}</b> order{{ 's' if ready|length != 1 }} ready for pickup</a> - hand over and mark picked up</li>{% endif %}
@@ -23,20 +27,21 @@
 {% if failed_jobs %}<p class="bad-line">{{ failed_jobs }} background job(s) failed - see the worker jobs below.</p>{% endif %}
 </section>
 
-<section class="card" aria-labelledby="wh"><h2 id="wh">Waiting for print</h2>
-<p class="muted"><small>We print when a build is worth it: the meter compares the waiting parts' volume with {{ (waiting.values()|first).worth_cm3 }} cm³ (Settings ▸ packing: fill target).</small></p>
+<section class="card" aria-labelledby="wh" data-tour="waiting"><h2 id="wh">Waiting for print</h2>
+<p class="muted"><small>We print when a build is worth it: when its parts fill {{ rule }} ({{ (waiting.values()|first).worth_cm3 }} cm³ of parts) - or when an order is due within {{ fd|int }} days (orders are due {{ deadline }} days after they are placed). The meter shows how far the waiting parts are; at 100 % a build is worth printing.</small></p>
 {% for m, d in waiting.items() %}
 <div class="wait-mat">
-  <div class="row"><div><h3>{{ m }}</h3></div><div class="auto"><a class="btn small {{ 'go' if d.fill >= 1 else '' }}" href="/admin/plan#{{ m }}">Plan print ›</a></div></div>
+  <div class="row"><div><h3>{{ m }}{% if d.fill >= 1 %} <span class="chip ok">worth printing</span>{% endif %}{% if d.urgent %} <span class="chip {{ 'bad' if d.overdue else 'warn' }}">print now: {{ d.urgent|length }} due</span>{% endif %}</h3></div><div class="auto"><a class="btn small {{ 'go' if d.fill >= 1 else '' }}" href="/admin/knapsack#ks-{{ m }}">knapsack ›</a> <a class="btn small" href="/admin/plan#{{ m }}">Plan print (netfabb) ›</a></div></div>
   {{ fill_meter(d.fill, m) }}
   <p class="facts">{% if d.parts %}<b>{{ d.parts }}</b> parts · {{ d.orders }} order{{ 's' if d.orders != 1 }} · {{ '%.0f'|format(d.volume_cm3) }} cm³ · oldest waits {{ '%.0f'|format(d.waiting_days) }} d · earliest due {{ d.earliest_due|d }}{% else %}No {{ m }} part waits.{% endif %}</p>
+  {% if d.urgent %}<p class="{{ 'bad-line' if d.overdue else 'warn-line' }} small-due">⚑ {% for o in d.urgent[:5] %}<a href="/admin/orders/{{ o.id }}">{{ o.number }}</a> {{ P.due_text(o) }}{{ ' · ' if not loop.last }}{% endfor %}{{ ' …' if d.urgent|length > 5 }}</p>{% endif %}
   {% if d.planned_jobs %}<p class="muted"><small>Planned: {% for b in d.planned_jobs %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a>{{ ' ' ~ P.fmt_day(b.planned_start) if b.planned_start }} ({{ b.n_copies }} parts){{ ', ' if not loop.last }}{% endfor %}</small></p>{% endif %}
 </div>
 {% endfor %}
 </section>
 </div>
 
-<section aria-labelledby="jh"><div class="row"><div><h2 id="jh">Print jobs in progress</h2></div><div class="auto"><a class="btn small" href="/admin/builds">All print jobs</a></div></div>
+<section aria-labelledby="jh" data-tour="jobs"><div class="row"><div><h2 id="jh">Print jobs in progress</h2></div><div class="auto"><a class="btn small" href="/admin/builds">All print jobs</a></div></div>
 {% if not jobs %}<p class="muted">No print job is planned or running. <a href="/admin/plan">Plan a print</a> when enough parts wait.</p>{% endif %}
 <div class="jobs">
 {% for b in jobs %}
@@ -48,8 +53,8 @@
 {% endfor %}
 </div></section>
 
-<section aria-labelledby="bh"><h2 id="bh">Board: open orders by step</h2>
-<p class="muted"><small>Each card is an order: its customer, parts, due date, who has it and what comes next. Flags: <span class="chip info">✉ unread</span> <span class="chip bad">overdue</span> <span class="chip warn">split</span> (parts in more than one print job, or some still waiting).</small></p>
+<section aria-labelledby="bh" data-tour="board"><h2 id="bh">Board: open orders by step</h2>
+<p class="muted"><small>Each card is an order: its customer, parts, due date, who has it and what comes next. Flags: <span class="chip info">✉ unread</span> <span class="chip warn">due in 2 days</span> (flagged {{ fd|int }} days before the due date) <span class="chip bad">overdue</span> <span class="chip warn">split</span> (parts in more than one print job, or some still waiting).</small></p>
 <div class="board" role="list">
 {% for key, label, _ in P.PIPELINE if key != 'done' %}
 <div class="bcol" role="listitem"><h3>{{ label }} <span class="muted">{{ board[key]|length }}</span></h3>
@@ -77,3 +82,10 @@
 <table><tbody>{% for j in recent_jobs %}<tr class="{{ 'dim' if j.status == 'done' }}"><td>{{ j.kind }}</td><td><span class="chip {{ {'done':'ok','failed':'bad','running':'info'}.get(j.status, 'warn') }}">{{ j.status }}</span></td><td>{{ j.created_at|dt }}</td></tr>{% if j.status == 'failed' %}<tr><td colspan="3" class="muted mono">{{ j.error|truncate(200) }}</td></tr>{% endif %}{% endfor %}</tbody></table></section>
 </div>
 {% endblock %}
+{% block tour %}{{ {'name': 'production', 'title': 'Production', 'steps': [
+  {'sel': 'nav.pipe', 'title': 'Every process step at a glance', 'text': 'From new to picked up: how many orders, parts and print jobs are in each step. Click a step for its orders - the open ones on top, the history below.'},
+  {'sel': '[data-tour=needs]', 'title': 'Needs you', 'text': 'Everything that waits for an operator: orders to check by hand, unread messages, a build worth printing now - full enough, or with orders due within ' ~ fd|int ~ ' days -, finishing steps to tick, quality checks, pickups.'},
+  {'sel': '[data-tour=waiting]', 'title': 'Waiting for print', 'text': 'The accepted parts per material that are in no print job yet. The meter: how close they come to a build worth printing - ' ~ rule ~ '. Orders due within ' ~ fd|int ~ ' days are flagged: print them now, full or not. From there: knapsack or Plan print (netfabb).'},
+  {'sel': '[data-tour=jobs]', 'title': 'Print jobs in progress', 'text': 'Each card is a print job with its steps: planned, printing, cooling, post-processing, quality check, done. Open it to record the next step.'},
+  {'sel': '[data-tour=board]', 'title': 'The board', 'text': 'Every open order as a card in its step: customer, parts, due date, who has it and what comes next. Orange: it is your turn. Flags show unread messages, overdue and split orders.'}],
+  'next': {'href': '/admin/orders', 'label': 'Orders'}}|tojson }}{% endblock %}

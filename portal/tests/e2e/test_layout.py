@@ -16,8 +16,11 @@ from test_browser_flow import CHROMIUM, pw  # noqa: E402
 
 WIDTHS = (390, 768, 1024, 1280, 1440)
 CUSTOMER = ["/", "/orders", "/orders/new", "/design-check", "/reports", "/workload", "/workflow", "/tutorial", "/account"]
-STAFF = ["/admin", "/admin/orders", "/admin/orders?step=planned", "/admin/plan", "/admin/builds", "/admin/settings",
-         "/admin/users", "/admin/costcenters", "/admin/emails"]
+STAFF = ["/admin", "/admin/orders", "/admin/orders?step=planned", "/admin/plan", "/admin/knapsack", "/admin/builds",
+         "/admin/settings", "/admin/users", "/admin/costcenters", "/admin/emails"]
+# knapsack's own page in the knapsack page's frame focuses its heading; Chrome refuses that in a frame of another
+# origin and says so in the console - knapsack's page, not the portal's
+FRAME_NOTE = "cross-origin subframe"
 
 # every visible control and its box; pairs that overlap by more than a few px and are not nested are reported
 OVERLAPS = """() => {
@@ -89,7 +92,8 @@ def check_pages(br, base, email, password, paths, problems):
                 if not page.locator(".pv.ready, .pv.still").count():
                     problems.append(f"{email} {w}px {path}: no part view")
         for e in errs:
-            problems.append(f"{email} {w}px: console {e}")
+            if FRAME_NOTE not in e:
+                problems.append(f"{email} {w}px: console {e}")
         ctx.close()
 
 
