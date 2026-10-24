@@ -39,7 +39,7 @@ def test_guest_orders_from_the_home_page(server, width):  # noqa: F811
         until(lambda: "CHF" in page.inner_text("#sum-total"), 90)
         card = page.locator("article.part")
         assert card.locator("details.orient-fold").get_attribute("open") is None      # optional: folded away
-        assert "PA12 - stiff and strong" in card.locator("select").first.inner_text()
+        assert "PA12 - stiff, strong" in card.locator("select").first.inner_text()
         assert "Tip:" in card.inner_text() or "No issue expected" in card.inner_text()
         assert page.get_attribute("#mail-quote", "href").startswith("mailto:?subject=3D%20print%20quote")
         assert page.locator("input[value=kostenstelle]").is_disabled()                # a Kostenstelle: log in

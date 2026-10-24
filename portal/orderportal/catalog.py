@@ -8,9 +8,9 @@ import math
 from .models import Setting
 
 MATERIALS = {
-    "PA12": dict(name="PA12", long="HP 3D High Reusability PA 12", knapsack="PA12", plain="stiff and strong - most parts",
+    "PA12": dict(name="PA12", long="HP 3D High Reusability PA 12", knapsack="PA12", plain="stiff, strong",
                  blurb="Strong, stiff, grey nylon; the standard MJF material. Fine detail, good chemical resistance."),
-    "TPU": dict(name="TPU", long="BASF Ultrasint TPU01 (flexible)", knapsack="TPU", plain="flexible, rubber-like",
+    "TPU": dict(name="TPU", long="BASF Ultrasint TPU01 (flexible)", knapsack="TPU", plain="flexible",
                 blurb="Flexible, rubber-like (about 88A). Dampers, seals, grips, lattices. Not covered by HP's PA12 "
                       "guide; rules from Forward AM's TPU01 overview (excerpt)."),
 }

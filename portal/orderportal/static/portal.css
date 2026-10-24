@@ -514,3 +514,4 @@ table.export-table { margin-top: 8px; font-size: 13.5px; } table.export-table th
 .funnel-sum .card b.big { display: block; font-size: 30px; margin: 4px 0; } .funnel-sum .card span { font-size: 13px; }
 table.funnel td.num, table.funnel th.num { text-align: right; } table.funnel tr.tot td { border-bottom: 2px solid var(--line); }
 .mail-quote { display: inline-block; margin-top: 4px; }
+small.fin-plain { display: block; font-size: 12px; line-height: 1.3; }

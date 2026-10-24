@@ -261,7 +261,7 @@ function orderCard(u, p, i) {
   const finBox = el('div', {}), finNote = el('small', { class: 'muted fin-note' });
   const finChecks = Object.entries(FINISHES).map(([f, d]) => {
     const cb = el('input', { type: 'checkbox', value: f, checked: s.finishes.includes(f), onchange: () => { fixFinishes(); preview(); refreshIssues(); scheduleQuote(); } });
-    finBox.append(el('label', { class: 'check', title: d.blurb || '' }, cb, ` ${d.name}`, d.plain ? el('small', { class: 'muted', text: ` - ${d.plain}` }) : null));
+    finBox.append(el('label', { class: 'check', title: d.blurb || '' }, cb, el('span', {}, ` ${d.name}`, d.plain ? el('small', { class: 'muted fin-plain', text: d.plain }) : null)));
     return cb;
   });
   function fixFinishes() {
