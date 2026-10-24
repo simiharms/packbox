@@ -230,6 +230,8 @@ def _at(days, h=8, m=0):
     z = TZ["zone"]
     today = datetime.now(z or timezone.utc).date()
     d = today
+    while days <= 0 and d.weekday() >= 5:           # a weekend: "today" of the demo's past is the last working day
+        d -= timedelta(days=1)
     step = 1 if days >= 0 else -1
     k = 0
     while k < abs(days):
