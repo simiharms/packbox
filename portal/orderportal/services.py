@@ -23,6 +23,7 @@ def audit(db, user, action, target="", ip="", **detail):
     db.add(AuditLog(user_id=getattr(user, "id", user), action=action, target=target, detail=detail, ip=ip or ""))
 
 
+# "... by guests" are part of the row before them
 FUNNEL = [("view", "New order opened"), ("upload", "Files uploaded"), ("upload_guest", "... by guests"),
           ("code", "Codes emailed (login / checkout)"), ("order", "Orders placed"), ("order_guest", "... by guests"),
           ("paid", "TWINT orders paid")]
@@ -207,6 +208,7 @@ def place_order(db, user, lines, desired_date=None, comment="", ip="", payment_m
     db.flush()
     db.refresh(o)
     audit(db, user, "order.placed", o.number, ip, total=q["gross"], payment=pm, cost_center=o.cost_center)
+    count(db, "order")
     notify(db, "placed", o)
     if pm == "kostenstelle":
         pol = catalog.get(db, "kostenstelle")

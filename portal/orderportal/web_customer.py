@@ -210,7 +210,9 @@ async def upload(request: Request, c: Ctx = Depends(csrf_ctx)):
     c.db.flush()
     services.enqueue(c.db, "analyse", ref=up.id)
     services.audit(c.db, u, "upload", name, c.ip, size=size, kind=kind, guest=bool(gk))
-    services.count(c.db, "upload_guest" if gk else "upload")
+    services.count(c.db, "upload")
+    if gk:
+        services.count(c.db, "upload_guest")
     c.db.commit()
     return upload_json(up)
 
@@ -480,7 +482,6 @@ async def place(request: Request, c: Ctx = Depends(csrf_ctx)):
                                  cost_center=str(body.get("cost_center") or "")[:40] or None, cfg=c.portal.cfg)
     except services.Refused as ex:
         raise HTTPError(400, str(ex))
-    services.count(c.db, "order")
     c.db.commit()
     workload.invalidate()
     return {"ok": True, "order": o.number, "url": f"/orders/{o.id}" + ("?pay=1" if o.payment_method == "twint" else "")}

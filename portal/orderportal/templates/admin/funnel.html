@@ -6,9 +6,9 @@
 <p class="muted">Counted per day: how often New order was opened, files were uploaded (by guests: without an account), codes were emailed (login or a guest's checkout), orders were placed and TWINT orders paid. Where many upload and few order, the quote or the checkout loses them.</p>
 {% set t = total %}
 <div class="grid3 funnel-sum">
-  <div class="card"><div class="kicker">Uploads per page view</div><b class="big">{{ ((t.upload + t.upload_guest) / t.view * 100)|round|int if t.view else '–' }}{{ ' %' if t.view }}</b><span class="muted">{{ t.upload + t.upload_guest }} files · {{ t.view }} views</span></div>
-  <div class="card"><div class="kicker">Orders per 10 uploads</div><b class="big">{{ '%.1f'|format((t.order + t.order_guest) / (t.upload + t.upload_guest) * 10) if (t.upload + t.upload_guest) else '–' }}</b><span class="muted">{{ t.order + t.order_guest }} orders, {{ t.order_guest }} by guests</span></div>
-  <div class="card"><div class="kicker">Guests' share of orders</div><b class="big">{{ (t.order_guest / (t.order + t.order_guest) * 100)|round|int if (t.order + t.order_guest) else '–' }}{{ ' %' if (t.order + t.order_guest) }}</b><span class="muted">ordered without logging in first</span></div>
+  <div class="card"><div class="kicker">Uploads per page view</div><b class="big">{{ (t.upload / t.view * 100)|round|int if t.view else '–' }}{{ ' %' if t.view }}</b><span class="muted">{{ t.upload }} files · {{ t.view }} views</span></div>
+  <div class="card"><div class="kicker">Orders per 10 uploads</div><b class="big">{{ '%.1f'|format(t.order / t.upload * 10) if t.upload else '–' }}</b><span class="muted">{{ t.order }} orders, {{ t.order_guest }} by guests</span></div>
+  <div class="card"><div class="kicker">Guests' share of orders</div><b class="big">{{ (t.order_guest / t.order * 100)|round|int if t.order else '–' }}{{ ' %' if t.order }}</b><span class="muted">ordered without logging in first</span></div>
 </div>
 <div class="scroll"><table class="funnel"><thead><tr><th>Day</th>{% for k, label in steps %}<th class="num">{{ label }}</th>{% endfor %}</tr></thead>
 <tbody><tr class="tot"><td>{{ days }} days</td>{% for k, _ in steps %}<td class="num"><b>{{ total[k] }}</b></td>{% endfor %}</tr>

@@ -404,13 +404,18 @@ def test_funnel_counts(client, portal):
     from orderportal.models import FunnelCount
     with portal.Session() as db:
         got = {f.step: f.n for f in db.query(FunnelCount).all()}
-    assert got == {"view": 3, "upload_guest": 1, "code": 1, "order_guest": 1}       # guest_upload opened it once
+    assert got == {"view": 3, "upload": 1, "upload_guest": 1, "code": 1, "order": 1, "order_guest": 1}   # guests: a part
+    from test_flow import order as place                                     # every order counts, however placed
+    make_user(portal, "staff.made@example.org")
+    place(portal, "staff.made@example.org", "rules/bracket_holes.stl", qty=1)
+    with portal.Session() as db:
+        assert {f.step: f.n for f in db.query(FunnelCount).all()}["order"] == 2
     make_user(portal, "adm@example.org", "Ad Min", role="admin")
     client.cookies.clear()
     login(client, "adm@example.org")
     page = client.get("/admin/funnel").text
     assert "Funnel: from the order page to the order" in page and "Orders per 10 uploads" in page
-    assert "100 %" in page                                                   # every order came from a guest
+    assert "50 %" in page                                                    # one of the two orders came from a guest
 
 
 def test_a_new_database_still_gets_the_demo_data(portal):
