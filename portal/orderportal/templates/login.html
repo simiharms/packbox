@@ -4,12 +4,23 @@
 <div class="narrow card">
 <h1>Log in</h1>
 {% if error %}<div class="note bad" role="alert">{{ error }}</div>{% endif %}
+<p class="lead">No password needed: we email you a 6-digit code. New here? The code makes your account.</p>
+<form method="post" action="/login/code" id="code-form">
+  {{ csrf_field(csrf) }}<input type="hidden" name="next" value="{{ next }}">
+  <div class="field"><label for="login-email">Your ETH email address</label><input id="login-email" type="email" name="email" value="{{ email }}" autocomplete="email" placeholder="name@ethz.ch" required {{ 'autofocus' if not pw_open }}></div>
+  <button class="go">Email me a login code</button>
+</form>
+<p class="muted"><small>By continuing you accept the terms of the print service (your uploads are used to quote, pack and print your order).</small></p>
+<p class="muted"><small>Only ordering with TWINT? You need no account at all: <a href="/orders/new">upload and order</a> - we confirm your address with a code at the checkout.</small></p>
+<details class="pw" {{ 'open' if pw_open }}>
+<summary>Log in with a password (staff, or if you set one)</summary>
 <form method="post" action="/login">
   {{ csrf_field(csrf) }}<input type="hidden" name="next" value="{{ next }}">
-  <div class="field"><label for="email">Email</label><input id="email" type="email" name="email" value="{{ email }}" autocomplete="username" required autofocus></div>
+  <div class="field"><label for="email">Email</label><input id="email" type="email" name="email" value="{{ email }}" autocomplete="username" required {{ 'autofocus' if pw_open }}></div>
   <div class="field"><label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required></div>
   <button class="primary">Log in</button>
+  <p class="muted"><small><a href="/password/forgot">Forgot your password?</a></small></p>
 </form>
-<p class="muted"><br><a href="/password/forgot">Forgot your password?</a> · <a href="/register">Create an account</a></p>
+</details>
 </div>
 {% endblock %}

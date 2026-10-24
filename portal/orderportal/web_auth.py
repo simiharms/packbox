@@ -1,4 +1,5 @@
-"""accounts: register, email verification, login / logout, password reset, account page, joining a group"""
+"""accounts: login with an email code or link (v0.5, no password needed - an address without an account gets one),
+login with a password, registration, email verification, logout, password reset, account page, joining a group"""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -9,11 +10,46 @@ from sqlalchemy import select
 
 from . import security as sec
 from . import services
-from .app import Ctx, HTTPError, csrf_ctx, end_session, get_ctx, redirect, render, start_session
-from .models import Token, User, now
+from .app import Ctx, HTTPError, csrf_ctx, end_session, flash, get_ctx, redirect, render, start_session
+from . import email_login as el
+from .models import Order, Token, User, now
 
 router = APIRouter()
 LOCK_AFTER, LOCK_FOR = 10, timedelta(minutes=15)
+
+
+def landing(db, u, next_=""):
+    """where a login leads: the page asked for, else staff to Production, a customer without orders to New order
+    (the upload), the others to their orders"""
+    if next_ and safe_next(next_) == next_:
+        return next_
+    if u.staff:
+        return "/admin"
+    has = db.scalar(select(Order.id).where(Order.user_id == u.id).limit(1)) is not None
+    return "/orders" if has else "/orders/new"
+
+
+def join_invite(c, u, row):
+    """the group of the sign-up link's invite code (the account page offers it again when it fails)"""
+    if row.invite and u.membership is None and not u.staff:
+        try:
+            services.join_by_code(c.db, u, row.invite)
+        except services.Refused:
+            pass
+
+
+def log_in(c, u, target, how):
+    """a session for u, the redirect to target (the guest's uploads come along)"""
+    from . import guests
+    moved = guests.adopt(c, u)
+    if moved and target == "/orders":                    # parts uploaded before the login: to their page
+        target = "/orders/new" if any(up.purpose == "order" for up in moved) else "/design-check"
+    u.failed_logins, u.locked_until, u.last_login_at = 0, None, now()
+    resp = redirect(target)
+    start_session(c.request, resp, c.db, u)
+    guests.forget(c, resp)
+    services.audit(c.db, u, "login", u.email, c.ip, by=how)
+    return resp
 
 
 def safe_next(n):
@@ -46,13 +82,21 @@ def send_verify(c: Ctx, user):
 
 
 @router.get("/register")
-def register_page(c: Ctx = Depends(get_ctx), code: str = ""):
-    return render(c, "register.html", invite=code[:20], form={})
+def register_page(c: Ctx = Depends(get_ctx), code: str = "", next: str = ""):
+    return render(c, "register.html", invite=code[:20], form={}, next=safe_next(next) if next else "")
 
 
 @router.post("/register")
 def register(c: Ctx = Depends(csrf_ctx), name: str = Form(""), email: str = Form(""), password: str = Form(""),
-             password2: str = Form(""), code: str = Form(""), accept: str = Form("")):
+             password2: str = Form(""), code: str = Form(""), accept: str = Form(""), next: str = Form(""),
+             invite: str = Form("")):
+    """without a password (the usual way, v0.5): a login code to the address; with one: the account, confirmed by a
+    link"""
+    if not password and not password2:
+        if not name.strip():
+            return render(c, "register.html", code=400, error="Please enter your name.", invite=invite,
+                          form=dict(email=email.strip()), next=safe_next(next) if next else "")
+        return send_code(c, email, name, next, page="register.html", invite=invite)
     c.limit("register")
     email = email.strip().lower()
     name = name.strip()[:200]
@@ -72,12 +116,12 @@ def register(c: Ctx = Depends(csrf_ctx), name: str = Form(""), email: str = Form
     else:
         err = sec.password_problem(password, email, name)
     if err:
-        return render(c, "register.html", code=400, error=err, form=form, invite=code)
+        return render(c, "register.html", code=400, error=err, form=form, invite=code, pw_open=True)
     if c.db.scalar(select(User).where(User.email == email)) is not None:
         # do not reveal that the account exists: same answer, a hint by email instead
         c.portal.mailer.send(email, "Registration attempt",
                              "Someone tried to register with your email address. If it was you: you already have an "
-                             f"account - log in or reset your password at {c.portal.cfg.base_url}/password/forgot\n")
+                             f"account - log in with a code or reset your password at {c.portal.cfg.base_url}/login\n")
         return render(c, "message.html", title="Check your inbox",
                       message="We sent you an email to confirm your address. Follow its link to finish the "
                               "registration.")
@@ -105,8 +149,10 @@ def verify(tok: str, c: Ctx = Depends(get_ctx)):
                       message="This confirmation link is invalid or expired. Log in and request a new one.")
     u.email_verified_at = u.email_verified_at or now()
     services.audit(c.db, u, "user.verified", u.email, c.ip)
+    resp = log_in(c, u, landing(c.db, u), "confirmation link")         # no second login (v0.5)
+    flash(resp, "Your email address is confirmed - welcome!")
     c.db.commit()
-    return redirect("/login", "Your email address is confirmed - you can log in now.")
+    return resp
 
 
 @router.post("/verify/resend")
@@ -120,8 +166,84 @@ def verify_resend(c: Ctx = Depends(csrf_ctx)):
 
 
 @router.get("/login")
-def login_page(c: Ctx = Depends(get_ctx), next: str = ""):
-    return render(c, "login.html", next=safe_next(next), email="")
+def login_page(c: Ctx = Depends(get_ctx), next: str = "", pw: str = ""):
+    return render(c, "login.html", next=safe_next(next) if next else "", email="", pw_open=bool(pw))
+
+
+def send_code(c, email, name, next_, page="login.html", purpose="login", invite=""):
+    """the code email for an ETH address - the same answer whether an account exists or not"""
+    email = el.norm_email(email)
+    next_ = safe_next(next_) if next_ else ""
+    c.limit("code_send")
+    if not sec.valid_email(email):
+        return render(c, page, code=400, error="Please enter a valid email address.", email=email, next=next_,
+                      form=dict(name=name, email=email), invite=invite)
+    if not sec.email_allowed(email, c.portal.cfg.allowed_email_domains):
+        return render(c, page, code=400, email=email, next=next_, form=dict(name=name, email=email), invite=invite,
+                      error="Login codes go to ETH addresses (" + ", ".join(
+                          "@" + d for d in c.portal.cfg.allowed_email_domains) + "). Staff: log in with your password.")
+    c.limit("code_email", email)
+    el.deliver(c.db, c.portal.cfg, c.portal.mailer, email, purpose, name, next_, c.ip, invite)
+    services.count(c.db, "code")
+    c.db.commit()
+    return render(c, "login_code.html", email=email, shown=el.mask(email), next=next_, new_name=name,
+                  minutes=el.MINUTES)
+
+
+@router.post("/login/code")
+def login_code(c: Ctx = Depends(csrf_ctx), email: str = Form(""), name: str = Form(""), next: str = Form("")):
+    return send_code(c, email, name, next)
+
+
+@router.post("/login/verify")
+def login_verify(c: Ctx = Depends(csrf_ctx), email: str = Form(""), code: str = Form(""), name: str = Form(""),
+                 next: str = Form("")):
+    email = el.norm_email(email)
+    c.limit("code_check")
+    try:
+        row = el.check_code(c.db, c.portal.cfg, email, code)
+    except services.Refused as ex:
+        c.db.commit()                                     # the try counts
+        return render(c, "login_code.html", code=400, error=str(ex), email=email, shown=el.mask(email),
+                      next=safe_next(next) if next else "", new_name=name, minutes=el.MINUTES)
+    try:
+        u = el.user_for(c.db, email, name or row.name, c.ip)
+    except services.Refused as ex:
+        c.db.commit()
+        return render(c, "message.html", code=403, title="No login with a code", message=str(ex))
+    join_invite(c, u, row)
+    resp = log_in(c, u, landing(c.db, u, row.next or next), "email code")
+    c.db.commit()
+    return resp
+
+
+@router.get("/login/link/{tok}")
+def login_link_page(tok: str, c: Ctx = Depends(get_ctx)):
+    """the link of the code email: a button to log in (mail scanners that open links do not use it up)"""
+    row = el.link_row(c.db, tok, "login")
+    if row is None:
+        return render(c, "message.html", code=400, title="Link not valid",
+                      message="This link is used or expired. Ask for a new code on the login page.")
+    return render(c, "login_link.html", tok=tok, shown=el.mask(row.email))
+
+
+@router.post("/login/link/{tok}")
+def login_link(tok: str, c: Ctx = Depends(csrf_ctx)):
+    c.limit("code_check")
+    row = el.link_row(c.db, tok, "login")
+    if row is None:
+        return render(c, "message.html", code=400, title="Link not valid",
+                      message="This link is used or expired. Ask for a new code on the login page.")
+    row.used_at = now()
+    try:
+        u = el.user_for(c.db, row.email, row.name, c.ip)
+    except services.Refused as ex:
+        c.db.commit()
+        return render(c, "message.html", code=403, title="No login with a link", message=str(ex))
+    join_invite(c, u, row)
+    resp = log_in(c, u, landing(c.db, u, row.next), "email link")
+    c.db.commit()
+    return resp
 
 
 @router.post("/login")
@@ -130,13 +252,14 @@ def login(c: Ctx = Depends(csrf_ctx), email: str = Form(""), password: str = For
     c.limit("login")
     c.limit("login_account", email)
     u = c.db.scalar(select(User).where(User.email == email))
-    bad = render(c, "login.html", code=400, error="Email or password is wrong.", next=safe_next(next), email=email)
+    bad = render(c, "login.html", code=400, error="Email or password is wrong.", next=safe_next(next) if next else "",
+                 email=email, pw_open=True)
     if u is None:
         sec.burn_time(password)
         return bad
     if u.locked_until and u.locked_until > now():
         sec.burn_time(password)
-        return render(c, "login.html", code=429, next=safe_next(next), email=email,
+        return render(c, "login.html", code=429, next=safe_next(next) if next else "", email=email, pw_open=True,
                       error="Too many failed attempts: the account is locked for a few minutes.")
     ok, rehash = sec.verify_password(u.password_hash, password)
     if not ok or not u.active:
@@ -149,13 +272,7 @@ def login(c: Ctx = Depends(csrf_ctx), email: str = Form(""), password: str = For
         return bad
     if rehash:
         u.password_hash = sec.hash_password(password)
-    u.failed_logins, u.locked_until, u.last_login_at = 0, None, now()
-    target = safe_next(next)
-    if u.staff and target == "/orders":
-        target = "/admin"
-    resp = redirect(target)
-    start_session(c.request, resp, c.db, u)
-    services.audit(c.db, u, "login", u.email, c.ip)
+    resp = log_in(c, u, landing(c.db, u, next), "password")
     c.db.commit()
     return resp
 
@@ -221,8 +338,20 @@ def reset(tok: str, c: Ctx = Depends(csrf_ctx), password: str = Form(""), passwo
 
 @router.get("/account")
 def account(c: Ctx = Depends(get_ctx)):
-    c.need_user()
-    return render(c, "account.html")
+    u = c.need_user()
+    return render(c, "account.html", has_password=el.has_password(u))
+
+
+@router.post("/account/name")
+def change_name(c: Ctx = Depends(csrf_ctx), name: str = Form("")):
+    u = c.need_user()
+    name = " ".join(name.split())[:200]
+    if not name:
+        return render(c, "account.html", code=400, error="Please enter your name.", has_password=el.has_password(u))
+    u.name = name
+    services.audit(c.db, u, "user.renamed", u.email, c.ip)
+    c.db.commit()
+    return redirect("/account", "Your name is saved.")
 
 
 @router.post("/account/password")
@@ -230,18 +359,18 @@ def change_password(c: Ctx = Depends(csrf_ctx), current: str = Form(""), passwor
                     password2: str = Form("")):
     u = c.need_user()
     c.limit("login_account", u.email)
-    ok, _ = sec.verify_password(u.password_hash, current)
+    ok, _ = sec.verify_password(u.password_hash, current) if el.has_password(u) else (True, False)
     err = None if ok else "The current password is wrong."
     err = err or ("The two passwords differ." if password != password2 else sec.password_problem(password, u.email))
     if err:
-        return render(c, "account.html", code=400, error=err)
+        return render(c, "account.html", code=400, error=err, has_password=el.has_password(u))
     u.password_hash = sec.hash_password(password)
     from .models import Session
     for s in c.db.scalars(select(Session).where(Session.user_id == u.id, Session.id != c.session.id)).all():
         c.db.delete(s)
     services.audit(c.db, u, "password.changed", u.email, c.ip)
     c.db.commit()
-    return redirect("/account", "Your password was changed.")
+    return redirect("/account", "Your password is set - you can log in with it or with a code.")
 
 
 @router.post("/account/join")
@@ -251,7 +380,7 @@ def join(c: Ctx = Depends(csrf_ctx), code: str = Form("")):
     try:
         g = services.join_by_code(c.db, u, code)
     except services.Refused as ex:
-        return render(c, "account.html", code=400, error=str(ex))
+        return render(c, "account.html", code=400, error=str(ex), has_password=el.has_password(u))
     c.db.commit()
     return redirect("/account", f"You joined {g.name}.")
 

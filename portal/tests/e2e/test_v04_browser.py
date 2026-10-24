@@ -42,7 +42,7 @@ def operator(p, base, width=1280, gl=True):
     errs = []
     page.on("pageerror", lambda e: errs.append(str(e)[:200]))
     page.on("console", lambda m: m.type == "error" and FRAME_NOTE not in m.text and errs.append(m.text[:200]))
-    page.goto(f"{base}/login")
+    page.goto(f"{base}/login?pw=1")
     page.fill("#email", "olga@print.example.org")
     page.fill("#password", "demo-staff-2026!")
     page.click("main button.primary")

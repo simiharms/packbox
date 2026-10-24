@@ -45,8 +45,15 @@ Before you announce the URL:
 * **Until then:**
   * accounts are open only to `@ethz.ch` / `@student.ethz.ch` addresses (`PORTAL_ALLOWED_EMAIL_DOMAINS`), and the
     address must be confirmed;
-  * passwords are stored with Argon2id;
-  * accounts are locked for a while after 10 failed logins, and logins are rate limited.
+  * **customers log in with a code by email (v0.5)**: 6 digits, valid 15 minutes, single use, 5 tries, a new code
+    replaces the old one; codes and links are stored only as a keyed hash (HMAC with `PORTAL_SECRET_KEY`) and a
+    SHA-256 hash; sending is limited per network address (10 an hour) and per address (5 an hour), checking to 30
+    tries in 15 minutes; the page is the same whether an account exists or not. The link in the email opens a page
+    with a button, so mail scanners that open links do not use it up. A login code is as strong as the mailbox
+    behind it - as the password reset always was;
+  * **staff never log in with a code**: operators and admins use their password (they get a hint instead of a code);
+  * passwords (optional for customers) are stored with Argon2id;
+  * accounts are locked for a while after 10 failed password logins, and logins are rate limited.
 * **Staff accounts** (operator, admin): give them only to people who need them, use long unique passwords, and
   remove the role when someone leaves (Admin ▸ Users). Review Admin ▸ Audit log from time to time: every login,
   role change, approval, payment and status change is recorded.
@@ -126,6 +133,16 @@ The portal's own security tests (`pytest portal/tests`) cover:
   drawn from knapsack's layout without the other parts (not even their outlines), and other orders' part ids in
   knapsack's advice read "another part". knapsack's 3MF and report of the whole build, and the parts' geometry kept
   for the pictures, are files of the print job for staff only (the backend, `PORTAL_DATA_DIR/builds`).
+
+* v0.5, guests: a guest's uploads are tied to a random key in an `HttpOnly` cookie (24 hours); only its hash is
+  stored, and every upload, picture, 3D view, quote and order checks it - another visitor gets "not found". Guests
+  upload at most 30 files an hour per network address and 400 an hour all together, and their files are deleted
+  after 24 hours unless ordered. An order needs the code sent to the ETH address (so nobody orders in someone else's
+  name); it is paid with TWINT, and only then is the guest logged in (a new session, the guest key dropped). A
+  Kostenstelle is never charged without a login. The guests' system user (`guest@portal.invalid`) is inactive and
+  cannot log in.
+* v0.5, the history export: staff only; cells that would start a formula are quoted (as in the accounting CSV); the
+  export is in the audit log.
 
 **Open:**
 

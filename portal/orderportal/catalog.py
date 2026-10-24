@@ -8,15 +8,15 @@ import math
 from .models import Setting
 
 MATERIALS = {
-    "PA12": dict(name="PA12", long="HP 3D High Reusability PA 12", knapsack="PA12",
+    "PA12": dict(name="PA12", long="HP 3D High Reusability PA 12", knapsack="PA12", plain="stiff and strong - most parts",
                  blurb="Strong, stiff, grey nylon; the standard MJF material. Fine detail, good chemical resistance."),
-    "TPU": dict(name="TPU", long="BASF Ultrasint TPU01 (flexible)", knapsack="TPU",
+    "TPU": dict(name="TPU", long="BASF Ultrasint TPU01 (flexible)", knapsack="TPU", plain="flexible, rubber-like",
                 blurb="Flexible, rubber-like (about 88A). Dampers, seals, grips, lattices. Not covered by HP's PA12 "
                       "guide; rules from Forward AM's TPU01 overview (excerpt)."),
 }
 FINISHES = {
-    "dyeing": dict(name="Dyeing (black)", blurb="The grey MJF part is dyed through its surface layer; deep black."),
-    "vapor_smoothing": dict(name="Vapor smoothing", blurb="A solvent vapour melts the surface skin: smooth, sealed, "
+    "dyeing": dict(name="Dyeing (black)", plain="deep black instead of grey", blurb="The grey MJF part is dyed through its surface layer; deep black."),
+    "vapor_smoothing": dict(name="Vapor smoothing", plain="smooth, sealed, washable", blurb="A solvent vapour melts the surface skin: smooth, sealed, "
                                                          "washable, slightly glossy."),
 }
 
@@ -256,6 +256,20 @@ def price_item(prices, material, finishes, qty, volume_cm3, box_cm3, area_cm2):
         lines.append(f"quantity discount {100 * disc:.0f} % from {qty} copies")
     unit = round5(unit * (1 - disc))
     return unit, round5(unit * qty), lines
+
+
+# example parts for the prices shown before an upload (v0.5): name, x, y, z (mm), volume (cm³), surface (cm²)
+EXAMPLES = [("a small bracket", 40, 30, 20, 8.0, 40.0), ("a housing", 120, 80, 40, 60.0, 420.0)]
+
+
+def examples(db):
+    """example prices from the current price settings (each part raw, one copy; the order fee comes once per order)"""
+    prices = get(db, "prices")
+    rows = [dict(name=name, dims=f"{x} × {y} × {z} mm", volume=vol,
+                 price={m: price_item(prices, m, [], 1, vol, x * y * z / 1000.0, area)[0] for m in MATERIALS})
+            for name, x, y, z, vol, area in EXAMPLES]
+    return dict(rows=rows, fee=float(prices["order_fee"]), vat_rate=float(prices["vat_rate"]),
+                currency=prices.get("currency", "CHF"), placeholder=bool(prices.get("placeholder", True)))
 
 
 def quote(db, items, payment_method):

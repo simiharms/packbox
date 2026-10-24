@@ -35,6 +35,7 @@
   {% if o.ready_at %}<tr><th>Ready</th><td>{{ o.ready_at|dt }}</td></tr>{% endif %}{% if o.shipped_at %}<tr><th>Shipped</th><td>{{ o.shipped_at|dt }}</td></tr>{% endif %}</table>
   {% if o.report_path %}<p><a class="btn primary" href="/orders/{{ o.id }}/report.pdf">Download the QM report (PDF)</a></p>{% endif %}
   {% if o.comment %}<p class="muted">Your comment: {{ o.comment }}</p>{% endif %}
+  {% if o.user_id == user.id %}<form method="post" action="/orders/{{ o.id }}/again" class="inline">{{ csrf_field(csrf) }}<button class="small" id="order-again" title="The same parts with the same settings on New order - you check them and order">Order again</button></form>{% endif %}
   {% if o.status in ['received','checked'] and o.user_id == user.id %}
   <form method="post" action="/orders/{{ o.id }}/cancel">{{ csrf_field(csrf) }}<button class="danger small">Cancel this order</button></form>{% endif %}
 </div></div>

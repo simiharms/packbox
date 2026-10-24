@@ -1,12 +1,19 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% from "macros.html" import before_upload, export_help %}
 {% block title %}HP Multi Jet Fusion print service{% endblock %}
 {% block main %}
 <section class="hero">
   <div class="kicker">HP Jet Fusion 5600 · PA12 and TPU</div>
-  <h1>Upload your parts, see what to improve, get a quote, and follow them through the print room.</h1>
-  <p class="lead">Every part is checked against HP's process recommendations for the Jet Fusion 5600 the moment you upload it. Accepted orders join the next print job of their material - we print as soon as a build is worth it (its parts fill half the build height at 5 % packing density) - and you get a quality report after printing.</p>
-  <p>{% if user %}<a class="btn go" href="/orders/new">Start a new order</a> <a class="btn" href="/orders">Your orders</a>{% else %}<a class="btn go" href="/register">Create an account</a> <a class="btn" href="/login">Log in</a>{% endif %}
-  <a class="btn" href="/workflow">How it works</a></p>
+  <h1>Drop your part - see what it costs in seconds.</h1>
+  <p class="lead">Every part is checked against HP's process recommendations the moment you upload it: you see the price, the print orientation and tips to improve it. {{ 'Order with TWINT without an account, or log in to charge your ETH Kostenstelle.' if not user else 'Pay with TWINT or charge your ETH Kostenstelle.' }}</p>
+  <div class="drop home-drop" id="home-drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
+    <p><b>Drop STEP, STL or 3MF files here</b> or <label class="btn go" for="home-file">Upload a part</label></p>
+    <input id="home-file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
+    <small>several files at once · up to {{ max_mb }} MB each{{ ' · no account needed' if not user }}</small>
+    <div id="home-progress" class="home-progress" aria-live="polite"></div>
+  </div>
+  {{ before_upload(ex, lead, guest=not user) }}
+  {{ export_help() }}
+  <p class="hero-links">{% if user %}<a href="/orders">Your orders</a> · {% endif %}<a href="/design-check">Design check only (no price)</a> · <a href="/workflow">How it works</a>{% if not user %} · <a href="/login">Log in</a>{% endif %}</p>
 </section>
 <section class="learn" aria-labelledby="lh" data-tour="learn"><h2 id="lh" class="sr">Learn the portal</h2>
 <a class="card learn-card" href="/tutorial"><span class="kicker">3 minutes · nothing is ordered</span><b>Tutorial: how to order</b><span class="muted">A safe copy of the order page with a sample part: every setting, step by step.</span></a>
@@ -31,8 +38,9 @@
 <li><b>Planned, printed, checked</b>Your parts join the next print job of their material; you get an email with the print date. Track every step and download the QM report when they are ready.</li>
 </ol>
 {% endblock %}
+{% block scripts %}<script src="/static/home.js" type="module"></script>{% endblock %}
 {% block tour %}{{ {'name': 'home', 'title': 'Home', 'steps': [
-  {'sel': '.hero', 'title': 'The print service', 'text': 'Upload STEP, STL or 3MF parts, see what to improve, get a quote and follow your order through the print room.'},
+  {'sel': '#home-drop', 'title': 'Start here', 'text': 'Drop a STEP, STL or 3MF file: you go to the order page with your part, its price and tips. No account needed to order with TWINT.'},
   {'sel': '[data-tour=learn]', 'title': 'Learn it in minutes', 'text': 'The tutorial shows every setting of an order with a sample part (nothing is ordered); the 3D tour walks you through the print room. Every page has its own tour button.'},
   {'sel': '#countdown', 'title': 'The next print', 'text': 'The countdown shows when the next build starts printing. We print a build when it is worth it: when its parts fill half the build height at 5 % packing density.'},
   {'sel': 'nav.main', 'title': 'The menu', 'text': 'Your orders, a new order, the design check (feedback without ordering), QM reports, the workload (lead times) and our workflow.'}]}|tojson }}{% endblock %}

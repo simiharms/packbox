@@ -36,7 +36,7 @@ def browser(p, gl):
 
 
 def login(page, base, email, password="demo-portal-2026"):
-    page.goto(f"{base}/login")
+    page.goto(f"{base}/login?pw=1")
     page.fill("#email", email)
     page.fill("#password", password)
     page.click("main button.primary")

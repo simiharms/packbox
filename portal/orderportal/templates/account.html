@@ -10,7 +10,8 @@
 <div class="grid2">
 <div class="card">
   <h2>Profile</h2>
-  <table><tr><th>Name</th><td>{{ user.name }}</td></tr><tr><th>Email</th><td>{{ user.email }} {% if user.email_verified_at %}<span class="chip ok">confirmed</span>{% else %}<span class="chip warn">not confirmed</span>{% endif %}</td></tr>
+  <form method="post" action="/account/name" class="row name-form">{{ csrf_field(csrf) }}<div><label for="acc-name">Name</label><input id="acc-name" name="name" type="text" value="{{ user.name }}" autocomplete="name" required maxlength="200"></div><div class="auto"><button class="small">Save</button></div></form>
+  <table><tr><th>Email</th><td>{{ user.email }} {% if user.email_verified_at %}<span class="chip ok">confirmed</span>{% else %}<span class="chip warn">not confirmed</span>{% endif %}</td></tr>
   <tr><th>Role</th><td>{{ user.role }}</td></tr></table>
   <h2>Group</h2>
   {% if user.group %}
@@ -23,11 +24,18 @@
   {% else %}<p class="muted">Staff accounts need no group.</p>{% endif %}
 </div>
 <div class="card">
+  {% if has_password %}
   <h2>Change password</h2>
+  <p class="muted"><small>You can log in with your password or with a code we email you.</small></p>
   <form method="post" action="/account/password">{{ csrf_field(csrf) }}
   <div class="field"><label for="current">Current password</label><input id="current" type="password" name="current" autocomplete="current-password" required></div>
-  <div class="field"><label for="np">New password</label><input id="np" type="password" name="password" autocomplete="new-password" required></div>
-  <div class="field"><label for="np2">Again</label><input id="np2" type="password" name="password2" autocomplete="new-password" required></div>
-  <button>Change password</button></form>
+  {% else %}
+  <h2>Set a password (optional)</h2>
+  <p class="muted"><small>You log in with a code we email you - no password needed. Set one if you prefer typing a password.</small></p>
+  <form method="post" action="/account/password">{{ csrf_field(csrf) }}
+  {% endif %}
+  <div class="field"><label for="np">New password (at least 10 characters)</label><input id="np" type="password" name="password" autocomplete="new-password" minlength="10" required></div>
+  <div class="field"><label for="np2">Again</label><input id="np2" type="password" name="password2" autocomplete="new-password" minlength="10" required></div>
+  <button>{{ 'Change password' if has_password else 'Set password' }}</button></form>
 </div></div>
 {% endblock %}

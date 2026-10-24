@@ -123,6 +123,34 @@ class Token(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+class EmailCode(Base):
+    """a one-time login code and link sent to an address (v0.5): login without a password, a guest's checkout"""
+    __tablename__ = "email_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), index=True)
+    purpose: Mapped[str] = mapped_column(String(20), default="login")           # login | checkout
+    code_hash: Mapped[str] = mapped_column(String(64))
+    link_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200), default="")                # a new customer's name
+    next: Mapped[str] = mapped_column(String(300), default="")
+    invite: Mapped[str] = mapped_column(String(40), default="")              # a group's invite code (sign-up link)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    ip: Mapped[str] = mapped_column(String(64), default="")
+
+
+class FunnelCount(Base):
+    """how many customers reach each step of ordering, per day (v0.5: Admin > Funnel)"""
+    __tablename__ = "funnel_counts"
+    __table_args__ = (UniqueConstraint("day", "step"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    day: Mapped[str] = mapped_column(String(10), index=True)                    # YYYY-MM-DD (local)
+    step: Mapped[str] = mapped_column(String(20))
+    n: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class Upload(Base):
     __tablename__ = "uploads"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -138,6 +166,8 @@ class Upload(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), nullable=True, index=True)
     purpose: Mapped[str] = mapped_column(String(10), default="order")        # order | check (Design check, v0.3)
+    guest_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)  # a guest's (v0.5, hashed)
+    prefill: Mapped[dict | None] = mapped_column(JSON, nullable=True)     # "Order again": the settings per part (v0.5)
 
 
 class Order(Base):

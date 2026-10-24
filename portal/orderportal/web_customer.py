@@ -11,8 +11,8 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy import or_, select
 
-from . import catalog, security as sec, services, suggestions, workload
-from .app import Ctx, HTTPError, csrf_ctx, get_ctx, redirect, render
+from . import catalog, guests, security as sec, services, suggestions, workload
+from .app import Ctx, HTTPError, csrf_ctx, get_ctx, redirect, render, start_session
 from .models import Group, Order, Payment, PaymentEvent, Upload, now
 from .payments import ProviderError
 
@@ -21,8 +21,11 @@ router = APIRouter()
 
 @router.get("/")
 def home(c: Ctx = Depends(get_ctx)):
-    return render(c, "home.html", materials=catalog.MATERIALS, finishes=catalog.FINISHES,
-                  matrix=catalog.get(c.db, "finish_matrix"))
+    """the first screen (v0.5): one way in - drop a part, see the price; no account needed"""
+    return guests.ensure(c, render(c, "home.html", materials=catalog.MATERIALS, finishes=catalog.FINISHES,
+                                   matrix=catalog.get(c.db, "finish_matrix"), ex=catalog.examples(c.db),
+                                   lead=catalog.get(c.db, "packing")["deadline_days"],
+                                   max_mb=c.portal.cfg.max_upload_mb))
 
 
 @router.get("/workflow")
@@ -93,26 +96,60 @@ def reports(c: Ctx = Depends(get_ctx)):
 
 @router.get("/design-check")
 def design_check(c: Ctx = Depends(get_ctx)):
-    u = c.need_user()
-    pending = open_uploads(c.db, u, "check")
-    return render(c, "design_check.html", uploads=pending, materials=catalog.MATERIALS, finishes=catalog.FINISHES,
-                  matrix=catalog.get(c.db, "finish_matrix"), max_mb=c.portal.cfg.max_upload_mb)
+    """the playground - for guests too (v0.5: no account needed until the order)"""
+    pending = page_uploads(c, "check")
+    return guests.ensure(c, render(c, "design_check.html", uploads=pending, materials=catalog.MATERIALS,
+                                   finishes=catalog.FINISHES, matrix=catalog.get(c.db, "finish_matrix"),
+                                   max_mb=c.portal.cfg.max_upload_mb))
+
+
+@router.get("/upload")
+def upload_short():
+    """the short link for posters and emails"""
+    return redirect("/orders/new")
 
 
 @router.get("/orders/new")
 def new_order(c: Ctx = Depends(get_ctx)):
-    u = c.need_user()
-    pending = open_uploads(c.db, u, "order")
+    """New order - for guests too (v0.5): they upload, get the price and order with TWINT, confirming their ETH
+    address with a code at the checkout; a Kostenstelle needs a login"""
+    pending = page_uploads(c, "order")
     pk = catalog.get(c.db, "packing")
-    return render(c, "order_new.html", uploads=pending, materials=catalog.MATERIALS, finishes=catalog.FINISHES,
-                  matrix=catalog.get(c.db, "finish_matrix"), prices=catalog.get(c.db, "prices"),
-                  lead=pk["deadline_days"], w=workload.compute(c.db), max_mb=c.portal.cfg.max_upload_mb)
+    services.count(c.db, "view")
+    c.db.commit()
+    return guests.ensure(c, render(c, "order_new.html", uploads=pending, materials=catalog.MATERIALS,
+                                   finishes=catalog.FINISHES, matrix=catalog.get(c.db, "finish_matrix"),
+                                   prices=catalog.get(c.db, "prices"), lead=pk["deadline_days"],
+                                   w=workload.compute(c.db), max_mb=c.portal.cfg.max_upload_mb,
+                                   ex=catalog.examples(c.db)))
 
 
-def open_uploads(db, u, purpose):
-    """the user's uploads not yet in an order, of one page: New order ('order') or Design check ('check')"""
+def page_uploads(c, purpose):
+    """the open uploads of the visitor (user or guest) for one page"""
+    if c.user is not None:
+        return open_uploads(c.db, c.user, purpose)
+    gk = guests.key(c)
+    return guests.uploads(c.db, gk, purpose) if gk else []
+
+
+def open_uploads(db, u, purpose, guest=None):
+    """the user's (or with guest: the guest's) uploads not yet in an order, of one page: New order ('order') or
+    Design check ('check')"""
+    if guest:
+        return guests.uploads(db, guest, purpose)
     return db.scalars(select(Upload).where(Upload.user_id == u.id, Upload.order_id.is_(None),
                                            Upload.purpose == purpose).order_by(Upload.id)).all()
+
+
+def uploader(c: Ctx):
+    """who uploads: (the user, None) when logged in, else (the guests' system user, the guest key); a visitor without
+    a guest key (an old tab, cookies off) is asked to reload"""
+    if c.user is not None:
+        return c.user, None
+    gk = guests.key(c)
+    if gk is None:
+        raise HTTPError(400, "Please reload the page to upload (cookies must be on), or log in.")
+    return guests.system_user(c.db), gk
 
 
 def upload_json(up: Upload):
@@ -121,19 +158,24 @@ def upload_json(up: Upload):
         q = dict(p)
         q["counts"] = {m: suggestions.counts(p.get("suggestions") or {}, m) for m in catalog.MATERIALS}
         parts.append(q)
-    return dict(id=up.id, name=up.original_name, size=up.size, status=up.status, error=up.error, parts=parts)
+    return dict(id=up.id, name=up.original_name, size=up.size, status=up.status, error=up.error, parts=parts,
+                prefill=up.prefill or None)
 
 
 @router.post("/api/uploads")
 async def upload(request: Request, c: Ctx = Depends(csrf_ctx)):
-    u = c.need_user()
-    c.limit("upload", f"u{u.id}")
+    u, gk = uploader(c)
+    if gk:
+        c.limit("guest_upload")                          # per network address
+        c.limit("guest_upload_all", "all")               # and for all guests together (the disk)
+    else:
+        c.limit("upload", f"u{u.id}")
     form = await request.form()
     f = form.get("file")
     if f is None or not hasattr(f, "read"):
         raise HTTPError(400, "No file.")
     purpose = "check" if form.get("purpose") == "check" else "order"
-    n_open = sum(1 for x in open_uploads(c.db, u, purpose) if x.status != "failed")
+    n_open = sum(1 for x in open_uploads(c.db, u, purpose, gk) if x.status != "failed")
     if n_open >= c.portal.cfg.max_files_per_order:
         raise HTTPError(400, f"{n_open} files are already waiting on this page - remove some (or press Remove all) "
                              f"to upload more (at most {c.portal.cfg.max_files_per_order} at a time).")
@@ -163,28 +205,33 @@ async def upload(request: Request, c: Ctx = Depends(csrf_ctx)):
         path.unlink(missing_ok=True)
         raise HTTPError(400, str(ex))
     up = Upload(user_id=u.id, original_name=name, stored_name=stored, size=size, sha256=h.hexdigest(), kind=kind,
-                purpose=purpose)
+                purpose=purpose, guest_key=gk)
     c.db.add(up)
     c.db.flush()
     services.enqueue(c.db, "analyse", ref=up.id)
-    services.audit(c.db, u, "upload", name, c.ip, size=size, kind=kind)
+    services.audit(c.db, u, "upload", name, c.ip, size=size, kind=kind, guest=bool(gk))
+    services.count(c.db, "upload_guest" if gk else "upload")
     c.db.commit()
     return upload_json(up)
 
 
 def own_upload(c: Ctx, uid):
-    u = c.need_user()
+    """an upload of the visitor: the user's (staff: any), or the guest's by the guest key"""
     up = c.db.get(Upload, uid)
-    if up is None or (up.user_id != u.id and not u.staff):
-        raise HTTPError(404, "Upload not found.")
-    return up
+    u = c.user
+    if up is not None and u is not None and (up.user_id == u.id and up.guest_key is None or u.staff):
+        return up
+    gk = guests.key(c) if u is None else None
+    if up is not None and gk and up.guest_key == gk:
+        return up
+    raise HTTPError(404, "Upload not found.")
 
 
 @router.post("/api/uploads/to-order")
 def uploads_to_order(c: Ctx = Depends(csrf_ctx)):
     """Design check -> New order: the parts checked on the playground move to the order page"""
-    u = c.need_user()
-    rows = open_uploads(c.db, u, "check")
+    u, gk = uploader(c)
+    rows = open_uploads(c.db, u, "check", gk)
     for up in rows:
         up.purpose = "order"
     c.db.commit()
@@ -194,10 +241,10 @@ def uploads_to_order(c: Ctx = Depends(csrf_ctx)):
 @router.post("/api/uploads/clear")
 async def uploads_clear(request: Request, c: Ctx = Depends(csrf_ctx)):
     """Remove all: every upload of the page that is not in an order"""
-    u = c.need_user()
+    u, gk = uploader(c)
     body = await request.json()
     purpose = "check" if body.get("purpose") == "check" else "order"
-    rows = open_uploads(c.db, u, purpose)
+    rows = open_uploads(c.db, u, purpose, gk)
     for up in rows:
         remove_upload_files(c.portal, up)
         c.db.delete(up)
@@ -290,7 +337,7 @@ async def orient_check(uid: int, k: int, request: Request, c: Ctx = Depends(csrf
     """the print risks of the part in the customer's orientation, compared with the rule book's"""
     from . import analysis
     up = own_upload(c, uid)
-    c.limit("quote", f"orient{c.user.id}")
+    c.limit("quote", f"orient{c.user.id if c.user else c.ip}")
     if up.status != "ready" or not 0 <= k < len(up.parts or []):
         raise HTTPError(404, "unknown part")
     body = await request.json()
@@ -331,14 +378,16 @@ def _lines(body):
 
 @router.post("/api/quote")
 async def quote(request: Request, c: Ctx = Depends(csrf_ctx)):
-    u = c.need_user()
-    c.limit("quote", f"u{u.id}")
+    u, gk = uploader(c)
+    c.limit("quote", f"g{c.ip}" if gk else f"u{u.id}")
     body = await request.json()
     lines = _lines(body)
     pm = body.get("payment_method") if body.get("payment_method") in ("twint", "kostenstelle") else \
         (u.group.payment_method if u.group else "twint")
+    if gk:
+        pm = "twint"                                     # guests pay with TWINT (a Kostenstelle needs a login)
     try:
-        q, _, _ = services.quote_lines(c.db, u, lines, pm)
+        q, _, _ = services.quote_lines(c.db, u, lines, pm, guest=gk)
     except services.Refused as ex:
         raise HTTPError(400, str(ex))
     return dict(q, payment_method=pm)
@@ -356,9 +405,64 @@ def costcenter_check(number: str = "", c: Ctx = Depends(get_ctx)):
     return {"ok": True, "number": cc.number, "name": cc.name, "unit": cc.unit}
 
 
+@router.post("/api/guest/code")
+async def guest_code(request: Request, c: Ctx = Depends(csrf_ctx)):
+    """a guest's checkout: the code to their ETH address (the same answer whether an account exists or not)"""
+    from . import email_login as el
+    if c.user is not None:
+        raise HTTPError(400, "You are logged in - place the order directly.")
+    if guests.key(c) is None:
+        raise HTTPError(400, "Please reload the page (cookies must be on).")
+    body = await request.json()
+    email = el.norm_email(str(body.get("email") or ""))
+    c.limit("code_send")
+    if not sec.valid_email(email):
+        raise HTTPError(400, "Please enter a valid email address.")
+    domains = c.portal.cfg.allowed_email_domains
+    if not sec.email_allowed(email, domains):
+        raise HTTPError(400, "Orders are open to ETH addresses (" + ", ".join("@" + d for d in domains) + ").")
+    c.limit("code_email", email)
+    el.deliver(c.db, c.portal.cfg, c.portal.mailer, email, "checkout", str(body.get("name") or ""), "", c.ip)
+    services.count(c.db, "code")
+    c.db.commit()
+    return {"ok": True, "shown": el.mask(email), "minutes": el.MINUTES}
+
+
+def guest_place(c: Ctx, body, lines, desired, comment):
+    """a guest's order (TWINT): the code proves the address, the account is found or made (no password), the guest's
+    uploads move to it, the order is placed and the guest is logged in - to pay and follow the order"""
+    from . import email_login as el
+    gk = guests.key(c)
+    if gk is None:
+        raise HTTPError(400, "Your guest session expired - please reload the page.")
+    g = body.get("guest") if isinstance(body.get("guest"), dict) else {}
+    email = el.norm_email(str(g.get("email") or ""))
+    c.limit("code_check")
+    try:
+        row = el.check_code(c.db, c.portal.cfg, email, str(g.get("code") or ""), "checkout")
+    except services.Refused as ex:
+        c.db.commit()                                     # the wrong try counts
+        raise HTTPError(400, str(ex))
+    try:
+        u = el.user_for(c.db, email, str(g.get("name") or "") or row.name, c.ip)
+        guests.adopt_key(c.db, gk, u)
+        o = services.place_order(c.db, u, lines, desired, comment, c.ip, payment_method="twint", cfg=c.portal.cfg)
+    except services.Refused as ex:
+        c.db.rollback()                                   # nothing happened: the code stays valid
+        raise HTTPError(400, str(ex))
+    u.last_login_at = now()
+    resp = JSONResponse({"ok": True, "order": o.number, "url": f"/orders/{o.id}?pay=1"})
+    start_session(c.request, resp, c.db, u)
+    guests.forget(c, resp)
+    services.audit(c.db, u, "login", u.email, c.ip, by="order code")
+    services.count(c.db, "order_guest")
+    c.db.commit()
+    workload.invalidate()
+    return resp
+
+
 @router.post("/api/orders")
 async def place(request: Request, c: Ctx = Depends(csrf_ctx)):
-    u = c.need_user()
     body = await request.json()
     lines = _lines(body)
     desired = None
@@ -367,12 +471,16 @@ async def place(request: Request, c: Ctx = Depends(csrf_ctx)):
             desired = datetime.strptime(str(body["desired_date"])[:10], "%Y-%m-%d")
         except ValueError:
             raise HTTPError(400, "bad date")
+    if c.user is None:
+        return guest_place(c, body, lines, desired, str(body.get("comment") or ""))
+    u = c.user
     try:
         o = services.place_order(c.db, u, lines, desired, str(body.get("comment") or ""), c.ip,
                                  payment_method=str(body.get("payment_method") or "") or None,
                                  cost_center=str(body.get("cost_center") or "")[:40] or None, cfg=c.portal.cfg)
     except services.Refused as ex:
         raise HTTPError(400, str(ex))
+    services.count(c.db, "order")
     c.db.commit()
     workload.invalidate()
     return {"ok": True, "order": o.number, "url": f"/orders/{o.id}" + ("?pay=1" if o.payment_method == "twint" else "")}
@@ -410,6 +518,47 @@ def order_cancel(oid: int, c: Ctx = Depends(csrf_ctx), reason: str = Form("")):
         return redirect(f"/orders/{oid}", str(ex), "bad")
     c.db.commit()
     return redirect(f"/orders/{oid}", "The order was cancelled.")
+
+
+@router.post("/orders/{oid}/again")
+def order_again(oid: int, c: Ctx = Depends(csrf_ctx)):
+    """Order again (v0.5): the order's files come back to New order as new uploads (analysed again), each part
+    with its settings - material, finish, quantity, orientation, critical dimensions"""
+    import shutil
+    o = visible_order(c, oid)
+    if o.user_id != c.user.id:
+        raise HTTPError(403, "Only the person who placed the order can order it again.")
+    c.limit("upload", f"u{c.user.id}")
+    base = c.portal.cfg.data_dir / "uploads"
+    made, missing = {}, []
+    for it in o.items:
+        src = c.db.get(Upload, it.upload_id)
+        if src is None or not (base / src.stored_name).exists():
+            missing.append(it.name)
+            continue
+        up = made.get(src.id)
+        if up is None:
+            stored = secrets.token_hex(16)
+            shutil.copyfile(base / src.stored_name, base / stored)
+            up = Upload(user_id=c.user.id, original_name=src.original_name, stored_name=stored, size=src.size,
+                        sha256=src.sha256, kind=src.kind, purpose="order", prefill={})
+            c.db.add(up)
+            c.db.flush()
+            services.enqueue(c.db, "analyse", ref=up.id)
+            made[src.id] = up
+        up.prefill = dict(up.prefill or {}, **{str(it.part_index): dict(
+            material=it.material, finishes=list(it.finishes or []), qty=it.qty, goal=it.goal,
+            holes_critical=bool(it.holes_critical), grouped=bool(it.grouped),
+            critical_dims=[dict(text=d.get("text", ""), nominal=d.get("nominal", ""), tol=d.get("tol", ""))
+                           for d in it.critical_dims or []],
+            orientation=it.orientation or None)})
+    services.audit(c.db, c.user, "order.again", o.number, c.ip, files=len(made))
+    c.db.commit()
+    if not made:
+        return redirect(f"/orders/{oid}", "The files of this order are not kept any more - please upload them "
+                                          "again.", "bad")
+    return redirect("/orders/new", f"The parts of {o.number} are on the page again with their settings"
+                    + (f" (not kept any more: {', '.join(missing)})" if missing else "") + ". Check them and order.")
 
 
 @router.get("/orders/{oid}/report.pdf")

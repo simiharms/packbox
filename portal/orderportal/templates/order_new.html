@@ -1,28 +1,51 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% from "macros.html" import before_upload, export_help %}
 {% block title %}New order{% endblock %}
 {% block main %}
 <div class="row"><h1>New order</h1><div class="auto"><a class="btn" href="/design-check">Design check (no order)</a> <a class="btn" href="/tutorial">Tutorial</a> <button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
-{% if not user.email_verified_at %}<div class="note warn">Confirm your email address to place the order (you can upload and get a quote now). <a href="/account">Account</a></div>{% endif %}
+{% if user and not user.email_verified_at %}<div class="note warn">Confirm your email address to place the order (you can upload and get a quote now). <a href="/account">Account</a></div>{% endif %}
 <p class="lead">Upload your STEP, STL or 3MF files, choose material, finish and quantity, and order. Want feedback on a design first? Try the <a href="/design-check">Design check</a>.</p>
+{% if not user %}<div class="note guest-note" id="guest-note"><b>No account needed.</b> Upload and see your price now; at the checkout we email a code to your ETH address to confirm it, and you pay with TWINT. Charging a Kostenstelle? <a href="/login?next=/orders/new">Log in</a> (no password - a code by email); the parts you uploaded here come along.</div>{% endif %}
 <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
   <p><b>Drop files here</b> or <label class="btn small" for="file">choose files</label></p>
   <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
   <small>STEP / STP, STL, 3MF · several files at once · up to {{ max_mb }} MB each</small>
 </div>
+{{ export_help() }}
+{% if not uploads %}{{ before_upload(ex, lead, guest=not user) }}{% endif %}
 <noscript><div class="note bad">The order page needs JavaScript. Please switch it on for this site.</div></noscript>
 <div class="row parts-h"><div><h2>Your parts <small class="muted" id="part-count"></small></h2></div><div class="auto"><button type="button" class="small" id="clear-all" hidden>Remove all</button></div></div>
 <div id="parts" aria-live="polite"></div>
 <div class="sum" id="sum" hidden>
   <div class="row">
     <div><div class="kicker">Quote</div><div class="lines" id="sum-lines"></div></div>
-    <div class="auto"><div class="total" id="sum-total">–</div><div class="muted" id="sum-vat"></div></div>
+    <div class="auto"><div class="total" id="sum-total">–</div><div class="muted" id="sum-vat"></div><a class="small mail-quote" id="mail-quote" hidden>✉ Email this quote</a></div>
   </div>
   <fieldset id="pay"><legend>Payment</legend>
+    {% if user %}
     <label class="check"><input type="radio" name="pm" value="twint" {{ 'checked' if not (user.group and user.group.payment_method == 'kostenstelle') }}> TWINT - pay after placing the order</label>
     <label class="check"><input type="radio" name="pm" value="kostenstelle" {{ 'checked' if user.group and user.group.payment_method == 'kostenstelle' }}> ETH Kostenstelle - charged with the monthly internal accounting</label>
     <div class="field" id="ks-field" hidden><label for="ks">Kostenstelle number</label><input id="ks" type="text" autocomplete="off" value="{{ user.group.cost_center if user.group and user.group.cost_center else '' }}" placeholder="e.g. 1-234567">
       <small id="ks-msg" aria-live="polite"></small></div>
+    {% else %}
+    <label class="check"><input type="radio" name="pm" value="twint" checked> TWINT - pay after placing the order</label>
+    <label class="check off"><input type="radio" name="pm" value="kostenstelle" disabled> ETH Kostenstelle - <a href="/login?next=/orders/new">log in</a> to charge one (your parts come along)</label>
+    {% endif %}
   </fieldset>
+  {% if not user %}
+  <fieldset id="guest"><legend>Your ETH email address</legend>
+    <p class="muted"><small>We send you a 6-digit code to confirm it - your account is made with the order (no password), so you can pay, follow the order and get its QM report.</small></p>
+    <div class="row">
+      <div><label for="g-name">Name</label><input id="g-name" type="text" autocomplete="name" maxlength="200"></div>
+      <div><label for="g-email">ETH email</label><input id="g-email" type="email" autocomplete="email" placeholder="name@ethz.ch"></div>
+      <div class="auto"><button type="button" id="g-send">Email me the code</button></div>
+    </div>
+    <div class="row" id="g-code-row" hidden>
+      <div><label for="g-code">Code from the email</label><input id="g-code" class="code-in" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456"></div>
+      <div class="auto"><small class="muted" id="g-sent" aria-live="polite"></small></div>
+    </div>
+    <small id="g-msg" class="bad-line" aria-live="polite"></small>
+  </fieldset>
+  {% endif %}
   <div class="row">
     <div><label for="desired">Desired date (optional; standard: {{ lead }} days)</label><input type="date" id="desired"></div>
     <div><label for="comment">Comment (text on the part, special wishes)</label><input type="text" id="comment" maxlength="4000"></div>
@@ -31,7 +54,7 @@
   <p class="muted"><span class="placeholder-note">Placeholder prices</span> · Current lead time PA12 {{ w.materials.PA12.lead_time_workdays }}, TPU {{ w.materials.TPU.lead_time_workdays }} working days. You get an email when the order is accepted and when it is ready for pickup.</p>
   <div class="note bad" id="err" hidden role="alert"></div>
 </div>
-<script type="application/json" id="order-data">{{ {'mode': 'order', 'uploads': uploads|map(attribute='id')|list, 'matrix': matrix, 'materials': materials, 'finishes': finishes}|tojson }}</script>
+<script type="application/json" id="order-data">{{ {'mode': 'order', 'guest': not user, 'uploads': uploads|map(attribute='id')|list, 'matrix': matrix, 'materials': materials, 'finishes': finishes}|tojson }}</script>
 {% endblock %}
 {% block tour %}{{ {'name': 'new-order', 'title': 'New order', 'steps': [
   {'sel': '#drop', 'title': 'Upload', 'text': 'Drop STEP, STL or 3MF files here or choose them - several at once. Each part is analysed in a few seconds.'},

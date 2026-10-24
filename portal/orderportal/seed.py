@@ -25,7 +25,7 @@ STAFF_PASSWORD = "demo-staff-2026!"
 
 def empty(portal):
     with portal.Session() as db:
-        return (db.scalar(select(func.count()).select_from(User)) or 0) == 0
+        return (db.scalar(select(func.count()).select_from(User).where(User.role != "guest")) or 0) == 0   # v0.5
 
 
 def user(db, email, name, role="customer", group=None, admin=False):

@@ -13,16 +13,18 @@ import logging
 import os
 import socket
 import threading
+import time
 import traceback
 from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from .models import Job, Upload, Order, now
 from . import services
 
 log = logging.getLogger("portal.worker")
 MAX_ATTEMPTS = 3
+HOUSEKEEP_EVERY = 3600                     # seconds
 
 
 class Worker:
@@ -31,6 +33,7 @@ class Worker:
         self.name = f"{socket.gethostname()}:{os.getpid()}:{threading.get_ident() % 10000}"
         self.stop_ev = threading.Event()
         self.threads = []
+        self.last_housekeep = 0.0
         self.handlers = dict(analyse=self.analyse, report=self.report, email=self.email, plan=self.retired,
                              pack=self.retired, export=self.retired)
 
@@ -52,9 +55,22 @@ class Worker:
             db.execute(update(Job).where(Job.status == "running").values(status="queued", locked_by=""))
             db.commit()
 
+    def housekeep(self):
+        """hourly (v0.5): guest uploads nobody ordered within 24 hours, login codes expired for a day"""
+        from . import guests
+        from .models import EmailCode
+        self.last_housekeep = time.monotonic()
+        with self.portal.Session() as db:
+            n = guests.cleanup(self.portal, db)
+            db.execute(delete(EmailCode).where(EmailCode.expires_at < now() - timedelta(days=1)))
+            db.commit()
+        return n
+
     def loop(self, kinds=None):
         while not self.stop_ev.is_set():
             try:
+                if time.monotonic() - self.last_housekeep > HOUSEKEEP_EVERY:
+                    self.housekeep()
                 if not self.run_one(kinds):
                     self.stop_ev.wait(1.0)
             except Exception:

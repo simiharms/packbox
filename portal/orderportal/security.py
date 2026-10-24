@@ -120,6 +120,8 @@ class RateLimiter:
 LIMITS = {
     "login": (10, 300), "login_account": (10, 300), "register": (5, 3600), "forgot": (5, 3600),
     "upload": (60, 3600), "quote": (120, 60), "webhook": (300, 60), "verify": (20, 3600),
+    "code_send": (10, 3600), "code_email": (5, 3600), "code_check": (30, 900),      # login codes (v0.5)
+    "guest_upload": (30, 3600), "guest_upload_all": (400, 3600),                   # uploads without an account
 }
 
 # ---------------------------------------------------------------- upload checks

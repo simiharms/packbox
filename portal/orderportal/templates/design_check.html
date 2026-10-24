@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% from "macros.html" import export_help %}
 {% block title %}Design check{% endblock %}
 {% block main %}
 <div class="row"><div><div class="kicker">Playground · no order, no price</div>
@@ -7,8 +7,9 @@
 <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
   <p><b>Drop files here</b> or <label class="btn small" for="file">choose files</label></p>
   <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
-  <small>STEP / STP, STL, 3MF · up to {{ max_mb }} MB each · the files stay private to your account</small>
+  <small>STEP / STP, STL, 3MF · up to {{ max_mb }} MB each · the files stay private {{ 'to your account' if user else '(no account needed; kept 24 hours unless you order them)' }}</small>
 </div>
+{{ export_help() }}
 <noscript><div class="note bad">The Design check needs JavaScript. Please switch it on for this site.</div></noscript>
 <div class="row parts-h"><div><h2>Checked parts <small class="muted" id="part-count"></small></h2></div><div class="auto"><button type="button" class="small" id="clear-all" hidden>Remove all</button></div></div>
 <div id="parts" aria-live="polite"></div>

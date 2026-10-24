@@ -88,7 +88,7 @@ def until(pred, timeout=60):
 
 
 def login(page, base, email, password):
-    page.goto(f"{base}/login")
+    page.goto(f"{base}/login?pw=1")                    # the password form (customers: a code by email)
     page.fill("#email", email)
     page.fill("#password", password)
     page.click("main button.primary")
@@ -119,23 +119,17 @@ def test_browser_flow(server):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: m.type == "error" and errors.append(m.text))
         page.set_default_timeout(60_000)
-        # ---- register with the startup's invite code, confirm the email
-        page.goto(f"{base}/register")
-        page.fill("#name", "Clara Customer")
-        page.fill("#email", "clara@startup.example.org")
-        page.fill("#password", "a long secret phrase")
-        page.fill("#password2", "a long secret phrase")
-        page.fill("#code", "START001")
-        page.check("input[name=accept]")
-        page.click("main button.primary")
+        # ---- sign up with the startup's invite link: name and address, the emailed code - no password (v0.5)
+        page.goto(f"{base}/register?code=START001")
+        assert page.input_value("#reg-invite") == "START001"
+        page.fill("#reg-name", "Clara Customer")
+        page.fill("#reg-email", "clara@startup.example.org")
+        page.click("#code-form button.go")
         page.wait_for_selector("text=Check your inbox")
-        m = wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and "Confirm" in m["subject"])
-        page.goto(re.search(r"https?://\S+/verify/\S+", m["body"]).group(0))
-        page.wait_for_selector("text=is confirmed")
-        # ---- login: the popup message, "Got it" stores the seen state
-        page.fill("#email", "clara@startup.example.org")
-        page.fill("#password", "a long secret phrase")
-        page.click("main button.primary")
+        m = wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and "login code" in m["subject"])
+        page.fill("#code", re.search(r"\b\d{3} \d{3}\b", m["body"]).group(0))
+        page.click("main button.go")
+        # ---- logged in at once: the popup message, "Got it" stores the seen state
         page.wait_for_selector("#popup-title")
         assert "Holiday break" in page.inner_text("#popup-title")
         page.click("#popup-ok")
@@ -161,6 +155,7 @@ def test_browser_flow(server):
         assert not plate.locator("input[value=dyeing]").is_disabled()
         bracket = page.locator("article.part", has_text="bracket_holes")
         bracket.locator("input[value=dyeing]").check()
+        bracket.locator("details.orient-fold summary").click()             # the orientation is folded away (v0.5)
         bracket.locator("button", has_text="⟲ X").click()                    # the customer's orientation, locked
         bracket.locator("button.lock").click()
         until(lambda: "Your orientation" in bracket.inner_text(), 60)

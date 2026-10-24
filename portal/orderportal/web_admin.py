@@ -8,6 +8,7 @@ import re
 import secrets
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import FileResponse, Response
@@ -16,7 +17,7 @@ from sqlalchemy import func, or_, select
 from . import accounting, catalog, production, services, workload
 from .app import Ctx, HTTPError, csrf_ctx, get_ctx, redirect, render
 from .models import (ROLES, AuditLog, Build, Group, Job, Order, OrderItem, Popup, PopupSeen, QMRecord, User, now,
-                     ORDER_STATES, BUILD_STATES)
+                     ORDER_STATES, BUILD_STATES, STATE_LABELS)
 
 router = APIRouter(prefix="/admin")
 
@@ -63,46 +64,153 @@ def dashboard(c: Ctx = Depends(get_ctx)):
 
 
 # ------------------------------------------------------------------ orders
-@router.get("/orders")
-def orders(c: Ctx = Depends(get_ctx), step: str = "", status: str = "", material: str = "", group: int = 0,
-           mine: int = 0, unread: int = 0, q: str = "", history: int = 0):
-    """open orders on top (the earliest step first: not handled yet at the top), the history below"""
-    u = staff(c)
-    db = c.db
+HISTORY_LIMIT = 50
+
+
+def parse_day(v):
+    """'2026-09-30' -> datetime, or None"""
+    try:
+        return datetime.strptime(str(v or "")[:10], "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def month_choices(n=12):
+    """the last n months as (value, label), the current one first: ('2026-10', 'October 2026')"""
+    t = now()
+    y, m, out = t.year, t.month, []
+    for _ in range(n):
+        out.append((f"{y}-{m:02d}", datetime(y, m, 1).strftime("%B %Y")))
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    return out
+
+
+def order_filters(db, u, f):
+    """the orders of the Orders page and its CSV export: (open, done) for the filters f (dict of the query):
+    q (order number, customer, email, Kostenstelle), customer (name or email), material, group (-1: no group),
+    step, mine, unread, month (YYYY-MM) or start / end (days) - for open orders the day placed, for the history the
+    day finished. Every filter given applies (they combine)."""
+    from sqlalchemy import and_
     s_ = select(Order)
-    if mine:
+    if f.get("mine"):
         s_ = s_.where(Order.assignee_id == u.id)
-    if unread:
+    if f.get("unread"):
         ids = [o.id for o in unread_orders(db, 500)]
         s_ = s_.where(Order.id.in_(ids or [-1]))
-    if status:
-        s_ = s_.where(Order.status == status)
-    if step:
-        states = next((st for k, _, st in production.PIPELINE if k == step), ())
+    if f.get("status"):
+        s_ = s_.where(Order.status == f["status"])
+    if f.get("step"):
+        states = next((st for k, _, st in production.PIPELINE if k == f["step"]), ())
         s_ = s_.where(Order.status.in_(states))
-    if group:
-        s_ = s_.where(Order.group_id == group)
-    if material:
-        s_ = s_.where(Order.items.any(OrderItem.material == material))
-    if q.strip():
-        t = f"%{q.strip()}%"
+    g = int(f.get("group") or 0)
+    if g == -1:
+        s_ = s_.where(Order.group_id.is_(None))
+    elif g:
+        s_ = s_.where(Order.group_id == g)
+    if f.get("material") in catalog.MATERIALS:
+        s_ = s_.where(Order.items.any(OrderItem.material == f["material"]))
+    if (f.get("customer") or "").strip():
+        t = f"%{f['customer'].strip()}%"
+        s_ = s_.where(Order.user.has(or_(User.name.ilike(t), User.email.ilike(t))))
+    q = (f.get("q") or "").strip()
+    if q:
+        t = f"%{q}%"
         num = re.sub(r"[^0-9]", "", q)
         conds = [Order.number.ilike(t), Order.user.has(User.name.ilike(t)), Order.user.has(User.email.ilike(t)),
                  Order.cost_center.ilike(t)]
         if num:
             conds.append(Order.number.ilike(f"%{num[-5:]}%"))
         s_ = s_.where(or_(*conds))
-    rows = db.scalars(s_.order_by(Order.id.desc()).limit(2000)).all()
+    start, end = period(f)
+    if start or end:
+        finished = func.coalesce(Order.shipped_at, Order.cancelled_at, Order.checked_at, Order.placed_at)
+        is_open = Order.status.in_(production.OPEN_STATES)
+        conds_open, conds_done = [is_open], [~is_open]
+        if start:
+            conds_open.append(Order.placed_at >= start)
+            conds_done.append(finished >= start)
+        if end:
+            conds_open.append(Order.placed_at < end)
+            conds_done.append(finished < end)
+        s_ = s_.where(or_(and_(*conds_open), and_(*conds_done)))
+    rows = db.scalars(s_.order_by(Order.id.desc()).limit(5000)).all()
     open_ = production.sort_open([o for o in rows if o.status in production.OPEN_STATES])
     done = sorted([o for o in rows if o.status not in production.OPEN_STATES],
-                  key=lambda o: o.shipped_at or o.cancelled_at or o.ready_at or o.placed_at, reverse=True)
-    limit = None if history else 50
-    groups = db.scalars(select(Group).order_by(Group.name)).all()
-    return render(c, "admin/orders.html", open_orders=open_, done=done[:limit] if limit else done, n_done=len(done),
-                  step=step, status=status, material=material, group=group, groups=groups, mine=mine, unread=unread,
-                  q=q, history=history, pipe=production.pipeline(db), P=production,
-                  unread_ids={o.id for o in unread_orders(db, 500)},
+                  key=lambda o: production.finished_at(o) or o.placed_at, reverse=True)
+    return open_, done
+
+
+def period(f):
+    """(start, end) of the filters: a month (YYYY-MM), else the days from / to (to: including that day)"""
+    from .app import to_utc                             # the days are local days; the times are stored in UTC
+    m = re.fullmatch(r"(\d{4})-(\d{2})", str(f.get("month") or ""))
+    if m and 1 <= int(m.group(2)) <= 12:
+        y, mo = int(m.group(1)), int(m.group(2))
+        return to_utc(datetime(y, mo, 1)), to_utc(datetime(y + (mo == 12), mo % 12 + 1, 1))
+    start, end = parse_day(f.get("start")), parse_day(f.get("end"))
+    return (to_utc(start) if start else None), (to_utc(end + timedelta(days=1)) if end else None)
+
+
+def filter_args(request):
+    """the Orders filters of a request, cleaned (an empty or 'all' filter is left out)"""
+    keys = ("q", "customer", "material", "group", "step", "status", "mine", "unread", "month", "start", "end")
+    f = {k: str(request.query_params.get(k, "") or "").strip()[:200] for k in keys}
+    if not re.fullmatch(r"-?\d+", f["group"]) or f["group"] == "0":
+        f["group"] = ""
+    for k in ("start", "end"):
+        if f[k] and parse_day(f[k]) is None:
+            f[k] = ""
+    return f
+
+
+@router.get("/orders")
+def orders(request: Request, c: Ctx = Depends(get_ctx), history: int = 0):
+    """open orders on top (the earliest step first: not handled yet at the top), the history below"""
+    u = staff(c)
+    f = filter_args(request)
+    open_, done = order_filters(c.db, u, f)
+    groups = c.db.scalars(select(Group).order_by(Group.name)).all()
+    qs = "&".join(f"{k}={quote_plus(str(v))}" for k, v in f.items() if v)
+    return render(c, "admin/orders.html", open_orders=open_, done=done if history else done[:HISTORY_LIMIT],
+                  n_done=len(done), f=f, step=f["step"], q=f["q"], groups=groups, history=history,
+                  pipe=production.pipeline(c.db), P=production, unread_ids={o.id for o in unread_orders(c.db, 500)},
+                  months=month_choices(), filtered=any(f.values()), qs=qs,
                   states=list(ORDER_STATES) + ["rejected", "cancelled"])
+
+
+@router.get("/orders/export.csv")
+def orders_export(request: Request, c: Ctx = Depends(get_ctx), scope: str = "history"):
+    """the order history (or every order, scope=all) of the filters as CSV (semicolons, UTF-8, for Excel)"""
+    import csv
+    import io
+    from .accounting import cell
+    from .app import local
+    u = staff(c)
+    f = filter_args(request)
+    open_, done = order_filters(c.db, u, f)
+    rows = done + (open_ if scope == "all" else [])
+    out = io.StringIO()
+    w = csv.writer(out, delimiter=";")
+    w.writerow(["order", "status", "placed", "finished", "due", "customer", "email", "group", "payment",
+                "Kostenstelle", "materials", "parts", "items", "print jobs", "net CHF", "gross CHF"])
+    day = lambda t: local(t).strftime("%Y-%m-%d") if t else ""
+    for o in rows:
+        fin = production.finished_at(o)
+        items = " | ".join(f"{it.qty}x {it.name} {it.material}"
+                           + ("".join(" +" + {"dyeing": "dyed", "vapor_smoothing": "smoothed"}.get(x, x)
+                                      for x in it.finishes or [])) for it in o.items)
+        w.writerow([cell(v) for v in (
+            o.number, STATE_LABELS.get(o.status, o.status), day(o.placed_at), day(fin), day(o.due_date), o.user.name,
+            o.user.email, o.group.name if o.group else "", o.payment_method, o.cost_center or "",
+            "+".join(sorted({it.material for it in o.items})), sum(it.qty for it in o.items), items,
+            " ".join(b.number for b, _ in production.order_jobs(o)),
+            f"{float((o.totals or {}).get('net', 0)):.2f}", f"{float((o.totals or {}).get('gross', 0)):.2f}")])
+    services.audit(c.db, u, "orders.exported", f"{len(rows)} order(s)", c.ip, scope=scope,
+                   filters={k: v for k, v in f.items() if v})
+    c.db.commit()
+    name = "orders-" + ("all" if scope == "all" else "history") + "-" + now().strftime("%Y%m%d-%H%M") + ".csv"
+    return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/orders/{oid}")
@@ -573,7 +681,7 @@ def group_members(gid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), 
 @router.get("/users")
 def users(c: Ctx = Depends(get_ctx), q: str = ""):
     staff(c, admin=True)
-    s = select(User).order_by(User.created_at.desc())
+    s = select(User).where(User.role != "guest").order_by(User.created_at.desc())    # not the guests' system user
     if q:
         s = s.where(User.email.contains(q.lower()) | User.name.contains(q))
     rows = c.db.scalars(s.limit(300)).all()
@@ -874,6 +982,25 @@ def accounting_export(c: Ctx = Depends(csrf_ctx), month: str = Form("")):
     c.db.commit()
     return Response(data.encode("utf-8"), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="kostenstelle-{month}.csv"'})
+
+
+@router.get("/funnel")
+def funnel(c: Ctx = Depends(get_ctx), days: int = 30):
+    """how many customers reach each step of ordering, per day (v0.5): where do they stop before the order?"""
+    from datetime import timedelta
+    from .app import local
+    from .models import FunnelCount
+    staff(c, admin=True)
+    days = max(7, min(int(days or 30), 365))
+    today = local(now()).date()
+    first = (today - timedelta(days=days - 1)).isoformat()
+    counts = {}
+    for r in c.db.scalars(select(FunnelCount).where(FunnelCount.day >= first)).all():
+        counts.setdefault(r.day, {})[r.step] = r.n
+    rows = [((today - timedelta(days=k)).isoformat(), counts.get((today - timedelta(days=k)).isoformat(), {}))
+            for k in range(days)]
+    total = {k: sum(d.get(k, 0) for _, d in rows) for k, _ in services.FUNNEL}
+    return render(c, "admin/funnel.html", rows=rows, total=total, steps=services.FUNNEL, days=days)
 
 
 @router.get("/audit")

@@ -209,6 +209,12 @@ def active_popups(db, user):
     return [p for p in rows if p.id not in seen and (p.target == "all" or (gid is not None and gid in (p.group_ids or [])))]
 
 
+def first_order_ahead(db, user):
+    """a customer without orders yet: messages show as a banner, not as a window in front of the first upload (v0.5)"""
+    from .models import Order
+    return not user.staff and db.scalar(select(Order.id).where(Order.user_id == user.id).limit(1)) is None
+
+
 def render(ctx: Ctx, name, code=200, **kw):
     tpl = ctx.request.app.state.templates
     fl = None
@@ -223,9 +229,10 @@ def render(ctx: Ctx, name, code=200, **kw):
         nxt = workload.compute(ctx.db)["next_print"]
     except Exception:
         nxt = None
+    popups = active_popups(ctx.db, ctx.user) if ctx.user and ctx.request.url.path != "/tutorial" \
+        and ctx.request.query_params.get("tour") != "1" else []                  # no popup over a tour
     data = dict(request=ctx.request, user=ctx.user, csrf=ctx.csrf, flash=fl, cfg=ctx.portal.cfg, next_print=nxt,
-                popups=active_popups(ctx.db, ctx.user) if ctx.user and ctx.request.url.path != "/tutorial"
-                and ctx.request.query_params.get("tour") != "1" else [],            # no popup over a tour
+                popups=popups, popup_banner=bool(popups) and first_order_ahead(ctx.db, ctx.user),
                 STATE=STATE_LABELS,
                 PAYMENT=PAYMENT_LABELS, BUILD=BUILD_LABELS, path=ctx.request.url.path)
     data.update(kw)

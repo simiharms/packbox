@@ -113,7 +113,7 @@ def test_open_redirect_blocked(client, portal):
     for nxt in ("https://evil.example", "//evil.example", "/\\evil"):
         r = client.post("/login", data=dict(email="cust@example.org", password="correct horse battery", next=nxt,
                                             csrf_token=tok), follow_redirects=False)
-        assert r.headers["location"] == "/orders"
+        assert r.headers["location"] == "/orders/new"      # local: a customer without orders goes to New order
         client.cookies.clear()
         tok = csrf_of(client, "/login")
 

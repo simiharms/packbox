@@ -1,5 +1,11 @@
 # knapsack order portal — specification
 
+> **Version 0.5 (2026-10-24)** makes ordering easier for customers and gives the operators the order history
+> (section 19, which **overrides** the sections it names): login with a code by email instead of a password, guests
+> who upload and order with TWINT without an account, a first screen with one way in, help before the upload, a
+> simpler part card, *Order again*, the quote by email, a funnel page, and the operators' history filtered by period,
+> material, customer and group, with a CSV export.
+>
 > **Version 0.3 (2026-10-21)** follows the owner's review of v0.2 (section 17, which **overrides** the sections it
 > names): no knapsack packing in the portal for now (print jobs are made by hand after packing in netfabb, with a
 > "Plan print" page, a netfabb download and the overflow of parts that did not fit into the next print job), an
@@ -497,3 +503,44 @@ Decisions of v0.4 the owner can overrule:
 38. The QM report draws only the customer's own copies in the build unit, from knapsack's layout; print jobs packed in
     netfabb have no recorded layout and show none. The operator's files (knapsack's 3MF and report of the whole
     build) stay in the backend.
+
+## 19. Version 0.5 — easier for customers, the operators' history (2026-10-24)
+
+The owner's requests: (a) "take a people/customer-oriented approach and think about what you could redesign to make
+the process for customers less confusing until upload. easier to upload -> more revenue" (answered with eight
+suggestions, text only), (b) "also for the operators a history of orders would be beneficial", then (c) "okay
+implement those especially nr 2 and for nr 1 (but only no login is needed if they pay by twint). And the filter for
+operators should also go for material, name and or groups".
+
+| # | suggestion / request | what the portal does (v0.5) | where |
+|---|---|---|---|
+| 2 | **One step to an account, no password** (the owner: "especially nr 2") | **Log in** asks only for the ETH address and emails a **6-digit code and a link** (valid 15 minutes, single use). The code - or the link and one button press - logs the customer in; an address without an account gets one at that moment, already confirmed (the code proves the address), named from the address (*anna.muster@ethz.ch* → *Anna Muster*, changeable in Account). **Sign up** is the same with a name (a group's invite link carries its code). The password stays possible: *Log in with a password* (folded, for staff and for customers who set one in Account - *Set a password (optional)*), the registration with a password, the reset. A confirmation link of a password registration now logs in at once. After a login a customer without orders lands on New order (the upload), others on their orders, staff on Production | `email_login.py`, `web_auth.py`, `login.html`, `login_code.html`, `login_link.html`, `register.html`, `account.html` |
+| 1 | **Upload and order without an account - only with TWINT** (the owner: "only no login is needed if they pay by twint") | New order, the Design check and the home page's drop zone work **without logging in**: the visitor gets a guest key (a random cookie, 24 hours), uploads, sees the parts, the tips and the price. Payment is **TWINT only**; *ETH Kostenstelle* is shown disabled with *log in to charge one* - a login (by code) takes the guest's uploads along. At the checkout the guest enters name and ETH address, gets an **order code** by email (code only, no link: it is typed into the order page), enters it and presses *Place order*: the code proves the address, the account is found or made (no password), the uploads move to it, the order is placed with TWINT, and the guest is **logged in** on the order page to pay and to follow the order. A wrong code leaves everything as it was (5 tries); a refused order leaves the code valid. Guest uploads nobody ordered are **deleted after 24 hours** | `guests.py`, `web_customer.py` (`uploader`, `own_upload`, `guest_code`, `guest_place`), `order_new.html`, `order_new.js`, `worker.housekeep` |
+| 3 | The first screen: one way in | The home page leads with a big **drop zone** (*Drop STEP, STL or 3MF files here* / **Upload a part**): the files go up from there and New order shows them with their price. "No account needed" for guests; links to the Design check, How it works, Log in. A customer without orders gets popup messages as a **banner** above the page instead of a window in front of the first upload. The menu shows New order and the Design check to everyone. `/upload` is a short link to New order (posters, emails) | `home.html`, `home.js`, `base.html`, `app.first_order_ahead` |
+| 5 | Help before the upload | Under every drop zone: **How do I get a STEP or STL file out of my CAD program?** (SolidWorks, Fusion, Inventor, Onshape, NX, CATIA, FreeCAD, Rhino, Blender; recipes for SLDPRT, F3D, IPT, IGES, Parasolid, OBJ). On the home page and an empty New order: **example prices** computed from the current price settings (a small bracket, a housing; plus the order fee), **usually ready within 7 days**, **private** (only the print service sees the files; a guest's are deleted after 24 h), **Try a sample part** (the tutorial) | `macros.export_help`, `macros.before_upload`, `catalog.examples` |
+| 6 | A simpler part card | The orientation tools are **folded away** (*Print orientation: picked by our rule book - change it (optional)*; *locked by you* when locked); the material says what it is (*PA12 - stiff and strong - most parts*, *TPU - flexible, rubber-like*), each finish too (*deep black instead of grey*, *smooth, sealed, washable*); **one tip** at a glance (the most important possible issue's fix) above the folded list; the upload shows its **progress** in per cent | `order_new.js`, `portal.uploadWithProgress`, `catalog.MATERIALS` / `FINISHES` (`plain`) |
+| 7 | Fewer steps for returning customers | **Order again** on an order: its files come back to New order as new uploads (analysed again), each part with its settings - material, finish, quantity, what matters most, holes, keep together, the locked orientation, the critical dimensions; parts of a file that were not ordered stay unticked. **✉ Email this quote** next to the total: the quote as a ready email (lines, order fee, total, VAT) to forward to a supervisor | `web_customer.order_again`, `uploads.prefill`, `order_new.js` (`mailQuote`) |
+| 8 | Measure it | **Admin ▸ Funnel**: per day how often New order was opened, files were uploaded (by guests), codes were emailed, orders were placed (by guests) and TWINT orders paid, with uploads per view, orders per 10 uploads and the guests' share of the orders - for 30 or 90 days | `funnel_counts`, `services.count`, `admin/funnel.html` |
+| 4 | (merge Design check into New order) | **Not done:** the owner asked for the Design check as its own playground (v0.2 #1); it stays, and it works for guests too | - |
+| (b), (c) | **The operators' history**, filtered by **period, material, name and / or groups** | **Backend ▸ Orders:** the open orders on top, the **history** below (picked up, cancelled, rejected), both filtered together: free text, **customer** (name or email), **material**, **group** (or *no group - TWINT customers*), a **month** or **from / to**; with the step and status filters, *mine* and *unread*. The period means *placed* for open orders and *finished* (picked up, cancelled, rejected) for the history. The history shows 50 rows (*Show all* keeps the filters). **Export CSV** of the filtered history or of all orders: order, status, placed, finished, due, customer, email, group, payment, Kostenstelle, materials, parts, items, print jobs, net and gross CHF (semicolons, UTF-8 for Excel, no formulas) | `web_admin.order_filters`, `admin/orders.html`, `/admin/orders/export.csv` |
+
+Data model: new tables `email_codes` (address, purpose *login* / *checkout*, the code's HMAC, the link's hash, name,
+next page, invite code, tries, expiry, used) and `funnel_counts` (day, step, n); `uploads.guest_key` (the hash of a
+guest's key) and `uploads.prefill` (*Order again*). The guests' uploads belong to a system user
+`guest@portal.invalid` (role *guest*, inactive, never logs in, not listed under Users) until they are ordered or
+adopted by a login. `orders.checked_at` is now also set by a rejection (its finish date in the history).
+
+Decisions of v0.5 the owner can overrule:
+
+39. A code is 6 digits, valid 15 minutes, single use, 5 tries; a new code replaces the older one. The link of a login
+    email opens a page with a button (mail scanners that open links use nothing up). Codes go only to the allowed ETH
+    domains; staff (operators, admins) never log in with a code - they get a hint to use their password.
+40. An address without an account gets one with its first code (customer, confirmed, no password, the name from the
+    address); a deactivated account gets no code (and the same page).
+41. Guests order with TWINT only and are logged in after the order; a Kostenstelle needs a login. Guest uploads are
+    kept 24 hours; 30 guest uploads per hour and network address, 400 per hour for all guests together.
+42. *Order again* copies the files (the old order keeps its own) and analyses them again; the prices are today's.
+43. The funnel counts page views and events per day, without names or addresses (no tracking cookie).
+44. The history's period: open orders by their placing date, finished orders by their finish date; 50 rows unless
+    *Show all*; the CSV has the gross and net totals of the order as quoted.
+

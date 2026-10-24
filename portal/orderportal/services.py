@@ -23,6 +23,23 @@ def audit(db, user, action, target="", ip="", **detail):
     db.add(AuditLog(user_id=getattr(user, "id", user), action=action, target=target, detail=detail, ip=ip or ""))
 
 
+FUNNEL = [("view", "New order opened"), ("upload", "Files uploaded"), ("upload_guest", "... by guests"),
+          ("code", "Codes emailed (login / checkout)"), ("order", "Orders placed"), ("order_guest", "... by guests"),
+          ("paid", "TWINT orders paid")]
+
+
+def count(db, step):
+    """one more customer at a step of the funnel today (v0.5)"""
+    from sqlalchemy import update as _upd
+    from .app import local
+    from .models import FunnelCount
+    day = local(now()).strftime("%Y-%m-%d")
+    r = db.execute(_upd(FunnelCount).where(FunnelCount.day == day, FunnelCount.step == step)
+                   .values(n=FunnelCount.n + 1))
+    if not r.rowcount:
+        db.add(FunnelCount(day=day, step=step, n=1))
+
+
 def enqueue(db, kind, ref="", delay_s=0, **payload):
     """a worker job (unless an equal one is already waiting)"""
     dup = db.scalar(select(Job).where(Job.kind == kind, Job.ref == str(ref), Job.status == "queued"))
@@ -70,12 +87,13 @@ def item_figures(upload, part_index):
                 area_cm2=float(p.get("area_cm2") or 0.0), name=p.get("name") or upload.original_name, part=p)
 
 
-def quote_lines(db, user, lines, payment_method):
-    """lines: [dict(upload_id, part_index, material, finishes, qty)] -> (quote, figures per line)"""
+def quote_lines(db, user, lines, payment_method, guest=None):
+    """lines: [dict(upload_id, part_index, material, finishes, qty)] -> (quote, figures per line); guest: the guest
+    key of a guest's uploads (v0.5; user is then the guests' system user)"""
     items, figs = [], []
     for ln in lines:
         up = db.get(Upload, int(ln["upload_id"]))
-        if up is None or up.user_id != user.id or up.order_id is not None:
+        if up is None or up.user_id != user.id or up.order_id is not None or up.guest_key != guest:
             raise Refused("unknown upload")
         if up.status != "ready":
             raise Refused(f"{up.original_name} is not analysed yet")
@@ -245,6 +263,7 @@ def manual_check(db, o, staff, ok, note="", ip=""):
 
 def reject(db, o, by, reason, ip=""):
     o.status, o.rejected_reason = "rejected", reason[:2000]
+    o.checked_at = o.checked_at or now()                 # when it was decided (the order history's date)
     for it in o.items:
         it.status = "rejected"
     audit(db, by, "order.rejected", o.number, ip, reason=reason)
@@ -278,6 +297,7 @@ def mark_paid(db, o, payment, ip=""):
     if o.payment_status == "paid":
         return
     o.payment_status, o.paid_at = "paid", now()
+    count(db, "paid")
     audit(db, None, "order.paid", o.number, ip, provider=payment.provider, ref=payment.provider_ref,
           amount=payment.amount_rappen)
     maybe_queue(db, o)

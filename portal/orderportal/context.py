@@ -64,6 +64,10 @@ class Portal:
         upgrade_schema(self.engine)
         migrate_data(self.engine)
         self.Session = make_sessionmaker(self.engine)
+        from . import guests
+        with self.Session() as db:                     # the owner of the guests' uploads (v0.5), made once
+            guests.system_user(db)
+            db.commit()
         self.mailer = Mailer(self.cfg)
         self.limiter = RateLimiter()
         self.limiter.enabled = self.cfg.rate_limits

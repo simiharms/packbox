@@ -3,13 +3,23 @@
 {% block main %}
 <div class="row headrow"><div><div class="kicker">Backend</div><h1>Orders</h1></div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 {{ pipeline_banner(pipe, step) }}
-<form method="get" class="row filters" role="search" data-tour="filters">
-<div><label for="q">Order or customer</label><input id="q" type="search" name="q" value="{{ q }}" placeholder="P-2026-00012, name, email, Kostenstelle"></div>
-<div><label for="mt">Material</label><select id="mt" name="material"><option value="">all</option>{% for m in ['PA12','TPU'] %}<option {{ 'selected' if m == material }}>{{ m }}</option>{% endfor %}</select></div>
-<div><label for="gr">Group</label><select id="gr" name="group"><option value="0">all</option>{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if g.id == group }}>{{ g.name }}</option>{% endfor %}</select></div>
-{% if step %}<input type="hidden" name="step" value="{{ step }}">{% endif %}
-<div class="auto"><label class="check"><input type="checkbox" name="mine" value="1" {{ 'checked' if mine }}> assigned to me</label><label class="check"><input type="checkbox" name="unread" value="1" {{ 'checked' if unread }}> unread messages</label></div>
-<div class="auto"><button>Filter</button>{% if q or material or group or mine or unread or step %} <a class="btn small link" href="/admin/orders">reset</a>{% endif %}</div></form>
+<form method="get" class="filters" role="search" data-tour="filters" id="filters">
+<div class="row">
+<div><label for="q">Order or customer</label><input id="q" type="search" name="q" value="{{ f.q }}" placeholder="P-2026-00012, name, email, Kostenstelle"></div>
+<div><label for="cu">Customer name</label><input id="cu" type="search" name="customer" value="{{ f.customer }}" placeholder="name or email"></div>
+<div><label for="mt">Material</label><select id="mt" name="material"><option value="">all</option>{% for m in ['PA12','TPU'] %}<option {{ 'selected' if m == f.material }}>{{ m }}</option>{% endfor %}</select></div>
+<div><label for="gr">Group</label><select id="gr" name="group"><option value="0">all</option><option value="-1" {{ 'selected' if f.group == '-1' }}>no group (TWINT)</option>{% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if g.id|string == f.group }}>{{ g.name }}</option>{% endfor %}</select></div>
+</div>
+<div class="row">
+<div class="auto"><label for="mo">Month</label><select id="mo" name="month"><option value="">any</option>{% for v, label in months %}<option value="{{ v }}" {{ 'selected' if v == f.month }}>{{ label }}</option>{% endfor %}</select></div>
+<div class="auto"><label for="st">or from</label><input id="st" type="date" name="start" value="{{ f.start }}"></div>
+<div class="auto"><label for="en">to</label><input id="en" type="date" name="end" value="{{ f.end }}"></div>
+{% if f.step %}<input type="hidden" name="step" value="{{ f.step }}">{% endif %}
+<div class="auto"><label class="check"><input type="checkbox" name="mine" value="1" {{ 'checked' if f.mine }}> assigned to me</label><label class="check"><input type="checkbox" name="unread" value="1" {{ 'checked' if f.unread }}> unread messages</label></div>
+<div class="auto"><button>Filter</button>{% if filtered %} <a class="btn small link" href="/admin/orders">reset</a>{% endif %}</div>
+</div>
+<p class="muted"><small>The filters combine. The period: for open orders the day they were placed, for the history the day they were finished (picked up, cancelled or rejected).</small></p>
+</form>
 
 <h2 class="list-h" data-tour="open">Open <span class="muted">{{ open_orders|length }}</span>{% if step %} <small class="muted">in "{{ P.STEP_LABEL.get(step, step) }}"</small>{% endif %}</h2>
 <p class="muted"><small>Not handled yet at the top: sorted by process step (new first), then by due date.</small></p>
@@ -26,8 +36,9 @@
 {% set u = P.urgency(o) %}<td class="{{ 'bad-line' if u == 'overdue' else ('warn-line' if u == 'due') }}">{{ o.due_date|d }}</td><td>{{ o.assignee.name if o.assignee else '–' }}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 
-<h2 class="list-h" id="history">History <span class="muted">{{ n_done }}</span></h2>
-<p class="muted"><small>Done: picked up, rejected or cancelled - the latest first.</small></p>
+<div class="row history-head"><div><h2 class="list-h" id="history">History <span class="muted">{{ n_done }}</span></h2>
+<p class="muted"><small>Done: picked up, rejected or cancelled - the latest first{{ ' · filtered' if filtered }}.</small></p></div>
+<div class="auto export" data-tour="export"><a class="btn small" href="/admin/orders/export.csv?{{ qs }}" download>↓ Export the history (CSV)</a> <a class="btn small link" href="/admin/orders/export.csv?{{ qs ~ '&' if qs }}scope=all" download>with the open orders</a></div></div>
 {% if not done %}<p class="muted">Nothing done yet{{ ' in this selection' if step or q }}.</p>{% else %}
 <div class="scroll"><table class="olist history">
 <thead><tr><th>Order</th><th>Customer</th><th>Parts</th><th>Result</th><th>Print job</th><th>Finished</th><th class="num">Net CHF</th></tr></thead><tbody>
@@ -35,13 +46,14 @@
 <td>{% for it in o.items %}{{ it.qty }}× {{ it.material }}{{ ', ' if not loop.last }}{% endfor %}</td>
 <td>{{ status_chip(o.status, STATE) }}</td>
 <td>{% for b, n in P.order_jobs(o) %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a> {% else %}<span class="faint">–</span>{% endfor %}</td>
-<td>{{ (o.shipped_at or o.cancelled_at or o.ready_at or o.placed_at)|d }}</td><td class="num">{{ o.totals.net|chf }}</td></tr>
+<td>{{ P.finished_at(o)|d }}</td><td class="num">{{ o.totals.net|chf }}</td></tr>
 {% endfor %}</tbody></table></div>
-{% if n_done > done|length %}<p><a class="btn small" href="?history=1{{ '&step=' ~ step if step }}{{ '&q=' ~ q if q }}">Show all {{ n_done }}</a></p>{% endif %}{% endif %}
+{% if n_done > done|length %}<p><a class="btn small" href="?{{ qs ~ '&' if qs }}history=1#history">Show all {{ n_done }}</a></p>{% endif %}{% endif %}
 {% endblock %}
 {% block tour %}{{ {'name': 'orders', 'title': 'Orders', 'steps': [
   {'sel': 'nav.pipe', 'title': 'Orders per step', 'text': 'Click a step to see only its orders; the numbers are orders, parts and print jobs in that step.'},
-  {'sel': '[data-tour=filters]', 'title': 'Find and filter', 'text': 'Search by order number, customer, email or Kostenstelle; filter by material, group, assigned to me or unread messages.'},
+  {'sel': '[data-tour=filters]', 'title': 'Find and filter', 'text': 'Search by order number or Kostenstelle, by customer name, material, group (or no group) and by month or period; assigned to me, unread messages. The filters combine and apply to the open orders and the history.'},
   {'sel': '[data-tour=open]', 'title': 'Open orders first', 'text': 'Orders not handled yet are at the top, sorted by step (new first) and due date. Each row says what comes next; orange rows wait for you.'},
-  {'sel': '#history', 'title': 'The history below', 'text': 'Picked up, rejected and cancelled orders - the done ones at the bottom, as a record.'}],
+  {'sel': '#history', 'title': 'The history below', 'text': 'Picked up, rejected and cancelled orders - the done ones at the bottom, as a record.'},
+  {'sel': '[data-tour=export]', 'title': 'Export', 'text': 'The history of your filters as a CSV file for Excel - for example every PA12 order of a group in September. "with the open orders" adds the open ones.'}],
   'next': {'href': '/admin/plan', 'label': 'Plan print'}}|tojson }}{% endblock %}

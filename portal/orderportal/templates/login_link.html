@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% from "macros.html" import csrf_field %}
+{% block title %}Log in{% endblock %}
+{% block main %}
+<div class="narrow card">
+<h1>Log in as {{ shown }}?</h1>
+<p>You opened the link of your login email. Press the button to log in on this device.</p>
+<form method="post" action="/login/link/{{ tok }}">{{ csrf_field(csrf) }}<button class="go">Log in</button></form>
+<p class="muted"><small>Not you, or you did not ask for it? Just close this page - nothing happens.</small></p>
+</div>
+{% endblock %}

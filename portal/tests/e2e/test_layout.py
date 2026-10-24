@@ -65,7 +65,7 @@ def check_pages(br, base, email, password, paths, problems):
         errs = []
         page.on("pageerror", lambda e: errs.append(str(e)[:160]))
         page.on("console", lambda m: m.type == "error" and errs.append(m.text[:160]))
-        page.goto(f"{base}/login")
+        page.goto(f"{base}/login?pw=1")
         page.fill("#email", email)
         page.fill("#password", password)
         page.click("main button.primary")

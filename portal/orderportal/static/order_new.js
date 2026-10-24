@@ -4,7 +4,7 @@
 //    payment (TWINT or a Kostenstelle checked against ETH's list), place the order;
 //  - check mode (/design-check): the full design feedback of the rule book (HP's recommendations), no prices - a playground.
 // Every text from the server or the user goes through textContent (no HTML injection).
-import { api, csrf } from './portal.js';
+import { api, uploadWithProgress } from './portal.js';
 import { finishBar, stillView } from './part_common.js';
 
 // the 3D view is optional: the module (three.js) loads in the background; a card shows its part's picture when the
@@ -50,14 +50,14 @@ const previewKey = (fin) => (!fin.length ? 'raw' : fin.length === 2 ? 'both' : f
 
 // ---------------------------------------------------------------- upload
 async function uploadFile(f) {
+  const bar = el('progress', { max: 1, value: 0 }), pct = el('small', { class: 'muted', text: 'uploading… 0 %' });
   const card = el('div', { class: 'part' }, el('div', { class: 'pic' }, el('span', { class: 'muted', text: 'uploading…' })),
-    el('div', { class: 'body' }, el('h3', { text: f.name }), el('progress', {})));
+    el('div', { class: 'body' }, el('h3', { text: f.name }), bar, pct));
   partsEl.append(card);
-  const fd = new FormData(); fd.append('file', f); fd.append('purpose', MODE === 'check' ? 'check' : 'order');
   try {
-    const r = await fetch('/api/uploads', { method: 'POST', body: fd, headers: { 'X-CSRF-Token': csrf(), Accept: 'application/json' }, credentials: 'same-origin' });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.error || r.statusText);
+    const d = await uploadWithProgress(f, MODE === 'check' ? 'check' : 'order', (x) => {
+      bar.value = x; pct.textContent = x < 1 ? `uploading… ${Math.round(x * 100)} %` : 'uploaded - the server checks the file…';
+    });
     card.remove();
     track(d);
   } catch (e) {
@@ -233,23 +233,35 @@ function checkCard(u, p, i) {
 // ordering: a compact list
 function orderCard(u, p, i) {
   const key = `${u.id}:${i}`;
-  if (!lines.has(key)) lines.set(key, { upload_id: u.id, part_index: i, material: 'PA12', finishes: [], qty: Math.max(1, p.qty || 1), goal: 'balanced', holes_critical: false, grouped: false, include: true, critical_dims: [] });
+  if (!lines.has(key)) {
+    // "Order again" (v0.5): the settings of the earlier order; its other parts are not ticked
+    const pre = u.prefill ? u.prefill[String(i)] : null;
+    lines.set(key, { upload_id: u.id, part_index: i, material: 'PA12', finishes: [], qty: Math.max(1, p.qty || 1), goal: 'balanced', holes_critical: false, grouped: false, include: !u.prefill || !!pre,
+      ...(pre ? { material: MATERIALS[pre.material] ? pre.material : 'PA12', finishes: pre.finishes || [], qty: pre.qty || 1, goal: pre.goal || 'balanced', holes_critical: !!pre.holes_critical, grouped: !!pre.grouped,
+        orientation: pre.orientation && pre.orientation.locked ? pre.orientation : null } : {}),
+      critical_dims: [] });
+    if (pre && pre.critical_dims) lines.get(key).preDims = pre.critical_dims;
+  }
   const s = lines.get(key);
   const card = el('article', { class: 'part', 'data-part': key });
   let ot = null;
-  const pic = viewerBox(u, p, i, key, s, true, (R) => ot && ot.rotated(R));
-  ot = orientTools(u, p, i, key, s, () => refreshIssues());
-  pic.append(ot.el);
+  const pic = viewerBox(u, p, i, key, s, true, (R) => { if (ot) { ot.rotated(R); foldSum(); } });
+  // the orientation is optional: folded away (the rule book picks one); the tutorial shows it open
+  const foldS = el('summary', {});
+  const foldSum = () => { foldS.textContent = s.orientation?.locked ? 'Print orientation: locked by you - change' : 'Print orientation: picked by our rule book - change it (optional)'; };
+  ot = orientTools(u, p, i, key, s, () => { foldSum(); refreshIssues(); });
+  foldSum();
+  pic.append(el('details', { class: 'orient-fold', open: MODE === 'tutorial' }, foldS, ot.el));
   const price = el('div', { class: 'price', text: '–', 'data-price': key });
   const matSel = el('select', { id: `m-${key}`, onchange: () => {
     s.material = matSel.value; fixFinishes(); viewers.get(key).setMaterial(s.material); preview();
     if (!s.orientation?.locked && !s.custom) viewers.get(key).setRotation((p.materials[s.material] || {}).R);
     refreshIssues(); scheduleQuote(); } },
-    ...Object.keys(MATERIALS).map((m) => el('option', { value: m, text: m, selected: s.material === m })));
+    ...Object.keys(MATERIALS).map((m) => el('option', { value: m, text: MATERIALS[m].plain ? `${m} - ${MATERIALS[m].plain}` : m, selected: s.material === m })));
   const finBox = el('div', {}), finNote = el('small', { class: 'muted fin-note' });
   const finChecks = Object.entries(FINISHES).map(([f, d]) => {
     const cb = el('input', { type: 'checkbox', value: f, checked: s.finishes.includes(f), onchange: () => { fixFinishes(); preview(); refreshIssues(); scheduleQuote(); } });
-    finBox.append(el('label', { class: 'check' }, cb, ` ${d.name}`));
+    finBox.append(el('label', { class: 'check', title: d.blurb || '' }, cb, ` ${d.name}`, d.plain ? el('small', { class: 'muted', text: ` - ${d.plain}` }) : null));
     return cb;
   });
   function fixFinishes() {
@@ -263,20 +275,21 @@ function orderCard(u, p, i) {
   function preview() { viewers.get(key).setFinish(previewKey(s.finishes)); }
   const qty = el('input', { type: 'number', min: 1, max: 1000, value: s.qty, id: `q-${key}`, oninput: () => { s.qty = Math.max(1, Math.min(1000, parseInt(qty.value || '1', 10))); scheduleQuote(); } });
   const goal = el('select', { id: `g-${key}`, onchange: () => { s.goal = goal.value; } },
-    ...[['balanced', 'Balanced'], ['look', 'Look & feel'], ['accuracy', 'Dimensional accuracy'], ['mechanical', 'Mechanical strength']].map(([v, t]) => el('option', { value: v, text: t })));
-  const holes = el('input', { type: 'checkbox', onchange: () => { s.holes_critical = holes.checked; } });
-  const grouped = el('input', { type: 'checkbox', onchange: () => { s.grouped = grouped.checked; } });
+    ...[['balanced', 'Balanced'], ['look', 'Look & feel'], ['accuracy', 'Dimensional accuracy'], ['mechanical', 'Mechanical strength']].map(([v, t]) => el('option', { value: v, text: t, selected: s.goal === v })));
+  const holes = el('input', { type: 'checkbox', checked: s.holes_critical, onchange: () => { s.holes_critical = holes.checked; } });
+  const grouped = el('input', { type: 'checkbox', checked: s.grouped, onchange: () => { s.grouped = grouped.checked; } });
   // the customer's critical dimensions: measured in QM and part of the report
   const dimsBox = el('div', { class: 'dims' });
   function dimRow(d = { text: '', nominal: '', tol: '' }) {
     const r = { ...d }; s.critical_dims.push(r);
     const row = el('div', { class: 'dimrow' },
       el('input', { type: 'text', placeholder: 'e.g. bore Ø (left hole)', value: r.text, 'aria-label': 'dimension', oninput: (e) => { r.text = e.target.value; } }),
-      el('input', { type: 'text', inputmode: 'decimal', placeholder: 'nominal mm', 'aria-label': 'nominal (mm)', oninput: (e) => { r.nominal = e.target.value.replace(',', '.'); } }),
-      el('input', { type: 'text', inputmode: 'decimal', placeholder: '± tol mm', 'aria-label': 'tolerance (mm)', oninput: (e) => { r.tol = e.target.value.replace(',', '.'); } }),
+      el('input', { type: 'text', inputmode: 'decimal', placeholder: 'nominal mm', value: r.nominal, 'aria-label': 'nominal (mm)', oninput: (e) => { r.nominal = e.target.value.replace(',', '.'); } }),
+      el('input', { type: 'text', inputmode: 'decimal', placeholder: '± tol mm', value: r.tol, 'aria-label': 'tolerance (mm)', oninput: (e) => { r.tol = e.target.value.replace(',', '.'); } }),
       el('button', { type: 'button', class: 'small link', text: 'remove', onclick: () => { s.critical_dims.splice(s.critical_dims.indexOf(r), 1); row.remove(); } }));
     dimsBox.append(row);
   }
+  for (const d of (s.preDims || []).splice(0)) dimRow({ text: d.text || '', nominal: d.nominal ?? '', tol: d.tol ?? '' });
   const issues = el('div', { 'data-tour': 'issues' });
   let orientSeq = 0;
   async function refreshIssues() {
@@ -293,13 +306,16 @@ function orderCard(u, p, i) {
         verdict = `${r.verdict} ${r.up.startsWith('tilted') ? 'The part stands tilted' : `Its ${r.up} side faces up`}, ${Math.round(r.height_mm)} mm tall in the build.`;
       } catch (e) { verdict = `Orientation not checked: ${e.message}`; }
     }
-    issues.replaceChildren(...(verdict ? [el('p', { class: 'muted orient-verdict', text: `Your orientation: ${verdict}` })] : []), rows.length ? el('details', { class: 'sug issues' },
+    // one tip at a glance (the most important one); the rest folded
+    const tip = rows.length ? el('p', { class: 'tip-line' }, el('b', { text: 'Tip: ' }), rows[0].fix || rows[0].title) : null;
+    issues.replaceChildren(...(verdict ? [el('p', { class: 'muted orient-verdict', text: `Your orientation: ${verdict}` })] : []), ...(tip ? [tip] : []), rows.length ? el('details', { class: 'sug issues' },
       el('summary', { text: `${rows.length} possible issue${rows.length > 1 ? 's' : ''} in print - how to avoid ${rows.length > 1 ? 'them' : 'it'}` }), sugList(rows, false),
       el('p', { class: 'muted' }, el('small', {}, 'Optional reading - we print the part as uploaded. More detail: ', el('a', { href: '/design-check', text: 'Design check' }), '.')))
       : el('p', { class: 'ok-line', text: '✓ No issue expected for this material and finish.' }));
   }
   fixFinishes(); refreshIssues();
   const inc = el('input', { type: 'checkbox', checked: s.include, onchange: () => { s.include = inc.checked; card.classList.toggle('dim', !inc.checked); scheduleQuote(); } });
+  if (!s.include) card.classList.add('dim');
   const fbar = el('div', {});
   card.append(pic, el('div', { class: 'body' },
     el('div', { class: 'head' }, el('h3', { text: p.name }), el('div', {}, el('label', { class: 'check' }, inc, ' order this part'), i === 0 ? removeBtn(u) : null)),
@@ -328,7 +344,8 @@ function payment() { const r = document.querySelector('input[name=pm]:checked');
 function syncPay() {
   if (!payBox) return;
   const k = payment() === 'kostenstelle';
-  document.getElementById('ks-field').hidden = !k;
+  const f = document.getElementById('ks-field');
+  if (f) f.hidden = !k;
   scheduleQuote();
 }
 document.querySelectorAll('input[name=pm]').forEach((r) => r.addEventListener('change', () => {
@@ -360,7 +377,9 @@ async function orientCheck(u, i, material, R) {
   return api(`/api/uploads/${u.id}/part/${i}/orient`, { json: { material, R } });
 }
 function scheduleQuote() { if (MODE === 'check') return; clearTimeout(quoteTimer); quoteTimer = setTimeout(quote, 250); }
+let quoted = false;
 async function quote() {
+  quoted = false;
   const ls = activeLines();
   sumEl.hidden = !ls.length && !uploads.size;
   placeBtn.disabled = true;
@@ -374,21 +393,63 @@ async function quote() {
     document.getElementById('sum-lines').textContent = `${ls.length} part${ls.length > 1 ? 's' : ''} · order fee CHF ${fmt(q.order_fee)} · net CHF ${fmt(q.net)}`;
     document.getElementById('sum-total').textContent = `CHF ${fmt(q.gross)}`;
     document.getElementById('sum-vat').textContent = q.vat ? `incl. VAT ${(q.vat_rate * 100).toFixed(1)} % (CHF ${fmt(q.vat)})` : 'no VAT (internal Kostenstelle)';
-    placeBtn.disabled = payment() === 'kostenstelle' && !ksOk;
+    quoted = true;
+    mailQuote(ls, q);
+    placeBtn.disabled = (payment() === 'kostenstelle' && !ksOk) || (GUEST && !guestReady());
   } catch (e) {
     if (seq !== quoteSeq) return;
     errEl.textContent = e.message; errEl.hidden = false;
   }
+}
+// "Email this quote" (v0.5): the quote as a ready email to forward (a supervisor, a colleague)
+function mailQuote(ls, q) {
+  const a = document.getElementById('mail-quote');
+  if (!a || MODE !== 'order') return;
+  const rows = ls.map((s, k) => {
+    const p = uploads.get(s.upload_id)?.parts?.[s.part_index];
+    const fin = s.finishes.length ? `, ${s.finishes.map((f) => FINISHES[f]?.name || f).join(' + ')}` : '';
+    return `${s.qty} × ${p ? p.name : 'part'} (${s.material}${fin}): CHF ${fmt(q.lines[k].total)}`;
+  });
+  const body = `Quote of the 3D print service (HP Multi Jet Fusion), ${new Date().toLocaleDateString('de-CH')}\n\n${rows.join('\n')}\n`
+    + `Order fee: CHF ${fmt(q.order_fee)}\nTotal: CHF ${fmt(q.gross)} ${q.vat ? `incl. VAT ${(q.vat_rate * 100).toFixed(1)} %` : '(no VAT: internal Kostenstelle)'}\n`
+    + `${q.placeholder ? '(placeholder prices)\n' : ''}\nOrder: ${location.origin}/orders/new\n`;
+  a.href = `mailto:?subject=${encodeURIComponent(`3D print quote: CHF ${fmt(q.gross)}`)}&body=${encodeURIComponent(body)}`;
+  a.hidden = false;
 }
 if (placeBtn) placeBtn.addEventListener('click', async () => {
   if (MODE === 'tutorial') { simulateOrder(); return; }
   placeBtn.disabled = true;
   try {
     const r = await api('/api/orders', { json: { lines: activeLines(), payment_method: payment(), cost_center: ksIn ? ksIn.value : '',
-      desired_date: document.getElementById('desired').value || null, comment: document.getElementById('comment').value } });
+      desired_date: document.getElementById('desired').value || null, comment: document.getElementById('comment').value,
+      guest: GUEST ? { email: gEmail.value, name: gName.value, code: gCode.value } : undefined } });
     location.href = r.url;
   } catch (e) { errEl.textContent = e.message; errEl.hidden = false; placeBtn.disabled = false; }
 });
+
+// ---------------------------------------------------------------- a guest's checkout (v0.5): ETH address + code, TWINT
+const GUEST = !!data.guest && MODE === 'order';
+const gName = document.getElementById('g-name'), gEmail = document.getElementById('g-email'), gCode = document.getElementById('g-code');
+const gSend = document.getElementById('g-send'), gMsg = document.getElementById('g-msg');
+function guestReady() { return !!gCode && /^\d{6}$/.test(gCode.value.replace(/\s/g, '')); }
+function syncPlace() { if (placeBtn && quoted) placeBtn.disabled = GUEST && !guestReady(); }
+if (GUEST && gSend) {
+  gSend.addEventListener('click', async () => {
+    gMsg.textContent = '';
+    if (!gEmail.value.trim() || !gEmail.checkValidity()) { gMsg.textContent = 'Please enter your ETH email address.'; gEmail.focus(); return; }
+    gSend.disabled = true;
+    try {
+      const r = await api('/api/guest/code', { json: { email: gEmail.value, name: gName.value } });
+      document.getElementById('g-code-row').hidden = false;
+      document.getElementById('g-sent').textContent = `Sent to ${r.shown} - valid ${r.minutes} minutes. Then press Place order.`;
+      gSend.textContent = 'Send a new code';
+      gCode.focus();
+    } catch (e) { gMsg.textContent = e.message; }
+    setTimeout(() => { gSend.disabled = false; }, 4000);
+  });
+  gCode.addEventListener('input', syncPlace);
+  gEmail.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); gSend.click(); } });
+}
 
 // ---------------------------------------------------------------- the tutorial's simulated order
 function simulateOrder() {

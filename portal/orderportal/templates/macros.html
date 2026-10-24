@@ -60,3 +60,30 @@
   <div class="w-facts">Used height {{ '%.0f'|format(v.height_mm) }} mm ({{ (v.height_share * 100)|round|int }} % of the build height) · packing density {{ '%.1f'|format(v.density_used * 100) }} % of the used height, {{ '%.1f'|format(v.density_box * 100) }} % of the whole build</div>
 </div>
 {%- endmacro %}
+
+{# before the upload (v0.5): how to export from the CAD programs, recipes for other formats #}
+{% macro export_help() -%}
+<details class="export-help"><summary>How do I get a STEP or STL file out of my CAD program?</summary>
+<table class="plain export-table"><tbody>
+<tr><th>SolidWorks</th><td>File ▸ Save As ▸ STEP AP214 (*.step) - or STL, Options: resolution Fine</td></tr>
+<tr><th>Fusion</th><td>File ▸ Export ▸ STEP - or right-click the body ▸ Save As Mesh ▸ STL, refinement High</td></tr>
+<tr><th>Inventor</th><td>File ▸ Export ▸ CAD Format ▸ STEP (or STL)</td></tr>
+<tr><th>Onshape</th><td>right-click the part ▸ Export ▸ STEP (or STL, resolution Fine)</td></tr>
+<tr><th>Siemens NX</th><td>File ▸ Export ▸ STEP (or STL)</td></tr>
+<tr><th>CATIA</th><td>File ▸ Save As ▸ type stp</td></tr>
+<tr><th>FreeCAD</th><td>select the body ▸ File ▸ Export ▸ STEP with colors (*.step)</td></tr>
+<tr><th>Rhino</th><td>select the part ▸ File ▸ Export Selected ▸ STEP or STL</td></tr>
+<tr><th>Blender, meshes</th><td>File ▸ Export ▸ STL or 3MF - check the scale is millimetres</td></tr>
+</tbody></table>
+<p class="muted"><small>Other formats (SLDPRT, F3D, IPT, IGES, Parasolid, OBJ): open the file in the program it comes from and export STEP or STL as above; an OBJ opens in Blender or the free MeshLab and is saved again as STL. Units: millimetres. One part per file is easiest; a STEP or 3MF with several bodies works too.</small></p>
+</details>
+{%- endmacro %}
+{# what a customer wants to know before uploading (v0.5): example prices, time, privacy #}
+{% macro before_upload(ex, lead, guest=False) -%}
+<ul class="before-upload">
+  <li><b>Price</b> - for example {% for r in ex.rows %}{{ r.name }} ({{ r.dims }}) about {{ ex.currency }} {{ r.price.PA12|chf }} in PA12{{ ' and ' if not loop.last }}{% endfor %}; plus {{ ex.currency }} {{ ex.fee|chf }} per order{{ ', VAT with TWINT' if ex.vat_rate }}.{% if ex.placeholder %} <span class="placeholder-note">Placeholder prices</span>{% endif %}</li>
+  <li><b>Time</b> - usually ready within {{ lead }} days; you get an email when it is printed.</li>
+  <li><b>Private</b> - only the print service sees your files, never other customers{{ '; files you do not order are deleted after 24 hours' if guest }}.</li>
+  <li><b>Not sure?</b> <a href="/tutorial">Try a sample part</a> in the tutorial - nothing is ordered.</li>
+</ul>
+{%- endmacro %}

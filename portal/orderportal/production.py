@@ -139,6 +139,17 @@ def worth_rule(db=None, pk=None):
     return f"{height} at {float(pk['worth_density']) * 100:g} % packing density"
 
 
+def finished_at(o):
+    """when an order left the open list: picked up, cancelled, or rejected (decided at the check)"""
+    if o.status == "shipped":
+        return o.shipped_at or o.ready_at or o.placed_at
+    if o.status == "cancelled":
+        return o.cancelled_at or o.placed_at
+    if o.status == "rejected":
+        return o.checked_at or o.placed_at
+    return None
+
+
 def flag_days(db=None, pk=None):
     """an order is flagged this many days before its due date (Settings ▸ packing flag_days, 2)"""
     pk = pk or catalog.get(db, "packing")

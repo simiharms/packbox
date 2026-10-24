@@ -18,6 +18,7 @@ import pytest
 
 from conftest import PORTAL, login, make_group, make_user
 from fake_knapsack import Fake
+from orderportal import __version__
 from test_flow import order
 
 
@@ -490,7 +491,7 @@ def test_a_new_start_replaces_an_older_portal(tmp_path):
     try:
         assert until(lambda: health(port) is not None, 60), (tmp_path / "a.log").read_text()
         info = health(port)
-        assert info["version"] == "0.4" and info["control"]
+        assert info["version"] == __version__ and info["control"]
         assert launch.read_pid_file(tmp_path / "data")["pid"] == a.pid
         b = run_portal(tmp_path / "data", port, log=lb)                    # the second start: the older one stops
         try:
@@ -555,5 +556,5 @@ def test_control_shutdown_needs_the_token(client, app):
     assert client.post("/api/control/shutdown", headers={"X-Portal-Control": "t" * 43}).status_code == 404  # not local
     assert not app.state.server.should_exit
     h = client.get("/healthz").json()
-    assert h == dict(ok=True, app="order-portal", version="0.4", control=True)
-    assert "order portal 0.4" in client.get("/").text
+    assert h == dict(ok=True, app="order-portal", version=__version__, control=True)
+    assert f"order portal {__version__}" in client.get("/").text

@@ -1,6 +1,24 @@
 // shared: theme toggle, popup messages, fetch with the CSRF token
 export const csrf = () => document.querySelector('meta[name="csrf-token"]')?.content || '';
 
+// an upload with its progress (fetch reports none): resolves with the server's JSON
+export function uploadWithProgress(file, purpose, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    const fd = new FormData(); fd.append('file', file); fd.append('purpose', purpose);
+    x.open('POST', '/api/uploads');
+    x.setRequestHeader('X-CSRF-Token', csrf()); x.setRequestHeader('Accept', 'application/json');
+    x.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    x.onload = () => {
+      let d = {};
+      try { d = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+      if (x.status >= 200 && x.status < 300) resolve(d); else reject(new Error(d.error || `${x.status} ${x.statusText}`));
+    };
+    x.onerror = () => reject(new Error('the connection failed - please try again'));
+    x.send(fd);
+  });
+}
+
 export async function api(url, opts = {}) {
   const o = { method: 'GET', credentials: 'same-origin', ...opts, headers: { 'X-CSRF-Token': csrf(), Accept: 'application/json', ...(opts.headers || {}) } };
   if (opts.json !== undefined) { o.body = JSON.stringify(opts.json); o.headers['Content-Type'] = 'application/json'; o.method = opts.method || 'POST'; }
@@ -22,7 +40,7 @@ if (tgl) tgl.addEventListener('click', () => {
 const pop = document.getElementById('popup');
 if (pop) {
   const ok = document.getElementById('popup-ok');
-  ok.focus();
+  if (!pop.classList.contains('popup-banner')) ok.focus();       // the banner (new customers) does not take the focus
   const close = async () => {
     try { await api(`/popups/${pop.dataset.id}/seen`, { method: 'POST' }); } catch (e) { /* shown again next time */ }
     pop.hidden = true;

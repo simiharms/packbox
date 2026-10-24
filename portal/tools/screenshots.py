@@ -77,7 +77,7 @@ def main(argv=None):
             print("shot", name)
 
         def login(pg, email, pw, keep_popup=False):
-            pg.goto(f"{B}/login")
+            pg.goto(f"{B}/login?pw=1")
             pg.fill("#email", email); pg.fill("#password", pw)
             pg.click("main button.primary"); pg.wait_for_load_state("networkidle")
             if keep_popup:
@@ -93,6 +93,24 @@ def main(argv=None):
 
         c, pg = ctx()
         pg.goto(f"{B}/"); shot(pg, "01_home")
+        # v0.5: the login by code - no password
+        pg.goto(f"{B}/login"); shot(pg, "01b_login_by_code", full=False)
+        pg.fill("#login-email", "new.student@ethz.ch"); pg.click("#code-form button.go")
+        pg.wait_for_selector("#code"); shot(pg, "01c_login_code_sent", full=False)
+        c.close()
+        # v0.5: a guest orders without an account (TWINT): upload, price, the ETH address, the code
+        c, pg = ctx()
+        pg.goto(f"{B}/orders/new")
+        pg.locator("details.export-help summary").click(); time.sleep(0.3)
+        shot(pg, "01d_guest_new_order_help")
+        pg.set_input_files("#file", [str(REPO / "test" / "rules" / "bracket_holes.stl")])
+        until(lambda: pg.locator("article.part .stage.ready").count() >= 1, 240)
+        until(lambda: "CHF" in pg.inner_text("#sum-total"), 60)
+        pg.fill("#g-name", "Gina Gast"); pg.fill("#g-email", "gina.gast@ethz.ch")
+        pg.click("#g-send"); pg.wait_for_selector("#g-code-row:not([hidden])"); time.sleep(1)
+        shot(pg, "01e_guest_checkout_twint_code")
+        pg.once("dialog", lambda d: d.accept())
+        pg.click("#clear-all"); time.sleep(0.8)
         pg.goto(f"{B}/workflow"); shot(pg, "02_workflow_3d_overview", full=False, wait=3)
         pg.click("text=6 Cool"); time.sleep(3); shot(pg, "02b_workflow_3d_closeup", full=False, wait=0.3)
         pg.goto(f"{B}/workload"); shot(pg, "03_workload")
@@ -119,6 +137,7 @@ def main(argv=None):
         until(lambda: "CHF" in pg.inner_text("#sum-total"), 60)
         br_card = pg.locator("article.part", has_text="bracket_holes")
         br_card.locator("input[value=dyeing]").check()
+        br_card.locator("details.orient-fold summary").click()             # the orientation is folded away (v0.5)
         br_card.locator("button", has_text="⟲ X").click()
         br_card.locator("button.lock").click()
         until(lambda: "Your orientation" in br_card.inner_text(), 60)
@@ -140,6 +159,13 @@ def main(argv=None):
         pg.goto(f"{B}{link(pg, '/orders', 'P-2026-00001')}")
         until(lambda: pg.locator(".pv.ready").count() >= 1, 60)
         shot(pg, "10_order_ready_3d_chat_report", wait=1.5)
+        pg.click("#order-again")                                            # v0.5: the same parts and settings
+        pg.wait_for_url(re.compile(r"/orders/new$"))
+        until(lambda: pg.locator("article.part .stage.ready").count() >= 1, 240)
+        until(lambda: "CHF" in pg.inner_text("#sum-total"), 60)
+        shot(pg, "10b_order_again_prefilled", wait=1.5)
+        pg.once("dialog", lambda d: d.accept())
+        pg.click("#clear-all"); time.sleep(0.8)
         pg.goto(f"{B}/reports"); shot(pg, "11_qm_reports")
         c.close()
         # Ben: his order is split over two print jobs - the print dates on his order page
@@ -158,6 +184,7 @@ def main(argv=None):
             pg.click(".tour-tip button.primary"); time.sleep(1.5)
         shot(pg, "13b_production_tour", full=False, wait=0.3)
         pg.goto(f"{B}/admin/orders"); shot(pg, "14_orders_open_and_history")
+        pg.goto(f"{B}/admin/orders?material=PA12&month=2026-10"); shot(pg, "14b_orders_history_filtered_export")
         pg.goto(f"{B}/admin/plan")
         form = pg.locator("form.planform").first
         form.locator("button[data-sel=all]").click(); time.sleep(0.4)
@@ -211,7 +238,8 @@ def main(argv=None):
                                  ("/admin/groups", "24_groups", True), ("/admin/popups", "25_popups", True),
                                  ("/admin/prices", "26_prices", False),
                                  ("/admin/materials", "27_materials_finishes", False),
-                                 ("/admin/accounting", "28_accounting", True), ("/admin/users", "29_users", True)]:
+                                 ("/admin/accounting", "28_accounting", True), ("/admin/users", "29_users", True),
+                                 ("/admin/funnel", "29b_funnel", False)]:
             pg.goto(f"{B}{path}"); shot(pg, name, full=full)
         c.close()
         # a phone: the operator's overview and a customer's order page
@@ -219,6 +247,9 @@ def main(argv=None):
         login(pg, "operator@print.example.org", "demo-staff-2026!")
         pg.goto(f"{B}/admin"); shot(pg, "30_phone_production", full=False)
         pg.goto(f"{B}/admin/knapsack"); shot(pg, "30b_phone_knapsack", full=False)
+        c.close()
+        c, pg = ctx(390, 844)                                               # v0.5: the first screen on a phone
+        pg.goto(f"{B}/"); shot(pg, "30c_phone_home_guest", full=False)
         c.close()
         br.close()
         # a browser without WebGL: the part's picture instead of the 3D view, ordering works
