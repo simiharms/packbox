@@ -1,4 +1,6 @@
-// the order chat: customer <-> print service, internal notes for staff; polls every 15 s while the page is visible
+// the order chat: customer <-> print service, internal notes for staff; polls every 15 s while the page is visible.
+// v0.6: on the customer's order page the chat sits in a panel (a <dialog>): messages count as read only while it is
+// open; a new message from the print service while it is closed asks the page to open it ('chat:new')
 import { api } from './portal.js';
 
 const box = document.getElementById('chat');
@@ -6,10 +8,15 @@ if (box) {
   const oid = box.dataset.order, staff = !!box.dataset.staff;
   const list = document.getElementById('msgs'), form = document.getElementById('chat-form');
   const text = document.getElementById('chat-text'), err = document.getElementById('chat-err');
-  let last = '';
+  const dlg = box.closest('dialog');
+  const shown = () => !dlg || dlg.open;
+  let last = '', seen = null;
   async function load() {
     try {
-      const d = await api(`/api/orders/${oid}/messages`);
+      const d = await api(`/api/orders/${oid}/messages${shown() ? '?read=1' : ''}`);
+      const fresh = seen ? d.messages.filter((m) => !seen.has(m.id) && m.side === 'staff' && !m.mine) : [];
+      seen = new Set(d.messages.map((m) => m.id));
+      if (fresh.length && !shown()) document.dispatchEvent(new CustomEvent('chat:new'));
       const sig = JSON.stringify(d.messages.map((m) => m.id));
       if (sig === last) return;
       last = sig;
@@ -35,4 +42,5 @@ if (box) {
   });
   load();
   setInterval(() => { if (!document.hidden) load(); }, 15000);
+  document.addEventListener('chat:shown', () => { last = ''; load(); });       // the panel opened: read, newest in view
 }

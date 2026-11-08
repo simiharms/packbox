@@ -21,10 +21,10 @@
   </div>
   <fieldset id="pay"><legend>Payment</legend>
     {% if user and user.groups|length > 1 %}<div class="field" id="project-field"><label for="project">Project group</label><select id="project">{% for g in user.groups %}<option value="{{ g.id }}" data-pm="{{ g.payment_method }}" data-ks="{{ g.cost_center or '' }}">{{ g.name }}{{ ' · ' ~ g.cost_center if g.cost_center and g.payment_method == 'kostenstelle' }}</option>{% endfor %}</select></div>{% endif %}
-    {% if user %}
-    <label class="check"><input type="radio" name="pm" value="twint" {{ 'checked' if not (user.group and user.group.payment_method == 'kostenstelle') }}> TWINT</label>
-    <label class="check"><input type="radio" name="pm" value="kostenstelle" {{ 'checked' if user.group and user.group.payment_method == 'kostenstelle' }}> ETH Kostenstelle</label>
-    <div class="field" id="ks-field" hidden><label for="ks">Kostenstelle number</label><input id="ks" type="text" autocomplete="off" value="{{ user.group.cost_center if user.group and user.group.cost_center else '' }}" placeholder="e.g. 1-234567">
+    {% if user %}{% set pg = user.primary_group %}
+    <label class="check"><input type="radio" name="pm" value="twint" {{ 'checked' if not (pg and pg.payment_method == 'kostenstelle') }}> TWINT</label>
+    <label class="check"><input type="radio" name="pm" value="kostenstelle" {{ 'checked' if pg and pg.payment_method == 'kostenstelle' }}> ETH Kostenstelle</label>
+    <div class="field" id="ks-field" hidden><label for="ks">Kostenstelle number</label><input id="ks" type="text" autocomplete="off" value="{{ pg.cost_center if pg and pg.cost_center else '' }}" placeholder="e.g. 1-234567">
       <small id="ks-msg" aria-live="polite"></small></div>
     {% else %}
     <label class="check"><input type="radio" name="pm" value="twint" checked> TWINT</label>

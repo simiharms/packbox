@@ -38,6 +38,8 @@ def pending_requests(db):
     from . import costcenters
     from .models import GroupRequest
     rows = db.scalars(select(GroupRequest).where(GroupRequest.status == "pending").order_by(GroupRequest.id)).all()
+    for r in rows:                                     # what Accept will do now (a group may have changed meanwhile)
+        r.match = r.group if r.group is not None else services.match_group(db, r.name, r.cost_center)
     return rows, {r.id: costcenters.lookup(db, r.cost_center)[0] for r in rows if r.cost_center}
 
 
@@ -668,7 +670,10 @@ def group(gid: int, c: Ctx = Depends(get_ctx)):
     if gid and g is None:
         raise HTTPError(404, "Group not found.")
     free = c.db.scalars(select(User).where(~User.membership.has(), User.role == "customer").order_by(User.name)).all()
-    return render(c, "admin/group.html", g=g, free=free)
+    from .models import ProjectAccess
+    projects = c.db.scalars(select(ProjectAccess).where(ProjectAccess.group_id == gid)
+                            .order_by(ProjectAccess.created_at)).all() if g else []
+    return render(c, "admin/group.html", g=g, free=free, projects=projects)
 
 
 @router.post("/groups/{gid}")
@@ -722,9 +727,16 @@ def group_members(gid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), 
         m_user.membership.is_group_admin = action == "admin_on"
     elif action == "new_code":
         g.invite_code = services.invite_code()
+    elif action == "remove_project":                    # v0.6: a project member (an accepted request) leaves
+        try:
+            services.remove_project(c.db, m_user, g, u, c.ip)
+        except services.Refused as ex:
+            return redirect(f"/admin/groups/{gid}", str(ex), "bad")
+        c.db.commit()
+        return redirect(f"/admin/groups/{gid}", f"{m_user.name} no longer orders for {g.name}.")
     else:
         raise HTTPError(400, "bad action")
-    services.audit(c.db, u, f"group.{action}", g.name, c.ip, user=m_user.email)
+    services.audit(c.db, u, f"group.{action}", g.name, c.ip, member=m_user.email)
     c.db.commit()
     return redirect(f"/admin/groups/{gid}", "Saved.")
 

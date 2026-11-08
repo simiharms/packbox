@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from datetime import datetime
 from pathlib import Path
@@ -76,7 +77,7 @@ def visible_order(c: Ctx, oid):
     o = c.db.get(Order, oid)
     if o is None:
         raise HTTPError(404, "Order not found.")
-    if o.user_id == u.id or u.staff or (services.can_approve(u, o) and o.payment_status == "awaiting_approval"):
+    if o.user_id == u.id or u.staff or (services.can_approve(u, o) and services.waits_for_approval(o)):
         return o
     raise HTTPError(404, "Order not found.")
 
@@ -411,7 +412,7 @@ async def quote(request: Request, c: Ctx = Depends(csrf_ctx)):
     body = await request.json()
     lines = _lines(body)
     pm = body.get("payment_method") if body.get("payment_method") in ("twint", "kostenstelle") else \
-        (u.group.payment_method if u.group else "twint")
+        (u.primary_group.payment_method if u.primary_group else "twint")
     if gk:
         pm = "twint"                                     # guests pay with TWINT (a Kostenstelle needs a login)
     try:
@@ -442,14 +443,17 @@ async def client_error(request: Request, c: Ctx = Depends(csrf_ctx)):
     except Exception:
         body = {}
     body = body if isinstance(body, dict) else {}
-    cut = lambda k, n=300: str(body.get(k) or "")[:n]
-    services.audit(c.db, c.user, "browser.error", cut("page", 200), c.ip, kind=cut("kind", 20), message=cut("message", 500),
-                   source=cut("source", 200), file=cut("file", 80), size=cut("size", 20), type=cut("type", 60),
-                   browser=(request.headers.get("user-agent") or "")[:200])
+    clean = lambda v: re.sub(r"[\x00-\x1f\x7f]", " ", v)                 # no line breaks into the logs
+    cut = lambda k, n=300: clean(str(body.get(k) or "")[:n])
+    page = cut("page", 200)
+    page = page if page.startswith("/") else ""                         # a path, never an order's number
+    ua = clean((request.headers.get("user-agent") or "")[:200])
+    services.audit(c.db, c.user, "browser.error", "browser", c.ip, page=page, kind=cut("kind", 20),
+                   message=cut("message", 500), source=cut("source", 200), file=cut("file", 80), size=cut("size", 20),
+                   type=cut("type", 60), browser=ua)
     c.db.commit()
     import logging
-    logging.getLogger("portal.browser").warning("%s on %s: %s (%s)", cut("kind", 20), cut("page", 200),
-                                                cut("message", 300), (request.headers.get("user-agent") or "")[:120])
+    logging.getLogger("portal.browser").warning("%s on %s: %s (%s)", cut("kind", 20), page, cut("message", 300), ua[:120])
     return {"ok": True}
 
 
@@ -522,9 +526,13 @@ async def place(request: Request, c: Ctx = Depends(csrf_ctx)):
     if c.user is None:
         return guest_place(c, body, lines, desired, str(body.get("comment") or ""))
     u = c.user
+    raw = str(body.get("group_id") or "").strip()
+    if raw and not re.fullmatch(r"[0-9]{1,9}", raw):
+        raise HTTPError(400, "Choose one of your project groups.")
+    group_id = int(raw) if raw else None
     try:
         o = services.place_order(c.db, u, lines, desired, str(body.get("comment") or ""), c.ip,
-                                 group_id=int(body["group_id"]) if str(body.get("group_id") or "").isdigit() else None,
+                                 group_id=group_id,
                                  payment_method=str(body.get("payment_method") or "") or None,
                                  cost_center=str(body.get("cost_center") or "")[:40] or None, cfg=c.portal.cfg)
     except services.Refused as ex:
@@ -542,8 +550,6 @@ def order_page(oid: int, c: Ctx = Depends(get_ctx)):
     events = [e for e in c.db.scalars(select(AuditLog).where(AuditLog.target == o.number).order_by(AuditLog.id)).all()
               if e.action in CUSTOMER_EVENTS]
     jobs = production.order_jobs(o)
-    ready = [production.ready_estimate(c.db, b) for b, _ in jobs if b.status in ("planned", "printing", "cooling",
-                                                                                 "post_processing", "qm")]
     seen = [m for m in o.messages if not m.internal]
     # the panel opens by itself for what the print service wrote - not for the status lines of the steps
     unread = sum(1 for m in seen if not m.read_by_customer and m.kind == "message" and m.author_id is not None
@@ -551,7 +557,7 @@ def order_page(oid: int, c: Ctx = Depends(get_ctx)):
     plan_at = min((b.planned_start for b, _ in jobs if b.status == "planned" and b.planned_start), default=None)
     return render(c, "order.html", o=o, events=events, can_approve=services.can_approve(c.user, o),
                   matrix=catalog.get(c.db, "finish_matrix"), P=production, jobs=jobs,
-                  ready_est=max([r for r in ready if r is not None], default=None), plan_at=plan_at,
+                  ready_est=production.ready_when(c.db, o), plan_at=plan_at,
                   when=production.when_text(c.db, o), pickup=catalog.get(c.db, "pickup"),
                   n_msgs=len(seen), unread=unread)
 
@@ -800,7 +806,8 @@ def message_json(m, staff):
 
 
 @router.get("/api/orders/{oid}/messages")
-def messages(oid: int, c: Ctx = Depends(get_ctx)):
+def messages(oid: int, c: Ctx = Depends(get_ctx), read: str = ""):
+    """the chat; the customer's messages count as read only when shown (read=1: the panel is open, v0.6)"""
     o = visible_order(c, oid)
     staff = c.user.staff
     rows = [m for m in o.messages if staff or not m.internal]
@@ -808,7 +815,7 @@ def messages(oid: int, c: Ctx = Depends(get_ctx)):
     for m in rows:
         if staff and not m.read_by_staff:
             m.read_by_staff, changed = True, True
-        if not staff and o.user_id == c.user.id and not m.read_by_customer:
+        if not staff and read == "1" and o.user_id == c.user.id and not m.read_by_customer:
             m.read_by_customer, changed = True, True
     if changed:
         c.db.commit()

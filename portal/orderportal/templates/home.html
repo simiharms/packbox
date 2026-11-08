@@ -43,4 +43,4 @@
   {'sel': '#home-drop', 'title': 'Start here', 'text': 'Drop a STEP, STL or 3MF file: you go to the order page with your part, its price and tips. No account needed to order with TWINT.'},
   {'sel': '[data-tour=learn]', 'title': 'Learn it in minutes', 'text': 'The tutorial shows every setting of an order with a sample part (nothing is ordered); the 3D tour walks you through the print room. Every page has its own tour button.'},
   {'sel': '#countdown', 'title': 'The next print', 'text': 'The countdown shows when the next build starts printing. We print a build when it is worth it: when its parts fill half the build height at 5 % packing density.'},
-  {'sel': 'nav.main', 'title': 'The menu', 'text': 'Your orders, a new order, the design check (feedback without ordering), QM reports, the workload (lead times) and our workflow.'}]}|tojson }}{% endblock %}
+  {'sel': 'nav.main', 'title': 'The menu', 'text': ('Your orders, ' if user else '') ~ 'a new order, the design check (feedback without ordering), ' ~ ('QM reports ' if user else '') ~ 'and our workflow.'}]}|tojson }}{% endblock %}

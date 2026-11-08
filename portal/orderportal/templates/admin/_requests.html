@@ -5,7 +5,7 @@
 <li class="req" id="req-{{ r.id }}">
   <div class="rq-text"><b>{{ r.user.name }}</b> <span class="muted">{{ r.user.email }}</span> asks for <b>{{ r.name }}</b>
   {% if r.cost_center %}· Kostenstelle {{ r.cost_center }} {% if reg %}<span class="chip ok" title="{{ reg.name }}{{ ' · ' ~ reg.unit if reg.unit }}">in ETH's list</span>{% else %}<span class="chip warn">not in ETH's list</span>{% endif %}{% endif %}
-  <br><small class="muted">{{ 'joins ' ~ r.group.name if r.group else 'a new group is made' }} · {{ r.created_at|dt }}{% if r.note %} · “{{ r.note }}”{% endif %}</small></div>
+  <br><small class="muted">{% if r.match and not r.match.active %}<span class="chip bad">{{ r.match.name }} is deactivated</span>{% elif r.match %}joins {{ r.match.name }}{% else %}a new group is made{% endif %} · {{ r.created_at|dt }}{% if r.note %} · “{{ r.note }}”{% endif %}</small></div>
   <form method="post" action="/admin/requests/{{ r.id }}" class="rq-act">{{ csrf_field(csrf) }}<input type="hidden" name="back" value="{{ path }}">
   <button class="go small" name="action" value="accept">Accept</button> <button class="danger small" name="action" value="deny">Deny</button></form>
 </li>{% endfor %}

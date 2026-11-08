@@ -108,6 +108,6 @@
 {%- if it.holes_critical %}<span class="chip warn">Holes / threads critical</span> {% endif -%}
 {%- if it.grouped %}<span class="chip">Keep copies together</span> {% endif -%}
 {%- if (it.orientation or {}).locked %}<span class="chip warn">🔒 Orientation locked</span> {% endif -%}
-{%- if it.critical_dims %}<span class="chip info" title="{% for d in it.critical_dims %}{{ d.text }} {{ d.nominal }} ± {{ d.tol }} mm{{ '; ' if not loop.last }}{% endfor %}">{{ it.critical_dims|length }} critical dimension{{ 's' if it.critical_dims|length != 1 }}</span> {% endif -%}
+{%- if it.critical_dims %}<span class="chip info" title="{% for d in it.critical_dims %}{{ d.text }} {{ d.nominal }} {% if d.tol %}± {{ d.tol }} mm{% else %}± shop tolerance{% endif %}{{ '; ' if not loop.last }}{% endfor %}">{{ it.critical_dims|length }} critical dimension{{ 's' if it.critical_dims|length != 1 }}</span> {% endif -%}
 </span>
 {%- endmacro %}

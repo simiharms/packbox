@@ -19,6 +19,6 @@
 </div>
 {% endfor %}
 {% if done %}<h2>Decided</h2><table><thead><tr><th>Order</th><th>By</th><th>Decision</th><th>Status</th><th class="num">Net</th></tr></thead><tbody>
-{% for o in done %}<tr><td><a href="/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td>{{ status_chip(o.status, STATE) }}</td><td class="num">{{ o.totals.net|chf }}</td></tr>{% endfor %}
+{% for o in done %}<tr><td>{{ o.number }}</td><td>{{ o.user.name }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td><td>{{ status_chip(o.status, STATE) }}</td><td class="num">{{ o.totals.net|chf }}</td></tr>{% endfor %}
 </tbody></table>{% endif %}
 {% endblock %}

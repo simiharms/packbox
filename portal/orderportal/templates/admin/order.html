@@ -31,7 +31,7 @@
 <td>{% if it.holes_critical %}<span class="chip warn">critical</span>{% else %}<span class="muted">–</span>{% endif %}</td>
 <td>{% if it.grouped %}<span class="chip">keep together</span>{% else %}<span class="muted">–</span>{% endif %}</td>
 <td>{% if (it.orientation or {}).locked %}<span class="chip warn">🔒 locked</span>{% else %}<span class="muted">rule book</span>{% endif %}</td>
-<td>{% for d in it.critical_dims or [] %}{{ d.text }} <b>{{ d.nominal }}</b> ± {{ d.tol or 'shop' }} mm{{ '; ' if not loop.last }}{% else %}<span class="muted">–</span>{% endfor %}</td></tr>{% endfor %}
+<td>{% for d in it.critical_dims or [] %}{{ d.text }} <b>{{ d.nominal }}</b> {% if d.tol %}± {{ d.tol }} mm{% else %}± shop tolerance{% endif %}{{ '; ' if not loop.last }}{% else %}<span class="muted">–</span>{% endfor %}</td></tr>{% endfor %}
 </tbody></table></div>
 <p class="cs-order">{% if o.desired_date %}<span class="chip warn">wants it by {{ o.desired_date|d }}</span> {% endif %}{% if o.comment %}<b>Comment:</b> {{ o.comment }}{% else %}<span class="muted">No comment.</span>{% endif %}{% if o.group %} · <span class="muted">project group</span> {{ o.group.name }}{% endif %}</p>
 </section>
@@ -93,7 +93,7 @@
 <span class="ck {{ 'done' if it.qm_status == 'pass' else ('bad' if it.qm_status == 'fail' else '') }}">{{ '✓' if it.qm_status == 'pass' else ('✕' if it.qm_status == 'fail' else '○') }} QM {{ 'passed' if it.qm_status == 'pass' else ('failed' if it.qm_status == 'fail' else 'open') }}</span>
 </div>
 {% if it.orientation and it.orientation.locked %}<p><span class="chip warn locked-badge">🔒 Orientation locked by the customer</span> - keep this side up (the netfabb download is already turned, knapsack keeps it upright; spinning about Z is fine).</p>{% endif %}
-{% if it.critical_dims %}<p><b>Customer's critical dimensions:</b> {% for d in it.critical_dims %}{{ d.text }} {{ d.nominal }} ± {{ d.tol }} mm{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
+{% if it.critical_dims %}<p><b>Customer's critical dimensions:</b> {% for d in it.critical_dims %}{{ d.text }} {{ d.nominal }} {% if d.tol %}± {{ d.tol }} mm{% else %}± shop tolerance{% endif %}{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
 <details class="sug"><summary>3D view, size and design notes</summary>
 <div class="itemview"><div><div class="pv-host" data-part-view="/api/uploads/{{ it.upload_id }}/part/{{ it.part_index }}.glb" data-material="{{ it.material }}" data-finish="raw"{% set img = ((it.analysis or {}).materials or {}).get(it.material, {}).image %}{% if img %} data-img="/api/uploads/{{ it.upload_id }}/image/{{ img }}"{% endif %}{% if it.orientation and it.orientation.locked %} data-r="{{ it.orientation.R|tojson }}"{% endif %} data-bar="1"></div></div>
 <div><p class="muted">{{ (it.analysis.dims or [])|map('round', 1)|join(' × ') }} mm · {{ it.analysis.volume_cm3 }} cm³ · {{ it.analysis.triangles }} triangles · {{ 'B-rep' if it.analysis.brep else 'mesh' }}{{ ' · not watertight' if not it.analysis.watertight }}</p>

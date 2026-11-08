@@ -71,7 +71,7 @@ def make_zip(data_dir, picks, title="parts", made_by=""):
                              keep_copies_together="yes" if it.grouped else "no",
                              size_mm=" x ".join(f"{x:.1f}" for x in (a.get("dims") or [])),
                              volume_cm3_each=f"{it.volume_cm3:.2f}",
-                             critical_dims="; ".join(f"{d['text']} {d['nominal']} ± {d['tol']}" for d in it.critical_dims or [])))
+                             critical_dims="; ".join(f"{d['text']} {d['nominal']} ± {d['tol'] or 'shop tolerance'}" for d in it.critical_dims or [])))
         out = io.StringIO()
         w = csv.DictWriter(out, fieldnames=list(rows[0].keys()) if rows else ["part_id"], delimiter=";")
         w.writeheader()

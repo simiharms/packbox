@@ -560,7 +560,10 @@ dialog.panel::backdrop { background: rgba(5, 12, 24, 0.55); }
 dialog.panel .panel-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px 0; }
 dialog.panel .chat { border: 0; margin: 0; box-shadow: none; }
 dialog.panel .msgs { max-height: 48vh; }
-td.o-cell, div.o-cell { display: flex; align-items: center; gap: 10px; } div.o-cell h1 { margin: 0; }
+div.o-cell { display: flex; align-items: center; gap: 10px; } div.o-cell h1 { margin: 0; } div.o-cell img.thumb.mini { margin-right: 0; }
+dialog:not([open]) { display: none; }                  /* old browsers without <dialog>: the attribute fallback */
+dialog.panel.no-dialog[open] { display: block; position: fixed; top: 7vh; right: 16px; z-index: 100; overflow: auto;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45); }
 .csettings .chip { margin: 1px 2px 1px 0; } .csettings-card { margin: 14px 0; } .cs-order { margin: 8px 0 0; }
 /* v0.6: the workload as build unit height */
 .units { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 18px; }

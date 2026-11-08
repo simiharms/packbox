@@ -63,6 +63,11 @@ class User(Base):
         gs = [self.membership.group] if self.membership else []
         return gs + [p.group for p in self.projects if p.group not in gs]
 
+    @property
+    def primary_group(self):
+        """the group an order is for unless another is chosen: the main group, else the first project group"""
+        return self.group or (self.groups[0] if self.groups else None)
+
     def admin_of(self, group):
         """a group admin of this group (only the main group can make one an admin)"""
         return bool(group is not None and self.membership and self.membership.group_id == group.id

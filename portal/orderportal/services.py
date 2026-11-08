@@ -169,7 +169,7 @@ def order_group(user, group_id=None):
             if g.id == int(group_id):
                 return g
         raise Refused("Choose one of your project groups.")
-    return user.group
+    return user.primary_group
 
 
 def place_order(db, user, lines, desired_date=None, comment="", ip="", payment_method=None, cost_center=None,
@@ -301,6 +301,11 @@ def reject_approval(db, o, by, reason, ip=""):
     reject(db, o, by, f"Not approved by the group: {reason}", ip)
 
 
+def waits_for_approval(o):
+    """an open Kostenstelle order its group admin still has to approve"""
+    return o.payment_status == "awaiting_approval" and o.status not in ("rejected", "cancelled")
+
+
 def can_approve(user, o):
     return bool(user and user.is_group_admin and user.membership.group_id == o.group_id and user.active)
 
@@ -421,6 +426,8 @@ def set_membership(db, user, group, is_admin=False):
     if group is None:
         if m is not None:
             db.delete(m)
+            db.flush()
+            db.refresh(user)
         return None
     if m is None:
         m = Membership(user_id=user.id, group_id=group.id, is_group_admin=bool(is_admin))
@@ -436,17 +443,24 @@ def set_membership(db, user, group, is_admin=False):
 MAX_PENDING = 5
 
 
-def find_group(db, name="", cost_center=""):
-    """the active group a request means: by its Kostenstelle, else by its name (case does not matter)"""
+def match_group(db, name="", cost_center=""):
+    """the group a request means, active or not: the one holding its Kostenstelle (separators ignored; an active one
+    first), else one of that name (case ignored; an active one first)"""
     from . import costcenters
     from sqlalchemy import func as _f
-    g = None
+    cands = []
     if cost_center:
         key = costcenters.key_of(cost_center)
-        g = next((x for x in db.scalars(select(Group).where(Group.cost_center.is_not(None))).all()
-                  if costcenters.key_of(x.cost_center) == key), None)
-    if g is None and name:
-        g = db.scalar(select(Group).where(_f.lower(Group.name) == name.strip().lower()))
+        cands = [x for x in db.scalars(select(Group).where(Group.cost_center.is_not(None))).all()
+                 if costcenters.key_of(x.cost_center) == key]
+    if not cands and name:
+        cands = db.scalars(select(Group).where(_f.lower(Group.name) == name.strip().lower())).all()
+    return next((x for x in cands if x.active), cands[0] if cands else None)
+
+
+def find_group(db, name="", cost_center=""):
+    """the active group a request means (None when none, or when it is deactivated)"""
+    g = match_group(db, name, cost_center)
     return g if g is not None and g.active else None
 
 
@@ -462,7 +476,9 @@ def request_group(db, user, name, cost_center="", note="", ip=""):
                                                     GroupRequest.status == "pending")).all()
     if len(pending) >= MAX_PENDING:
         raise Refused(f"You have {len(pending)} requests waiting already - we answer them soon.")
-    g = find_group(db, name, cc)
+    g = match_group(db, name, cc)
+    if g is not None and not g.active:
+        raise Refused(f"{g.name} is deactivated - please contact the print service.")
     if g is not None and g in user.groups:
         raise Refused(f"You are in {g.name} already.")
     r = GroupRequest(user_id=user.id, name=name or (g.name if g else cc), cost_center=cc,
@@ -493,7 +509,10 @@ def decide_request(db, r, staff, accept, ip=""):
         raise Refused("This request was answered already.")
     g = None
     if accept:
-        g = r.group if r.group is not None and r.group.active else find_group(db, r.name, r.cost_center)
+        g = r.group if r.group is not None else match_group(db, r.name, r.cost_center)
+        if g is not None and not g.active:            # its Kostenstelle or name belongs to a deactivated group
+            raise Refused(f"{g.name}" + (f" (Kostenstelle {g.cost_center})" if g.cost_center else "")
+                          + " is deactivated - reactivate it under Groups, or deny the request.")
         if g is None:
             g = Group(name=r.name, kind="eth" if r.cost_center else "startup", cost_center=r.cost_center or None,
                       payment_method="kostenstelle" if r.cost_center else "twint", approval_required=False,
@@ -506,6 +525,18 @@ def decide_request(db, r, staff, accept, ip=""):
     r.status, r.decided_by, r.decided_at = ("accepted" if accept else "denied"), staff.id, now()
     audit(db, staff, "group.request_" + r.status, r.name, ip, customer=r.user.email, group=g.name if g else None)
     return g
+
+
+def remove_project(db, user, group, by=None, ip=""):
+    """the customer no longer orders for this project group (Admin ▸ Groups)"""
+    from .models import ProjectAccess
+    pa = db.scalar(select(ProjectAccess).where(ProjectAccess.user_id == user.id, ProjectAccess.group_id == group.id))
+    if pa is None:
+        raise Refused("Not a project member of this group.")
+    db.delete(pa)
+    db.flush()
+    db.refresh(user)
+    audit(db, by, "group.project_removed", group.name, ip, member=user.email)
 
 
 def join_by_code(db, user, code):

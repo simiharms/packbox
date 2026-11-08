@@ -228,17 +228,24 @@ def unit_heights(db):
         h = vol / per_mm
         out[mat] = dict(box_h=Z, worth_mm=float(pk["worth_height_share"]) * Z, density=dens, waiting_mm=h,
                         full_units=int(h // Z), rest_mm=h % Z, waiting_cm3=vol, parts=sum(len(cs) for _, cs in q),
-                        orders=len({it.order_id for it, _ in q}), jobs=rows,
-                        urgent=sorted({it.order.number for it, _ in q if urgency(it.order, fd)}))
+                        orders=len({it.order_id for it, _ in q}), jobs=rows, flag_days=fd,
+                        urgent=sorted({it.order.number for it, _ in q if urgency(it.order, fd)}),
+                        overdue=any(urgency(it.order, fd) == "overdue" for it, _ in q))
     return out
 
 
 def ready_when(db, o):
-    """the expected pickup day of an open order: the latest estimate of its print jobs, else its due date"""
-    ests = [ready_estimate(db, b) for b, _ in order_jobs(o) if b.status in ("planned", "printing", "cooling",
-                                                                             "post_processing", "qm")]
-    ests = [e for e in ests if e is not None]
-    return max(ests) if ests else o.due_date
+    """the expected pickup day of an open order: the latest estimate of its print jobs - its due date as well while
+    some parts are in no print job (or a job has no print date); None when that day is past (late: no promise)"""
+    live = [b for b, _ in order_jobs(o) if b.status in ("planned", "printing", "cooling", "post_processing", "qm")]
+    ests = [ready_estimate(db, b) for b in live]
+    unplanned = any(e is None for e in ests) or (o.status in ("received", "checked", "queued", "packed")
+                                                 and any(free_copies(it) for it in o.items))
+    known = [e for e in ests if e is not None]
+    if o.due_date is not None and (unplanned or not known):
+        known.append(o.due_date)
+    t = max(known) if known else None
+    return t if t is not None and t >= now() else None
 
 
 def when_text(db, o):
@@ -254,7 +261,8 @@ def when_text(db, o):
         return "Pay with TWINT to start", "warn"
     if o.payment_status == "awaiting_approval":
         return "Waiting for approval", "warn"
-    return f"Ready around {fmt_day(ready_when(db, o))}", ""
+    t = ready_when(db, o)
+    return (f"Ready around {fmt_day(t)}", "") if t else ("Ready soon - we email you", "")
 
 
 # ------------------------------------------------------------------ the waiting parts

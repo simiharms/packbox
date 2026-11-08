@@ -9,19 +9,19 @@
 <section class="card unit-card" aria-labelledby="u-{{ m }}">
   <h2 id="u-{{ m }}">{{ m }}{% if d.waiting_mm >= d.worth_mm %} <span class="chip ok">worth printing</span>{% endif %}{% if d.urgent %} <span class="chip warn">print now: {{ d.urgent|length }} due</span>{% endif %}</h2>
   <div class="unit-row">
-    <svg class="unit" viewBox="0 0 150 410" role="img" aria-label="{{ m }}: the waiting parts fill {{ d.waiting_mm|round|int }} of {{ Z|int }} mm">
+    <svg class="unit" viewBox="0 0 160 {{ (Z + 24)|round(0, 'ceil')|int }}" role="img" aria-label="{{ m }}: the waiting parts fill {{ d.waiting_mm|round|int }} of {{ Z|int }} mm">
       <rect class="u-box" x="10" y="10" width="100" height="{{ Z }}"/>
       {% if fill > 0 %}<rect class="u-fill{{ ' worth' if d.waiting_mm >= d.worth_mm }}" x="10" y="{{ 10 + Z - fill }}" width="100" height="{{ fill }}"/>{% endif %}
       <line class="u-worth" x1="4" x2="116" y1="{{ 10 + Z - d.worth_mm }}" y2="{{ 10 + Z - d.worth_mm }}"/>
       <text class="u-lbl" x="120" y="{{ 14 + Z - d.worth_mm }}">{{ d.worth_mm|int }}</text>
       <text class="u-lbl" x="120" y="18">{{ Z|int }}</text><text class="u-lbl" x="120" y="{{ 14 + Z }}">0 mm</text>
-      {% if d.full_units %}<text class="u-big" x="60" y="200" text-anchor="middle">{{ d.full_units }} full + {{ d.rest_mm|int }} mm</text>{% endif %}
+      {% if d.full_units %}<text class="u-big" x="60" y="{{ 10 + Z / 2 }}" text-anchor="middle">{{ d.full_units }} full + {{ d.rest_mm|int }} mm</text>{% endif %}
     </svg>
     <div class="unit-facts">
       <div class="u-h"><b>{{ d.waiting_mm|round|int }} mm</b> <span class="muted">of {{ Z|int }} mm</span></div>
       <p>{% if d.parts %}{{ d.parts }} parts waiting · {{ d.orders }} order{{ 's' if d.orders != 1 }} · {{ '%.0f'|format(d.waiting_cm3) }} cm³{% else %}No {{ m }} part waits.{% endif %}</p>
       {% if d.waiting_mm < d.worth_mm %}<p class="muted">{{ (d.worth_mm - d.waiting_mm)|round|int }} mm to go until it is worth printing.</p>{% endif %}
-      {% if d.urgent %}<p class="warn-line">⚑ Due within 2 days: {{ d.urgent|join(', ') }}</p>{% endif %}
+      {% if d.urgent %}<p class="warn-line">⚑ Due within {{ d.flag_days|int }} days{{ ' or overdue' if d.overdue }}: {{ d.urgent|join(', ') }}</p>{% endif %}
       <p><a class="btn small {{ 'go' if d.waiting_mm >= d.worth_mm or d.urgent }}" href="/admin/knapsack#ks-{{ m }}">knapsack ›</a> <a class="btn small" href="/admin/plan#{{ m }}">Plan print ›</a></p>
       {% if d.jobs %}<div class="scroll"><table class="u-jobs"><thead><tr><th>Print job</th><th>State</th><th>Print day</th><th class="num">Height</th></tr></thead><tbody>
       {% for j in d.jobs %}<tr><td><a href="/admin/builds/{{ j.b.id }}">{{ j.b.number }}</a></td><td>{{ BUILD[j.b.status] }}</td><td>{{ P.fmt_day(j.b.planned_start) if j.b.planned_start else '–' }}</td><td class="num">{{ '' if j.measured else '≈ ' }}{{ j.height|round|int }} mm</td></tr>{% endfor %}
