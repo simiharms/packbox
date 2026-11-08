@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, fill_meter, status_chip, pay_chip %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, fill_meter, status_chip, pay_chip, customer_settings %}
 {% block title %}Plan print · backend{% endblock %}
 {% block main %}
 <div class="row headrow"><div><div class="kicker">Backend</div><h1>Plan print</h1></div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
@@ -22,7 +22,7 @@
 {% set u = P.urgency(o) %}<tr data-vol="{{ it.volume_cm3 }}" data-due="{{ ((o.due_date - now()).total_seconds() / 86400)|round(2) }}" class="{{ 'due-row' if u }}">
 <td><input type="checkbox" name="sel" value="{{ it.id }}" id="s{{ it.id }}" aria-label="tick {{ it.part_id }}"></td>
 <td><label for="s{{ it.id }}" class="pname"><b class="mono">{{ it.part_id }}</b> {{ it.name|truncate(34) }}</label>
-{% if (it.orientation or {}).locked %}<span class="chip warn">🔒 locked</span>{% endif %}{% if it.grouped %} <span class="chip">keep together</span>{% endif %}
+{{ customer_settings(it) }}
 {% if (it.steps or {}).downloaded %}<br><small class="muted">↓ downloaded {{ it.steps.downloaded|stamp }}</small>{% endif %}</td>
 <td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a><br><small class="muted">{{ o.user.name }}</small></td>
 <td>{{ it.finishes|join(' + ')|replace('vapor_smoothing','smoothed')|replace('dyeing','dyed') or '–' }}</td>

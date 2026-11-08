@@ -140,11 +140,11 @@ def clean_dims(dims):
     return out
 
 
-def payment_choice(db, cfg, user, payment_method, cost_center):
+def payment_choice(db, cfg, user, payment_method, cost_center, group=None):
     """(method, Kostenstelle row or None) of a new order - TWINT for everyone, Kostenstelle only when it is in the
-    registry (or, without registry, the user's group's number)"""
+    registry (or, without registry, the order's project group's number)"""
     from . import costcenters
-    g = user.group
+    g = group if group is not None else user.group
     pm = payment_method or (g.payment_method if g else "twint")
     if pm not in ("twint", "kostenstelle"):
         raise Refused("Choose TWINT or Kostenstelle.")
@@ -162,8 +162,18 @@ def payment_choice(db, cfg, user, payment_method, cost_center):
     return pm, None
 
 
+def order_group(user, group_id=None):
+    """the project group an order is for: the chosen one of the user's groups (v0.6), else the main group"""
+    if group_id:
+        for g in user.groups:
+            if g.id == int(group_id):
+                return g
+        raise Refused("Choose one of your project groups.")
+    return user.group
+
+
 def place_order(db, user, lines, desired_date=None, comment="", ip="", payment_method=None, cost_center=None,
-                cfg=None):
+                cfg=None, group_id=None):
     from . import costcenters
     if not user.email_verified_at:
         raise Refused("Please confirm your email address first.")
@@ -171,12 +181,12 @@ def place_order(db, user, lines, desired_date=None, comment="", ip="", payment_m
     from .security import email_allowed
     if not user.staff and not email_allowed(user.email, domains):
         raise Refused("Orders are open to ETH addresses only (" + ", ".join("@" + d for d in domains) + ").")
-    g = user.group
+    g = order_group(user, group_id)
     if g is not None and not g.active:
         raise Refused("Your group is deactivated; please contact us.")
     if not lines:
         raise Refused("The order has no parts.")
-    pm, cc = payment_choice(db, cfg, user, payment_method, cost_center)
+    pm, cc = payment_choice(db, cfg, user, payment_method, cost_center, g)
     q, figs, items = quote_lines(db, user, lines, pm)
     dims = [clean_dims(ln.get("critical_dims")) for ln in lines]
     orients = [clean_orientation(ln.get("orientation")) for ln in lines]
@@ -213,7 +223,7 @@ def place_order(db, user, lines, desired_date=None, comment="", ip="", payment_m
     if pm == "kostenstelle":
         pol = catalog.get(db, "kostenstelle")
         waits = pol.get("approval") == "group_admin" and g is not None and g.cost_center == o.cost_center \
-            and g.approval_required and not user.is_group_admin
+            and g.approval_required and not user.admin_of(g)
         if waits:
             for m in g.members:
                 if m.is_group_admin and m.user.active:
@@ -422,6 +432,82 @@ def set_membership(db, user, group, is_admin=False):
     return m
 
 
+# ------------------------------------------------------------------ project groups (v0.6)
+MAX_PENDING = 5
+
+
+def find_group(db, name="", cost_center=""):
+    """the active group a request means: by its Kostenstelle, else by its name (case does not matter)"""
+    from . import costcenters
+    from sqlalchemy import func as _f
+    g = None
+    if cost_center:
+        key = costcenters.key_of(cost_center)
+        g = next((x for x in db.scalars(select(Group).where(Group.cost_center.is_not(None))).all()
+                  if costcenters.key_of(x.cost_center) == key), None)
+    if g is None and name:
+        g = db.scalar(select(Group).where(_f.lower(Group.name) == name.strip().lower()))
+    return g if g is not None and g.active else None
+
+
+def request_group(db, user, name, cost_center="", note="", ip=""):
+    """a customer asks for a project group (the operator decides); Refused when it makes no sense"""
+    from . import costcenters
+    from .models import GroupRequest
+    name = " ".join((name or "").split())[:200]
+    cc = costcenters.norm(cost_center) if (cost_center or "").strip() else ""
+    if not name and not cc:
+        raise Refused("Please enter the project or group name, or its Kostenstelle.")
+    pending = db.scalars(select(GroupRequest).where(GroupRequest.user_id == user.id,
+                                                    GroupRequest.status == "pending")).all()
+    if len(pending) >= MAX_PENDING:
+        raise Refused(f"You have {len(pending)} requests waiting already - we answer them soon.")
+    g = find_group(db, name, cc)
+    if g is not None and g in user.groups:
+        raise Refused(f"You are in {g.name} already.")
+    r = GroupRequest(user_id=user.id, name=name or (g.name if g else cc), cost_center=cc,
+                     note=(note or "").strip()[:1000], group_id=g.id if g else None)
+    db.add(r)
+    db.flush()
+    audit(db, user, "group.requested", r.name, ip, cost_center=cc, existing=g.name if g else None)
+    return r
+
+
+def add_project(db, user, group, by=None):
+    """the group becomes one of the user's: the main group when there is none yet, else a project group"""
+    from .models import ProjectAccess
+    if group in user.groups:
+        return group
+    if user.membership is None:
+        set_membership(db, user, group, False)
+    else:
+        db.add(ProjectAccess(user_id=user.id, group_id=group.id, by_id=getattr(by, "id", None)))
+        db.flush()
+        db.refresh(user)
+    return group
+
+
+def decide_request(db, r, staff, accept, ip=""):
+    """one click: accept (join the matching group, or make the new one) or deny; the group or None"""
+    if r.status != "pending":
+        raise Refused("This request was answered already.")
+    g = None
+    if accept:
+        g = r.group if r.group is not None and r.group.active else find_group(db, r.name, r.cost_center)
+        if g is None:
+            g = Group(name=r.name, kind="eth" if r.cost_center else "startup", cost_center=r.cost_center or None,
+                      payment_method="kostenstelle" if r.cost_center else "twint", approval_required=False,
+                      invite_code=invite_code(), notes=f"made from the request of {r.user.email}")
+            db.add(g)
+            db.flush()
+            audit(db, staff, "group.created", g.name, ip, cost_center=g.cost_center, request=r.id)
+        add_project(db, r.user, g, staff)
+        r.result_group_id = g.id
+    r.status, r.decided_by, r.decided_at = ("accepted" if accept else "denied"), staff.id, now()
+    audit(db, staff, "group.request_" + r.status, r.name, ip, customer=r.user.email, group=g.name if g else None)
+    return g
+
+
 def join_by_code(db, user, code):
     g = db.scalar(select(Group).where(Group.invite_code == (code or "").strip().upper()))
     if g is None or not g.active:
@@ -472,10 +558,7 @@ def email_text(db, cfg, event, o, to_user=None, extra=None):
     subj = tpl["subject"].format_map(vals)
     body = tpl["body"].format_map(vals)
     to = (extra or {}).get("to_email") or u.email
-    cc = []
-    if event == "ready" and o.payment_method == "kostenstelle" and o.group:
-        cc = [m.user.email for m in o.group.members if m.is_group_admin and m.user_id != o.user_id]
-    return to, subj, body, cc
+    return to, subj, body, []                 # v0.6: no copy to group admins - an order is its customer's alone
 
 
 STATE_TEXT = STATE_LABELS

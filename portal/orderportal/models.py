@@ -55,6 +55,18 @@ class User(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     tutorial_done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     membership: Mapped["Membership | None"] = relationship(back_populates="user", uselist=False)
+    projects: Mapped[list["ProjectAccess"]] = relationship(back_populates="user", foreign_keys="ProjectAccess.user_id")
+
+    @property
+    def groups(self):
+        """the main group (membership) and the additional project groups (v0.6)"""
+        gs = [self.membership.group] if self.membership else []
+        return gs + [p.group for p in self.projects if p.group not in gs]
+
+    def admin_of(self, group):
+        """a group admin of this group (only the main group can make one an admin)"""
+        return bool(group is not None and self.membership and self.membership.group_id == group.id
+                    and self.membership.is_group_admin)
 
     @property
     def staff(self):
@@ -96,6 +108,41 @@ class Membership(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     user: Mapped[User] = relationship(back_populates="membership")
     group: Mapped[Group] = relationship(back_populates="members")
+
+
+class ProjectAccess(Base):
+    """an additional project group of a customer (v0.6), next to the main group of `memberships`: they order on it,
+    it pays (its Kostenstelle) and its group admins approve - given by an operator accepting a GroupRequest"""
+    __tablename__ = "project_access"
+    __table_args__ = (UniqueConstraint("user_id", "group_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id"), index=True)
+    by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    user: Mapped[User] = relationship(back_populates="projects", foreign_keys=[user_id])
+    group: Mapped[Group] = relationship()
+
+
+class GroupRequest(Base):
+    """a customer asks for an (additional) project group (v0.6); an operator accepts or denies it with one click.
+    group_id: the existing group it matches (by Kostenstelle or name) - else accepting makes a new group"""
+    __tablename__ = "group_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    cost_center: Mapped[str] = mapped_column(String(40), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)   # pending | accepted | denied
+    result_group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id"), nullable=True)
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    user: Mapped[User] = relationship(foreign_keys=[user_id])
+    group: Mapped["Group | None"] = relationship(foreign_keys=[group_id])
+    result_group: Mapped["Group | None"] = relationship(foreign_keys=[result_group_id])
+    decider: Mapped["User | None"] = relationship(foreign_keys=[decided_by])
 
 
 class Session(Base):

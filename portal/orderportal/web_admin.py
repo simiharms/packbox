@@ -33,6 +33,55 @@ def unread_orders(db, limit=50):
                       .order_by(Order.id.desc()).limit(limit)).all()
 
 
+def pending_requests(db):
+    """the customers' project group requests to answer (v0.6), with what the Kostenstelle registry says"""
+    from . import costcenters
+    from .models import GroupRequest
+    rows = db.scalars(select(GroupRequest).where(GroupRequest.status == "pending").order_by(GroupRequest.id)).all()
+    return rows, {r.id: costcenters.lookup(db, r.cost_center)[0] for r in rows if r.cost_center}
+
+
+@router.get("/requests")
+def requests_page(c: Ctx = Depends(get_ctx)):
+    """project group requests: the open ones (Accept / Deny) and the last answers"""
+    from .models import GroupRequest
+    staff(c)
+    rows, reg = pending_requests(c.db)
+    done = c.db.scalars(select(GroupRequest).where(GroupRequest.status != "pending")
+                        .order_by(GroupRequest.decided_at.desc()).limit(50)).all()
+    return render(c, "admin/requests.html", requests=rows, registry=reg, done=done)
+
+
+@router.post("/requests/{rid}")
+def request_decide(rid: int, c: Ctx = Depends(csrf_ctx), action: str = Form(""), back: str = Form("")):
+    """one click: Accept (the customer joins the group, or the new group is made) or Deny; the customer gets an
+    email"""
+    from .models import GroupRequest
+    me = staff(c)
+    r = c.db.get(GroupRequest, rid)
+    if r is None:
+        raise HTTPError(404, "not found")
+    if action not in ("accept", "deny"):
+        raise HTTPError(400, "bad action")
+    target = back if back.startswith("/admin") and not back.startswith("//") else "/admin/requests"
+    try:
+        g = services.decide_request(c.db, r, me, action == "accept", c.ip)
+    except services.Refused as ex:
+        return redirect(target, str(ex), "bad")
+    base = c.portal.cfg.base_url
+    if g is not None:
+        c.portal.mailer.send(r.user.email, f"Project group: {g.name}",
+                             f"Hello {r.user.name},\n\nyou can now order for {g.name}"
+                             + (f" (Kostenstelle {g.cost_center})" if g.cost_center else "")
+                             + f". Choose it as the project group when you order: {base}/orders/new\n")
+    else:
+        c.portal.mailer.send(r.user.email, f"Your request: {r.name}",
+                             f"Hello {r.user.name},\n\nwe could not add you to {r.name}. Please contact the print "
+                             f"service if you have questions.\n")
+    c.db.commit()
+    return redirect(target, f"{r.user.name}: {r.name} {'accepted' if g is not None else 'denied'}.")
+
+
 @router.get("")
 def dashboard(c: Ctx = Depends(get_ctx)):
     """the production overview: the steps with their counts, what needs an operator, the waiting parts per
@@ -54,7 +103,9 @@ def dashboard(c: Ctx = Depends(get_ctx)):
     mine = [o for o in open_orders if o.assignee_id == me.id]
     recent_jobs = db.scalars(select(Job).order_by(Job.id.desc()).limit(10)).all()
     failed_jobs = db.scalar(select(func.count()).select_from(Job).where(Job.status == "failed")) or 0
+    reqs, reg = pending_requests(db)
     return render(c, "admin/dashboard.html", pipe=production.pipeline(db), unread=unread, to_check=to_check,
+                  requests=reqs, registry=reg,
                   overdue=overdue, soon=soon, waiting=production.waiting_summary(db), jobs=jobs, board=board,
                   mine=mine, P=production, recent_jobs=recent_jobs, failed_jobs=failed_jobs,
                   ready=[o for o in open_orders if o.status == "ready"],

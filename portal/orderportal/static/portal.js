@@ -19,6 +19,21 @@ export function uploadWithProgress(file, purpose, onProgress) {
   });
 }
 
+// a problem in a visitor's browser leaves a trace (v0.6): script errors and failed uploads go to the portal's audit log
+// (Admin ▸ Audit log, "browser.error"), at most 5 per page
+let reported = 0;
+export function report(kind, message, extra = {}) {
+  if (reported >= 5) return;
+  reported += 1;
+  try {
+    fetch('/api/client-error', { method: 'POST', keepalive: true, credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() },
+      body: JSON.stringify({ kind, message: String(message || '').slice(0, 500), page: location.pathname, ...extra }) }).catch(() => {});
+  } catch (e) { /* reporting never breaks the page */ }
+}
+window.addEventListener('error', (e) => report('script', e.message, { source: `${e.filename || ''}:${e.lineno || ''}:${e.colno || ''}` }));
+window.addEventListener('unhandledrejection', (e) => report('promise', (e.reason && (e.reason.stack || e.reason.message)) || e.reason));
+
 export async function api(url, opts = {}) {
   const o = { method: 'GET', credentials: 'same-origin', ...opts, headers: { 'X-CSRF-Token': csrf(), Accept: 'application/json', ...(opts.headers || {}) } };
   if (opts.json !== undefined) { o.body = JSON.stringify(opts.json); o.headers['Content-Type'] = 'application/json'; o.method = opts.method || 'POST'; }

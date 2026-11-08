@@ -180,7 +180,8 @@ def test_browser_flow(server):
         assert "Paid (TWINT)" in page.inner_text("main") and "Accepted" in page.inner_text("main")
         order_url = page.url
         wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and m["subject"].endswith("accepted"))
-        # ---- the chat: the customer asks
+        # ---- the chat: the customer asks (v0.6: in the messages panel of the order)
+        page.click("#open-msgs")
         page.fill("#chat-text", "Can the logo side face down?")
         page.click("#chat-send")
         until(lambda: "Can the logo side face down?" in page.inner_text("#msgs"))
@@ -275,7 +276,10 @@ def test_browser_flow(server):
         wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and "New message" in m["subject"])
         assert m["attachments"] and m["attachments"][0].endswith(".pdf")
         page.goto(order_url)
-        reload_until(page, lambda: page.locator("a", has_text="Download the QM report").count() > 0, 60)
+        reload_until(page, lambda: page.locator("a[href$='report.pdf']").count() > 0, 60)
+        if page.locator("#msgs-panel[open]").count():            # v0.6: a new message opens with the order
+            assert "we keep your orientation" in page.inner_text("#msgs-panel")
+            page.click("#msgs-panel [data-close]")
         with page.expect_download() as d:
             page.click("a[href$='report.pdf']")
         assert Path(d.value.path()).read_bytes()[:4] == b"%PDF"

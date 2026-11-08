@@ -16,3 +16,14 @@ if (hosts.length) {
     }
   });
 }
+
+// the messages (v0.6): a panel that opens from the order's head - by itself when the print service wrote something new
+const panel = document.getElementById('msgs-panel'), openBtn = document.getElementById('open-msgs');
+if (panel && openBtn) {
+  const open = () => { if (typeof panel.showModal === 'function') panel.showModal(); else panel.setAttribute('open', ''); };
+  const close = () => { if (typeof panel.close === 'function') panel.close(); else panel.removeAttribute('open'); };
+  openBtn.addEventListener('click', open);
+  panel.querySelector('[data-close]').addEventListener('click', close);
+  panel.addEventListener('click', (e) => { if (e.target === panel) close(); });       // a click beside the panel
+  if (Number(openBtn.dataset.unread) > 0) { open(); openBtn.querySelector('.dot')?.remove(); }
+}

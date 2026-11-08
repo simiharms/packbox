@@ -11,7 +11,7 @@
 <div class="grid2 dash">
 <section class="card needs" aria-labelledby="nh" data-tour="needs"><h2 id="nh">Needs you</h2>
 {% set now_mats = waiting.values()|selectattr('print_now')|list %}
-{% set nothing = not (to_check or unread or overdue or finishing or qm_jobs or ready or soon or now_mats) %}
+{% set nothing = not (to_check or unread or overdue or finishing or qm_jobs or ready or soon or now_mats or requests) %}
 {% if nothing %}<p class="ok-line">✓ Nothing waits for an operator right now.</p>{% endif %}
 <ul class="todo">
 {% if to_check %}<li><a href="/admin/orders?step=new"><b>{{ to_check|length }}</b> order{{ 's' if to_check|length != 1 }} to check by hand</a> <span class="muted">{{ to_check|map(attribute='number')|join(', ')|truncate(60) }}</span></li>{% endif %}
@@ -24,6 +24,7 @@
 {% for b in qm_jobs %}<li><a href="/admin/builds/{{ b.id }}#qm">Quality check <b>{{ b.number }}</b></a>: measure and pass / fail</li>{% endfor %}
 {% if ready %}<li><a href="/admin/orders?step=ready"><b>{{ ready|length }}</b> order{{ 's' if ready|length != 1 }} ready for pickup</a> - hand over and mark picked up</li>{% endif %}
 </ul>
+{% if requests %}<h3 class="rq-h"><a href="/admin/requests">{{ requests|length }} project group request{{ 's' if requests|length != 1 }}</a></h3>{% include "admin/_requests.html" %}{% endif %}
 {% if failed_jobs %}<p class="bad-line">{{ failed_jobs }} background job(s) failed - see the worker jobs below.</p>{% endif %}
 </section>
 

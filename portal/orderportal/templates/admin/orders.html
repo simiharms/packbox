@@ -27,7 +27,7 @@
 <div class="scroll"><table class="olist">
 <thead><tr><th>Order</th><th>Customer</th><th>Parts</th><th>Step</th><th>Next</th><th>Print job</th><th>Due</th><th>Assigned</th></tr></thead><tbody>
 {% for o in open_orders %}{% set na = P.next_action(o) %}{% set jobs = P.order_jobs(o) %}
-<tr class="{{ 'you' if na[1] == 'you' }}"><td><a href="/admin/orders/{{ o.id }}"><b>{{ o.number }}</b></a><br>{{ flags(o, P, unread_ids) }}</td>
+<tr class="{{ 'you' if na[1] == 'you' }}"><td class="o-cell"><img class="thumb mini" src="/orders/{{ o.id }}/thumb" alt="" width="34" height="34" loading="lazy"><span><a href="/admin/orders/{{ o.id }}"><b>{{ o.number }}</b></a><br>{{ flags(o, P, unread_ids) }}</span></td>
 <td>{{ o.user.name }}<br><small class="muted">{{ o.group.name if o.group else (('KS ' ~ o.cost_center) if o.cost_center else 'TWINT') }}</small></td>
 <td>{% for it in o.items %}{{ it.qty }}× {{ it.material }}{% if it.finishes %} <small class="muted">{{ it.finishes|join('+')|replace('vapor_smoothing','smooth')|replace('dyeing','dyed') }}</small>{% endif %}{{ '<br>'|safe if not loop.last }}{% endfor %}</td>
 <td>{{ ministeps(o, P) }}<br><small>{{ STATE[o.status] }}</small></td>
@@ -42,7 +42,7 @@
 {% if not done %}<p class="muted">Nothing done yet{{ ' in this selection' if step or q }}.</p>{% else %}
 <div class="scroll"><table class="olist history">
 <thead><tr><th>Order</th><th>Customer</th><th>Parts</th><th>Result</th><th>Print job</th><th>Finished</th><th class="num">Net CHF</th></tr></thead><tbody>
-{% for o in done %}<tr><td><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td>
+{% for o in done %}<tr><td class="o-cell"><img class="thumb mini" src="/orders/{{ o.id }}/thumb" alt="" width="34" height="34" loading="lazy"><a href="/admin/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.user.name }}</td>
 <td>{% for it in o.items %}{{ it.qty }}× {{ it.material }}{{ ', ' if not loop.last }}{% endfor %}</td>
 <td>{{ status_chip(o.status, STATE) }}</td>
 <td>{% for b, n in P.order_jobs(o) %}<a href="/admin/builds/{{ b.id }}">{{ b.number }}</a> {% else %}<span class="faint">–</span>{% endfor %}</td>

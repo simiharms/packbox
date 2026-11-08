@@ -4,10 +4,10 @@
 <section class="hero">
   <div class="kicker">HP Jet Fusion 5600 · PA12 and TPU</div>
   <h1>Drop your part - see what it costs in seconds.</h1>
-  <p class="lead">Every part is checked against HP's process recommendations the moment you upload it: you see the price, the print orientation and tips to improve it. {{ 'Order with TWINT without an account, or log in to charge your ETH Kostenstelle.' if not user else 'Pay with TWINT or charge your ETH Kostenstelle.' }}</p>
+  <p class="lead">Price, print orientation and tips at once. Pay with TWINT{{ ' - no account needed' if not user }} or your ETH Kostenstelle.</p>
   <div class="drop home-drop" id="home-drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
     <p><b>Drop STEP, STL or 3MF files here</b> or <label class="btn go" for="home-file">Upload a part</label></p>
-    <input id="home-file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
+    <input id="home-file" type="file" multiple accept=".step,.stp,.stl,.3mf,model/step,model/stl,model/3mf,application/sla,application/vnd.ms-pki.stl,application/octet-stream" hidden>
     <small>several files at once · up to {{ max_mb }} MB each{{ ' · no account needed' if not user }}</small>
     <div id="home-progress" class="home-progress" aria-live="polite"></div>
   </div>
@@ -32,10 +32,10 @@
 </div>
 <h2>How ordering works</h2>
 <ol class="journey">
-<li><b>Upload STEP, STL or 3MF</b>Each part is analysed: size, walls, holes, cavities, warpage risk - and the orientation we will print it in.</li>
-<li><b>Read the suggestions</b>Concrete design advice per material and finish, with the HP source of each rule.</li>
-<li><b>Quote and order</b>Choose material, finish and quantity. Pay with TWINT, or order on your ETH Kostenstelle - checked against ETH's list and accepted at once.</li>
-<li><b>Planned, printed, checked</b>Your parts join the next print job of their material; you get an email with the print date. Track every step and download the QM report when they are ready.</li>
+<li><b>Upload</b>STEP, STL or 3MF - checked at once.</li>
+<li><b>Choose and pay</b>Material, finish, quantity. TWINT or Kostenstelle.</li>
+<li><b>We print</b>You get an email with the print day.</li>
+<li><b>Pick up</b>With the QM report.</li>
 </ol>
 {% endblock %}
 {% block scripts %}<script src="/static/home.js" type="module"></script>{% endblock %}

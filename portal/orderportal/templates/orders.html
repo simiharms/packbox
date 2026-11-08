@@ -1,15 +1,20 @@
-{% extends "base.html" %}{% from "macros.html" import status_chip, pay_chip %}
-{% block title %}Orders{% endblock %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip %}
+{% block title %}Your orders{% endblock %}
 {% block main %}
-<div class="row"><h1>{{ 'Orders of your group' if user.is_group_admin else 'Your orders' }}</h1><div class="auto"><a class="btn go" href="/orders/new">New order</a> <button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
-{% if not orders %}<div class="card"><p>No orders yet. <a href="/orders/new">Upload your first parts.</a></p></div>{% else %}
-<div class="scroll" data-tour="list"><table>
-<thead><tr><th>Order</th><th>Placed</th><th>By</th><th>Items</th><th>Status</th><th>Payment</th><th class="num">Total</th><th>Due</th></tr></thead><tbody>
-{% for o in orders %}<tr><td><a href="/orders/{{ o.id }}">{{ o.number }}</a></td><td>{{ o.placed_at|d }}</td><td>{{ o.user.name }}</td>
-<td>{{ o.items|length }} · {{ o.items|map(attribute='material')|unique|join(', ') }}</td><td>{{ status_chip(o.status, STATE) }}</td><td>{{ pay_chip(o.payment_status, PAYMENT) }}</td>
-<td class="num">{{ o.totals.currency }} {{ o.totals.gross|chf }}</td><td>{{ o.due_date|d }}</td></tr>{% endfor %}
-</tbody></table></div>{% endif %}
+<div class="row"><h1>Your orders</h1><div class="auto"><a class="btn go" href="/orders/new">New order</a> <button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
+{% if not current and not previous %}<div class="card empty-orders"><p>No orders yet.</p><p><a class="btn go" href="/orders/new">Upload your first part</a></p></div>{% endif %}
+{% macro row(o, again=False) -%}{% set w = when[o.id] %}
+<li class="orow"><a class="orow-main" href="/orders/{{ o.id }}"><img class="thumb" src="/orders/{{ o.id }}/thumb" alt="" width="56" height="56" loading="lazy">
+<span class="o-id"><b>{{ o.number }}</b><small class="muted">{{ o.items|sum(attribute='qty') }} part{{ 's' if o.items|sum(attribute='qty') != 1 }} · {{ o.items|map(attribute='material')|unique|join(', ') }} · {{ o.placed_at|d }}</small></span>
+<span class="o-when {{ w[1] }}">{{ w[0] }}</span>
+<span class="o-total">CHF {{ o.totals.gross|chf }}</span></a>
+{% if again %}<form method="post" action="/orders/{{ o.id }}/again" class="o-again">{{ csrf_field(csrf) }}<button class="small">Order again</button></form>{% endif %}</li>
+{%- endmacro %}
+{% if current %}<h2>Current</h2>
+<ul class="olist" data-tour="list">{% for o in current %}{{ row(o) }}{% endfor %}</ul>{% endif %}
+{% if previous %}<h2>Previous</h2>
+<ul class="olist prev" data-tour="previous">{% for o in previous %}{{ row(o, True) }}{% endfor %}</ul>{% endif %}
 {% endblock %}
 {% block tour %}{{ {'name': 'my-orders', 'title': 'Your orders', 'steps': [
-  {'sel': '[data-tour=list]', 'title': 'Your orders', 'text': 'Every order with its status and payment. Open one for its steps, print dates, the 3D view of your parts, the chat with the print service and the QM report.'},
-  {'sel': 'a.btn.go[href="/orders/new"]', 'title': 'A new order', 'text': 'Upload parts, choose material, finish and quantity, see the price at once. New to it? The tutorial (Our workflow ▸ Tutorial) shows every setting.'}]}|tojson }}{% endblock %}
+  {'sel': '[data-tour=list]', 'title': 'Current orders', 'text': 'When you can pick each one up. Open an order for its steps, messages and QM report.'},
+  {'sel': '[data-tour=previous]', 'title': 'Previous orders', 'text': 'Order again: the same parts with the same settings on New order.'}]}|tojson }}{% endblock %}

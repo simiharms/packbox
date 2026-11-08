@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Project group requests · backend{% endblock %}
+{% block main %}
+<div class="kicker">Backend</div>
+<h1>Project group requests</h1>
+<p class="muted">Accept: the customer joins the group (a new group is made when none matches). Deny: they get an email. Either is one click.</p>
+{% if requests %}{% include "admin/_requests.html" %}{% else %}<p class="ok-line">✓ No open request.</p>{% endif %}
+{% if done %}<h2>Answered</h2>
+<div class="scroll"><table><thead><tr><th>Customer</th><th>Asked for</th><th>Answer</th><th>Group</th><th>By</th><th>When</th></tr></thead><tbody>
+{% for r in done %}<tr><td>{{ r.user.name }}</td><td>{{ r.name }}{{ ' · ' ~ r.cost_center if r.cost_center }}</td><td>{% if r.status == 'accepted' %}<span class="chip ok">accepted</span>{% else %}<span class="chip bad">denied</span>{% endif %}</td>
+<td>{{ r.result_group.name if r.result_group else '–' }}</td><td>{{ r.decider.name if r.decider else '' }}</td><td>{{ r.decided_at|dt }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+{% endblock %}

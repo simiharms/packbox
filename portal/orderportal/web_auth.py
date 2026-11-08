@@ -336,10 +336,32 @@ def reset(tok: str, c: Ctx = Depends(csrf_ctx), password: str = Form(""), passwo
     return redirect("/login", "Your password was changed - please log in.")
 
 
+def account_page(c, u, code=200, **kw):
+    from .models import GroupRequest
+    reqs = c.db.scalars(select(GroupRequest).where(GroupRequest.user_id == u.id)
+                        .order_by(GroupRequest.id.desc()).limit(10)).all()
+    return render(c, "account.html", code=code, has_password=el.has_password(u), requests=reqs, **kw)
+
+
 @router.get("/account")
 def account(c: Ctx = Depends(get_ctx)):
+    return account_page(c, c.need_user())
+
+
+@router.post("/account/groups/request")
+def group_request(c: Ctx = Depends(csrf_ctx), name: str = Form(""), cost_center: str = Form(""),
+                  note: str = Form("")):
+    """a project group for the customer (v0.6): the print service accepts or denies it"""
     u = c.need_user()
-    return render(c, "account.html", has_password=el.has_password(u))
+    if u.staff:
+        raise HTTPError(400, "Staff accounts need no group.")
+    c.limit("verify", f"grq:{u.id}")
+    try:
+        services.request_group(c.db, u, name, cost_center, note, c.ip)
+    except services.Refused as ex:
+        return account_page(c, u, 400, error=str(ex))
+    c.db.commit()
+    return redirect("/account", "Request sent - we answer by email.")
 
 
 @router.post("/account/name")
@@ -347,7 +369,7 @@ def change_name(c: Ctx = Depends(csrf_ctx), name: str = Form("")):
     u = c.need_user()
     name = " ".join(name.split())[:200]
     if not name:
-        return render(c, "account.html", code=400, error="Please enter your name.", has_password=el.has_password(u))
+        return account_page(c, u, 400, error="Please enter your name.")
     u.name = name
     services.audit(c.db, u, "user.renamed", u.email, c.ip)
     c.db.commit()
@@ -363,7 +385,7 @@ def change_password(c: Ctx = Depends(csrf_ctx), current: str = Form(""), passwor
     err = None if ok else "The current password is wrong."
     err = err or ("The two passwords differ." if password != password2 else sec.password_problem(password, u.email))
     if err:
-        return render(c, "account.html", code=400, error=err, has_password=el.has_password(u))
+        return account_page(c, u, 400, error=err)
     u.password_hash = sec.hash_password(password)
     from .models import Session
     for s in c.db.scalars(select(Session).where(Session.user_id == u.id, Session.id != c.session.id)).all():
@@ -380,7 +402,7 @@ def join(c: Ctx = Depends(csrf_ctx), code: str = Form("")):
     try:
         g = services.join_by_code(c.db, u, code)
     except services.Refused as ex:
-        return render(c, "account.html", code=400, error=str(ex), has_password=el.has_password(u))
+        return account_page(c, u, 400, error=str(ex))
     c.db.commit()
     return redirect("/account", f"You joined {g.name}.")
 

@@ -122,6 +122,7 @@ LIMITS = {
     "upload": (60, 3600), "quote": (120, 60), "webhook": (300, 60), "verify": (20, 3600),
     "code_send": (10, 3600), "code_email": (5, 3600), "code_check": (30, 900),      # login codes (v0.5)
     "guest_upload": (30, 3600), "guest_upload_all": (400, 3600),                   # uploads without an account
+    "client_error": (20, 3600),                                                     # browser error reports (v0.6)
 }
 
 # ---------------------------------------------------------------- upload checks

@@ -18,6 +18,18 @@
 {% for s in order %}<li class="{{ 'done' if loop.index0 < idx or (loop.index0 == idx and s == 'shipped') }}{{ ' now' if loop.index0 == idx and s != 'shipped' }}">{{ {'received':'Received','checked':'Checked','queued':'Accepted','packed':'Planned','printing':'Printing','cooling':'Cooling / unpacking','post_processing':'Post-processing','qm':'Quality check','ready':'Ready','shipped':'Picked up'}[s] }}</li>{% endfor %}
 </ol>
 {%- endmacro %}
+{# the customer's process bar (v0.6): seven plain steps, each with its date where one is known; plan_at: the print day,
+   est: the expected pickup #}
+{% macro customer_steps(o, plan_at=None, est=None) -%}
+{%- set steps = [('Ordered', ['received', 'checked'], o.placed_at), ('Accepted', ['queued'], o.paid_at or o.approved_at),
+                 ('Planned', ['packed'], plan_at), ('Printing', ['printing', 'cooling'], None),
+                 ('Finishing', ['post_processing', 'qm'], None), ('Ready', ['ready'], o.ready_at or est),
+                 ('Picked up', ['shipped'], o.shipped_at)] -%}
+{%- set ns = namespace(idx=-1) -%}{%- for s in steps %}{% if o.status in s[1] %}{% set ns.idx = loop.index0 %}{% endif %}{% endfor -%}
+<ol class="steps cust" aria-label="Order progress">
+{% for label, _, at in steps %}<li class="{{ 'done' if loop.index0 < ns.idx or (loop.index0 == ns.idx and label == 'Picked up') }}{{ ' now' if loop.index0 == ns.idx and label != 'Picked up' }}{{ ' pickup' if label == 'Ready' }}"><span class="sl">{{ label }}</span><span class="st">{{ at|dt('%a %d.%m.') if at else '' }}</span></li>{% endfor %}
+</ol>
+{%- endmacro %}
 {% macro sug_list(rows) %}
 <ul class="sugs">{% for r in rows %}<li class="{{ r.severity }}"><span class="t">{{ r.title }}</span>{% if r.severity == 'block' %} <span class="chip bad">needs a manual check</span>{% endif %}
  — {{ r.what }}<span class="fix">{{ r.fix }}</span><span class="src">{{ r.rule }}{% if r.rule %} · {% endif %}{{ r.source }}{% if r.basis != 'HP' and r.basis not in (r.source or '') %} ({{ r.basis }}){% endif %}</span></li>{% endfor %}</ul>
@@ -81,9 +93,21 @@
 {# what a customer wants to know before uploading (v0.5): example prices, time, privacy #}
 {% macro before_upload(ex, lead, guest=False) -%}
 <ul class="before-upload">
-  <li><b>Price</b> - for example {% for r in ex.rows %}{{ r.name }} ({{ r.dims }}) about {{ ex.currency }} {{ r.price.PA12|chf }} in PA12{{ ' and ' if not loop.last }}{% endfor %}; plus {{ ex.currency }} {{ ex.fee|chf }} per order{{ ', VAT with TWINT' if ex.vat_rate }}.{% if ex.placeholder %} <span class="placeholder-note">Placeholder prices</span>{% endif %}</li>
-  <li><b>Time</b> - usually ready within {{ lead }} days; you get an email when it is printed.</li>
-  <li><b>Private</b> - only the print service sees your files, never other customers{{ '; files you do not order are deleted after 24 hours' if guest }}.</li>
-  <li><b>Not sure?</b> <a href="/tutorial">Try a sample part</a> in the tutorial - nothing is ordered.</li>
+  <li><b>Price</b> - e.g. {{ ex.rows[0].name }} ({{ ex.rows[0].dims }}) about {{ ex.currency }} {{ ex.rows[0].price.PA12|chf }}, plus {{ ex.currency }} {{ ex.fee|chf }} per order.{% if ex.placeholder %} <span class="placeholder-note">Placeholder prices</span>{% endif %}</li>
+  <li><b>Time</b> - usually ready within {{ lead }} days.</li>
+  <li><b>Private</b> - only the print service sees your files{{ '; unordered files are deleted after 24 h' if guest }}.</li>
+  <li><b>Not sure?</b> <a href="/tutorial">Try a sample part</a>.</li>
 </ul>
+{%- endmacro %}
+
+{# what the customer set for a part (v0.6), for the operators: only what differs from the defaults #}
+{% macro customer_settings(it) -%}
+{%- set goals = {'look': 'Look & feel', 'accuracy': 'Dimensional accuracy', 'mechanical': 'Mechanical strength'} -%}
+<span class="csettings">
+{%- if it.goal in goals %}<span class="chip info" title="What matters most to the customer">{{ goals[it.goal] }}</span> {% endif -%}
+{%- if it.holes_critical %}<span class="chip warn">Holes / threads critical</span> {% endif -%}
+{%- if it.grouped %}<span class="chip">Keep copies together</span> {% endif -%}
+{%- if (it.orientation or {}).locked %}<span class="chip warn">🔒 Orientation locked</span> {% endif -%}
+{%- if it.critical_dims %}<span class="chip info" title="{% for d in it.critical_dims %}{{ d.text }} {{ d.nominal }} ± {{ d.tol }} mm{{ '; ' if not loop.last }}{% endfor %}">{{ it.critical_dims|length }} critical dimension{{ 's' if it.critical_dims|length != 1 }}</span> {% endif -%}
+</span>
 {%- endmacro %}

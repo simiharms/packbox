@@ -113,7 +113,6 @@ def main(argv=None):
         pg.click("#clear-all"); time.sleep(0.8)
         pg.goto(f"{B}/workflow"); shot(pg, "02_workflow_3d_overview", full=False, wait=3)
         pg.click("text=6 Cool"); time.sleep(3); shot(pg, "02b_workflow_3d_closeup", full=False, wait=0.3)
-        pg.goto(f"{B}/workload"); shot(pg, "03_workload")
         pg.goto(f"{B}/tutorial"); time.sleep(1.5)
         for _ in range(3):
             pg.click(".tour-tip button.primary"); time.sleep(2.2)
@@ -130,6 +129,14 @@ def main(argv=None):
         if pg.locator("#first-tut").count():
             shot(pg, "06_orders_with_tutorial_offer", full=False)
             pg.click("#first-tut-no"); time.sleep(0.5)
+        shot(pg, "06b_orders_current_previous")                           # v0.6: thumbnails, when, order again
+        # v0.6: a project group request (the operator accepts it below)
+        pg.goto(f"{B}/account")
+        pg.click("#projects details summary")
+        pg.fill("#gr-name", "Alpine Robotics - gripper project"); pg.fill("#gr-ks", "2-222222")
+        pg.fill("#gr-note", "the gripper prototypes")
+        pg.click("#group-request button.primary"); pg.wait_for_selector("text=Request sent")
+        shot(pg, "06c_account_project_request", full=False)
         pg.goto(f"{B}/orders/new")
         pg.set_input_files("#file", [str(REPO / "test" / "rules" / "bracket_holes.stl"),
                                      str(REPO / "test" / "rules" / "plate_150x100x3.stl")])
@@ -158,7 +165,10 @@ def main(argv=None):
         pg.click("#clear-all"); time.sleep(0.8)
         pg.goto(f"{B}{link(pg, '/orders', 'P-2026-00001')}")
         until(lambda: pg.locator(".pv.ready").count() >= 1, 60)
-        shot(pg, "10_order_ready_3d_chat_report", wait=1.5)
+        shot(pg, "10_order_ready_pickup", wait=1.5)
+        pg.click("#open-msgs"); time.sleep(1.2)
+        shot(pg, "10c_order_messages_panel", full=False)
+        pg.click("#msgs-panel [data-close]"); time.sleep(0.3)
         pg.click("#order-again")                                            # v0.5: the same parts and settings
         pg.wait_for_url(re.compile(r"/orders/new$"))
         until(lambda: pg.locator("article.part .stage.ready").count() >= 1, 240)
@@ -179,6 +189,10 @@ def main(argv=None):
         c, pg = ctx()
         login(pg, "operator@print.example.org", "demo-staff-2026!")
         pg.goto(f"{B}/admin"); shot(pg, "13_production_overview")
+        if pg.locator("li.req").count():                                     # v0.6: one click
+            pg.locator("section.needs").screenshot(path=str(out / "13c_project_request_one_click.png")); print("shot 13c")
+            pg.locator("li.req").first.locator("button[value=accept]").click(); pg.wait_for_load_state("networkidle")
+        pg.goto(f"{B}/workload"); shot(pg, "13d_workload_build_units")
         pg.goto(f"{B}/admin?tour=1"); time.sleep(1.5)
         for _ in range(2):
             pg.click(".tour-tip button.primary"); time.sleep(1.5)
@@ -229,6 +243,7 @@ def main(argv=None):
         shot(pg, "19_print_job_done_steps_qm")
         pg.goto(f"{B}{link(pg, '/admin/orders', 'P-2026-00004')}")
         shot(pg, "20_admin_order_steps_history")
+        pg.locator("section.csettings-card").screenshot(path=str(out / "20b_customer_settings.png")); print("shot 20b")
         c.close()
         c, pg = ctx()
         login(pg, "admin@print.example.org", "demo-staff-2026!")

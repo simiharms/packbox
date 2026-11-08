@@ -46,7 +46,11 @@ def workflow_model(c: Ctx = Depends(get_ctx)):
 
 @router.get("/workload")
 def workload_page(c: Ctx = Depends(get_ctx)):
-    return render(c, "workload.html", w=workload.compute(c.db))
+    """the workload (v0.6: for staff only): PA12 and TPU as build unit height"""
+    from . import production
+    c.need_staff()
+    return render(c, "workload.html", w=workload.compute(c.db), units=production.unit_heights(c.db), P=production,
+                  rule=production.worth_rule(c.db))
 
 
 @router.get("/api/next-print")
@@ -58,6 +62,7 @@ def next_print(c: Ctx = Depends(get_ctx)):
 
 @router.get("/api/workload")
 def workload_api(c: Ctx = Depends(get_ctx)):
+    c.need_staff()
     w = workload.compute(c.db)
     return {m: {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in d.items()}
             for m, d in w["materials"].items()}
@@ -65,32 +70,53 @@ def workload_api(c: Ctx = Depends(get_ctx)):
 
 # ------------------------------------------------------------------ orders
 def visible_order(c: Ctx, oid):
+    """the customer's own order (staff: any). v0.6: a group admin opens another member's order only while it waits
+    for their approval - customers never see somebody else's orders"""
     u = c.need_user()
     o = c.db.get(Order, oid)
     if o is None:
         raise HTTPError(404, "Order not found.")
-    if o.user_id == u.id or u.staff or (u.is_group_admin and u.membership.group_id == o.group_id):
+    if o.user_id == u.id or u.staff or (services.can_approve(u, o) and o.payment_status == "awaiting_approval"):
         return o
     raise HTTPError(404, "Order not found.")
 
 
+OPEN_STATES = ("received", "checked", "queued", "packed", "printing", "cooling", "post_processing", "qm", "ready")
+
+
 @router.get("/orders")
 def orders(c: Ctx = Depends(get_ctx)):
+    """the customer's own orders: the current ones, then the previous ones (to order again)"""
     u = c.need_user()
-    q = select(Order).where(Order.user_id == u.id)
-    if u.is_group_admin:
-        q = select(Order).where(or_(Order.user_id == u.id, Order.group_id == u.membership.group_id))
-    rows = c.db.scalars(q.order_by(Order.id.desc())).all()
-    return render(c, "orders.html", orders=rows)
+    rows = c.db.scalars(select(Order).where(Order.user_id == u.id).order_by(Order.id.desc())).all()
+    from . import production
+    return render(c, "orders.html", current=[o for o in rows if o.status in OPEN_STATES],
+                  previous=[o for o in rows if o.status not in OPEN_STATES], P=production,
+                  when={o.id: production.when_text(c.db, o) for o in rows})
+
+
+THUMB_NONE = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="8" '
+              'fill="#1b2840"/><path d="M18 42l14-20 14 20z" fill="#3c4d6b"/></svg>')
+
+
+@router.get("/orders/{oid}/thumb")
+def order_thumb(oid: int, c: Ctx = Depends(get_ctx)):
+    """a small picture of the order's first part (v0.6): the analysis' picture of it in its material"""
+    o = visible_order(c, oid)
+    it = o.items[0] if o.items else None
+    img = (((it.analysis or {}).get("materials") or {}).get(it.material) or {}).get("image") if it else None
+    f = c.portal.cfg.data_dir / "uploads" / img if img and "/" not in img and "\\" not in img else None
+    head = {"Cache-Control": "private, max-age=86400"}
+    if f is None or not f.exists():
+        return Response(THUMB_NONE, media_type="image/svg+xml", headers=head)
+    return FileResponse(f, media_type="image/png", headers=head)
 
 
 @router.get("/reports")
 def reports(c: Ctx = Depends(get_ctx)):
     u = c.need_user()
-    q = select(Order).where(Order.user_id == u.id)
-    if u.is_group_admin:
-        q = select(Order).where(or_(Order.user_id == u.id, Order.group_id == u.membership.group_id))
-    rows = [o for o in c.db.scalars(q.order_by(Order.id.desc())).all() if o.report_path]
+    rows = [o for o in c.db.scalars(select(Order).where(Order.user_id == u.id).order_by(Order.id.desc())).all()
+            if o.report_path]
     return render(c, "reports.html", orders=rows)
 
 
@@ -407,6 +433,26 @@ def costcenter_check(number: str = "", c: Ctx = Depends(get_ctx)):
     return {"ok": True, "number": cc.number, "name": cc.name, "unit": cc.unit}
 
 
+@router.post("/api/client-error")
+async def client_error(request: Request, c: Ctx = Depends(csrf_ctx)):
+    """a script error or a failed upload in a visitor's browser (portal.js): into the audit log, with the browser"""
+    c.limit("client_error")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    cut = lambda k, n=300: str(body.get(k) or "")[:n]
+    services.audit(c.db, c.user, "browser.error", cut("page", 200), c.ip, kind=cut("kind", 20), message=cut("message", 500),
+                   source=cut("source", 200), file=cut("file", 80), size=cut("size", 20), type=cut("type", 60),
+                   browser=(request.headers.get("user-agent") or "")[:200])
+    c.db.commit()
+    import logging
+    logging.getLogger("portal.browser").warning("%s on %s: %s (%s)", cut("kind", 20), cut("page", 200),
+                                                cut("message", 300), (request.headers.get("user-agent") or "")[:120])
+    return {"ok": True}
+
+
 @router.post("/api/guest/code")
 async def guest_code(request: Request, c: Ctx = Depends(csrf_ctx)):
     """a guest's checkout: the code to their ETH address (the same answer whether an account exists or not)"""
@@ -478,6 +524,7 @@ async def place(request: Request, c: Ctx = Depends(csrf_ctx)):
     u = c.user
     try:
         o = services.place_order(c.db, u, lines, desired, str(body.get("comment") or ""), c.ip,
+                                 group_id=int(body["group_id"]) if str(body.get("group_id") or "").isdigit() else None,
                                  payment_method=str(body.get("payment_method") or "") or None,
                                  cost_center=str(body.get("cost_center") or "")[:40] or None, cfg=c.portal.cfg)
     except services.Refused as ex:
@@ -497,9 +544,14 @@ def order_page(oid: int, c: Ctx = Depends(get_ctx)):
     jobs = production.order_jobs(o)
     ready = [production.ready_estimate(c.db, b) for b, _ in jobs if b.status in ("planned", "printing", "cooling",
                                                                                  "post_processing", "qm")]
+    seen = [m for m in o.messages if not m.internal]
+    unread = sum(1 for m in seen if not m.read_by_customer and m.author_id != c.user.id) if o.user_id == c.user.id else 0
+    plan_at = min((b.planned_start for b, _ in jobs if b.status == "planned" and b.planned_start), default=None)
     return render(c, "order.html", o=o, events=events, can_approve=services.can_approve(c.user, o),
                   matrix=catalog.get(c.db, "finish_matrix"), P=production, jobs=jobs,
-                  ready_est=max([r for r in ready if r is not None], default=None))
+                  ready_est=max([r for r in ready if r is not None], default=None), plan_at=plan_at,
+                  when=production.when_text(c.db, o), pickup=catalog.get(c.db, "pickup"),
+                  n_msgs=len(seen), unread=unread)
 
 
 # what the customer's order history lists (the backend shows everything)
@@ -707,8 +759,8 @@ def approvals(c: Ctx = Depends(get_ctx)):
     rows = c.db.scalars(select(Order).where(Order.group_id == u.membership.group_id,
                                             Order.payment_status == "awaiting_approval",
                                             Order.status.notin_(("rejected", "cancelled"))).order_by(Order.id)).all()
-    done = c.db.scalars(select(Order).where(Order.group_id == u.membership.group_id,
-                                            Order.payment_status.in_(("approved", "rejected")))
+    done = c.db.scalars(select(Order).where(Order.group_id == u.membership.group_id, Order.approved_by == u.id,
+                                            Order.user_id != u.id)                   # what this admin approved
                         .order_by(Order.id.desc()).limit(20)).all()
     return render(c, "approvals.html", orders=rows, done=done)
 

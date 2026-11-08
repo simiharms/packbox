@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, fill_meter %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, fill_meter, customer_settings %}
 {% block title %}knapsack · backend{% endblock %}
 {% block main %}
 <div class="row headrow"><div><div class="kicker">Backend</div><h1>knapsack</h1></div>
@@ -48,7 +48,7 @@
 {% set u = P.urgency(o) %}<tr data-vol="{{ it.volume_cm3 }}" data-due="{{ ((o.due_date - now()).total_seconds() / 86400)|round(2) }}" class="{{ 'due-row' if u }}">
 <td><input type="checkbox" name="sel" value="{{ it.id }}" id="k{{ it.id }}" aria-label="tick {{ it.part_id }}"></td>
 <td><label for="k{{ it.id }}" class="pname"><b class="mono">{{ it.part_id }}</b> {{ it.name|truncate(34) }}</label>
-{% if (it.orientation or {}).locked %}<span class="chip warn">🔒 locked</span>{% endif %}{% if it.grouped %} <span class="chip">keep together</span>{% endif %}
+{{ customer_settings(it) }}
 {% if held.get(it.id) %}<br><small class="ok-line">✓ in knapsack: {{ held[it.id].qty }} cop{{ 'y' if held[it.id].qty == 1 else 'ies' }}{% if (it.steps or {}).knapsack %} · pulled {{ it.steps.knapsack|stamp }}{% endif %}</small>
 {% elif (it.steps or {}).knapsack %}<br><small class="muted">pulled into knapsack {{ it.steps.knapsack|stamp }}</small>{% endif %}</td>
 <td>{{ it.finishes|join(' + ')|replace('vapor_smoothing','smoothed')|replace('dyeing','dyed') or '–' }}</td>

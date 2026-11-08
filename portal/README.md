@@ -1,15 +1,16 @@
 # knapsack order portal
 
-**Version 0.5** (2026-10-24): **easier for customers, and the operators' order history.** Customers **log in
-with a code** sent to their ETH address - no password, no separate registration (the code makes the account).
-**Guests upload and order with TWINT without an account**: the order code from the email confirms their address at
-the checkout, and they are logged in to pay; a Kostenstelle needs a login. The home page has **one way in** (a drop
-zone: the price in seconds), with **help before the upload** (exporting from CAD programs, example prices, time,
-privacy, a sample part); the part card is simpler (the orientation folded away, plain words, one tip, upload
-progress); **Order again** and **Email this quote**; **Admin ▸ Funnel** counts where customers stop. The backend's
-**Orders** filter the open orders and the history together by **period, material, customer and group**, with a
-**CSV export**. See [SPEC.md, section 19](SPEC.md#19-version-05--easier-for-customers-the-operators-history-2026-10-24).
+**Version 0.6** (2026-11-08): the owner's review of v0.5. Customers see **only their own orders**, with **less
+text**. They **request project groups** - an operator accepts or denies with **one click** on Production - and pick
+the project group when they order. **Your orders** shows current and previous orders with a **picture of the first
+part** and **Order again**; the order page leads with **when and where to pick up**, a plain process bar with dates, and
+the print service's **messages in a panel** that opens by itself when something new came. The **workload** is an
+internal page: PA12 and TPU as **build unit height**. Operators see **the customer's settings** per part. Uploads are
+hardened for Safari (file filter, drop anywhere) and **browser errors are recorded** in the audit log. See
+[SPEC.md, section 20](SPEC.md#20-version-06--the-owners-review-of-v05-2026-11-08).
 
+Version 0.5 (2026-10-24): login with a code, guests order with TWINT, the first screen, Order again, the funnel, the
+operators' history filters and CSV ([section 19](SPEC.md#19-version-05--easier-for-customers-the-operators-history-2026-10-24)).
 Version 0.4 (2026-10-21): knapsack 5 under the operator's control (the backend's knapsack page pulls the waiting
 orders you choose into knapsack's own app; the portal never packs by itself), the worth-it rule (half the build
 height at 5 % packing density, 1025 cm³), the 7-day deadline with the flag 2 days before, the QM report's picture of
@@ -91,12 +92,13 @@ are found there. The data folder is `portal/data`; delete it to start over.
     a Kostenstelle (checked live). *Remove all* clears the list. `/upload` leads here.
   * **Design check** (also without an account): the full design feedback, without ordering; *Order these parts*
     moves them to New order.
-  * **Orders:** the steps, payment, the print date(s) and the expected pickup date, the parts in 3D, chat with the
-    print service, QM report, **Order again** (the same parts with their settings on New order).
+  * **Your orders:** current (when to pick up) and previous orders, each with a picture of its first part; *Order
+    again* on previous ones. An order: when and where to pick up, the steps with their dates, payment, the parts in 3D,
+    ✉ Messages (a panel; it opens by itself for a new message), the QM report, Order again; only one's own orders.
   * **QM reports**, and **Approvals** (only for groups in group-admin mode).
-  * **Workload:** waiting parts, print jobs and estimated lead time per material.
   * **Our workflow ▸ Production site tour (3D)** and **▸ Tutorial: how to order** (also on the home page).
-  * The account page, and the **countdown to the next print** in the menu.
+  * **Account:** name, project groups (*Request a project group*: the print service accepts or denies), the optional
+    password; the **countdown to the next print** in the menu.
   * **? Tour of this page** on the home page, Orders, an order, New order and the Design check.
 * Backend (`/admin`), the bar under the menu:
   * Every page has **? Tour of this page**; the tours of Production, Orders, Plan print, knapsack and Print jobs lead
@@ -121,6 +123,9 @@ are found there. The data folder is `portal/data`; delete it to start over.
     half the build height at 5 % packing density, the used height, the packing density), the parts that fit
     become the print job with its print date, the others wait or go into the next print job (their customers get an
     email with that date); knapsack's 3MF (for HP SmartStream) and its report are saved with the job.
+  * **Workload** (v0.6, staff only): PA12 and TPU each as a build unit filled to the height of the waiting parts at
+    5 % packing density, the worth-it line, the planned print jobs with their height.
+  * **Project group requests:** on Production (*Needs you*) and under `/admin/requests` - Accept / Deny, one click.
   * **Print jobs:** in progress and history. A job's page: knapsack's layout (3MF, report, verdict) when it came from
     knapsack, the steps with who and when, one button for the next step with what to do, undo, the print date,
     *Did not fit → Move to the next print job*, the finishing steps, QM with the measurement plan, notes.
@@ -246,7 +251,7 @@ Notes:
 ## Tests
 
 ```
-python -m pytest portal/tests --ignore=portal/tests/e2e   # unit, API, security, v0.2 - v0.5 features, real knapsack (~4 min)
+python -m pytest portal/tests --ignore=portal/tests/e2e   # unit, API, security, v0.2 - v0.6 features, real knapsack (~4 min)
 python -m pytest portal/tests/e2e             # the browser flow, layout check, tutorial, uploads, tours, knapsack page, guests (~12 min)
 PORTAL_RATE_LIMITS=0 python portal/run_portal.py --no-browser &
 python portal/tools/screenshots.py            # screenshots of the running portal with the demo data
@@ -297,6 +302,13 @@ python portal/tools/screenshots.py            # screenshots of the running porta
   first order; *Order again* with the settings; the funnel counts; the history's filters combined and the CSV export
   (no formulas, customers cannot export). In Chromium, at desktop and phone width: a guest drops a part on the home
   page and orders it with TWINT.
+* v0.6: only one's own orders (a group admin: only what waits for their approval; no email copy); project group
+  requests (matched by Kostenstelle or name, accept / deny once, a new group made, the customer's emails, ordering on
+  the project with its Kostenstelle, a wrong project refused); current / previous orders and thumbnails; the order
+  page's pickup box and messages panel; the workload's build unit heights and staff-only access; the customer's
+  settings on the backend's order page and Plan print; browser error reports. In Chromium: a file dropped beside the
+  zone is uploaded, a project request accepted with one click and used for an order, a new message opens with the
+  order, the thumbnails load, the workload's build units.
 * knapsack's learning data: the portal process never reads or writes it (a test fails if it would, or if it would
   pack). knapsack's own app keeps its learning data as in knapsack 5.
 * knapsack itself is unchanged, and its unit tests and testbench stay green.

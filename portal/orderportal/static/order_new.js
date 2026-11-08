@@ -4,12 +4,12 @@
 //    payment (TWINT or a Kostenstelle checked against ETH's list), place the order;
 //  - check mode (/design-check): the full design feedback of the rule book (HP's recommendations), no prices - a playground.
 // Every text from the server or the user goes through textContent (no HTML injection).
-import { api, uploadWithProgress } from './portal.js';
+import { api, report, uploadWithProgress } from './portal.js';
 import { finishBar, stillView } from './part_common.js';
 
 // the 3D view is optional: the module (three.js) loads in the background; a card shows its part's picture when the
 // browser cannot show 3D or the module fails - ordering never depends on it
-const view3d = import('./part_view.js').catch((e) => { console.warn('3D view not loaded, showing pictures:', e); return null; });
+const view3d = import('./part_view.js').catch((e) => { console.warn('3D view not loaded, showing pictures:', e); report('3d', e.message); return null; });
 // a viewer that exists at once and forwards calls to the real one when it is mounted
 function lazyViewer(promise) {
   let real = null; const queue = [];
@@ -61,6 +61,7 @@ async function uploadFile(f) {
     card.remove();
     track(d);
   } catch (e) {
+    report('upload', e.message, { file: f.name.slice(-80), size: f.size, type: f.type });
     card.querySelector('.body').replaceChildren(el('h3', { text: f.name }), el('div', { class: 'note bad', text: `Not uploaded: ${e.message}` }));
     setTimeout(() => card.remove(), 12000);
   }
@@ -88,7 +89,7 @@ function render(u) {
     box.replaceChildren(el('div', { class: 'part' }, el('div', { class: 'pic' }, el('span', { class: 'muted', text: u.status === 'failed' ? '✕' : '…' })),
       el('div', { class: 'body' }, el('div', { class: 'head' }, el('h3', { text: u.name }), removeBtn(u)),
         u.status === 'failed' ? el('div', { class: 'note bad', text: u.error || 'The file could not be read.' })
-          : el('div', {}, el('p', { class: 'muted', text: 'Reading the part (size, walls, holes, print orientation)… a few seconds per part.' }), el('progress', {})))));
+          : el('div', {}, el('p', { class: 'muted', text: 'Reading the part…' }), el('progress', {})))));
     return;
   }
   if (box.dataset.done) return;
@@ -171,9 +172,9 @@ function orientTools(u, p, i, key, s, onChange) {
     const locked = !!s.orientation?.locked;
     lockBtn.replaceChildren(lockIcon(locked), document.createTextNode(locked ? ' Orientation locked' : ' Lock this orientation'));
     lockBtn.classList.toggle('primary', locked); lockBtn.setAttribute('aria-pressed', String(locked));
-    note.textContent = locked ? 'This side stays up in the build (we may still turn the part about the vertical axis to fit it).'
-      : s.custom ? 'Not locked yet - lock it, or we print the part in the rule book\'s orientation.'
-        : 'Shown in the print orientation our rule book picks. Turn it and lock it if you need another one.';
+    note.textContent = locked ? 'This side stays up in the build.'
+      : s.custom ? 'Lock it to keep this orientation.'
+        : 'Our rule book picked this orientation. Turn and lock it to change it.';
   }
   const turn = (ax) => () => { if (s.orientation?.locked) return; v().turn(ax, 90); };
   const tools = el('div', { class: 'orient', role: 'group', 'aria-label': 'Print orientation', 'data-tour': 'orient' },
@@ -309,8 +310,8 @@ function orderCard(u, p, i) {
     // one tip at a glance (the most important one); the rest folded
     const tip = rows.length ? el('p', { class: 'tip-line' }, el('b', { text: 'Tip: ' }), rows[0].fix || rows[0].title) : null;
     issues.replaceChildren(...(verdict ? [el('p', { class: 'muted orient-verdict', text: `Your orientation: ${verdict}` })] : []), ...(tip ? [tip] : []), rows.length ? el('details', { class: 'sug issues' },
-      el('summary', { text: `${rows.length} possible issue${rows.length > 1 ? 's' : ''} in print - how to avoid ${rows.length > 1 ? 'them' : 'it'}` }), sugList(rows, false),
-      el('p', { class: 'muted' }, el('small', {}, 'Optional reading - we print the part as uploaded. More detail: ', el('a', { href: '/design-check', text: 'Design check' }), '.')))
+      el('summary', { text: `${rows.length} possible issue${rows.length > 1 ? 's' : ''}` }), sugList(rows, false),
+      el('p', { class: 'muted' }, el('small', {}, 'We print the part as uploaded. Details: ', el('a', { href: '/design-check', text: 'Design check' }), '.')))
       : el('p', { class: 'ok-line', text: '✓ No issue expected for this material and finish.' }));
   }
   fixFinishes(); refreshIssues();
@@ -330,7 +331,7 @@ function orderCard(u, p, i) {
       el('div', { class: 'opts' },
         el('div', {}, el('label', { for: `g-${key}`, text: 'What matters most' }), goal),
         el('div', {}, el('label', { class: 'check' }, holes, ' Holes / threads critical'), el('label', { class: 'check' }, grouped, ' Keep copies together'))),
-      el('p', { class: 'muted' }, el('small', { text: 'Critical dimensions: we measure them after printing and put the values in your QM report.' })),
+      el('p', { class: 'muted' }, el('small', { text: 'Critical dimensions are measured and go into your QM report.' })),
       dimsBox, el('button', { type: 'button', class: 'small', text: '+ critical dimension', onclick: () => dimRow() })),
     issues));
   return card;
@@ -348,6 +349,15 @@ function syncPay() {
   if (f) f.hidden = !k;
   scheduleQuote();
 }
+// the project group (v0.6, when the customer has more than one): its payment and its Kostenstelle
+const projectSel = document.getElementById('project');
+if (projectSel) projectSel.addEventListener('change', () => {
+  const o = projectSel.selectedOptions[0];
+  const r = document.querySelector(`input[name=pm][value="${o.dataset.pm === 'kostenstelle' ? 'kostenstelle' : 'twint'}"]`);
+  if (r) r.checked = true;
+  if (ksIn && o.dataset.ks) ksIn.value = o.dataset.ks;
+  syncPay(); if (payment() === 'kostenstelle' && ksIn && ksIn.value.trim()) ksIn.dispatchEvent(new Event('input'));
+});
 document.querySelectorAll('input[name=pm]').forEach((r) => r.addEventListener('change', () => {
   syncPay(); if (payment() === 'kostenstelle' && ksIn && ksIn.value.trim()) ksIn.dispatchEvent(new Event('input'));
 }));
@@ -422,7 +432,8 @@ if (placeBtn) placeBtn.addEventListener('click', async () => {
   try {
     const r = await api('/api/orders', { json: { lines: activeLines(), payment_method: payment(), cost_center: ksIn ? ksIn.value : '',
       desired_date: document.getElementById('desired').value || null, comment: document.getElementById('comment').value,
-      guest: GUEST ? { email: gEmail.value, name: gName.value, code: gCode.value } : undefined } });
+      guest: GUEST ? { email: gEmail.value, name: gName.value, code: gCode.value } : undefined,
+      group_id: projectSel ? projectSel.value : null } });
     location.href = r.url;
   } catch (e) { errEl.textContent = e.message; errEl.hidden = false; placeBtn.disabled = false; }
 });
@@ -501,9 +512,11 @@ if (toOrder) toOrder.addEventListener('click', async () => {
   try { await api('/api/uploads/to-order', { method: 'POST' }); } catch (e) { /* the order page is empty then */ }
   location.href = '/orders/new';
 });
-drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
-drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (MODE !== 'tutorial') take(e.dataTransfer.files); });
+// files dropped anywhere on the page count (a drop beside the zone would make the browser open the file instead)
+const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
+for (const t of ['dragenter', 'dragover']) window.addEventListener(t, (e) => { if (hasFiles(e)) { e.preventDefault(); drop.classList.add('over'); } });
+window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) drop.classList.remove('over'); });
+window.addEventListener('drop', (e) => { if (!hasFiles(e)) return; e.preventDefault(); drop.classList.remove('over'); if (MODE !== 'tutorial') take(e.dataTransfer.files); });
 drop.addEventListener('keydown', (e) => { if (MODE !== 'tutorial' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); input.click(); } });
 input.addEventListener('change', () => { take(input.files); input.value = ''; });
 for (const id of data.uploads || []) poll(id);

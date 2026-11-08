@@ -1,24 +1,35 @@
 {% extends "base.html" %}
-{% block title %}Workload{% endblock %}
+{% block title %}Workload · backend{% endblock %}
 {% block main %}
-<h1>Current workload</h1>
-<p class="lead">Computed from the real waiting list: parts waiting for print, print jobs planned and in progress, and when a part ordered now would be ready. We print a build once it is worth it: when its parts fill {{ w.worth_rule }} ({{ w.worth_cm3 }} cm³ of parts).</p>
-<p><span class="placeholder-note">Estimates use placeholder durations until the print service has measured its own.</span></p>
-<div class="grid2">
-{% for m, d in w.materials.items() %}
-<div class="card">
-  <div class="kicker">{{ m }}</div>
-  <h2>{{ d.lead_time_workdays }} working day{{ 's' if d.lead_time_workdays != 1 }} <small class="muted">estimated lead time</small></h2>
-  <div class="tiles">
-    <div class="tile"><div class="k">Parts waiting</div><div class="v">{{ d.queued_copies }}</div><div class="s">{{ '%.0f'|format(d.queued_volume_cm3) }} cm³</div></div>
-    <div class="tile"><div class="k">Towards the next print</div><div class="v">{{ '%.0f'|format([d.fill_share * 100, 999]|min) }} %</div><div class="s">of {{ w.worth_cm3 }} cm³ - worth printing at 100 %</div></div>
-    <div class="tile"><div class="k">Builds planned</div><div class="v">{{ d.builds_planned + d.builds_queue }}</div><div class="s">{{ d.builds_running }} in progress</div></div>
+<div class="kicker">Backend</div>
+<h1>Workload</h1>
+<p class="muted">How high the parts fill the build unit at {{ '%g'|format((units.values()|first).density * 100) }} % packing density. Worth printing at the line: {{ rule }}.</p>
+<div class="units">
+{% for m, d in units.items() %}{% set Z = d.box_h %}{% set fill = [d.rest_mm if d.full_units == 0 else Z, Z]|min %}
+<section class="card unit-card" aria-labelledby="u-{{ m }}">
+  <h2 id="u-{{ m }}">{{ m }}{% if d.waiting_mm >= d.worth_mm %} <span class="chip ok">worth printing</span>{% endif %}{% if d.urgent %} <span class="chip warn">print now: {{ d.urgent|length }} due</span>{% endif %}</h2>
+  <div class="unit-row">
+    <svg class="unit" viewBox="0 0 150 410" role="img" aria-label="{{ m }}: the waiting parts fill {{ d.waiting_mm|round|int }} of {{ Z|int }} mm">
+      <rect class="u-box" x="10" y="10" width="100" height="{{ Z }}"/>
+      {% if fill > 0 %}<rect class="u-fill{{ ' worth' if d.waiting_mm >= d.worth_mm }}" x="10" y="{{ 10 + Z - fill }}" width="100" height="{{ fill }}"/>{% endif %}
+      <line class="u-worth" x1="4" x2="116" y1="{{ 10 + Z - d.worth_mm }}" y2="{{ 10 + Z - d.worth_mm }}"/>
+      <text class="u-lbl" x="120" y="{{ 14 + Z - d.worth_mm }}">{{ d.worth_mm|int }}</text>
+      <text class="u-lbl" x="120" y="18">{{ Z|int }}</text><text class="u-lbl" x="120" y="{{ 14 + Z }}">0 mm</text>
+      {% if d.full_units %}<text class="u-big" x="60" y="200" text-anchor="middle">{{ d.full_units }} full + {{ d.rest_mm|int }} mm</text>{% endif %}
+    </svg>
+    <div class="unit-facts">
+      <div class="u-h"><b>{{ d.waiting_mm|round|int }} mm</b> <span class="muted">of {{ Z|int }} mm</span></div>
+      <p>{% if d.parts %}{{ d.parts }} parts waiting · {{ d.orders }} order{{ 's' if d.orders != 1 }} · {{ '%.0f'|format(d.waiting_cm3) }} cm³{% else %}No {{ m }} part waits.{% endif %}</p>
+      {% if d.waiting_mm < d.worth_mm %}<p class="muted">{{ (d.worth_mm - d.waiting_mm)|round|int }} mm to go until it is worth printing.</p>{% endif %}
+      {% if d.urgent %}<p class="warn-line">⚑ Due within 2 days: {{ d.urgent|join(', ') }}</p>{% endif %}
+      <p><a class="btn small {{ 'go' if d.waiting_mm >= d.worth_mm or d.urgent }}" href="/admin/knapsack#ks-{{ m }}">knapsack ›</a> <a class="btn small" href="/admin/plan#{{ m }}">Plan print ›</a></p>
+      {% if d.jobs %}<table class="u-jobs"><thead><tr><th>Print job</th><th>State</th><th>Print day</th><th class="num">Height</th></tr></thead><tbody>
+      {% for j in d.jobs %}<tr><td><a href="/admin/builds/{{ j.b.id }}">{{ j.b.number }}</a></td><td>{{ BUILD[j.b.status] }}</td><td>{{ P.fmt_day(j.b.planned_start) if j.b.planned_start else '–' }}</td><td class="num">{{ '' if j.measured else '≈ ' }}{{ j.height|round|int }} mm</td></tr>{% endfor %}
+      </tbody></table>{% endif %}
+      <p class="muted"><small>Estimated lead time for a new order: {{ w.materials[m].lead_time_workdays }} working days.</small></p>
+    </div>
   </div>
-  <label for="fill-{{ m }}">Waiting parts towards a build worth printing</label>
-  <meter id="fill-{{ m }}" min="0" max="1" low="0.5" high="0.9" optimum="1" value="{{ [d.fill_share, 1]|min }}">{{ '%.0f'|format(d.fill_share * 100) }} %</meter>
-  <p class="muted"><small>Load: {{ d.load }} · ready about {{ d.estimate_ready|d }} for an order placed now{% if d.earliest_due %} · earliest due date in the queue {{ d.earliest_due|d }}{% endif %}.</small></p>
-</div>
+</section>
 {% endfor %}
 </div>
-<p class="muted"><small>Computed {{ w.computed_at|dt }}. One HP Jet Fusion 5600 prints both materials; PA12 uses two build units and one processing station, TPU one build unit and its own station.</small></p>
 {% endblock %}

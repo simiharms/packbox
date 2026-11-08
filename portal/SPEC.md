@@ -1,5 +1,12 @@
 # knapsack order portal — specification
 
+> **Version 0.6 (2026-11-08)** follows the owner's review of v0.5 (section 20, which **overrides** the sections it
+> names): customers see only their own orders and less text, request additional project groups that an operator
+> accepts or denies with one click, see their current and previous orders with a picture and *Order again*, read when
+> and where to pick up at a glance, get the print service's messages in a panel that opens with the order; the
+> workload is an internal page with PA12 and TPU as build unit height; operators see the customer's settings per part;
+> uploads are hardened for Safari and browser errors are recorded.
+>
 > **Version 0.5 (2026-10-24)** makes ordering easier for customers and gives the operators the order history
 > (section 19, which **overrides** the sections it names): login with a code by email instead of a password, guests
 > who upload and order with TWINT without an account, a first screen with one way in, help before the upload, a
@@ -543,4 +550,47 @@ Decisions of v0.5 the owner can overrule:
 43. The funnel counts page views and events per day, without names or addresses (no tracking cookie).
 44. The history's period: open orders by their placing date, finished orders by their finish date; 50 rows unless
     *Show all*; the CSV has the gross and net totals of the order as quoted.
+
+## 20. Version 0.6 — the owner's review of v0.5 (2026-11-08)
+
+The owner's requests: "for the customer side less text more readability (they shouldnt see somebody else's orders if
+thats still the case. (2) The customer should be able to request an additional project group which the operator then
+can (with one click) accept or deny with one click. (3) the customer should also see his previous orders and should be
+able to 'order again'. (5) I like the process bar that shows at which stage a specific order is currently at but it
+should be more readable when to pick up and the feedback should be a popup or something attached or something that
+opens up after opening the order. also orders should have a small picture of the first part. The workload should be
+shown as build unit height for both pa12 and tpu separately. The layout of 'workload' should be simpler and only for
+the operators (internal view). the loading of parts into the website didnt work in v5. The operator should also see
+what advanced settings / constraints the customer used on a specific part/order." (A phone version: not for now.)
+
+| # | request | what the portal does (v0.6) | where |
+|---|---|---|---|
+| 1a | Nobody else's orders | It was still the case for **group admins**: they saw their group's orders under Orders and QM reports, could open them, and got a copy of the "ready" email of Kostenstelle orders. Now **Orders, QM reports and the order pages show only the customer's own orders**. A group admin opens another member's order only **while it waits for their approval** (Approvals); the Approvals page lists what they approved themselves; no email copies. Staff see everything as before | `web_customer.visible_order`, `orders`, `reports`, `approvals`, `services.email_text` |
+| 1b | Less text, more readable | The customer pages say less: the home page (one line under the title, four short steps), New order (no intro, a one-line guest note, short payment labels, "usually ready within 7 days"), the part card (short orientation notes, "N possible issues", one tip), the Design check, login and sign-up, Account (three short cards), QM reports, the chat | the customer templates, `order_new.js` |
+| 2 | An additional project group, one click for the operator | **Account ▸ Project groups** lists the customer's groups and **Request a project group** (project or group name, Kostenstelle optional, a note). The request is matched to an existing group (by Kostenstelle, else by name). Operators see open requests on **Production** (*Needs you*) and under **/admin/requests**: who, what, whether the Kostenstelle is in ETH's list, "joins <group>" or "a new group is made" - and **Accept** / **Deny**, one click each. Accept adds the customer to the group (the main group if they had none, else an additional project group; a new group is made from the request when none matches: Kostenstelle → ETH group paid by Kostenstelle, else a startup paying TWINT; no group-admin approval since the group has no admin). The customer gets an email either way. With more than one group, **New order** asks for the **project group**: it sets the payment and the Kostenstelle, and the order belongs to that group (approval by its admins, its accounting) | `models.ProjectAccess`, `models.GroupRequest`, `services.request_group` / `decide_request` / `order_group`, `web_admin.requests_page` / `request_decide`, `admin/_requests.html`, `account.html` |
+| 3 | Previous orders, order again | **Your orders** shows **Current** (with when to pick up) and **Previous** (picked up, cancelled, rejected), each with a small picture; previous orders have **Order again** in the row (the parts and their settings come back on New order, v0.5) | `orders.html` |
+| 5a | When to pick up, readable | The order page leads with a box: **Ready for pickup** with the place and the hours (green), or **Ready around Tue 27.10.** with the place, or **Pay CHF … with TWINT to start** (the pay button), *Waiting for your group admin's approval*, *Picked up …*. The process bar has seven plain steps (Ordered, Accepted, Planned, Printing, Finishing, Ready, Picked up) with their dates - the print day under *Planned*, the expected pickup under *Ready* | `order.html`, `macros.customer_steps`, `production.when_text` / `ready_when` |
+| 5b | The feedback opens with the order | The print service's messages are in a **panel** (✉ Messages, with their number) that **opens by itself when there is a new message** for the customer; the QM report is a button in the order's head; the history is folded | `order.html`, `order_page.js` |
+| 5c | A small picture of the first part | Every order has a thumbnail (the analysis' picture of its first part in its material) on the customer's list and order page and on the backend's order list and order page | `/orders/{id}/thumb` |
+| 6 | The workload as build unit height, simpler, internal | **Workload** is a backend page (customers: no menu entry, the countdown is no link, the page and its API need a staff login). Per material a **build unit** (380 mm) filled to the height the waiting parts take at 5 % packing density, the worth-it line at 190 mm ("N mm to go"), "1 full + … mm" beyond one unit, the due orders, the planned and running print jobs with their height (measured, or ≈ from their parts), the lead time estimate | `production.unit_heights`, `workload.html` |
+| 7 | Uploads did not work | Not reproduced here: uploads work in Chromium as a customer and as a guest, also on a database made by v0.4 and opened by v0.5. On a Mac (Safari) three things could stop them and are fixed: the file picker's filter now names the types by extension **and** media type (Safari can grey out STEP / STL / 3MF files filtered by extension alone); a file dropped **anywhere** on New order, the Design check or the home page is uploaded (a drop beside the zone made the browser open the file instead); and every failed upload or script error in a visitor's browser is **recorded in the audit log** (`browser.error`: page, message, file name and size, browser) - so the next failure shows its reason | `templates`, `order_new.js`, `home.js`, `portal.report`, `/api/client-error` |
+| 8 | The customer's settings for the operator | The backend's order page has **The customer's settings**: per part material and finish, quantity, what matters most, holes / threads critical, keep copies together, the locked orientation, the critical dimensions with their values; the desired date, the comment and the project group. Plan print and knapsack show the same per part as labels (only what differs from the defaults) | `admin/order.html`, `macros.customer_settings`, `admin/plan.html`, `admin/knapsack.html` |
+
+Data model: new tables `project_access` (user, group, by, when) and `group_requests` (user, name, Kostenstelle,
+note, matched group, status, result group, decided by / at). `User.groups` = the main group (membership) and the
+project groups; `User.admin_of(group)`.
+
+Decisions of v0.6 the owner can overrule:
+
+45. Group admins see another member's order only while it waits for their approval; no email copies to them.
+46. A request matches an existing group by its Kostenstelle (separators ignored), else by its exact name; accepting
+    makes a new group otherwise (no group admin, no approval step: the Kostenstelle registry check applies at
+    ordering). At most 5 open requests per customer. Operators and admins decide.
+47. Only the main group can make a customer a group admin; project groups are plain memberships.
+48. The thumbnail is the analysis' picture of the first part (print orientation, risk faces coloured lightly).
+49. The messages panel opens by itself only for messages the customer has not read; reading them in the panel marks
+    them read.
+50. The workload's heights use the worth-it density (5 %); print jobs without a measured height show an estimate
+    from their parts' volume.
+51. Browser errors: at most 5 reports per page view and 20 per hour per network address go to the audit log.
 

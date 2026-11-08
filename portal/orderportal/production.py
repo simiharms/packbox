@@ -205,6 +205,58 @@ def ready_estimate(db, b):
     return t
 
 
+def unit_heights(db):
+    """the workload as build unit height (v0.6), per material: how high the waiting parts and each print job fill the
+    build unit at the worth-it packing density (5 %); worth printing at half the height (190 of 380 mm)"""
+    pk = catalog.get(db, "packing")
+    X, Y, Z = (float(v) for v in pk["box"])
+    dens = float(pk["worth_density"])
+    per_mm = X * Y * dens / 1000.0                       # cm³ of parts per mm of height at that density
+    fd = flag_days(db)
+    out = {}
+    for mat in catalog.MATERIALS:
+        q = waiting(db, mat)
+        vol = sum(it.volume_cm3 * len(cs) for it, cs in q)
+        jobs = db.scalars(select(Build).where(Build.material == mat, Build.status.in_(
+            ("planned", "printing", "cooling", "post_processing", "qm"))).order_by(
+            Build.planned_start.is_(None), Build.planned_start, Build.id)).all()
+        rows = []
+        for b in jobs:
+            v = sum(c.item.volume_cm3 for c in b.copies if c.placed)
+            rows.append(dict(b=b, volume=v, height=float(b.height_mm) if b.height_mm else v / per_mm,
+                             measured=bool(b.height_mm)))
+        h = vol / per_mm
+        out[mat] = dict(box_h=Z, worth_mm=float(pk["worth_height_share"]) * Z, density=dens, waiting_mm=h,
+                        full_units=int(h // Z), rest_mm=h % Z, waiting_cm3=vol, parts=sum(len(cs) for _, cs in q),
+                        orders=len({it.order_id for it, _ in q}), jobs=rows,
+                        urgent=sorted({it.order.number for it, _ in q if urgency(it.order, fd)}))
+    return out
+
+
+def ready_when(db, o):
+    """the expected pickup day of an open order: the latest estimate of its print jobs, else its due date"""
+    ests = [ready_estimate(db, b) for b, _ in order_jobs(o) if b.status in ("planned", "printing", "cooling",
+                                                                             "post_processing", "qm")]
+    ests = [e for e in ests if e is not None]
+    return max(ests) if ests else o.due_date
+
+
+def when_text(db, o):
+    """the customer's one line about when (v0.6): (text, css class)"""
+    from .models import STATE_LABELS
+    if o.status in ("rejected", "cancelled"):
+        return STATE_LABELS[o.status], "bad"
+    if o.status == "shipped":
+        return f"Picked up {fmt_day(o.shipped_at)}".strip(), "done"
+    if o.status == "ready":
+        return "Ready for pickup", "ok"
+    if o.payment_method == "twint" and o.payment_status in ("pending", "failed"):
+        return "Pay with TWINT to start", "warn"
+    if o.payment_status == "awaiting_approval":
+        return "Waiting for approval", "warn"
+    return f"Ready around {fmt_day(ready_when(db, o))}", ""
+
+
 # ------------------------------------------------------------------ the waiting parts
 def waiting(db, material=None):
     """[(item, [free copy numbers])] of accepted orders: parts in no print job yet, earliest due date first"""

@@ -301,7 +301,16 @@ def test_popups_targeting_and_seen(client, portal):
     assert "For G1 only" not in client.get("/orders").text
 
 
-def test_workload_public(client):
+def test_workload_staff_only(client, portal):
+    """v0.6: the workload is an internal view; customers keep the workflow page"""
+    assert client.get("/api/workload", follow_redirects=False).status_code == 303          # to the login
+    assert client.get("/workload", follow_redirects=False).status_code == 303
+    make_user(portal, "c@example.org")
+    login(client, "c@example.org")
+    assert client.get("/workload").status_code == 403
+    client.cookies.clear()
+    make_user(portal, "op@example.org", role="operator")
+    login(client, "op@example.org")
     r = client.get("/api/workload")
     assert r.status_code == 200 and set(r.json()) == {"PA12", "TPU"}
     assert "lead time" in client.get("/workload").text

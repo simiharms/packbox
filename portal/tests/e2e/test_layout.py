@@ -15,9 +15,9 @@ sys.path.insert(0, str(HERE))
 from test_browser_flow import CHROMIUM, pw  # noqa: E402
 
 WIDTHS = (390, 768, 1024, 1280, 1440)
-CUSTOMER = ["/", "/orders", "/orders/new", "/design-check", "/reports", "/workload", "/workflow", "/tutorial", "/account"]
+CUSTOMER = ["/", "/orders", "/orders/new", "/design-check", "/reports", "/workflow", "/tutorial", "/account"]   # v0.6: no /workload
 STAFF = ["/admin", "/admin/orders", "/admin/orders?step=planned", "/admin/plan", "/admin/knapsack", "/admin/builds",
-         "/admin/settings", "/admin/users", "/admin/costcenters", "/admin/emails"]
+         "/admin/settings", "/admin/users", "/admin/costcenters", "/admin/emails", "/workload", "/admin/requests"]
 # knapsack's own page in the knapsack page's frame focuses its heading; Chrome refuses that in a frame of another
 # origin and says so in the console - knapsack's page, not the portal's
 FRAME_NOTE = "cross-origin subframe"

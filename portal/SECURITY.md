@@ -144,6 +144,13 @@ The portal's own security tests (`pytest portal/tests`) cover:
 * v0.5, the history export: staff only; cells that would start a formula are quoted (as in the accounting CSV); the
   export is in the audit log.
 
+* v0.6, customers' privacy: a customer sees only their own orders, reports and order pictures; a group admin opens
+  another member's order only while it waits for their approval, and gets no copies of other members' emails.
+* v0.6, project groups: a customer can only ask; an operator decides. Accepting adds the customer to exactly the
+  group shown on the request (or makes it); every request and answer is in the audit log.
+* v0.6, browser error reports: `/api/client-error` takes CSRF-checked reports (at most 20 an hour per network address,
+  each cut to a few hundred characters) into the audit log - no cookies, no file content.
+
 **Open:**
 
 * **SSO and two-factor login** (section 2).

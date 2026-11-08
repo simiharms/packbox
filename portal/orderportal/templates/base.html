@@ -19,17 +19,16 @@
     <a href="/design-check" class="{{ 'on' if path == '/design-check' }}">Design check</a>
     {% if user %}<a href="/reports" class="{{ 'on' if path == '/reports' }}">QM reports</a>
     {% if user.is_group_admin %}<a href="/approvals" class="{{ 'on' if path.startswith('/approvals') }}">Approvals</a>{% endif %}{% endif %}
-    <a href="/workload" class="{{ 'on' if path == '/workload' }}">Workload</a>
     <span class="navmenu"><a href="/workflow" class="{{ 'on' if path in ['/workflow', '/tutorial'] }}" aria-haspopup="true">Our workflow ▾</a>
       <span class="sub" role="menu"><a role="menuitem" href="/workflow">Production site tour (3D)</a><a role="menuitem" href="/tutorial">Tutorial: how to order</a></span></span>
   </nav>
   {% if next_print and (next_print.at or next_print.printing_now) %}
-  <a class="countdown" href="/workload" id="countdown" data-at="{{ next_print.at.isoformat() ~ 'Z' if next_print.at else '' }}" data-kind="{{ next_print.kind }}"
+  <{{ 'a href="/workload"'|safe if user and user.staff else 'span' }} class="countdown" id="countdown" data-at="{{ next_print.at.isoformat() ~ 'Z' if next_print.at else '' }}" data-kind="{{ next_print.kind }}"
      title="{{ 'Planned start of build ' ~ next_print.build if next_print.kind == 'planned' else 'Estimated from the queue' }}{{ ' (' ~ next_print.material ~ ')' if next_print.material }}">
     <span class="cd-label">{% if next_print.printing_now %}<span class="cd-live">● printing now</span> · next{% else %}Next print{% endif %}</span>
     <span class="cd-time" id="cd-time">{{ next_print.at.strftime('%d.%m. %H:%M') if next_print.at else '' }}</span>
     {% if next_print.kind == 'estimated' %}<span class="cd-est">est.</span>{% endif %}
-  </a>{% endif %}
+  </{{ 'a' if user and user.staff else 'span' }}>{% endif %}
   <div class="tools">
     <button type="button" class="small" id="theme-toggle" aria-label="Switch light / navy theme">◐</button>
     {% if user %}
@@ -49,6 +48,7 @@
   <a href="/admin/plan" class="{{ 'on' if path.startswith('/admin/plan') }}">Plan print</a>
   <a href="/admin/knapsack" class="{{ 'on' if path.startswith('/admin/knapsack') }}">knapsack</a>
   <a href="/admin/builds" class="{{ 'on' if path.startswith('/admin/builds') }}">Print jobs</a>
+  <a href="/workload" class="{{ 'on' if path == '/workload' }}">Workload</a>
   {% if user.role == 'admin' %}{% set ns = namespace(on=false) %}{% for href, _ in admin_links %}{% if path.startswith(href) %}{% set ns.on = true %}{% endif %}{% endfor %}
   <span class="navmenu"><a href="/admin/settings" class="{{ 'on' if ns.on }}" aria-haspopup="true">Admin ▾</a>
     <span class="sub" role="menu">{% for href, label in admin_links %}<a role="menuitem" href="{{ href }}" class="{{ 'on' if path.startswith(href) }}">{{ label }}</a>{% endfor %}</span></span>
@@ -66,7 +66,7 @@
 </main>
 <footer class="bot"><div class="in">
   <span>HP Jet Fusion 5600 print service</span>
-  <a href="/workflow">Our workflow</a><a href="/workload">Workload</a>
+  <a href="/workflow">Our workflow</a>
   <span class="faint">Prices shown are placeholders until the service goes live.</span>
   <span class="faint">order portal {{ version }}</span>
 </div></footer>

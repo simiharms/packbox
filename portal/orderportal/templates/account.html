@@ -4,37 +4,44 @@
 <h1>Your account</h1>
 {% if error %}<div class="note bad" role="alert">{{ error }}</div>{% endif %}
 {% if not user.email_verified_at %}
-<div class="note warn">Please confirm your email address ({{ user.email }}) with the link we sent you - you can upload and get quotes, but ordering needs a confirmed address.
+<div class="note warn">Confirm your email address to order.
 <form method="post" action="/verify/resend" class="inline">{{ csrf_field(csrf) }} <button class="small">Send the link again</button></form></div>
 {% endif %}
-<div class="grid2">
+<div class="grid3 account">
 <div class="card">
   <h2>Profile</h2>
   <form method="post" action="/account/name" class="row name-form">{{ csrf_field(csrf) }}<div><label for="acc-name">Name</label><input id="acc-name" name="name" type="text" value="{{ user.name }}" autocomplete="name" required maxlength="200"></div><div class="auto"><button class="small">Save</button></div></form>
-  <table><tr><th>Email</th><td>{{ user.email }} {% if user.email_verified_at %}<span class="chip ok">confirmed</span>{% else %}<span class="chip warn">not confirmed</span>{% endif %}</td></tr>
-  <tr><th>Role</th><td>{{ user.role }}</td></tr></table>
-  <h2>Group</h2>
-  {% if user.group %}
-    <p><b>{{ user.group.name }}</b> · {{ 'ETH Kostenstelle ' ~ user.group.cost_center if user.group.kind == 'eth' else 'Startup' }}<br>
-    Payment: {{ 'Kostenstelle (approved by your group admin)' if user.group.payment_method == 'kostenstelle' else 'TWINT' }}
-    {% if user.is_group_admin %}<br><span class="chip info">You are a group admin</span> - invite code <code>{{ user.group.invite_code }}</code>{% endif %}</p>
-  {% elif not user.staff %}
-    <div class="note">You are not in a group yet. Enter your group's invite code, or ask us to add you.</div>
-    <form method="post" action="/account/join">{{ csrf_field(csrf) }}<div class="row"><div><label for="code">Invite code</label><input id="code" name="code" type="text" required></div><div class="auto"><button class="primary">Join</button></div></div></form>
-  {% else %}<p class="muted">Staff accounts need no group.</p>{% endif %}
+  <p>{{ user.email }} {% if user.email_verified_at %}<span class="chip ok">confirmed</span>{% else %}<span class="chip warn">not confirmed</span>{% endif %}</p>
+</div>
+<div class="card" id="projects">
+  <h2>Project groups</h2>
+  {% if user.groups %}<ul class="plain groups">{% for g in user.groups %}<li><b>{{ g.name }}</b> <span class="muted">{{ 'Kostenstelle ' ~ g.cost_center if g.cost_center and g.payment_method == 'kostenstelle' else 'TWINT' }}</span>{% if user.admin_of(g) %} <span class="chip info">group admin</span>{% endif %}</li>{% endfor %}</ul>
+  {% elif user.staff %}<p class="muted">Staff accounts need no group.</p>
+  {% else %}<p class="muted">None yet - you can order with TWINT without one.</p>{% endif %}
+  {% for r in requests %}<p class="req-line {{ r.status }}"><b>{{ r.name }}</b>: {{ {'pending': 'waiting for the print service', 'accepted': 'accepted', 'denied': 'not accepted'}[r.status] }} <small class="muted">{{ (r.decided_at or r.created_at)|d }}</small></p>{% endfor %}
+  {% if not user.staff %}
+  <details class="pw" {{ 'open' if not user.groups }}><summary>Request a project group</summary>
+  <form method="post" action="/account/groups/request" id="group-request">{{ csrf_field(csrf) }}
+    <div class="field"><label for="gr-name">Project or group</label><input id="gr-name" name="name" type="text" maxlength="200" placeholder="e.g. Space Systems Lab - rover"></div>
+    <div class="field"><label for="gr-ks">Kostenstelle (optional)</label><input id="gr-ks" name="cost_center" type="text" maxlength="40" placeholder="e.g. 1-234567" autocomplete="off"></div>
+    <div class="field"><label for="gr-note">Note (optional)</label><input id="gr-note" name="note" type="text" maxlength="1000"></div>
+    <button class="primary">Send request</button>
+  </form>
+  {% if not user.membership %}<form method="post" action="/account/join" class="row join">{{ csrf_field(csrf) }}<div><label for="code">Or an invite code</label><input id="code" name="code" type="text" required></div><div class="auto"><button>Join</button></div></form>{% endif %}
+  </details>{% endif %}
+  {% if user.is_group_admin %}<p class="muted"><small>Invite code of {{ user.group.name }}: <code>{{ user.group.invite_code }}</code></small></p>{% endif %}
 </div>
 <div class="card">
   {% if has_password %}
-  <h2>Change password</h2>
-  <p class="muted"><small>You can log in with your password or with a code we email you.</small></p>
+  <h2>Password</h2>
   <form method="post" action="/account/password">{{ csrf_field(csrf) }}
   <div class="field"><label for="current">Current password</label><input id="current" type="password" name="current" autocomplete="current-password" required></div>
   {% else %}
-  <h2>Set a password (optional)</h2>
-  <p class="muted"><small>You log in with a code we email you - no password needed. Set one if you prefer typing a password.</small></p>
+  <h2>Password <small class="muted">(optional)</small></h2>
+  <p class="muted"><small>You log in with a code by email.</small></p>
   <form method="post" action="/account/password">{{ csrf_field(csrf) }}
   {% endif %}
-  <div class="field"><label for="np">New password (at least 10 characters)</label><input id="np" type="password" name="password" autocomplete="new-password" minlength="10" required></div>
+  <div class="field"><label for="np">New password (10+ characters)</label><input id="np" type="password" name="password" autocomplete="new-password" minlength="10" required></div>
   <div class="field"><label for="np2">Again</label><input id="np2" type="password" name="password2" autocomplete="new-password" minlength="10" required></div>
   <button>{{ 'Change password' if has_password else 'Set password' }}</button></form>
 </div></div>

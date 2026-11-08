@@ -1,6 +1,6 @@
 <section class="card chat" id="chat" data-order="{{ o.id }}" data-staff="{{ '1' if user.staff else '' }}" aria-labelledby="chat-h">
   <h2 id="chat-h">Messages</h2>
-  <p class="muted"><small>{{ 'Write to the customer, or add an internal note for the other operators (the customer never sees it).' if user.staff else 'Questions about this order? Write to the print service here - you get an email when we answer.' }}</small></p>
+  <p class="muted"><small>{{ 'Write to the customer, or add an internal note for the other operators (the customer never sees it).' if user.staff else 'We answer here and by email.' }}</small></p>
   <div class="msgs" id="msgs" aria-live="polite"><p class="muted">Loading…</p></div>
   <form id="chat-form" class="chat-form">
     <label for="chat-text" class="sr">Message</label>

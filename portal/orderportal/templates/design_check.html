@@ -3,10 +3,10 @@
 {% block main %}
 <div class="row"><div><div class="kicker">Playground · no order, no price</div>
 <h1>Design check</h1></div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
-<p class="lead">Upload a part and see how it would print: the print orientation our rule book picks, the faces with a print risk, and concrete tips to improve the design - per material and finish. The rules come from HP's process recommendations for the Jet Fusion 5600 and HP partner documents; our own numbers are marked "shop default".</p>
+<p class="lead">See how a part would print and how to improve it - no order, no price.</p>
 <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload files: drop them here or press Enter to choose">
   <p><b>Drop files here</b> or <label class="btn small" for="file">choose files</label></p>
-  <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf" hidden>
+  <input id="file" type="file" multiple accept=".step,.stp,.stl,.3mf,model/step,model/stl,model/3mf,application/sla,application/vnd.ms-pki.stl,application/octet-stream" hidden>
   <small>STEP / STP, STL, 3MF · up to {{ max_mb }} MB each · the files stay private {{ 'to your account' if user else '(no account needed; kept 24 hours unless you order them)' }}</small>
 </div>
 {{ export_help() }}

@@ -4,7 +4,7 @@
 <div class="narrow card">
 <h1>Create an account</h1>
 {% if error %}<div class="note bad" role="alert">{{ error }}</div>{% endif %}
-<p class="lead">Your name and ETH address - that is all. We email you a code to confirm it; no password needed.</p>
+<p class="lead">Name and ETH address - we email you a code. No password.</p>
 <form method="post" action="/register" id="code-form">
   {{ csrf_field(csrf) }}<input type="hidden" name="next" value="{{ next }}">
   <div class="field"><label for="reg-name">Name</label><input id="reg-name" type="text" name="name" value="{{ form.name }}" autocomplete="name" required {{ 'autofocus' if not pw_open }}></div>
@@ -12,7 +12,7 @@
   {% if invite %}<div class="field"><label for="reg-invite">Group invite code</label><input id="reg-invite" type="text" name="invite" value="{{ invite }}" autocomplete="off"></div>{% endif %}
   <button class="go">Email me a code</button>
 </form>
-<p class="muted"><small>By continuing you accept the terms of the print service (your uploads are used to quote, pack and print your order). Ordering with TWINT only? You need no account: <a href="/orders/new">upload and order</a>.</small></p>
+<p class="muted"><small>By continuing you accept the terms of the print service. Paying with TWINT? <a href="/orders/new">Order without an account</a>.</small></p>
 <details class="pw" {{ 'open' if pw_open }}>
 <summary>Rather register with a password</summary>
 <form method="post" action="/register">

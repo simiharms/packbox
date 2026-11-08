@@ -1,24 +1,40 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, timeline %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, customer_steps %}
 {% block title %}Order {{ o.number }}{% endblock %}
 {% block scripts %}<script src="/static/chat.js" type="module"></script><script src="/static/order_page.js" type="module"></script>{% endblock %}
 {% block main %}
-<div class="kicker">Order</div>
-<div class="row"><h1>{{ o.number }}</h1><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }} <button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
-{% if o.status not in ['rejected', 'cancelled'] %}{{ timeline(o) }}{% else %}<div class="note bad">{{ STATE[o.status] }}{% if o.rejected_reason %}: {{ o.rejected_reason }}{% endif %}</div>{% endif %}
+{% set closed = o.status in ['rejected', 'cancelled'] %}
+<div class="order-head">
+  <img class="thumb big" src="/orders/{{ o.id }}/thumb" alt="" width="84" height="84">
+  <div class="oh-text"><div class="kicker">Order</div><h1>{{ o.number }}</h1>
+  <p class="muted">{{ o.items|sum(attribute='qty') }} part{{ 's' if o.items|sum(attribute='qty') != 1 }} · {{ o.items|map(attribute='material')|unique|join(', ') }} · CHF {{ o.totals.gross|chf }} · {{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }}</p></div>
+  <div class="oh-act">
+    <button type="button" class="btn" id="open-msgs" data-unread="{{ unread }}">✉ Messages{{ ' (' ~ n_msgs ~ ')' if n_msgs }}{% if unread %} <span class="dot" title="new"></span>{% endif %}</button>
+    {% if o.report_path %}<a class="btn primary" href="/orders/{{ o.id }}/report.pdf">QM report (PDF)</a>{% endif %}
+    {% if o.user_id == user.id %}<form method="post" action="/orders/{{ o.id }}/again" class="inline">{{ csrf_field(csrf) }}<button class="btn" id="order-again" title="The same parts and settings on New order">Order again</button></form>{% endif %}
+    <button type="button" class="small tour-start" data-tour-start hidden>? Tour</button>
+  </div>
+</div>
+
+<section class="when {{ when[1] }}" data-tour="when" aria-label="When and where">
+{% if closed %}<div class="w-big">{{ STATE[o.status] }}</div>{% if o.rejected_reason %}<p>{{ o.rejected_reason }}</p>{% endif %}
+{% elif o.status == 'shipped' %}<div class="w-big">Picked up {{ o.shipped_at|d }}</div>
+{% elif o.status == 'ready' %}<div class="w-big">Ready for pickup</div>
+  <div class="w-where"><b>{{ pickup.location }}</b><br>{{ pickup.hours }}</div>{% if pickup.note %}<p class="muted"><small>{{ pickup.note }}</small></p>{% endif %}
+{% elif o.payment_method == 'twint' and o.payment_status in ['pending', 'failed'] %}<div class="w-big">Pay CHF {{ o.totals.gross|chf }} with TWINT to start</div>
+  {% if o.user_id == user.id %}<form method="post" action="/orders/{{ o.id }}/pay">{{ csrf_field(csrf) }}<button class="go" id="pay-twint">Pay with TWINT</button></form>{% endif %}
+{% elif o.payment_status == 'awaiting_approval' %}<div class="w-big">Waiting for your group admin's approval</div>
+{% else %}<div class="w-big">{{ when[0] }}</div>
+  <div class="w-where">Pick up at <b>{{ pickup.location }}</b> · {{ pickup.hours }}</div><p class="muted"><small>We email you when it is ready.</small></p>
+{% endif %}
+</section>
+{% if not closed %}{{ customer_steps(o, plan_at, ready_est) }}{% endif %}
 
 <div class="grid2">
 <div class="card">
   <h2>Payment</h2>
-  {% if o.payment_method == 'twint' %}
-    {% if o.payment_status in ['pending', 'failed'] and o.status not in ['rejected','cancelled'] %}
-      <p>Please pay <b>CHF {{ o.totals.gross|chf }}</b> with TWINT. The order goes to print once the payment is confirmed.</p>
-      {% if o.user_id == user.id %}<form method="post" action="/orders/{{ o.id }}/pay">{{ csrf_field(csrf) }}<button class="go" id="pay-twint">Pay with TWINT</button></form>{% endif %}
-    {% elif o.payment_status == 'paid' %}<p>Paid with TWINT on {{ o.paid_at|dt }}.</p>{% endif %}
-  {% else %}
-    <p>Charged to Kostenstelle <b>{{ o.cost_center }}</b> ({{ o.group.name if o.group }}).</p>
-    {% if o.payment_status == 'awaiting_approval' %}<div class="note warn">Waiting for the approval of your group admin.</div>
-      {% if can_approve %}<form method="post" action="/approvals/{{ o.id }}" class="row">{{ csrf_field(csrf) }}<div><label for="rr">Reason (for a rejection)</label><input id="rr" name="reason" type="text"></div><div class="auto"><button class="go" name="action" value="approve">Approve</button> <button class="danger" name="action" value="reject">Reject</button></div></form>{% endif %}
-    {% elif o.payment_status == 'approved' %}<p>{% if o.approved_by == o.user_id and not user.is_group_admin %}Accepted automatically on {{ o.approved_at|dt }}: the Kostenstelle is in ETH's list.{% else %}Approved by {{ o.approver.name if o.approver }} on {{ o.approved_at|dt }}.{% endif %}</p>{% endif %}
+  {% if o.payment_method == 'twint' %}<p>TWINT{% if o.payment_status == 'paid' %} · paid {{ o.paid_at|d }}{% endif %}</p>
+  {% else %}<p>Kostenstelle <b>{{ o.cost_center }}</b>{{ ' · ' ~ o.group.name if o.group }}</p>
+    {% if o.payment_status == 'awaiting_approval' and can_approve %}<form method="post" action="/approvals/{{ o.id }}" class="row">{{ csrf_field(csrf) }}<div><label for="rr">Reason (for a rejection)</label><input id="rr" name="reason" type="text"></div><div class="auto"><button class="go" name="action" value="approve">Approve</button> <button class="danger" name="action" value="reject">Reject</button></div></form>{% endif %}
   {% endif %}
   <table>
   {% for ln in o.totals.lines %}<tr><td>{{ ln.name }} × {{ ln.qty }}</td><td class="num">{{ ln.total|chf }}</td></tr>{% endfor %}
@@ -28,42 +44,39 @@
   {% if o.totals.placeholder %}<p><span class="placeholder-note">Placeholder prices</span></p>{% endif %}
 </div>
 <div class="card" data-tour="dates">
-  <h2>Dates</h2>
-  <table><tr><th>Placed</th><td>{{ o.placed_at|dt }}</td></tr><tr><th>Due</th><td>{{ o.due_date|d }}{% if o.desired_date %} (you asked for {{ o.desired_date|d }}){% endif %}</td></tr>
-  {% for b, n in jobs if b.status == 'planned' and b.planned_start %}<tr><th>{{ 'Printing' if loop.first else '' }}</th><td>{{ P.fmt_day(b.planned_start) }} - print job {{ b.number }}{% if jobs|length > 1 %} ({{ n }} part{{ 's' if n != 1 }}){% endif %}</td></tr>{% endfor %}
-  {% if ready_est and o.status not in ['ready','shipped'] %}<tr><th>Expected ready</th><td>around {{ P.fmt_day(ready_est) }}</td></tr>{% endif %}
-  {% if o.ready_at %}<tr><th>Ready</th><td>{{ o.ready_at|dt }}</td></tr>{% endif %}{% if o.shipped_at %}<tr><th>Shipped</th><td>{{ o.shipped_at|dt }}</td></tr>{% endif %}</table>
-  {% if o.report_path %}<p><a class="btn primary" href="/orders/{{ o.id }}/report.pdf">Download the QM report (PDF)</a></p>{% endif %}
-  {% if o.comment %}<p class="muted">Your comment: {{ o.comment }}</p>{% endif %}
-  {% if o.user_id == user.id %}<form method="post" action="/orders/{{ o.id }}/again" class="inline">{{ csrf_field(csrf) }}<button class="small" id="order-again" title="The same parts with the same settings on New order - you check them and order">Order again</button></form>{% endif %}
+  <h2>Details</h2>
+  <table><tr><th>Placed</th><td>{{ o.placed_at|d }}</td></tr><tr><th>Due</th><td>{{ o.due_date|d }}{% if o.desired_date %} (you asked for {{ o.desired_date|d }}){% endif %}</td></tr>
+  {% for b, n in jobs if b.status == 'planned' and b.planned_start %}<tr><th>{{ 'Print day' if loop.first else '' }}</th><td>{{ P.fmt_day(b.planned_start) }}{% if jobs|length > 1 %} ({{ n }} part{{ 's' if n != 1 }}){% endif %}</td></tr>{% endfor %}
+  {% if o.comment %}<tr><th>Your comment</th><td>{{ o.comment }}</td></tr>{% endif %}</table>
   {% if o.status in ['received','checked'] and o.user_id == user.id %}
   <form method="post" action="/orders/{{ o.id }}/cancel">{{ csrf_field(csrf) }}<button class="danger small">Cancel this order</button></form>{% endif %}
 </div></div>
 
-<h2 id="items">Items</h2>
+<h2 id="items">Parts</h2>
 {% for it in o.items %}
 <div class="card">
-  <div class="row"><div><h3>{{ it.pos }}. {{ it.name }}</h3><p class="muted">Part id <code>{{ it.part_id }}</code> · {{ it.material }} · {{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothing') or 'no finish' }} · {{ it.qty }} pcs · {{ '%.1f'|format(it.volume_cm3) }} cm³ each</p></div>
+  <div class="row"><div><h3>{{ it.pos }}. {{ it.name }}</h3><p class="muted">{{ it.qty }} × {{ it.material }} · {{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothed')|replace('dyeing','dyed') or 'as printed' }}</p></div>
   <div class="auto">{{ status_chip(it.status, STATE) }}{% if it.qm_status != 'open' %} <span class="chip {{ 'ok' if it.qm_status == 'pass' else 'bad' }}">QM {{ it.qm_status }}</span>{% endif %}</div></div>
-  {% set ij = P.item_jobs(it) %}{% set free = P.free_copies(it) %}
-  {% if ij %}<p class="muted">{% for b, n in ij %}{{ n }} of {{ it.qty }} in print job {{ b.number }} ({{ BUILD[b.status]|lower }}{{ ', print ' ~ P.fmt_day(b.planned_start) if b.status == 'planned' and b.planned_start }}){{ '; ' if not loop.last }}{% endfor %}{% if free and o.status in ['queued','packed'] %}; {{ free|length }} waiting for the next print job{% endif %}</p>{% endif %}
   <div class="itemview">
     <div><div class="pv-host" data-part-view="/api/uploads/{{ it.upload_id }}/part/{{ it.part_index }}.glb" data-material="{{ it.material }}" data-finish="{{ 'both' if it.finishes|length == 2 else ('dyed' if 'dyeing' in it.finishes else ('vapor_smoothing' if it.finishes else 'raw')) }}"{% set img = ((it.analysis or {}).materials or {}).get(it.material, {}).image %}{% if img %} data-img="/api/uploads/{{ it.upload_id }}/image/{{ img }}"{% endif %}{% if it.orientation and it.orientation.locked %} data-r="{{ it.orientation.R|tojson }}"{% endif %}></div>
     <small class="muted look"></small></div>
-    <div>{% if it.orientation and it.orientation.locked %}<p><span class="chip info locked-badge">🔒 Orientation locked by you</span> - shown on the build plate as it will be printed.</p>{% endif %}
-    {% if it.critical_dims %}<p><b>Your critical dimensions</b> (measured in QM):</p><ul>{% for d in it.critical_dims %}<li>{{ d.text }}: {{ d.nominal }} mm ± {{ d.tol or 'shop tolerance' }}</li>{% endfor %}</ul>{% endif %}
-    <p class="muted"><small>The view shows how the finished surface will look ({{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothed')|replace('dyeing','dyed') or 'as printed' }}) - an illustration, not a photo. Drag to turn, scroll to zoom.</small></p></div>
+    <div>{% if it.orientation and it.orientation.locked %}<p><span class="chip info locked-badge">🔒 Orientation locked by you</span></p>{% endif %}
+    {% if it.critical_dims %}<p><b>Critical dimensions</b> (measured in QM):</p><ul>{% for d in it.critical_dims %}<li>{{ d.text }}: {{ d.nominal }} mm ± {{ d.tol or 'shop tolerance' }}</li>{% endfor %}</ul>{% endif %}</div>
   </div>
 </div>
 {% endfor %}
-{% include "chat.html" %}
 
-<h2 id="history">History</h2>
+<details class="history" id="history"><summary>History</summary>
 <ul class="events">{% for e in events %}{% set dsc = P.describe(e, o, True) %}<li><time>{{ e.created_at|dt }}</time><span><b>{{ dsc[0] }}</b>{% if dsc[1] and e.action not in ['order.placed'] %} · {{ dsc[1] }}{% endif %}</span></li>{% endfor %}</ul>
+</details>
+
+<dialog class="panel" id="msgs-panel" aria-labelledby="chat-h">
+<div class="panel-head"><span class="kicker">{{ o.number }}</span><button type="button" class="small" data-close>Close</button></div>
+{% include "chat.html" %}
+</dialog>
 {% endblock %}
 {% block tour %}{{ {'name': 'my-order', 'title': 'Your order', 'steps': [
-  {'sel': 'ol.steps', 'title': 'Where your order is', 'text': 'From received to picked up. You get an email when it is accepted, when its print date is planned (and a new date if it moves to the next build) and when it is ready.'},
-  {'sel': '[data-tour=dates]', 'title': 'Dates', 'text': 'Due date, the print date of each print job your parts are in, the expected pickup - and the QM report when it is ready.'},
-  {'sel': '#items', 'title': 'Your parts', 'text': 'Each part in 3D with the look of its finish, your locked orientation and critical dimensions, and which print job it is in.'},
-  {'sel': '#chat, .chat', 'title': 'Messages', 'text': 'Questions about the order? Write here - the print service answers on this page and you get an email.'},
-  {'sel': '#history', 'title': 'History', 'text': 'Everything that happened to the order, with the date.'}]}|tojson }}{% endblock %}
+  {'sel': '[data-tour=when]', 'title': 'When and where', 'text': 'When your order is ready and where you pick it up.'},
+  {'sel': 'ol.steps', 'title': 'Where it is', 'text': 'The steps from your order to the pickup, with their dates.'},
+  {'sel': '#open-msgs', 'title': 'Messages', 'text': 'Write to the print service. A new message from us opens here when you open the order.'},
+  {'sel': '#items', 'title': 'Your parts', 'text': 'Each part in 3D with the look of its finish.'}]}|tojson }}{% endblock %}

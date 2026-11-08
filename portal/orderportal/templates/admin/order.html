@@ -1,9 +1,9 @@
-{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, sug_list, flags, build_chip %}
+{% extends "base.html" %}{% from "macros.html" import csrf_field, status_chip, pay_chip, sug_list, flags, build_chip, customer_settings %}
 {% block title %}{{ o.number }} · backend{% endblock %}
 {% block main %}
 {% set na = P.next_action(o) %}{% set jobs = P.order_jobs(o) %}
 <div class="kicker"><a href="/admin/orders">Orders</a> › order</div>
-<div class="row headrow"><div><h1>{{ o.number }} <small class="muted">{{ o.user.name }}</small></h1></div><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }} {{ flags(o, P) }}</div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
+<div class="row headrow"><div class="o-cell"><img class="thumb" src="/orders/{{ o.id }}/thumb" alt="" width="56" height="56"><h1>{{ o.number }} <small class="muted">{{ o.user.name }}</small></h1></div><div class="auto">{{ status_chip(o.status, STATE) }} {{ pay_chip(o.payment_status, PAYMENT) }} {{ flags(o, P) }}</div><div class="auto"><button type="button" class="small tour-start" data-tour-start hidden>? Tour of this page</button></div></div>
 
 <ol class="steps stamped" aria-label="Order steps with date and operator">
 {% for r in timeline_rows %}<li class="{{ r.state }}"><span class="sl">{{ r.label }}</span>
@@ -22,6 +22,18 @@
 {% for b, n in jobs if b.status not in ['done'] %}<div class="auto"><a class="btn" href="/admin/builds/{{ b.id }}{{ '#parts' if b.status == 'post_processing' else ('#qm' if b.status == 'qm' else '') }}">Open {{ b.number }} ›</a></div>{% endfor %}
 </form>
 {% if o.check_notes and o.status == 'received' %}<p class="muted"><small>{{ o.check_notes }}</small></p>{% endif %}
+</section>
+
+<section class="card csettings-card" data-tour="settings" aria-labelledby="csh"><h2 id="csh">The customer's settings</h2>
+<div class="scroll"><table class="csettings-t"><thead><tr><th>Part</th><th>Material · finish</th><th class="num">Qty</th><th>What matters most</th><th>Holes / threads</th><th>Copies</th><th>Orientation</th><th>Critical dimensions</th></tr></thead><tbody>
+{% for it in o.items %}<tr><td>{{ it.pos }}. {{ it.name }}</td><td>{{ it.material }} · {{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothing') or 'no finish' }}</td><td class="num">{{ it.qty }}</td>
+<td>{% if it.goal != 'balanced' %}<span class="chip info">{{ {'look': 'Look & feel', 'accuracy': 'Dimensional accuracy', 'mechanical': 'Mechanical strength'}.get(it.goal, it.goal) }}</span>{% else %}<span class="muted">balanced</span>{% endif %}</td>
+<td>{% if it.holes_critical %}<span class="chip warn">critical</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+<td>{% if it.grouped %}<span class="chip">keep together</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+<td>{% if (it.orientation or {}).locked %}<span class="chip warn">🔒 locked</span>{% else %}<span class="muted">rule book</span>{% endif %}</td>
+<td>{% for d in it.critical_dims or [] %}{{ d.text }} <b>{{ d.nominal }}</b> ± {{ d.tol or 'shop' }} mm{{ '; ' if not loop.last }}{% else %}<span class="muted">–</span>{% endfor %}</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="cs-order">{% if o.desired_date %}<span class="chip warn">wants it by {{ o.desired_date|d }}</span> {% endif %}{% if o.comment %}<b>Comment:</b> {{ o.comment }}{% else %}<span class="muted">No comment.</span>{% endif %}{% if o.group %} · <span class="muted">project group</span> {{ o.group.name }}{% endif %}</p>
 </section>
 
 {% if jobs or o.status in ['queued','packed'] %}
@@ -67,7 +79,8 @@
 {% for it in o.items %}{% set ijobs = P.item_jobs(it) %}{% set finishing = ijobs|selectattr('0.status', 'in', ['post_processing','qm','done'])|list %}
 <div class="card item">
 <div class="row"><div><h3>{{ it.pos }}. {{ it.name }} <small class="muted mono">{{ it.part_id }}</small></h3>
-<p class="muted">{{ it.qty }} pcs · {{ it.material }} · {{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothing')|replace('dyeing','dyeing') or 'no finish' }} · goal {{ it.goal }}{{ ' · holes critical' if it.holes_critical }}{{ ' · keep copies together' if it.grouped }} · <a href="/admin/uploads/{{ it.upload_id }}/file">{{ it.upload.original_name }}</a>{% if it.upload.parts|length > 1 %} (part {{ it.part_index + 1 }}){% endif %}</p></div>
+<p class="muted">{{ it.qty }} pcs · {{ it.material }} · {{ it.finishes|join(' + ')|replace('vapor_smoothing','vapor smoothing')|replace('dyeing','dyeing') or 'no finish' }} · <a href="/admin/uploads/{{ it.upload_id }}/file">{{ it.upload.original_name }}</a>{% if it.upload.parts|length > 1 %} (part {{ it.part_index + 1 }}){% endif %}</p>
+<p>{{ customer_settings(it) }}</p></div>
 <div class="auto">{{ status_chip(it.status, STATE) }} <span class="chip {{ {'pass':'ok','fail':'bad'}.get(it.qm_status, '') }}">QM {{ it.qm_status }}</span></div></div>
 <div class="checklist" role="group" aria-label="Steps of item {{ it.pos }}">
 {% if (it.steps or {}).downloaded %}<span class="ck done" title="downloaded for netfabb">↓ netfabb · {{ it.steps.downloaded|stamp }}</span>{% endif %}

@@ -384,7 +384,8 @@ ATTR = re.compile(r"([\w:-]+)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+))?")
 SEL = re.compile(r"^([a-z][\w-]*)?((?:[#.][\w-]+)*)((?:\[[\w-]+(?:=\"?[^\]\"]*\"?)?\])*)$")
 # steps that are on a page only in some states (nothing planned, no next print ...)
 SOMETIMES = {"#countdown", ".next-box", "[data-tour=download]", "[data-tour=create]", "[data-tour=table]",
-             "[data-tour=pull]", "[data-tour=knapsack]", "[data-tour=move]", "#chat", ".chat", "#sum"}
+             "[data-tour=pull]", "[data-tour=knapsack]", "[data-tour=move]", "#chat", ".chat", "#sum",
+             "[data-tour=list]", "[data-tour=previous]"}          # v0.6: a customer's current / previous orders
 
 
 def matches(html, sel):

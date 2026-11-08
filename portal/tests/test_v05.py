@@ -116,7 +116,7 @@ def test_code_login_makes_the_account(client, portal):
         u = db.query(User).filter_by(email="anna.muster@ethz.ch").one()
         assert u.name == "Anna Muster" and u.email_verified_at and u.password_hash == "!" and u.role == "customer"
     page = client.get("/account").text
-    assert "Set a password (optional)" in page and 'name="current"' not in page
+    assert "Set password" in page and 'name="current"' not in page
     # the code is used up
     client.cookies.clear()
     _, tok = ask_code(client, "nobody@ethz.ch")
