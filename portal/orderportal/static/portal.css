@@ -563,12 +563,12 @@ dialog.panel .msgs { max-height: 48vh; }
 td.o-cell, div.o-cell { display: flex; align-items: center; gap: 10px; } div.o-cell h1 { margin: 0; }
 .csettings .chip { margin: 1px 2px 1px 0; } .csettings-card { margin: 14px 0; } .cs-order { margin: 8px 0 0; }
 /* v0.6: the workload as build unit height */
-.units { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; }
-.unit-row { display: flex; gap: 18px; align-items: flex-start; }
+.units { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 18px; }
+.unit-row { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
 svg.unit { width: 130px; flex: none; }
 svg.unit .u-box { fill: var(--surface-2); stroke: var(--line); stroke-width: 2; }
 svg.unit .u-fill { fill: var(--warn); opacity: 0.85; } svg.unit .u-fill.worth { fill: var(--accent); }
 svg.unit .u-worth { stroke: var(--ink); stroke-width: 2; stroke-dasharray: 6 4; }
 svg.unit .u-lbl { fill: var(--muted); font-size: 13px; } svg.unit .u-big { fill: var(--ink); font-size: 15px; font-weight: 700; }
-.unit-facts { flex: 1; min-width: 0; } .u-h { font-size: 26px; } .u-h b { font-weight: 700; }
+.unit-facts { flex: 1 1 220px; min-width: 0; } .u-h { font-size: 26px; } .u-h b { font-weight: 700; }
 table.u-jobs { font-size: 13.5px; margin: 6px 0; }

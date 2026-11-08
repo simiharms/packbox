@@ -159,8 +159,11 @@ def test_order_page_when_where_and_messages(client, portal):
     make_user(portal, "c@example.org", "Cleo")
     oid = order(portal, "c@example.org", "rules/bracket_holes.stl", qty=1)
     login(client, "c@example.org")
+    with portal.Session() as db:                                       # a status line does not open the panel
+        services.system_message(db, db.get(Order, oid), "Your order was accepted.")
+        db.commit()
     page = client.get(f"/orders/{oid}").text
-    assert "Pay CHF" in page and 'id="pay-twint"' in page and 'data-unread="0"' in page
+    assert "Pay CHF" in page and 'id="pay-twint"' in page and 'data-unread="0"' in page and "Messages (1)" in page
     with portal.Session() as db:
         o = db.get(Order, oid)
         o.status, o.payment_status, o.ready_at = "ready", "paid", datetime(2026, 10, 22, 11)

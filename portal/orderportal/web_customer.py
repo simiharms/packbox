@@ -545,7 +545,9 @@ def order_page(oid: int, c: Ctx = Depends(get_ctx)):
     ready = [production.ready_estimate(c.db, b) for b, _ in jobs if b.status in ("planned", "printing", "cooling",
                                                                                  "post_processing", "qm")]
     seen = [m for m in o.messages if not m.internal]
-    unread = sum(1 for m in seen if not m.read_by_customer and m.author_id != c.user.id) if o.user_id == c.user.id else 0
+    # the panel opens by itself for what the print service wrote - not for the status lines of the steps
+    unread = sum(1 for m in seen if not m.read_by_customer and m.kind == "message" and m.author_id is not None
+                 and m.author_id != c.user.id) if o.user_id == c.user.id else 0
     plan_at = min((b.planned_start for b, _ in jobs if b.status == "planned" and b.planned_start), default=None)
     return render(c, "order.html", o=o, events=events, can_approve=services.can_approve(c.user, o),
                   matrix=catalog.get(c.db, "finish_matrix"), P=production, jobs=jobs,

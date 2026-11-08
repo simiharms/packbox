@@ -23,9 +23,9 @@
       {% if d.waiting_mm < d.worth_mm %}<p class="muted">{{ (d.worth_mm - d.waiting_mm)|round|int }} mm to go until it is worth printing.</p>{% endif %}
       {% if d.urgent %}<p class="warn-line">⚑ Due within 2 days: {{ d.urgent|join(', ') }}</p>{% endif %}
       <p><a class="btn small {{ 'go' if d.waiting_mm >= d.worth_mm or d.urgent }}" href="/admin/knapsack#ks-{{ m }}">knapsack ›</a> <a class="btn small" href="/admin/plan#{{ m }}">Plan print ›</a></p>
-      {% if d.jobs %}<table class="u-jobs"><thead><tr><th>Print job</th><th>State</th><th>Print day</th><th class="num">Height</th></tr></thead><tbody>
+      {% if d.jobs %}<div class="scroll"><table class="u-jobs"><thead><tr><th>Print job</th><th>State</th><th>Print day</th><th class="num">Height</th></tr></thead><tbody>
       {% for j in d.jobs %}<tr><td><a href="/admin/builds/{{ j.b.id }}">{{ j.b.number }}</a></td><td>{{ BUILD[j.b.status] }}</td><td>{{ P.fmt_day(j.b.planned_start) if j.b.planned_start else '–' }}</td><td class="num">{{ '' if j.measured else '≈ ' }}{{ j.height|round|int }} mm</td></tr>{% endfor %}
-      </tbody></table>{% endif %}
+      </tbody></table></div>{% endif %}
       <p class="muted"><small>Estimated lead time for a new order: {{ w.materials[m].lead_time_workdays }} working days.</small></p>
     </div>
   </div>

@@ -26,8 +26,10 @@ FRAME_NOTE = "cross-origin subframe"
 OVERLAPS = """() => {
   const sel = 'header a, header button, header .countdown, .staffbar a, main a.btn, main button, main input, main select,'
     + ' main textarea, main .chip, main .pstep, main .bcard, main .jobcard, main h1, main h2, .tour-tip button';
+  const modal = document.querySelector('dialog[open]');      // an open panel covers the page: check the panel alone
   const els = [...document.querySelectorAll(sel)].filter((e) => {
     if (e.closest('.sub, [hidden], details:not([open]) > :not(summary)')) return false;
+    if (modal && !modal.contains(e)) return false;
     const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && e.offsetParent !== null;
   });

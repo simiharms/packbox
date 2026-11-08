@@ -181,7 +181,8 @@ def test_browser_flow(server):
         order_url = page.url
         wait_mail(portal, lambda m: m["to"] == "clara@startup.example.org" and m["subject"].endswith("accepted"))
         # ---- the chat: the customer asks (v0.6: in the messages panel of the order)
-        page.click("#open-msgs")
+        if not page.locator("#msgs-panel[open]").count():
+            page.click("#open-msgs")
         page.fill("#chat-text", "Can the logo side face down?")
         page.click("#chat-send")
         until(lambda: "Can the logo side face down?" in page.inner_text("#msgs"))
