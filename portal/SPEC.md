@@ -593,4 +593,22 @@ Decisions of v0.6 the owner can overrule:
 50. The workload's heights use the worth-it density (5 %); print jobs without a measured height show an estimate
     from their parts' volume.
 51. Browser errors: at most 5 reports per page view and 20 per hour per network address go to the audit log.
+52. A late order (its expected day already past) says "Ready soon - we email you" instead of a date; while some
+    parts are in no print job, the expected day is not before the due date.
+53. A request for the Kostenstelle (or name) of a deactivated group is refused; Accept refuses when the matched group
+    was deactivated meanwhile - reactivate it under Groups, or deny.
+
+### 20.1 The review of v0.6
+
+Four independent reviewers (privacy and authorization, project groups, the customer pages, the workload and the
+operators' views) read the v0.6 changes; two skeptics tried to refute each finding, mostly by reproducing it. 22
+findings held (some found twice), one was refuted. All are fixed, each with a test (tests/test_v06.py): a group admin
+could still open a member's cancelled or rejected order; the Approvals' *Decided* links led to "not found";
+accepting the Kostenstelle of a deactivated group crashed or made a second group; project members were invisible and
+could not be removed (and the member actions of Admin ▸ Groups failed, an older fault); without a main group the
+project groups were ignored at ordering; messages polled while the panel was closed counted as read; the panel opened
+at the oldest message and did not work without `<dialog>`; "Ready around" could name a past day or ignore unplanned
+parts; browser error reports could be written into an order's history; an unusual project id caused a server error;
+the workload drawing clipped its labels and hard-coded "2 days"; a missing tolerance read "± 0.0 mm"; the operators'
+order list lost its row lines; the home tour still mentioned the workload.
 
