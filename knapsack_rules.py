@@ -1679,6 +1679,14 @@ def explain_terms(terms, prio):
 FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")
 
 
+def explain_rows(explain):
+    """explain_terms rows as dicts for the browser: {term, rule, title, value, weight, contribution, face (the issue
+    map colours its faces)}, the order kept"""
+    return [dict(term=k, rule=rid, title=RULE_BY_ID.get(rid, {}).get("title", k), value=round(float(v), 4),
+                 weight=round(float(w), 4), contribution=round(float(c), 4), face=k in FACE_TERMS)
+            for k, rid, v, w, c in explain]
+
+
 def rate_orientation(t, R, settings=None, prio=None, with_xsec=True, mask=True, issues=True):
     """the rating of part t in orientation R: one function for the app's issue views, the layout editor and the
     learning views, built on hp_penalty, explain_terms and issue_map - the numbers the packer computes for the same R.
@@ -1693,10 +1701,7 @@ def rate_orientation(t, R, settings=None, prio=None, with_xsec=True, mask=True, 
         analyze(t, settings)
     prio = prio or part_weights(t, settings)
     pen, terms = hp_penalty(t, R, prio, with_xsec=with_xsec)
-    ex = []
-    for k, rid, v, w, c in explain_terms(terms, prio):
-        ex.append(dict(term=k, rule=rid, title=RULE_BY_ID.get(rid, {}).get("title", k), value=round(v, 4),
-                       weight=round(w, 4), contribution=round(c, 4), face=k in FACE_TERMS))
+    ex = explain_rows(explain_terms(terms, prio))
     out = dict(penalty=float(pen), terms=terms, explain=ex, top=ex[0] if ex and ex[0]["contribution"] > 0 else None,
                xsec=bool(with_xsec and prio.get("xsec", 0.0) > 0), R=R.tolist())
     if issues or mask:

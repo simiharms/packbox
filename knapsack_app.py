@@ -409,9 +409,12 @@ def part_problems(explain):
 
 
 def issue_json(t, R, settings):
-    d = pr.issue_map(t, R, settings)
-    return dict(faces=int(len(d["mask"])), mask=mask_b64(d["mask"]), issues=clean(d["issues"]), precedence=d["precedence"],
-                R=np.round(np.asarray(R, float), 6).tolist())
+    """the face map of part t in rotation R from the shared rating (rate_orientation, the map without O-XSEC - it has
+    no face): ISSUES rows with their share, the mask, R"""
+    r = pr.rate_orientation(t, R, settings, with_xsec=False, mask=True)
+    rows = [dict(pr.ISSUES[pr.ISSUE_BIT[d["key"]]], share=d["share"], faces=d["faces"]) for d in r["issues"]]
+    return dict(faces=int(len(r["mask"])), mask=mask_b64(r["mask"]), issues=clean(rows),
+                precedence=list(pr.ISSUE_PRECEDENCE), R=np.round(np.asarray(R, float), 6).tolist())
 
 
 # ---------- the rating of any orientation (knapsack_rules.rate_orientation): GET /api/part/<uid>/rate (a part of the
@@ -419,6 +422,13 @@ def issue_json(t, R, settings):
 # can ask while a part is turned (one request in flight, the newest rotation wins: web/rater.js)
 RATE_LOCK = threading.Lock()     # the rating templates of the Parts step (RATE_PARTS)
 RATE_PARTS: dict = {}            # (uid, preview query key) -> a clone of the part with the query's rules (a few)
+
+
+def whole_part(rows):
+    """the problems of the whole part from explain rows (dicts): part_problems for the IssueLegend's 'Whole part'"""
+    return [dict(term=e["term"], rule=e["rule"], title=e["title"], what=pr.RULE_BY_ID.get(e["rule"], {}).get("rule", ""),
+                 value=round(e["value"], 3), weight=round(e["weight"], 3), contribution=round(e["contribution"], 3))
+            for e in rows if not e["face"] and e["contribution"] > 0.004]
 
 
 def rot_query(qs, key="R"):
@@ -456,6 +466,7 @@ def rate_json(t, R, settings, qs, lock=None, t0=None):
                allowed=bool(pc.allowed_orientation(np.asarray(r["R"]), t.rules or {})),
                lock=round(float(lock), 4) if lock is not None and math.isfinite(lock) else None)
     out["in_lock"] = bool(r["penalty"] <= lock + 1e-6) if out["lock"] is not None and r["xsec"] else None
+    out["part"] = whole_part(r["explain"])
     if mask:
         out["mask"] = mask_b64(r["mask"])
     out["learned"] = (getattr(settings, "learned_weights", None) or {}).get("version")
@@ -1468,8 +1479,10 @@ class Handler(BaseHTTPRequestHandler):
                 d = issue_json(t, R, s)
             finally:
                 t.rules = saved
+        ex = pr.explain_rows(explain)
         d.update(orient=orient, penalty=round(float(pen), 4), part=part_problems(explain),
-                 learned=(s.learned_weights or {}).get("version"))
+                 learned=(s.learned_weights or {}).get("version"), explain=ex,
+                 top=ex[0] if ex and ex[0]["contribution"] > 0 else None)
         return self._json(d)
 
     def _part_rate(self, uid, qs):

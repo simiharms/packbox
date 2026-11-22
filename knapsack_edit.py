@@ -1282,19 +1282,31 @@ def record_template(store, part, settings, k=0):
 
 
 _REC_T = OrderedDict()              # (learning folder, job, part key) -> (template, settings) of record_template
+_REC_NAMES = OrderedDict()          # (learning folder, job, part key or copy name) -> (record, part, copy)
 _REC_LOCK = threading.Lock()
 
 
 def record_template_cached(store, job_id, name):
     """(template, settings, record, part, copy) of a logged part by its key or a copy name (record_part), the template
-    kept for the last 8 (rating requests while a part is turned); LookupError for an unknown job or part, or a mesh
-    that is not stored. The template is only read - the training box builds its own."""
-    rec = store.job(job_id)
-    if rec is None:
-        raise LookupError("unknown job")
-    part, cp = record_part(rec, name)
-    if part is None:
-        raise LookupError("unknown part")
+    kept for the last 8 (rating requests while a part is turned: a record is written once, so a hit reads no file);
+    LookupError for an unknown job or part, or a mesh that is not stored. The template is only read - the training
+    box builds its own."""
+    nkey = (str(store.root), str(job_id), str(name))
+    with _REC_LOCK:
+        hitn = _REC_NAMES.get(nkey)
+    if hitn is None:
+        rec = store.job(job_id)
+        if rec is None:
+            raise LookupError("unknown job")
+        part, cp = record_part(rec, name)
+        if part is None:
+            raise LookupError("unknown part")
+        hitn = (rec, part, cp)
+        with _REC_LOCK:
+            _REC_NAMES[nkey] = hitn
+            while len(_REC_NAMES) > 64:
+                _REC_NAMES.popitem(last=False)
+    rec, part, cp = hitn
     key = (str(store.root), str(rec["id"]), str(part.get("key")))
     with _REC_LOCK:
         hit = _REC_T.get(key)
