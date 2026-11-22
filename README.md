@@ -373,11 +373,15 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    together on one layer when there is room (a plate or long thin part no higher than the higher of the two levels
    unless it stays in the lowest quarter of the build). Its budget is half the packing time, 3-15 s (at least 10 s for a
    family of 3 or more copies).
-7. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
+7. **Slide** (every floor mode). Each free part (not grouped, not critical) is lowered as far as the exact gaps
+   allow, or slid towards the nearer side walls and lowered from there; a move is kept only when J does not rise
+   and the end pose passes the exact gap, box and way-out checks. Bottom parts first, up to three passes; time mode
+   caps it at 10 % of the greedy run (2-10 s).
+8. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
    never accepts a move that raises the largest jump or peak, and stays within the current height plus the
    scarcity allowance.
-8. With floor mode *always* a final **settle** pass.
-9. **Final check** of every distance and limit and the **detangling check** (P-NEST): every pair of parts whose
+9. With floor mode *always* a final **settle** pass.
+10. **Final check** of every distance and limit and the **detangling check** (P-NEST): every pair of parts whose
    bounding boxes overlap must come apart along a straight path that keeps the pair's gap (exact FCL sweep along the
    26 lattice directions and the parts' own axes), and the whole layout must come apart part by part, one straight
    move each (three parts can be locked together as a set although every pair of them comes apart); then the outputs

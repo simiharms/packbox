@@ -4197,6 +4197,159 @@ def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
     return res
 
 
+SLIDE = True             # the slide pass in every floor mode (slide_pass; a switch for the tests)
+SLIDE_TOL = 0.25         # mm: resolution of the slide pass (bisection between a free pose and a blocked one)
+SLIDE_PASSES = 3         # most passes over the parts (a part that moved lets the ones above it follow)
+
+
+def slide_pass(pk, placed, unplaced, ctx, log=None, cancel=None, deadline=None, on_move=None):
+    """P-FLOOR, every floor mode, judged by J: a gravity settle and an XY slide of the free parts. Each part that is
+    not a copy of a grouped family (a family keeps its common levels, U-GROUP) and not critical is moved straight down
+    as far as the exact gaps and the box allow (bisection to SLIDE_TOL), then, if that does not lower it, slid towards
+    the nearer side walls in x and y and lowered from there; a move is kept only when J does not rise and the part
+    ends lower (or J falls) - the voxel grid's spacing and anchors leave a few mm to a voxel between parts and above
+    the floor, and a part the optimizer left floating can follow the parts below it. Bottom parts first, up to
+    SLIDE_PASSES passes. Parts only move down or sideways (plates and long thin parts never move up, P-LOW), keep their
+    orientation (the small-parts cage moves as one), and the final pose of every move goes through Packer.check (gaps,
+    way out) and the box limits (check() does not test them); abc is re-rounded to the mesh, so the voxel grids of the
+    later stages stay within half a voxel of it (NEST_MARGIN). deadline: time mode only (an evaluation run stays
+    reproducible). Returns {moves, slides, lowered_mm, tried, refused (refused_J of them because J would rise, the
+    others by the exact check), passes, runtime_s}."""
+    log = log or (lambda *a: None)
+    t0 = time.time()
+    res = dict(moves=0, slides=0, lowered_mm=0.0, tried=0, refused=0, refused_J=0, passes=0, runtime_s=0.0)
+    lim_lo, lim_hi = np.asarray(pk.lim_lo, float), np.asarray(pk.lim_hi, float)
+    J0 = objective(placed, unplaced, ctx)[0]
+
+    def movable(p):
+        return not ctx.part(p.template)["grouped"] and not (p.template.rules or {}).get("critical")
+
+    def pose(p, off):
+        return np.asarray(p.t, float) + off, np.asarray(p.lo, float) + off, np.asarray(p.hi, float) + off
+
+    def gaps_ok(p, near, off):
+        """the exact gaps (no way-out test) and the box limits of p moved by off"""
+        tr, lo, hi = pose(p, off)
+        if np.any(lo < lim_lo - 1e-9) or np.any(hi > lim_hi + 1e-9):
+            return False
+        obj = fcl.CollisionObject(p.template.bvh, fcl.Transform(np.asarray(p.R, float), tr))
+        g = float(p.gap_req)
+        for q in near:
+            need = max(g, float(q.gap_req)) + 2 * TESS_TOL
+            if max(np.max(q.lo - hi), np.max(lo - q.hi)) >= need:
+                continue
+            if dist(obj, Packer._obj(q)) < need:
+                return False
+        return True
+
+    def furthest(p, others, u, D):
+        """the longest move along the unit axis u, at most D mm, whose end pose keeps the gaps (bisection)"""
+        if D < SLIDE_TOL:
+            return 0.0
+        reach = max(float(p.gap_req), max((float(q.gap_req) for q in others), default=0.0)) + 2 * TESS_TOL
+        lo_s = np.minimum(p.lo, p.lo + u * D) - reach
+        hi_s = np.maximum(p.hi, p.hi + u * D) + reach
+        near = [q for q in others if _box_overlap(lo_s, hi_s, q.lo, q.hi)]
+        res["tried"] += 1
+        if gaps_ok(p, near, u * D):
+            return D
+        a, b = 0.0, D                        # a: free, b: blocked
+        while b - a > SLIDE_TOL:
+            m = 0.5 * (a + b)
+            if gaps_ok(p, near, u * m):
+                a = m
+            else:
+                b = m
+        return a
+
+    def anchor(p, tr):
+        """the voxel anchor of a mesh pose, rounded (kernel origin o: t = abc pitch - o), and the offset left"""
+        K, o = pk.kernel(p.template, p.orient_index)[:2]
+        a = np.rint((np.asarray(tr, float) + o) / pk.pitch).astype(int)
+        a = tuple(int(x) for x in np.clip(a, 0, np.maximum(np.array(pk.N) - np.array(K.shape), 0)))
+        return a, float(np.abs(np.asarray(tr, float) - (np.array(a) * pk.pitch - o)).max())
+
+    def exact(p, others, off):
+        """the pose's exact check as Packer._try makes it: the voxel way-out test at the re-rounded anchor (a pair
+        whose way out the voxels prove needs no sweep), then the gaps and the sweeps (check); None when refused"""
+        tr, lo, hi = pose(p, off)
+        nest = None
+        if p.abc is not None:
+            a, d_p = anchor(p, tr)
+            nb = pk._neighbours(p.template, p.orient_index, a, others)
+            if nb:
+                nest, by = pk._extraction(p.template, p.orient_index, a, nb, float(p.gap_req), True, d_p)
+                if by is not None:
+                    return None
+        return pk.check(p.template, np.asarray(p.R, float), tr, lo, hi, others, float(p.gap_req), nest=nest)
+
+    def apply(p, off, chk):
+        p.t, p.lo, p.hi = pose(p, off)
+        p.gap, p.obj = chk
+        if p.abc is not None:
+            p.abc = anchor(p, p.t)[0]
+
+    for ps in range(SLIDE_PASSES):
+        moved = False
+        res["passes"] = ps + 1
+        for p in sorted([q for q in placed if movable(q)], key=lambda q: float(q.lo[2])):
+            if cancel and cancel():
+                raise Cancelled()
+            if deadline is not None and time.time() > deadline:
+                break
+            if p.template.bvh is None:
+                p.template.bvh = make_bvh(p.template.mesh)
+            others = [q for q in placed if q is not p]
+            saved = (p.t, p.lo, p.hi, p.gap, p.obj, p.abc)
+            z0 = float(p.lo[2])
+            off = np.zeros(3)
+            dz = furthest(p, others, np.array([0.0, 0.0, -1.0]), z0 - float(lim_lo[2]))
+            kind = "settle"
+            if dz < SLIDE_TOL:                   # nothing below: towards the nearer side walls, then down from there
+                kind = "slide"
+                for a in (0, 1):
+                    c = 0.5 * float(p.lo[a] + p.hi[a])
+                    lower = c < 0.5 * float(lim_lo[a] + lim_hi[a])
+                    u = np.zeros(3); u[a] = -1.0 if lower else 1.0
+                    D = float(p.lo[a] - lim_lo[a]) if lower else float(lim_hi[a] - p.hi[a])
+                    m = furthest(p, others, u, D)
+                    if m >= SLIDE_TOL:
+                        off = off + u * m
+                        p.t, p.lo, p.hi = pose(p, u * m)
+                if not off.any():
+                    continue
+                dz = furthest(p, others, np.array([0.0, 0.0, -1.0]), float(p.lo[2]) - float(lim_lo[2]))
+                p.t, p.lo, p.hi = saved[:3]
+                if dz < SLIDE_TOL:
+                    continue
+            off = off + np.array([0.0, 0.0, -dz])
+            # J first (it reads only the poses: milliseconds), then the exact check (FCL sweeps of the ways out)
+            p.t, p.lo, p.hi = pose(p, off)
+            J1 = objective(placed, unplaced, ctx)[0]
+            p.t, p.lo, p.hi = saved[:3]
+            if J1 > J0 + 1e-9:
+                res["refused"] += 1
+                res["refused_J"] += 1
+                continue
+            chk = exact(p, others, off)
+            if chk is None:                      # a gap the bisection missed, or no way out (P-NEST)
+                res["refused"] += 1
+                continue
+            apply(p, off, chk)
+            J0 = J1
+            moved = True
+            res["moves"] += 1
+            res["slides"] += kind == "slide"
+            res["lowered_mm"] = round(res["lowered_mm"] + z0 - float(p.lo[2]), 1)
+            log(f"    {kind}: {p.name:28s} by ({off[0]:+.1f}, {off[1]:+.1f}, {off[2]:+.1f}) mm -> bottom {p.lo[2]:6.1f} mm")
+            if on_move is not None:
+                on_move(placed)
+        if not moved or (deadline is not None and time.time() > deadline):
+            break
+    res["runtime_s"] = round(time.time() - t0, 2)
+    return res
+
+
 def scarcity(work, settings, log=None, cancel=None):
     """P-FLOOR (USER 2026-10-17, DESIGN 3.3): how scarce the build volume is, from a quick compact pre-pack (pitch x2,
     one attempt, floor first always, fast orientation search, voxel check only, no optimizers). Compact: the
@@ -5251,6 +5404,20 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         if snap["moves"]:
             log(f"  level snap: {snap['moves']} grouped copies moved onto their family's level")
             stages.append(dict(stage="level snap", J=round(objective(placed, unplaced, ctx)[0], 3)))
+    # ---- every floor mode: the free parts settled down and slid towards the side walls, a move kept only when J does
+    # not rise (slide_pass); before the leftover refill, which uses the room this leaves on top
+    slide = None
+    if SLIDE and placed:
+        tsl = time.time()
+        on_move = (lambda pl: fr.layout("settle", pl, best_info(pl, unplaced, ctx))) if fr else None
+        slide = slide_pass(pk, placed, unplaced, ctx, log, cancel,
+                           deadline=None if settings.optimizer_evals else tsl + float(np.clip(0.1 * t_pack, 2.0, 10.0)),
+                           on_move=on_move)
+        pk.timing["slide"] = time.time() - tsl
+        if slide["moves"]:
+            stages.append(dict(stage="slide", J=round(objective(placed, unplaced, ctx)[0], 3)))
+            log(f"  slide: {slide['moves']} parts moved ({slide['slides']} sideways), lowered by {slide['lowered_mm']:.1f} "
+                f"mm in total, {slide['refused']} refused, in {slide['runtime_s']} s")
     # ---- leftover copies: their rejected orientations (t.reserve) appended after the others (placed copies keep
     # their index), one refill on top of the finished layout; a copy placed this way counts as relaxed
     if unplaced and placed and settings.relax_orientation:
@@ -5436,7 +5603,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                              for t in templates if t.qty > 0],
                    groups=groups, scarcity=scar,
                    objective=dict(J=round(J_final, 3), terms=J_terms, terms_raw=J_raw, tiers=J_tiers, stages=stages),
-                   optimizer=optimizer, jumps=jumps, stagger=stag, settle=settle,
+                   optimizer=optimizer, jumps=jumps, stagger=stag, settle=settle, slide=slide,
                    nesting=list(nest["nested"]) if nest else [],
                    nest_check=dict(enabled=bool(settings.nest_cavities), min_cavity_mm=float(settings.nest_min_cavity_mm),
                                    pairs=nest["pairs"] if nest else 0, nested=len(nest["nested"]) if nest else 0,

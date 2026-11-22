@@ -1,6 +1,7 @@
 """unit tests of the packing engine's layout changes (knapsack 6): one voxel spacing (packer_spacing) for the packer,
 the tight cavity search, the NEST_MARGIN shortcut, the level quota and the audit's level count; the safe-spacing
-fallback after positions fail the exact gap check.
+fallback after positions fail the exact gap check; the slide pass (gravity settle and XY slide, judged by J, the gaps,
+the box limits and the voxel anchor kept).
 
     python -m unittest discover -s test -p "test_layout.py"
 """
@@ -94,6 +95,52 @@ class SafeFallbackTest(unittest.TestCase):
             for b in range(a + 1, len(placed)):
                 need = max(placed[a].gap_req, placed[b].gap_req)
                 self.assertGreaterEqual(pc.dist(pk._obj(placed[a]), pk._obj(placed[b])), need)
+
+
+class SlideTest(unittest.TestCase):
+    def layout(self, **rules):
+        s = settings(box=(250.0, 200.0, 150.0))
+        tpl = pc.load_file(R / "block_60.stl", 2, "solid", dict(rules), None) + \
+            pc.load_file(R / "bracket_holes.stl", 2, "solid", {}, None)
+        return (s,) + _greedy(tpl, s)
+
+    def lift(self, pk, p, dz):
+        off = np.array([0.0, 0.0, dz])
+        p.t, p.lo, p.hi = p.t + off, p.lo + off, p.hi + off
+        p.obj = None
+        pk._obj(p)
+        p.abc = (p.abc[0], p.abc[1], p.abc[2] + int(round(dz / pk.pitch)))
+
+    def test_a_floating_part_comes_down(self):
+        s, pk, ctx, placed, unplaced = self.layout()
+        self.assertEqual(unplaced, [])
+        p = max(placed, key=lambda q: float(q.hi[2]))
+        z0 = float(p.lo[2])
+        self.lift(pk, p, 40.0)
+        J0 = pc.objective(placed, unplaced, ctx)[0]
+        res = pc.slide_pass(pk, placed, unplaced, ctx)
+        self.assertGreaterEqual(res["moves"], 1)
+        self.assertLess(float(p.lo[2]), z0 + 40.0 - 30.0)
+        self.assertLessEqual(pc.objective(placed, unplaced, ctx)[0], J0 + 1e-9)
+        for q in placed:
+            self.assertTrue(np.all(q.lo >= pk.lim_lo - 1e-9) and np.all(q.hi <= pk.lim_hi + 1e-9))
+            K, o = pk.kernel(q.template, q.orient_index)[:2]
+            self.assertLessEqual(float(np.abs(q.t - (np.asarray(q.abc) * pk.pitch - o)).max()), 0.5 * pk.pitch + 1e-6)
+        for a in range(len(placed)):
+            for b in range(a + 1, len(placed)):
+                need = max(placed[a].gap_req, placed[b].gap_req) + 2 * pc.TESS_TOL
+                self.assertGreaterEqual(pc.dist(placed[a].obj, placed[b].obj), need - 1e-6)
+        self.assertEqual(pc.nesting_check(placed)["trapped"], [])
+
+    def test_critical_parts_stay(self):
+        s, pk, ctx, placed, unplaced = self.layout(critical=True)
+        crit = [p for p in placed if p.template.rules.get("critical")]
+        self.assertTrue(crit)
+        p = crit[0]
+        self.lift(pk, p, 30.0)
+        before = np.array(p.t, float)
+        pc.slide_pass(pk, placed, unplaced, ctx)
+        np.testing.assert_array_equal(np.asarray(p.t, float), before)
 
 
 if __name__ == "__main__":
