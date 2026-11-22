@@ -413,8 +413,8 @@ class Host:
         with the exact checks, as the main process does (pc.Packer.run, exact=True), by the job's full-resolution
         templates (payload['full'], built at the first call) with the main process's voxel kernels (kern: _kernels;
         rebuilding them made a worker's first decode 4-6 x slower than the main process's). Returns [(k, placements,
-        unplaced, s)]; a decode that reaches the deadline (time mode) ends the share: (k, None, None, s), the later
-        candidates are left out"""
+        unplaced, s)]; a decode that reaches the deadline (time mode: the first candidate's and the others', as the main
+        process has them) ends the share: (k, None, None, s), the later candidates are left out"""
         if self.fpk is None:
             f = self.payload["full"]
             self.ftemplates = [pc.template_from_data(d) for d in f["tdata"]]
@@ -428,12 +428,13 @@ class Host:
                     t.kernels[key] = _unpack_kernel(key, v)
         out = []
         idx = {id(t): k for k, t in enumerate(self.ftemplates)}
-        for k, seq, genes, strat, pol in tasks:
+        for n, (k, seq, genes, strat, pol) in enumerate(tasks):
             td = time.time()
             order, forced, policy = Solution(seq, genes, strat, pol).order(self.prob)
+            dl = deadline[0 if n == 0 else 1] if isinstance(deadline, (tuple, list)) else deadline
             try:
                 pl, un = self.fpk.run(self.ftemplates, order, forced=forced, exact=True, strategy=STRATEGIES[strat],
-                                      policy=policy, deadline=deadline)
+                                      policy=policy, deadline=dl)
             except pc.OutOfTime:
                 out.append((k, None, None, time.time() - td))
                 break
@@ -702,8 +703,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     def finish(use_workers):
         """the finish: the best solutions (best_k, the greedy solution itself is the greedy layout: not decoded again)
         at full resolution with the exact gap check - candidate k on process k mod (1 + live workers), this process
-        first (candidate 1, the search's best, here). Time mode: a decode ends with the budget (the first candidate
-        with the reserve once more), a share whose next decode would not end in time stops. Evaluation mode: every
+        first (candidate 1, the search's best, here). Time mode: a decode ends with the budget (the first candidate of
+        each process with the reserve once more), a share whose next decode would not end in time stops. Evaluation mode: every
         candidate is decoded, a failed worker's here. Returns (candidates, {k: (J, placed, unplaced, s) or None})."""
         info.update(evaluations=sum(r["evals"] for r in last.values()), rounds=rnd_n)
         cands = [e[2] for e in best_k[:BEST_K] if e[1] != key_greedy]
@@ -721,7 +722,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             tasks = [(k, cands[k][1], cands[k][2], cands[k][3], cands[k][7]) for k in sorted(share) if share[k] == w]
             if tasks:
                 try:
-                    conns[w].send(("full", tasks, None if evals else t0 + budget, kern))
+                    # time mode: a worker's first candidate has the reserve once more, as this process's first one
+                    # (they run side by side: the finish still ends by then), the later ones the budget
+                    conns[w].send(("full", tasks, None if evals else (t0 + budget + reserve, t0 + budget), kern))
                     sent.append(w)
                 except (BrokenPipeError, OSError) as ex:
                     fail(w, type(ex).__name__)

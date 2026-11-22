@@ -202,6 +202,28 @@ class OptimizerTest(unittest.TestCase):
         finally:
             po.STALL_ROUNDS = old
 
+    def test_worker_finish_deadlines(self):
+        """time mode: a worker's first finish candidate runs to its own deadline (the budget + the reserve, as the main
+        process's first one), a later one stops at the budget - here already past: (k, None, None, s), share ended"""
+        import time
+        s = settings()
+        tpl = pc.load_file(R / "bracket_holes.stl", 2, "solid", {}, None) + pc.load_file(R / "tube_60x40.stl", 2, "solid", {}, None)
+        pk, ctx, placed, unplaced = _greedy(tpl, s)
+        prob = po.Problem(tpl, ctx, pk=pk)
+        order0 = [k for k, t in enumerate(tpl) for _ in range(t.qty)]
+        payload = po._coarse_payload(pk, tpl, ctx, po._initial(prob, tpl, s, order0, placed, 0, 2), 0, 1)
+        payload["choices"] = prob.choices
+        payload["full"] = po._full_payload(pk, tpl)
+        host = po.Host(payload, [0])
+        sol = host.chains[0].sol
+        task = (sol.seq, sol.genes, sol.strat, sol.pol)
+        out = host.full([(0,) + task, (1,) + task, (2,) + task], (time.time() + 120.0, time.time() - 1.0),
+                        po._kernels(tpl))
+        self.assertEqual([o[0] for o in out], [0, 1])
+        self.assertIsNotNone(out[0][1])
+        self.assertEqual(len(out[0][1]), len(placed))
+        self.assertIsNone(out[1][1])
+
     def test_kernels_reach_the_workers_unchanged(self):
         """the main process's voxel kernels go to a finish worker as packed bits and come back identical (the same
         kernel, cavity model, origin, hash and layer counts: the worker's decode is the main process's)"""
