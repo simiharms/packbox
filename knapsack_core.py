@@ -1697,11 +1697,15 @@ class Packer:
         """voxels of dilation for a gap: the packer's spacing (packer_spacing 'pack'), the exact check confirms it. A
         decoder grid (approx = pitch of the exact packer it stands for) keeps the same expected distance as that
         packer, (r + 1) x pitch for two voxel sets r empty voxels apart - with a radius of its own a 2x coarser grid
-        fills a scarce box much worse (or much better, r = 0) than the exact packer and ranks layouts wrongly"""
+        fills a scarce box much worse (or much better, r = 0) than the exact packer and ranks layouts wrongly. Rounded
+        up where it falls between two radii (a 2x grid: half a voxel at every even rf, the 5 mm default gap among
+        them): the exact packer's spacing is about the gap and its exact check refuses the closest poses, so it keeps
+        more than (rf + 1) x pitch; rounded down (r = 0 at 5 mm: 5.1 mm for its 7.6) the decoder promised copies the
+        full-resolution decode could not place (fleet40's 20 big copies: coarse 16 -> full 14)"""
         if self.approx:
             pf = float(self.approx)
             rf = packer_spacing(gap, pf)
-            return max(0, int(round((rf + 1) * pf / self.pitch - 1.0)))
+            return max(0, int(math.ceil((rf + 1) * pf / self.pitch - 1.0 - 1e-9)))
         return packer_spacing(gap, self.pitch)
 
     def tight_r(self, gap):
