@@ -83,7 +83,8 @@
 ## Part reports (knapsack 6, owner's request: "reports based on the packed parts")
 `write_part_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None, parts=None) -> str`
 (`<stem>_parts.pdf`) and `write_measure_csv(...same, path, title=None, parts=None) -> str` (`<stem>_measure.csv`,
-`measure_csv_path(pdf)` names it). Same inputs and robustness rules as `write_report_pdf`; `parts` = names of the
+`measure_csv_path(pdf)` names it; UTF-8 with a byte-order mark, so that Excel opens it by double-click with '°' and '±'
+intact - read it in Python with encoding 'utf-8-sig'). Same inputs and robustness rules as `write_report_pdf`; `parts` = names of the
 part types to include. `write_part_report_pdf.last_info = {pages, seconds, views_seconds, parts, copies}`.
 `audit_rows(...)` runs `knapsack_audit.audit` once for both reports (the CLI with both flags, the app per job:
 `job["audit_rows"]`, dropped by `edit_save`).
@@ -99,12 +100,19 @@ part types to include. `write_part_report_pdf.last_info = {pages, seconds, views
   a hidden copy at its box centre in grey), moved off each other inside the picture with a leader line; the origin
   with X / Y (top) or X / Z (front) arrows and "FRONT (Y = 0)". Tables: copy (3MF name), centre x / y / z, X / Y / Z
   from - to, layers (layer 1 = z 0-0.08 mm); rotation (Euler xyz), part axes ("long axis along X, thin axis up"),
-  nearest part / required, locked / relaxed, nested in / cage. "Settings used": build and the part's effective
+  nearest part / required, locked / relaxed / turned by hand (a part with its own orientation mode, not 'auto': "as
+  imported" / "upright" / "free (best fit)" - the rule book's lock does not apply to it), nested in / cage. "Settings used": build and the part's effective
   values (part_quality, part_shares, part_grouping, gap_req per copy, stair_limits, load axis, roles). "Faces for
   special treatment": per distinct up direction of the copies (up to FACE_VIEWS_MAX = 12, in rows of three) a
   picture from above and below of the group's first copy with the role colours (`knapsack_rules.FACE_ROLE_COLORS` /
-  `FACE_ROLE_LABELS`, shared with the app and the browser); copies of that up direction with another Z spin are named
-  under it ("also #3: turned about Z" - the same picture turned in the page). A row per role and orientation R of the
+  `FACE_ROLE_LABELS`, shared with the app and the browser). The two cameras look from opposite sides (azimuth a and
+  a + 180 deg, so every face faces one of them), a the one of the four three-quarter views (ROLE_AZIMUTHS) that shows
+  the role regions most squarely (`_role_azimuth`, from their normals in the build; ties: the regions seen from above,
+  then the front right): a role face standing sideways is always in a picture. The build report's print-risk views
+  keep both cameras at the front right. Under each pair "from above" / "from below" and once the copies it shows
+  ("copies #1-#4, #7, #8", wrapped to the pair's width); copies of that up direction with another Z spin are named
+  under it ("also #3: turned about Z" - the same pictures seen from another side, since the cameras are chosen
+  relative to the part). A row per role and orientation R of the
   copies (a Z spin turns the normal, so copies share a row only when their whole R agrees;
   `knapsack_audit.face_checks`: the U-FACE logic, normal in the build, angle to up, PASS / WARN and the reason in
   words, the same numbers as `face_roles` in the report rows); holes-critical axes and the load axis per R as well.
@@ -120,7 +128,11 @@ part types to include. `write_part_report_pdf.last_info = {pages, seconds, views
   copies. Measurement sheet
   (new page): feature | build axis | designed | tol (knapsack default +-max(0.3 mm, 0.3 %), the page says to replace
   it) | one box per copy (6 per table, more copies in a further table; the axis or the designed value in the box
-  when copies differ) | max deviation; 6 blank rows; inspector / date / measuring tool / signature.
+  when copies differ) | max deviation; 6 blank rows; inspector / date / measuring tool / signature. A further table
+  of copies starts on a new page when it does not fit on the current one but fits on one, and the sign-off lines take
+  at least the last MEASURE_KEEP = 2 rows with them (no page with the sign-off alone). The legends under the tables
+  (position, faces, the penalty note under the warnings) stay on the page of the table's last row, never in the
+  footer (`table(..., tail=)`). Copy lists read "#1-#4, #7, #8".
 * Features (`part_features`): L / W / H of the oriented box (info dims, axes `_long/_mid/_thin_axis`) on the build
   axis of each copy; every copy's X / Y / Z extents (its bounding box as placed, from R, t and the mesh when the
   placement carries no bounds; for a copy square to the axes they are L / W / H unrounded); hole diameters from
@@ -157,6 +169,7 @@ part types to include. `write_part_report_pdf.last_info = {pages, seconds, views
 | empty job | 5 | 0.8 s |
 | two malformed summaries (wrong types in every v4 key) | 5-6 | 1-1.6 s, no failed section |
 | part reports, 40 copies / 5 part types in 380 x 284 x 380 (2026-11-22, knapsack 6) | 19 | 6.6 s with the audit given, 7.4 s with it (audit 0.8 s); views 1.1 s |
+| the same after the review rounds (extent rows, rows per orientation, the role pictures' cameras, the sheet kept together; 2026-11-22) | 23 | 7.0 s with the audit given, 8.9 s with it; views 1.1 s |
 
 ## Print-risk areas (owner's request 2026-10-17)
 * One block per placed part type with problems: views from above and from below in the orientation of the first copy,
