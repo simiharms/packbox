@@ -48,8 +48,9 @@ ONSET_MM, ONSET_X, GAP_MM = 3.0, 1.0, 5.0
 LEVEL_TOL = 1.0                  # mm, U-GROUP: bottoms within this share one level (UNDEFINED_TERMS 'level')
 # U-GROUP 'levels vs needed': the joint test re-places the copies of two under-filled levels together at one bottom
 # height (the two level heights, then the layers between, one audit pitch apart). A copy counts as placed when every
-# exact (FCL) distance keeps the pair's requirement rounded up to the voxel packer's dilation, ceil((need + 0.75 p) /
-# p) x p: room the packer itself can reach, not room only an exact optimiser would find
+# exact (FCL) distance keeps the pair's requirement rounded up to the voxel packer's dilation (packer_spacing x p, at
+# least the requirement + the packer's mesh tolerance): room the packer itself can reach, not room only an exact
+# optimiser would find
 JOINT_BUDGET = 20.0              # s per family
 JOINT_TIGHT_BUDGET = 10.0        # s per family more: when no room is found, the same test at the two level heights in the
                                  # cavities of the other parts (inside their boxes) at the exact gap - the engine's precise
@@ -72,10 +73,17 @@ def orient_tol(q):
     return 0.05 + 1.5 * max(0.0, 1.0 - 2.0 * float(q)) ** 2
 
 
+def packer_spacing(gap, pitch, kind="pack"):
+    """the voxel packer's spacing for a gap (voxels of dilation): knapsack_core.packer_spacing, the one definition the
+    engine's level quota and placement use (imported here so the audit's counts follow the engine's spacing)"""
+    import knapsack_core
+    return knapsack_core.packer_spacing(gap, pitch, kind)
+
+
 def level_need(V, Rs, n, gap, box, wall_xy, pitch):
     """U-GROUP: (copies per level, levels needed) of a grouped family of n copies, the audit's own count: as many copies
     side by side in one plane as the usable floor (box minus wall_xy on each side) holds in a grid of bounding boxes -
-    each copy's footprint plus the spacing the voxel packer keeps, (ceil((gap + 0.75 p) / p) + 1) x p, either way
+    each copy's footprint plus the spacing the voxel packer keeps, (packer_spacing(gap, p) + 1) x p, either way
     round - in the best of the rotations Rs (the family's up axis with every Z spin the orientation lock allows, so a
     45 deg spin with a larger bounding box never lowers the count); the levels filled evenly (HP56 p17: a similar
     number at each level), 7 copies at 3 per level: 3 levels of 3 / 2 / 2. V: the part's vertices (part coordinates).
@@ -84,7 +92,7 @@ def level_need(V, Rs, n, gap, box, wall_xy, pitch):
     if n <= 1:
         return max(int(n), 1), 1
     p = float(pitch)
-    g = (math.ceil((float(gap) + 0.75 * p) / p) + 1) * p
+    g = (packer_spacing(gap, p) + 1) * p
     W = np.array(box[:2], float) - 2.0 * float(wall_xy) + g
     q = 1
     V = np.asarray(V, float)
@@ -1980,7 +1988,7 @@ class _Audit:
         self.extra_levels = (self.extra_levels or 0) + max(0, len(lv) - need)
         en = r.get("levels_needed") if r is not None else None
         p = self.pitch
-        sp = (math.ceil((gap + 0.75 * p) / p) + 1) * p
+        sp = (packer_spacing(gap, p) + 1) * p
         val = (f"{len(lv)} level(s), copies per level {cnt}; {need} needed: {quota} per level side by side in the best "
                f"of {len(Rs)} locked Z spin(s) (bounding-box grid, {sp:.1f} mm spacing)"
                + (f"; engine levels_needed {en}" if en is not None else ""))
@@ -2123,7 +2131,8 @@ class _Audit:
         mset = set(mov)
         fixed = [j for j in range(len(self.placed)) if j not in mset]
         fset = set(fixed)
-        reach = (lambda nd: nd + 0.1) if tight else (lambda nd: math.ceil((nd + 0.75 * c) / c) * c)  # the packer's dilation (mm)
+        # the packer's dilation (mm): its spacing (packer_spacing), at least the requirement + its 0.1 mm mesh tolerance
+        reach = (lambda nd: nd + 0.1) if tight else (lambda nd: max(nd + 0.1, packer_spacing(nd, c) * c))
         req = {(m, j): reach(self.pair_need(m, j)) for m in mov for j in list(fixed) + mov if j != m}
         d = max(req.values()) if req else reach(self.s.gap)
         # (tight: two cells less than the distance - the map only proposes positions, the exact check decides; at the

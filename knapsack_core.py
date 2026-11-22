@@ -592,8 +592,9 @@ class OutOfTime(Exception):
 #     another's cavity or recess.
 #   while placing (Packer._try, _extraction): for every neighbour whose kernel box overlaps the new copy's, the 26
 #     lattice directions on the voxel grid (ray_blocked: the copy moved voxel by voxel never meets the neighbour
-#     dilated by the pair's gap radius). Free with NEST_MARGIN more voxels: the path keeps the gap exactly too, no
-#     further test; free at the gap radius: swept with FCL (sweep_clear) in check(); blocked everywhere: the copy
+#     dilated by the pair's gap radius). Free with NEST_MARGIN more voxels beyond packer_spacing 'safe': the path
+#     keeps the gap exactly too, no further test; free at the gap radius: swept with FCL (sweep_clear) in check();
+#     blocked everywhere: the copy
 #     would be trapped (with a small pitch the voxel overlap itself proves that), unless an axis of a turned part
 #     frees it in the FCL sweep. Every stage that moves parts (compaction, level merge and snap, cross-section pass,
 #     settle) goes through _try / check. The optimizer's coarse decoder does not test the way out (NEST_COARSE): its
@@ -602,7 +603,8 @@ class OutOfTime(Exception):
 #     a pair that cannot come apart is a broken L0 rule, and so is a set of parts that cannot be taken apart part by
 #     part (take_apart: three rings linked as a set, no two of them linked). detangle_ok() is the pair test for two
 #     meshes (the layout editor, the audit). summary.nesting lists every copy that lies in a larger part (nest_share).
-NEST_MARGIN = 4          # voxels beyond the gap radius after which a voxel path keeps the gap exactly: surface point to
+NEST_MARGIN = 4          # voxels beyond the 'safe' radius (packer_spacing: the voxels alone keep the gap, not the
+                         # packer's spacing) after which a voxel path keeps the gap exactly: surface point to
                          # cell centre <= 1.5 pitch on each body (samples p/3 apart, deduped at p/6), path between two
                          # lattice steps >= sqrt(R^2 - 0.75); valid while the meshes sit within 1 voxel of their kernels
 NEST_SHARE = 0.5         # a copy is 'nested' in a larger part when this share of its surface lies in the host's convex hull
@@ -617,7 +619,7 @@ NEST_TIGHT = True        # precise cavities: a copy that fits nowhere at the pac
                          # a grouped copy always does (beside its family's level), and so does the level merge
 NEST_TIGHT_VERIFY = 24   # ... its best positions there (the fallback: all orientations together; a grouped copy: per
                          # orientation) that are checked exactly
-NEST_TIGHT_SLACK = 0.5   # ... the tight radius: ceil(gap / pitch - NEST_TIGHT_SLACK) voxels (the packer's: + 0.75)
+                         # ... the tight radius: packer_spacing 'tight', one voxel less than the packer's spacing
 NEST_COARSE = False      # the way-out test in the coarse decoder too (Packer._try, exact=False): off - see _try
 NEST_PROBES = 256        # ... voxels of the copy that first test whether it can lie in a host's box at all (_room_probe)
 NEST_PROBE_ANCHORS = 200000  # ... most anchors for that test (more: the exact correlation right away)
@@ -1312,6 +1314,31 @@ def grid_pitch(s):
     return float(s.pitch) if s.pitch else float(np.clip(max(float(b) for b in s.box) / 150.0, 0.5, 5.0))
 
 
+SPACING_SLACK = 0.5      # the packer's voxel spacing: ceil(gap / pitch - SPACING_SLACK) voxels (packer_spacing)
+SAFE_AFTER = 2           # positions of an orientation refused by the exact gap check before a copy also gets the
+                         # positions at the safe spacing (Packer.run, FloorCompactor._place)
+
+
+def packer_spacing(gap, pitch, kind="pack"):
+    """the voxel packer's spacing for a gap (mm) at a voxel pitch (mm): the dilation r (voxels) around a placed part's
+    kernel. Two kernels r empty voxels apart along an axis hold surfaces between r and r + 2 pitches apart, (r + 1) x
+    pitch expected - the one definition the engine (Packer.dil_of / tight_r, level_quota, the NEST_MARGIN shortcut),
+    the audit (level_need, the 'levels vs needed' joint test) and the testbench use.
+      'pack': the packer's, ceil(gap / pitch - SPACING_SLACK): about the gap, (r + 1) x pitch = gap + 0.5 .. 1.5
+              pitches expected; the exact (FCL) check confirms every pose (gap + 2 TESS_TOL) and refuses the closer
+              ones. v5 kept ceil(gap / pitch + 0.75) ('safe'): 1.7 - 2.3 x a 5 mm gap between the parts.
+      'tight': the precise-cavity search (P-NEST), one voxel less than 'pack' - strictly tighter for every gap >= 3 mm
+              at a pitch <= 5 mm: it finds the room a cavity has at the exact gap (a pin D16 in a tube with 13 mm round
+              it at a 10 mm gap)
+      'safe': the radius at which the voxels alone keep the gap, ceil(gap / pitch + 0.75): the NEST_MARGIN shortcut of
+              the way-out test needs it (surface to cell centre <= 1.5 pitch on each body)"""
+    g, p = float(gap), float(pitch)
+    if kind == "safe":
+        return int(math.ceil((g + 0.75 * p) / p))
+    r = int(math.ceil(g / p - SPACING_SLACK))
+    return max(0, r - 1 if kind == "tight" else r)
+
+
 def part_parallel(t, s):
     """C-PARALLEL (HP56 p19): many identical flat parts with parallel main faces are treated as dense"""
     return bool((t.info or {}).get("plate")) and t.qty >= 4 and part_shares(t, s)["mechanical"] >= 0.5
@@ -1347,14 +1374,14 @@ def level_quota(t, i, ctx, n):
     With GROUP_SPLIT also no more than the level's fused area allows (LEVEL_FILL x peak_x x reference area over the
     copy's largest cross-section); the levels are then filled evenly (HP56 p17: a similar number at each level) - 7
     copies at 3 per level: 3 / 2 / 2. The spacing is the part's gap (part_gap: dense parts 10 mm) as the exact packer
-    keeps it - r = Packer.dil_of(gap) empty voxels, (r + 1) x pitch between the parts - not the bare gap: a quota the
+    keeps it - r = packer_spacing(gap) empty voxels, (r + 1) x pitch between the parts - not the bare gap: a quota the
     packer cannot reach charges J for levels no layout avoids. The quota stays the bounding-box grid (not the real
     capacity of round or nested parts): its margin is one the packer reaches."""
     if n <= 1:
         return max(n, 1), 1
     s = ctx.settings
     pf = grid_pitch(s)
-    g = (math.ceil((part_gap(t, s) + 0.75 * pf) / pf) + 1) * pf
+    g = (packer_spacing(part_gap(t, s), pf) + 1) * pf
     W = np.array(s.box[:2], float) - 2 * s.wall_xy + g
     if t.orients is not None and i < len(t.orients):
         zi = np.asarray(t.orients[i][2], float)
@@ -1667,23 +1694,22 @@ class Packer:
         return part_parallel(t, self.s)
 
     def dil_of(self, gap):
-        """voxels of dilation for a gap: conservative, the exact check confirms it. A decoder grid (approx = pitch of
-        the exact packer it stands for) keeps the same expected distance as that packer, (r + 1) x pitch for two voxel
-        sets r empty voxels apart - with its own conservative radius a 2x coarser grid fills a scarce box much worse
-        than the exact packer, with r = 0 much better, and either way ranks layouts wrongly"""
+        """voxels of dilation for a gap: the packer's spacing (packer_spacing 'pack'), the exact check confirms it. A
+        decoder grid (approx = pitch of the exact packer it stands for) keeps the same expected distance as that
+        packer, (r + 1) x pitch for two voxel sets r empty voxels apart - with a radius of its own a 2x coarser grid
+        fills a scarce box much worse (or much better, r = 0) than the exact packer and ranks layouts wrongly"""
         if self.approx:
             pf = float(self.approx)
-            rf = math.ceil((gap + 0.75 * pf) / pf)
+            rf = packer_spacing(gap, pf)
             return max(0, int(round((rf + 1) * pf / self.pitch - 1.0)))
-        return int(math.ceil((gap + 0.75 * self.pitch) / self.pitch))
+        return packer_spacing(gap, self.pitch)
 
     def tight_r(self, gap):
         """P-NEST, precise cavities: the dilation (voxels) of the tight search in the cavities of placed parts -
-        ceil(gap / pitch - NEST_TIGHT_SLACK) instead of dil_of's ceil(gap / pitch + 0.75), mostly one voxel less: two
-        voxel sets r empty voxels apart along an axis hold surfaces between r and r + 2 pitches apart, so the exact
-        check accepts most of these poses, while the conservative radius keeps about 1.5 - 2 x the gap and closes a
-        tube or a box for a part that would fit in it (a pin D16 with 13 mm of room in a tube, 10 mm gap)"""
-        return max(0, int(math.ceil(gap / self.pitch - NEST_TIGHT_SLACK)))
+        packer_spacing 'tight', one voxel less than dil_of: two voxel sets r empty voxels apart along an axis hold
+        surfaces between r and r + 2 pitches apart, so the exact check accepts many of these poses, and the search
+        finds room the packer's own spacing closes (a pin D16 with 13 mm of room in a tube, 10 mm gap)"""
+        return packer_spacing(gap, self.pitch, "tight")
 
     def nest_room(self, t, i, th, ih, r):
         """P-NEST precise cavities: the anchors, relative to the host kernel's anchor, where kernel i of t lies inside
@@ -2281,6 +2307,26 @@ class Packer:
             heap, verified, oi = [], 0, -1
             pages = {}                                        # orientation -> its scored positions beyond the top k
             bans, n_trap = {}, {}                             # P-NEST: orientation -> kernel boxes of trapping parts
+            safe = dict(occ=None, done=set(), n={})           # the safe spacing after gap failures (safe_positions)
+
+            def safe_positions(i):
+                """the anchors of orientation i at the spacing that keeps the gaps by the voxels alone (packer_spacing
+                'safe', v5's): every placed part dilated by its safe radius, this copy's own against raw when it needs a
+                larger gap. The packer's spacing is about the gap itself, so the exact check refuses many of its best
+                (closest) positions; a copy whose positions in an orientation fail the gap check SAFE_AFTER times gets
+                these too, ranked by the same score - it is never left out where v5's spacing has room."""
+                if safe["occ"] is None:
+                    occ_s = self.walls(np.zeros(self.N, bool))
+                    for p in placed:
+                        if p.abc is not None:
+                            rp = packer_spacing(float(p.gap_req), self.pitch, "safe")
+                            self._stamp(occ_s, self.dilated(p.template, p.orient_index, rp), np.array(p.abc) - rp)
+                    safe["occ"] = occ_s
+                rs = packer_spacing(g_t, self.pitch, "safe")
+                K = self.kernel(t, i)[0]
+                sp = FreeSpace(safe["occ"], self.in_lo, self.in_hi, K.shape, raw if g_t > base_gap + 1e-9 else None, rs,
+                               n_above=2, timing=self.timing, kspec=self.kspec)
+                return sp.free(K, self.dilated(t, i, rs) if sp.Fraw is not None else None).all()
 
             def banned(i, abc):
                 """a position of orientation i whose kernel box overlaps a part that trapped this copy NEST_BAN times
@@ -2339,6 +2385,19 @@ class Packer:
                                     bans.setdefault(i, []).append((qa, qa + np.array(self.kernel(fb.template, fb.orient_index)[0].shape)))
                             self.timing["nest_trapped_n"] = self.timing.get("nest_trapped_n", 0) + 1
                             more(i)
+                        elif self.fail == "gap" and exact and not self.approx and i not in safe["done"]:
+                            safe["n"][i] = safe["n"].get(i, 0) + 1
+                            if safe["n"][i] >= SAFE_AFTER:
+                                safe["done"].add(i)
+                                tt = time.time()
+                                f = safe_positions(i)
+                                if len(f):
+                                    sc = score(f, i, self.kernel(t, i)[2])
+                                    k = min(topk, len(sc))
+                                    for b in np.argpartition(sc, k - 1)[:k]:
+                                        heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in f[b])))
+                                self.timing["safe"] = self.timing.get("safe", 0.0) + time.time() - tt
+                                self.timing["safe_n"] = self.timing.get("safe_n", 0) + 1
                         continue
                     R, tr, d, obj, vlo, vhi, K = res
                     self._stamp(occ, self.dilated(t, i, r_t), np.array(abc) - r_t)
@@ -2785,12 +2844,15 @@ class Packer:
             tq, iq = q.template, q.orient_index
             Kq, oq = self.kernel(tq, iq)[:2]
             rq = max(r0, int(q.r))
+            # the shortcut's radius: NEST_MARGIN beyond the radius at which the voxels alone keep the pair's gap (its
+            # proof needs it), not beyond the packer's spacing, which is about the gap itself (packer_spacing)
+            rm = max(rq, packer_spacing(max(g_t, float(q.gap_req)), pitch, "safe")) + NEST_MARGIN
             v = c_p - (np.asarray(q.abc, float) + np.array(Kq.shape) / 2.0)
             order = sorted(LATTICE_DIRS, key=lambda d: -float(np.dot(d, v)) / _LNORM[d])
             d_q = float(np.abs(np.asarray(q.t, float) - (np.asarray(q.abc, float) * pitch - oq)).max())
             margin_ok = d_p + d_q <= pitch + 1e-9
             B = tuple(int(x) - rq for x in q.abc)
-            Bm = tuple(int(x) - rq - NEST_MARGIN for x in q.abc)
+            Bm = tuple(int(x) - rm for x in q.abc)
             cands, blocked, safe = [], [], False
             for d in order:
                 f = _LFAM[d]
@@ -2801,7 +2863,7 @@ class Packer:
                 if not exact:
                     safe = True
                     break
-                if margin_ok and not ray_blocked(G, a, self.lines(tq, iq, rq + NEST_MARGIN, f), Bm, d):
+                if margin_ok and not ray_blocked(G, a, self.lines(tq, iq, rm, f), Bm, d):
                     safe = True
                     break
                 cands.append(_LUNIT[d])
@@ -3483,10 +3545,17 @@ class FloorCompactor(CountGrids):
             for b in np.argpartition(sc, k - 1)[:k]:
                 cands.append((float(sc[b]), i, tuple(int(x) for x in feas[b])))
         cands.sort()
+        n_gap = 0
         for _, i, abc in cands[:tries]:
             res = self.pk._try(t, i, abc, others, self.lim_lo, self.lim_hi, gap_req)
             if res is not None:
                 return res, i, abc
+            n_gap += self.pk.fail == "gap"
+        rs = packer_spacing(gap_req, self.pk.pitch, "safe")
+        if n_gap >= SAFE_AFTER and rs > r:
+            # the packer's spacing is about the gap: its closest positions failed the exact check - the same search
+            # with this copy dilated by the safe radius (packer_spacing) against the parts themselves (raw)
+            return self._place(t, ois, rs, gap_req, others, score_fn, zmax_vox, tries)
         return None
 
     def _group_term(self, t, k):

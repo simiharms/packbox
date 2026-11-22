@@ -350,6 +350,9 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    room there for the next one), and a thermal term against peaks, a heavy start and jumps of the fused area. The
    thermal term is capped (below 2.5 points), so it never outweighs the fixed step (9 points) a grouped copy pays
    for a position off a level that still has room. Every position is confirmed with an exact distance check (FCL).
+   The voxel spacing between parts is about the gap (`packer_spacing`: ceil(gap / voxel - 0.5) voxels, 5-6 mm for a
+   5 mm gap; v5 kept 1.7-2.3 x the gap); the exact check refuses the poses that come too close, and an orientation
+   whose positions fail it twice also gets the positions at v5's spacing, where the voxels alone keep the gap.
 5. **Global optimizer** (`knapsack_optimizer.py`). Parallel tempering: several chains change the order of the copies,
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
    gene (floor weight, corner bias, thermal strength, room look-ahead), decode each candidate with the greedy
@@ -384,10 +387,11 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 larger one (a bowl, a box, a tube, a frame) only where it can be taken out after unpacking: a straight path along
 which it leaves the host's bounding box without touching it, with the part gap as clearance. The voxel model keeps
 open cavities free, fills closed voids and closes a cavity behind an opening narrower than `nest_min_cavity_mm`
-(default 15 mm). The packer's voxel spacing is conservative (about 1.5-2 x the gap), which closed every cavity with
-less room than that in v4; so a copy that fits nowhere at that spacing also searches the cavities of the placed parts
-at a tight spacing (the voxel dilation about one voxel smaller), each position confirmed by the exact gap check (two solid pins D16 in a
-tube D50 / 42: 13 mm around them, 10 mm needed - placed inside, where v4 left the tube out). A copy of a grouped family
+(default 15 mm). Up to v5 the packer's voxel spacing was conservative (about 1.5-2 x the gap), which closed every
+cavity with less room than that; so a copy that fits nowhere at the packer's spacing also searches the cavities of the
+placed parts at a tight spacing (one voxel less than the packer's, `packer_spacing`), each position confirmed by the
+exact gap check (two solid pins D16 in a tube D50 / 42: 13 mm around them, 10 mm needed - placed inside, where v4 left
+the tube out; since v6 the packer's own spacing finds that room). A copy of a grouped family
 always weighs those positions against its others, and the level merge tries them too (four grouped cups 46 mm wide fit
 side by side in a box 120 mm wide, 6 mm apart: one level, where 5.0 made two). Every placement and move
 tests the way out on the voxel grid (26 directions; with a margin of 4 voxels no further test, otherwise an exact FCL

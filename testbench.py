@@ -79,8 +79,9 @@ TB_CHECKS = {
                    "spacing; a second level above the box is possible - one level expected (U-GROUP), every cup nested",
                    ["USER 2026-10-19", "P-NEST", "USER 2026-10-17", "HP56 p17"]),
     "NEST-TUBE": ("Precise cavities: solid pins D16 (dense, 10 mm gap) fit only inside an open tube D50 / 42 with 13 mm "
-                  "of room around them - closer than the packer's conservative voxel spacing, so only the tight search "
-                  "of P-NEST (exact-checked) finds the room; with nest_cavities off the tube is left out",
+                  "of room around them - closer than v5's conservative voxel spacing: the packer's spacing (about the "
+                  "gap, exact-checked) or the tight search of P-NEST finds the room; with nest_cavities off the tube is "
+                  "left out",
                   ["USER 2026-10-19", "P-NEST"]),
     "NEST-CLOSED": ("Cavity nesting: the closed void of a hollow part stays empty (the small parts go on top of it)",
                     ["USER 2026-10-19", "P-NEST"]),
@@ -195,10 +196,10 @@ JOB_TRAPS = {
                  "comes out upwards; with nest_cavities off they cannot go in"),
     "nest_tube": ("NEST-TUBE", "nest_tube.json", "an open tube D50 / 42 x 200 (upright) and 2 solid pins D16 x 80 (dense: "
                   "10 mm gap) in 75 x 75 x 225: the only room for the pins is inside the tube, 13 mm around them - the "
-                  "packer's conservative spacing (12 mm + a voxel) closes it, the tight search finds it; all 3 placed, "
-                  "both pins in the tube, coming out at its ends; with nest_cavities off the tube is left out"),
+                  "packer's spacing (10.5 mm here) or the tight search finds it (v5's 12 mm + a voxel closed it); all 3 "
+                  "placed, both pins in the tube, coming out at its ends; with nest_cavities off the tube is left out"),
     "nest_group": ("NEST-GROUP", "nest_group.json", "the open box and 4 cups grouped (U-GROUP) in 150 x 150 x 110: side "
-                   "by side in the box they keep 6 mm, closer than the packer's conservative spacing, while a second "
+                   "by side in the box they keep 6 mm, closer than the packer's spacing, while a second "
                    "level above the box has room - all 5 placed, every cup in the box on one level (v5.0: two levels, "
                    "J1 + 500)"),
     "nest_closed": ("NEST-CLOSED", "nest_closed.json", "a closed hollow box 120 x 120 x 70 (walls 4 mm) and 4 cups in "
@@ -546,8 +547,8 @@ def nest_inside(placed, host):
 def nest_trap_rows(rid, job, name, res, jr, ts, st, known, a, prof, out, log):
     """the row of a P-NEST trap (USER 2026-10-19): every part placed, no L0 row failing (P-NEST: no pair that cannot
     come apart, judged by the audit's exact sweep), and per trap: NEST-BOX every cup inside the open box, NEST-TUBE
-    both pins inside the tube (the tight search), each listed in summary.nesting; NEST-CLOSED no cup in the closed box's
-    hull. NEST-BOX and NEST-TUBE also pack the job with nest_cavities off: the evidence that nesting fits more copies or
+    both pins inside the tube (the packer's spacing or the tight search), each listed in summary.nesting; NEST-CLOSED
+    no cup in the closed box's hull. NEST-BOX and NEST-TUBE also pack the job with nest_cavities off: the evidence that nesting fits more copies or
     builds lower"""
     summ, placed = LAST.get("summary") or {}, LAST.get("placed") or []
     host = NEST_HOST[rid]
