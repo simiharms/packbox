@@ -259,17 +259,18 @@ def voxelize_solid(mesh, pitch, cavities=False):
     return solid | S, o
 
 
-def area_profile(mesh, R, step=0.25):
-    """Exact cross-sectional area (mm²) of a closed mesh in orientation R at heights (j + 0.5)·step above its
+def area_profile(mesh, R, step=0.25, offset=0.0):
+    """Exact cross-sectional area (mm²) of a closed mesh in orientation R at heights (j + 0.5)·step + offset above its
     lowest point. Each slice segment is oriented by its face normal, so the shoelace sum needs no loop assembly
-    (holes subtract automatically)."""
+    (holes subtract automatically). A horizontal face exactly in a plane counts on neither side: offset (mm) moves
+    the planes off round heights (knapsack_rules.xsec_term)."""
     V = mesh.vertices @ R.T
     V = V - V.min(0)
     F = mesh.faces
     nrm = mesh.face_normals @ R.T
     zf = V[F][:, :, 2]
     nplanes = max(1, int(math.ceil(V[:, 2].max() / step)))
-    hs = (np.arange(nplanes) + 0.5) * step
+    hs = (np.arange(nplanes) + 0.5) * step + offset
     j0 = np.searchsorted(hs, zf.min(1), "right")
     j1 = np.searchsorted(hs, zf.max(1), "left")
     cnt = np.maximum(j1 - j0, 0)
