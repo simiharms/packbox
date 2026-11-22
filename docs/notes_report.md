@@ -101,23 +101,47 @@ part types to include. `write_part_report_pdf.last_info = {pages, seconds, views
   from - to, layers (layer 1 = z 0-0.08 mm); rotation (Euler xyz), part axes ("long axis along X, thin axis up"),
   nearest part / required, locked / relaxed, nested in / cage. "Settings used": build and the part's effective
   values (part_quality, part_shares, part_grouping, gap_req per copy, stair_limits, load axis, roles). "Faces for
-  special treatment": per distinct up direction of the copies a picture from above and below with the role colours
-  (`knapsack_rules.FACE_ROLE_COLORS` / `FACE_ROLE_LABELS`, shared with the app and the browser) and a row per role and
-  group of copies (`knapsack_audit.face_checks`: the U-FACE logic, normal in the build, angle to up, PASS / WARN and
-  the reason in words); holes-critical axes and the load axis per copy when set. "Warnings": audit rows of the part by
+  special treatment": per distinct up direction of the copies (up to FACE_VIEWS_MAX = 12, in rows of three) a
+  picture from above and below of the group's first copy with the role colours (`knapsack_rules.FACE_ROLE_COLORS` /
+  `FACE_ROLE_LABELS`, shared with the app and the browser); copies of that up direction with another Z spin are named
+  under it ("also #3: turned about Z" - the same picture turned in the page). A row per role and orientation R of the
+  copies (a Z spin turns the normal, so copies share a row only when their whole R agrees;
+  `knapsack_audit.face_checks`: the U-FACE logic, normal in the build, angle to up, PASS / WARN and the reason in
+  words, the same numbers as `face_roles` in the report rows); holes-critical axes and the load axis per R as well.
+  "Warnings": audit rows of the part by
   their `copies` list (labels only for rows without one), print-risk terms >= PART_TERM_MIN not already reported by
-  the audit, relaxed copies, gaps within 0.5 mm of the requirement (below: FAIL), nesting (in a host / holds a copy),
-  the cage, unplaced copies, fused-area jumps in a copy's height range (one row per set of copies). Measurement sheet
+  the audit (the penalty source is said under the table: hp_penalty recomputed on the final orientation, as the build
+  report's parts table; copies whose cross-section term ran out of the report's time budget are named), relaxed
+  copies not already named by an ORI-lock row (a copy the user turned out of its lock, `knapsack_audit.hand_turned`,
+  is "turned by hand in the layout editor (HP penalty a, the lock allows b)", not "relaxed"), gaps within 0.5 mm of
+  the requirement (below: FAIL; not for the cage's
+  contents, which the cage packs at the cage gap), nesting (in a host / holds a copy), the cage, unplaced copies,
+  fused-area jumps in a copy's height range. Rows with the same status, check and text are one row with the set of
+  copies. Measurement sheet
   (new page): feature | build axis | designed | tol (knapsack default +-max(0.3 mm, 0.3 %), the page says to replace
   it) | one box per copy (6 per table, more copies in a further table; the axis or the designed value in the box
   when copies differ) | max deviation; 6 blank rows; inspector / date / measuring tool / signature.
 * Features (`part_features`): L / W / H of the oriented box (info dims, axes `_long/_mid/_thin_axis`) on the build
-  axis of each copy; the copies' X / Y / Z extents when a copy lies tilted (> 1 deg off an axis; for a square part
-  they equal L / W / H); hole diameters from `info["_holes"]` (analyze keeps the radii of `_brep_cylinder_axes` /
-  `_mesh_cylinder_axes`, merged per axis line by `merge_holes`; the mesh radius is measured at the patch vertices),
-  one row per diameter and axis direction; distances between parallel planar datum regions.
+  axis of each copy; every copy's X / Y / Z extents (its bounding box as placed, from R, t and the mesh when the
+  placement carries no bounds; for a copy square to the axes they are L / W / H unrounded); hole diameters from
+  `info["_holes"]` (analyze keeps the radii of `_brep_cylinder_axes` / `_mesh_cylinder_axes`, merged per axis line by
+  `merge_holes`, which keeps a hole only when its faces go round >= HOLE_COVER_DEG = 270 deg - an inside-corner
+  fillet or a slot end is concave but no hole -, B-rep faces by their u range, mesh patches by their facet normals;
+  a mesh patch's axis is refined to the direction its normals are perpendicular to and the radius measured at its
+  vertices, a patch whose vertices lie on no one circle is dropped: a STEP and its STL give the same holes on the
+  test parts), one row per diameter and axis direction; distances between parallel planar datum regions. Every feature names the
+  source of its designed value (critic R7; `src`, under the feature on the sheet and `source: ...` in the CSV note):
+  hole diameters of a STEP part from the B-rep cylinder (exact), of a mesh part fitted on the facets (approx.);
+  L / W / H and the extents from the mesh (for a STEP knapsack's tessellation, ±TESS_TOL 0.05 mm; L / W / H rounded to
+  0.1 mm); datum distances from the planar regions (exact for the planes of a STEP).
 * `knapsack_audit` rows of per-copy checks carry `copies` (box, gaps, nesting, every orientation row of a group of
-  copies, the lock, centre / low / edge, families); `face_checks` is the shared U-FACE judgement.
+  copies, the lock, centre / low / edge, families) - the copies the row judges: the ORI-lock WARN / FAIL rows the
+  copies above the lock (or whose R is not their orientation), the P-EDGE WARN the critical / dense copies in the band
+  (every copy in it for PA12S); `face_checks` is the shared U-FACE judgement and compares its limits through the rule
+  book's `_above` / `_below` (one angle tolerance) where the rule book has them. ORI-lock in a layout edited by hand:
+  the copies the user turned out of the lock (`hand_turned`: `manual_edits.spun_out_of_lock`, or a copy the engine
+  never relaxed - no entry in `relaxed_search.turns` - from an earlier edit) get their own WARN that says so, with
+  their penalties; the engine's relaxed-orientation checks (strict D5) judge the other copies.
 * `knapsack_core.report_rows` adds `lo_mm, hi_mm, centre_mm, size_mm, layers, gap_margin_mm, in_lock, relaxed,
   face_roles` (lists in the JSON only, `LIST_KEYS`), and `part_settings` without the face ids.
 

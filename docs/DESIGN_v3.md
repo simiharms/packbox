@@ -214,6 +214,13 @@ bodies: JSON <= 32 MB, uploads <= 1 GB (`upload_cap` in `/api/config`), else 413
 * `GET /api/job/<id>/frames?since=N` → `{frames, next, status}`; `job["frames"]` is filled by the `frames` callback.
 * `GET /api/job/<id>/geom/<key>.glb` — mesh of a template used in the job (incl. the cage).
 * `POST /api/job/<id>/export/pdf` → `knapsack_report.write_report_pdf(...)`; step / 3mf / png as before.
+* `POST /api/job/<id>/export/parts` (knapsack 6; `export/measure` is the same call) →
+  `knapsack_report.write_part_report_pdf(...)` and `write_measure_csv(...)` together: `<stem>_parts.pdf` and
+  `<stem>_measure.csv`, registered as the file kinds `parts` and `measure` (`GET /api/job/<id>/file/parts`,
+  `/file/measure`). Same rules as `export/pdf`: 409 while an edit draft is invalid, 410 for a job restored from disk
+  that has not got the files yet (no placements in memory), 501 when the report module cannot be loaded. Both PDFs share the job's audit rows (run
+  once per job); `edit_save` drops both files and the rows, `load_jobs` restores the files. `GET /api/config` says
+  `parts_report: true` and gives `face_role_labels` next to `face_role_colors`.
 
 ### 4.2 Flow and look
 1. **Parts**: a large drop zone; part cards (thumbnail, name, qty, classes, settings summary, edit, remove).
@@ -251,6 +258,16 @@ only (Agg, `PdfPages`), robust to missing summary keys. A4 pages:
 * Hierarchy and conflicts applied (`knapsack_rules.LEVELS`, `CONFLICTS`, active `rule_priority`).
 * Optimizer convergence (trace) and scarcity.
 * Process advice and a pre-slice checklist (shop-handbook reference removed in v4), auto-filled where knapsack knows the answer.
+
+Part reports (knapsack 6): `write_part_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None,
+title=None, parts=None) -> str` (file kind `parts`) and `write_measure_csv(...) -> str` (file kind `measure`, one row
+per copy and feature: job, part, copy, feature, build_axis, designed_mm, tol_mm, measured_mm, deviation_mm, note):
+* Cover: the part types with the pages of their sections, the coordinate frame (origin = box corner, Y = 0 the side
+  knapsack's views call the front; positions hold if the 3MF / STEP is placed unmoved).
+* Per part type: the copies in the top and front view of the build, a table of each copy's centre, ranges, layers,
+  rotation, nearest gap, lock and cage; the settings used; the faces for special treatment judged per copy
+  (`knapsack_audit.face_checks`, the U-FACE logic); the warnings per copy (audit rows by their `copies` list); a
+  measurement sheet with the source of every designed value (B-rep exact, the STEP's tessellation, or the mesh).
 
 ## 6. AUDIT / TESTBENCH
 * `knapsack_audit.audit(summary, placed, unplaced, templates, settings) -> list[dict(rule, part, status, value,
