@@ -361,8 +361,9 @@ function renderSide(s) {
   const init = est && st.est0 ? st.est0 : st.init, now = st.now;
   const notes = [now.allowed === false ? '<span class="warn-t">⚠ not allowed by the part\'s orientation rule (fixed / upright)</span>' : '',
     t && !est && now.in_lock === false ? `<span class="warn-t">⚠ outside the packer's orientation lock (penalty above ${fmt(now.lock, 2)})</span>` : ''];
-  el.innerHTML = issueBar(t ? init : null, now, { estimate: est, link: true, max: 6, names: [`${L} as logged`, 'yours'],
-    logged: t ? null : st.init?.logged?.pen, sub: dims, notes, what: 'rule-book penalty' });
+  // a short card under the view: the key and the count of the smaller factors in the head, four bars when turned
+  el.innerHTML = issueBar(t ? init : null, now, { estimate: est, link: true, max: t ? 4 : 5, names: [`${L} as logged`, 'yours'],
+    logged: t ? null : st.init?.logged?.pen, sub: dims, notes, what: 'rule-book penalty', compact: true });
   // what the side shows, on its element (for the flows and tests): the candidate, the penalty, estimate or exact
   Object.assign(el.dataset, { i: String(st.i), pen: String(now.penalty), estimate: est ? '1' : '0', turned: t ? '1' : '0' });
   el.dataset.top = now.explain?.[0]?.term || '';
@@ -418,9 +419,11 @@ function syncAsk() {
   $('lb-ask-pair').classList.toggle('hidden', !!t);
   $('lb-orient').classList.toggle('hidden', !t);
   if (!t) return;
-  const st = side[t], L = t.toUpperCase(), d = st.now?.penalty - st.init?.penalty;
+  // the numbers of the side's issue bar: while a ring is dragged both without O-XSEC (estimates), else exact
+  const st = side[t], L = t.toUpperCase(), est = !!st.est && !!st.est0, init = est ? st.est0 : st.init;
+  const d = st.now?.penalty - init?.penalty;
   $('lb-oe-q').innerHTML = `Is your orientation better than <b>${L}</b> as logged?`
-    + ` <span class="muted">${fmt(st.init?.penalty, 2)} → ${fmt(st.now?.penalty, 2)} rule-book penalty${isFinite(d) ? ` (${d <= 0 ? '' : '+'}${fmt(d, 2)})` : ''}</span>`;
+    + ` <span class="muted">${fmt(init?.penalty, 2)} → ${fmt(st.now?.penalty, 2)} rule-book penalty${isFinite(d) ? ` (${d <= 0 ? '' : '+'}${fmt(d, 2)})` : ''}${est ? ' · estimate' : ''}</span>`;
   $('lb-oe-from').innerHTML = `No – ${L} was better`;
   $('lb-oe-back').innerHTML = `↺ back to ${L}`;
   document.querySelectorAll('#lb-orient [data-oe]').forEach((b) => (b.disabled = orientBusy || !!turners[t].dragging));
@@ -758,7 +761,7 @@ async function renderModel() {
   body.innerHTML = `
     <div class="lstats">
       ${tile(s.jobs, 'jobs logged', 'packed builds and parts-only records')}
-      ${tile(lb.orient_pair || 0, 'orientation labels', `${s.pairs_decisive} A / B · ${s.pairs_other} equal or both bad`)}
+      ${tile(lb.orient_pair || 0, 'orientation labels', `${s.pairs_decisive} A / B · ${s.pairs_other} equal or both bad${s.orient_edits ? ` · ${s.orient_edits} shown by turning, ${s.pairs_orient_edit ?? 0} of them training pairs` : ''}`)}
       ${tile(s.prints, 'copies with print feedback', `${s.pairs_print} training pairs`)}
       ${tile(s.rated_builds, `rated build${s.rated_builds === 1 ? '' : 's'}`, `${s.min_builds} needed for build weights`)}
     </div>

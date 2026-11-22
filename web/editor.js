@@ -435,7 +435,7 @@ export class LayoutEditor {
     const prev = this.sel;
     this.sel = unit || null;
     if (prev !== this.sel) {
-      this.clearIssues(); this.legend?.hide(); this.rater.reset(); this.live = null; this.turner.arm(false);
+      this.clearIssues(); this.legend?.hide(); this.rater.reset(); this.live = null; this.turner.arm(false); this.barSeen = null;
     }
     if (quiet) return;
     this.paint(); this.renderPad(); this.renderPanel(); this.syncTurn();
@@ -595,5 +595,13 @@ export class LayoutEditor {
         what: 'penalty of the packed orientation' });
     el.dataset.pen = String(now.penalty ?? now.pen); el.dataset.estimate = est ? '1' : '0';
     el.dataset.top = (now.explain || now.rows || [])[0]?.term || '';
+    // a turned selection brings its bar into the panel's view (it sits below the part's reasons and notes; the Result
+    // card has the run's figures above it): on its first turn and when a new check adds or drops reasons above it -
+    // not on every rating while a ring is dragged. After the frame: the host redraws its own figures above the
+    // panel after a check (onResult)
+    if (turned && (this.barSeen !== p.name || this.barRes !== this.res)) {
+      this.barSeen = p.name; this.barRes = this.res;
+      requestAnimationFrame(() => this.o.panel.querySelector('.ed-ibar')?.scrollIntoView({ block: 'nearest' }));
+    } else if (!turned && this.barSeen === p.name) this.barSeen = null;
   }
 }

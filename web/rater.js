@@ -19,9 +19,10 @@ import { esc, fmt, penaltyWord, api } from './util.js';
 
 export const SNAP_DEG = 15;
 export const BAR_MIN = 0.004;                    // contributions below this are not drawn (as the editor rows)
+/* short names next to the rule ids of the bars (the narrow side panels: the full title is in the row's tooltip) */
 export const TERM_SHORT = { stair: 'stair-stepping', top: 'small top areas', last: 'small last layer', first: 'small first layer',
-  xsec: 'cross-section changes', bleed: 'thermal bleed', height: 'height', warp: 'flat & thin (warpage)', long: 'thin & long',
-  longy: 'long along Y', cyl: 'holes vertical', smallup: 'small features down', thinwall: 'thin walls', ribs: 'ribs face down',
+  xsec: 'cross-section', bleed: 'thermal bleed', height: 'height', warp: 'warpage', long: 'thin & long',
+  longy: 'long along Y', cyl: 'holes vertical', smallup: 'small features', thinwall: 'thin walls', ribs: 'ribs face down',
   hollow: 'hollow parts', dense: 'dense parts', tiger: 'tiger stripes', matsurf: 'material faces',
   faces: 'face roles', load: 'load axis', holes: 'critical holes',
   quality: 'orientation quality', jumps: 'fused-area jumps', homog: 'homogeneous fill', center: 'centre', low: 'low position',
@@ -125,9 +126,13 @@ const rowsOfRating = (r) => (r?.explain || r?.rows || []).filter((x) => x.contri
 const penOf = (r) => (r ? +(r.penalty ?? r.pen) : NaN);
 const penClass = (p) => (p < 0.3 ? 'good' : p < 1 ? '' : 'bad');
 
+/* the key of the two series (initial: the light thin bar, now: the full bar) */
+export const barKey = (names = ['initial', 'now'], cls = 'iblegend') => `<span class="${cls} muted"><span><i class="i0"></i>${esc(names[0])}</span><span><i class="i1"></i>${esc(names[1])}</span></span>`;
+
 /* paired bars: rows [{label (html), title, a, b}] (a: the initial / packed value or null, b: now), sorted by the
-   caller; one scale for both series. Initial: the light thin bar, now: the full bar (one hue, two steps) */
-export function pairBars(rows, { names = ['initial', 'now'], max = null, dec = 2, empty = '' } = {}) {
+   caller; one scale for both series. Initial: the light thin bar, now: the full bar (one hue, two steps); key: false
+   leaves out the key line (the caller shows it) */
+export function pairBars(rows, { names = ['initial', 'now'], max = null, dec = 2, empty = '', key = true } = {}) {
   if (!rows.length) return empty ? `<p class="muted small">${empty}</p>` : '';
   const two = rows.some((r) => r.a !== null && r.a !== undefined);
   const top = max ?? Math.max(0.05, ...rows.map((r) => Math.max(r.a || 0, r.b || 0)));
@@ -141,12 +146,14 @@ export function pairBars(rows, { names = ['initial', 'now'], max = null, dec = 2
       <span class="bl">${r.label}</span>
       <span class="ibt">${two ? `<i class="i0" style="width:${w(r.a)}"></i>` : ''}<i class="i1" style="width:${w(r.b)}"></i></span>
       <span class="bv">${fmt(r.b || 0, dec)}${delta(r)}</span></div>`).join('')}</div>
-    ${two ? `<div class="iblegend muted"><span><i class="i0"></i>${esc(names[0])}</span><span><i class="i1"></i>${esc(names[1])}</span></div>` : ''}`;
+    ${two && key ? `<div>${barKey(names)}</div>` : ''}`;
 }
 
 /* the issue bar of a part: init / now = a rating ({penalty|pen, explain|rows}); init null (or the same rotation):
    only the current factors. o: {estimate (now without O-XSEC), logged (the record's penalty), notes [html],
-   names [initial, now], max rows, link (rule ids as links: data-rule), what (the line under the number)} */
+   names [initial, now], max rows, link (rule ids as links: data-rule), what (the line under the number), sub (a
+   second line), compact (a short card - the Label tab: the key of the two series and the count of the factors not
+   drawn go into the head's second line)} */
 export function issueBar(init, now, o = {}) {
   if (!now) return '';
   const p1 = penOf(now), p0 = init ? penOf(init) : NaN, two = !!init && !o.same;
@@ -170,13 +177,18 @@ export function issueBar(init, now, o = {}) {
     word = Math.abs(d) < 0.005 ? '<span class="ibw same">= as good as the initial</span>'
       : d < 0 ? `<span class="ibw better">▼ better by ${fmt(-d, 2)}</span>` : `<span class="ibw worse">▲ worse by ${fmt(d, 2)}</span>`;
   }
-  const tag = o.estimate ? '<span class="ibtag" title="while the part is turned the bars leave out O-XSEC (the slow cross-section term); the exact rating follows on release">estimate</span>' : '';
+  const tag = o.estimate ? `<span class="ibtag" title="while the part is turned the rating leaves out O-XSEC (the slow cross-section term)${two ? ', on both sides' : ''}; the exact rating follows on release">estimate</span>` : '';
+  const names = o.names || ['initial', 'now'], nm = all.length - n;
+  const moreTxt = nm > 0 ? `+${nm} smaller factor${nm > 1 ? 's' : ''}` : '';
+  const logged = o.logged !== undefined && o.logged !== null ? `logged when packed: ${fmt(o.logged, 2)}` : '';
+  const line2 = o.compact ? [logged && esc(logged), o.sub, two ? barKey(names, 'iblegend inl') : '', moreTxt].filter(Boolean).join(' · ')
+    : [logged && esc(logged), o.sub].filter(Boolean).join('<br>');
   const head = `<div class="ibhead"><b class="ibpen ${penClass(p1)}">${fmt(p1, 2)}</b>
-    <span class="ibsub">${two ? `<span class="muted">${esc((o.names || ['initial'])[0])} ${fmt(p0, 2)} → ${esc((o.names || [, 'now'])[1])}</span> ${word}` : esc(o.what || 'rule-book penalty')} · ${penaltyWord(p1)}${tag}
-      ${o.logged !== undefined && o.logged !== null ? `<br><span class="muted">logged when packed: ${fmt(o.logged, 2)}</span>` : ''}${o.sub ? `<br><span class="muted">${o.sub}</span>` : ''}</span></div>`;
+    <span class="ibsub">${two ? `<span class="muted">${esc(names[0])} ${fmt(p0, 2)} → ${esc(names[1])}</span> ${word}` : esc(o.what || 'rule-book penalty')} · ${penaltyWord(p1)}${tag}
+      ${line2 ? `<br><span class="muted">${line2}</span>` : ''}</span></div>`;
   const notes = (o.notes || []).filter(Boolean).map((t) => `<div class="ibnote">${t}</div>`).join('');
-  const more = all.length > n ? `<div class="muted small">+${all.length - n} smaller factor${all.length - n > 1 ? 's' : ''}</div>` : '';
-  return `<div class="ibar${o.estimate ? ' est' : ''}">${head}${notes}${pairBars(rows, { names: o.names || ['initial', 'now'], empty: 'no orientation term costs anything here' })}${more}</div>`;
+  const more = moreTxt && !o.compact ? `<div class="muted small">${moreTxt}</div>` : '';
+  return `<div class="ibar${o.estimate ? ' est' : ''}${o.compact ? ' compact' : ''}">${head}${notes}${pairBars(rows, { names, key: !o.compact, empty: 'no orientation term costs anything here' })}${more}</div>`;
 }
 
 /* ================================================================== turning in a viewer */

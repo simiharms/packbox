@@ -897,7 +897,7 @@ a.lbtn:hover { color: var(--ink); }
 .edit-pad .ep-btn.on, .lturn .lt-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .warn-t { color: var(--warn); }
 .picking canvas { cursor: crosshair; }
-.tview .issue-legend { width: 250px; max-height: calc(100% - var(--tools-b, 52px) - 230px); }
+.tview .issue-legend { width: 270px; max-height: calc(100% - var(--tools-b, 52px) - 230px); }
 #edit-legend { max-height: calc(100% - var(--tools-b, 52px) - 260px); }
 .lturn { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; row-gap: 6px; font-size: 12.5px; }
 .lturn .lt-lbl { font-weight: 600; color: var(--ink); font-size: 13px; }
@@ -917,6 +917,7 @@ a.lbtn:hover { color: var(--ink); }
 #learn-dlg:focus-visible, #train-dlg:focus-visible { outline: none; }   /* the dialog itself is no control */
 .lask-q { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .lleg { top: 12px; right: 12px; width: 230px; max-height: calc(100% - 24px); padding: 8px; font-size: 12px; }
+.lleg .irow .ir { display: none; }               /* a narrow legend: the rule id is in the row's tooltip */
 .lleg .ih { margin-bottom: 4px; }
 .lleg .ihint { display: none; }
 
@@ -940,6 +941,9 @@ a.lbtn:hover { color: var(--ink); }
 .ibrow .bv { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ibd { color: var(--muted); font-size: 11px; margin-left: 5px; }
 .iblegend { display: flex; gap: 16px; font-size: 11.5px; margin-top: 6px; }
+.iblegend.inl { display: inline-flex; gap: 12px; margin: 0; vertical-align: middle; }
+.ibar.compact .ibars { margin-top: 6px; gap: 4px; }
+.ibar.compact .ibnote { margin-top: 2px; }
 .iblegend i { display: inline-block; width: 16px; vertical-align: middle; margin-right: 6px; border-radius: 0 3px 3px 0; }
 .iblegend i.i1 { height: 7px; background: var(--series-main); } .iblegend i.i0 { height: 4px; background: var(--series-base); }
 .ed-ibar { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
