@@ -361,7 +361,11 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    even the hottest chain takes a move that costs a requirement unit with a probability below 1e-11), and exchange
    states between rounds. The room gene switches the look-ahead of grouped copies off for some decodes:
    where it costs a copy in a full box, a decode without it that fits every part wins. The best layouts are decoded
-   again at full resolution with the exact check; the one with the fewest copies left over, then the lowest J, wins.
+   again at full resolution with the exact check - the best 8, shared between the worker processes and the main
+   process - and the one with the fewest copies left over, then the lowest J, then the first in the list wins (the
+   same choice for any number of processes). About one move in eleven takes one of the three highest copies (or a
+   left-over one) earlier in the order or into another orientation; in time mode the search stops when its best has
+   not improved for 12 rounds and half of the rounds so far (evaluation mode never stops early).
    (The coarse decoder tries a copy's gene and the best few locked orientations; a full-resolution decode tries
    every locked one before it leaves the copy out.) If copies are left over, the relaxed steps (orientation
    tolerance 0.35, then 0.9) continue from the best solution: it is decoded again with the wider orientation lists,

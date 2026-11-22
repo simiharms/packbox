@@ -89,12 +89,21 @@ STRATEGIES = [(1.0, 0.04, 0.02, None, 1.0), (0.4, 0.04, 0.02, 1.0, 1.0), (0.7, 0
               (1.0, 0.01, 0.08, 1.0, 1.0), (0.7, 0.0, 0.0, 1.0, 1.0), (1.0, 0.04, 0.02, 0.3, 1.0),
               (1.0, 0.04, 0.02, 0.0, 1.0), (0.7, 0.02, 0.04, 2.0, 1.0), (1.5, 0.04, 0.02, 0.3, 1.0),
               (1.0, 0.04, 0.02, None, 0.0), (0.7, 0.0, 0.0, 1.0, 0.0)]
-MOVES = (("swap", 0.26), ("insert", 0.26), ("gene", 0.20), ("geneswap", 0.05), ("policy", 0.15), ("strategy", 0.08))
+MOVES = (("swap", 0.26), ("insert", 0.26), ("gene", 0.20), ("geneswap", 0.05), ("policy", 0.15), ("strategy", 0.08),
+         ("top", 0.0))
+TOP_MOVE = 0.10                     # weight of the 'top' move (Chain._neighbour): a copy at the build top or left out
+TOP_N = 3                           # ... is one of the TOP_N highest copies of the current layout, or an unplaced one
+STALL_ROUNDS = 12                   # time mode: the search stops when the coarse best has not improved for this many
+                                    # rounds and half of the rounds so far (stopped_by 'stagnation'); evaluation mode
+                                    # never stops early (reproducible)
 NP = len(pc.PLACE_POLICIES)
-BEST_K = 3                          # distinct solutions kept per chain and decoded at full resolution
+BEST_K = 8                          # distinct solutions kept per chain and decoded at full resolution (the finish:
+                                    # on the worker processes and the main process side by side, chosen by (unplaced,
+                                    # J, candidate index) - the same choice for any number of processes)
 MAX_SNAPS = 64                      # prefix states kept per solution (memory bound for long sequences)
 J_SAME = 0.005                      # two decoded layouts whose J differ by less are taken as the same layout
 EVALS_CAP = 5.0                     # evaluation budget (Settings.optimizer_evals): wall-clock safety cap x the time budget
+FULL_GRACE = 5.0                    # s: time mode, how long after its deadline a worker's finish share is waited for
 
 
 class _Every(dict):
@@ -247,13 +256,45 @@ class Chain:
         k = next((n for n, (a, b) in enumerate(zip(self.sol.seq, new)) if a != b), len(new))
         return new, k
 
+    def _top_copies(self):
+        """copy ids of the current layout's TOP_N highest copies (they set the build height) and of its unplaced ones"""
+        placed, unplaced = self.layout
+        idx = {id(t): k for k, t in enumerate(self.templates)}
+        top = sorted(placed, key=lambda p: -float(p.hi[2]))[:TOP_N]
+        out = [self.prob.copy_id(idx[id(p.template)], p.copy) for p in top]
+        return out + [self.prob.copy_id(idx[id(t)], c) for t, c in unplaced if id(t) in idx]
+
     def _neighbour(self):
         prob, sol, rng = self.prob, self.sol, self.rng
         L = len(sol.seq)
         names, weights = zip(*MOVES)
+        weights = [TOP_MOVE if n == "top" else w for n, w in MOVES]
         for _ in range(30):
             kind = rng.choices(names, weights)[0]
             seq, genes, strat, pol = list(sol.seq), list(sol.genes), sol.strat, list(sol.pol)
+            if kind == "top" and L > 1:
+                # a copy at the build top (or left out) earlier in the order, or in another orientation: the moves
+                # above are uniform over the copies, while the height is set by the few at the top
+                cs = self._top_copies()
+                if not cs:
+                    continue
+                c = rng.choice(cs)
+                n = seq.index(c)
+                ch = prob.choices[prob.tmpl[c]]
+                if n > 0 and (len(ch) < 2 or rng.random() < 0.5):
+                    j = rng.randrange(n)
+                    seq, k = self._blocked(seq[:j] + [c] + seq[j:n] + seq[n + 1:])
+                    if k >= L:
+                        continue
+                    return kind, Solution(seq, genes, strat, pol), k
+                if len(ch) < 2:
+                    continue
+                g = rng.choice([x for x in ch if x != genes[c]])
+                fam = prob.family(prob.tmpl[c]) if prob.grouped[prob.tmpl[c]] else [c]
+                for f in fam:
+                    genes[f] = g
+                pos = {cc: m for m, cc in enumerate(seq)}
+                return kind, Solution(seq, genes, strat, pol), min(pos[f] for f in fam)
             if kind == "swap" and L > 1:
                 i, j = sorted(rng.sample(range(L), 2))
                 a, b = seq[i], seq[j]
@@ -350,6 +391,7 @@ class Host:
         self.pk.approx = payload["pitch"]                   # expected gaps of the exact packer (pc.Packer.dil_of)
         self.prob = Problem(self.templates, ctx, choices=payload["choices"])
         self.chains = {c: Chain(c, self.prob, self.pk, self.templates, Solution(*inits[c]), seed) for c in chain_ids}
+        self.payload, self.fpk = payload, None
 
     def run(self, temps, steps):
         out = {}
@@ -366,6 +408,33 @@ class Host:
             out[c] = ch.report()
         return out
 
+    def full(self, tasks, deadline=None):
+        """the finish's share of this worker: candidates (k, seq, genes, strategy, policy) decoded at full resolution
+        with the exact checks, as the main process does (pc.Packer.run, exact=True), by the job's full-resolution
+        templates (payload['full'], built at the first call). Returns [(k, placements, unplaced, s)]; a decode that
+        reaches the deadline (time mode) ends the share: (k, None, None, s), the later candidates are left out"""
+        if self.fpk is None:
+            f = self.payload["full"]
+            self.ftemplates = [pc.template_from_data(d) for d in f["tdata"]]
+            for t, d in zip(self.ftemplates, f["tdata"]):
+                t.profiles = dict(d.get("profiles") or {})
+                t.ext = dict(d.get("ext") or {})
+            self.fpk = pc.Packer(pc.Settings.from_dict(f["settings"]), log=None, ctx=self.payload["ctx"])
+        out = []
+        idx = {id(t): k for k, t in enumerate(self.ftemplates)}
+        for k, seq, genes, strat, pol in tasks:
+            td = time.time()
+            order, forced, policy = Solution(seq, genes, strat, pol).order(self.prob)
+            try:
+                pl, un = self.fpk.run(self.ftemplates, order, forced=forced, exact=True, strategy=STRATEGIES[strat],
+                                      policy=policy, deadline=deadline)
+            except pc.OutOfTime:
+                out.append((k, None, None, time.time() - td))
+                break
+            out.append((k, [(idx[id(p.template)], p.copy, p.R, p.t, p.orient_index, p.abc, p.r, p.gap, p.gap_req, p.turn)
+                            for p in pl], [(idx[id(t)], c) for t, c in un], time.time() - td))
+        return out
+
 
 def _worker_main(conn, payload, chain_ids):
     try:
@@ -377,6 +446,8 @@ def _worker_main(conn, payload, chain_ids):
             msg = conn.recv()
             if msg[0] == "run":
                 conn.send(("round", host.run(msg[1], msg[2])))
+            elif msg[0] == "full":
+                conn.send(("full", host.full(msg[1], msg[2])))
             else:
                 break
     except (EOFError, KeyboardInterrupt, BrokenPipeError):
@@ -411,6 +482,18 @@ def _coarse_payload(pk, templates, ctx, inits, seed, fft_workers):
         d["ext"] = {k: v for k, v in t.ext.items()}
         tdata.append(d)
     return dict(tdata=tdata, settings=pc.asdict(sub), ctx=ctx, inits=inits, seed=seed, fft_workers=fft_workers, pitch=pk.pitch)
+
+
+def _full_payload(pk, templates):
+    """the job's full-resolution templates (surface samples at the exact packer's pitch; no kernels, no CAD shape, no
+    FCL model) and settings: a worker decodes its share of the finish with them (Host.full)"""
+    tdata = []
+    for t in templates:
+        d = pc.template_data(t)
+        d["profiles"] = {k: v for k, v in t.profiles.items()}
+        d["ext"] = {k: v for k, v in t.ext.items()}
+        tdata.append(d)
+    return dict(tdata=tdata, settings=pc.asdict(pk.s))
 
 
 def _block(prob, seq):
@@ -515,6 +598,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         inits[0] = (list(init[0]), list(init[1]), int(init[2]), list(init[3]))
     payload = _coarse_payload(pk, templates, ctx, inits, seed, max(1, ncpu // nproc))
     payload["choices"] = prob.choices
+    if nproc > 1:
+        payload["full"] = _full_payload(pk, templates)
     steps = int(np.clip(round(96 / L), 2, 12))
     reserve = float(np.clip(0.2 * budget if t_full is None else t_full, 0.0, 0.5 * budget))
     t_search = budget - reserve                          # time mode: rounds end by then; the finish gets the rest
@@ -582,6 +667,82 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         for c, r in reps.items():
             last[c] = r
         return reps
+
+    decoded, decoded_procs = None, []
+
+    def finish(use_workers):
+        """the finish: the best solutions (best_k, the greedy solution itself is the greedy layout: not decoded again)
+        at full resolution with the exact gap check - candidate k on process k mod (1 + live workers), this process
+        first (candidate 1, the search's best, here). Time mode: a decode ends with the budget (the first candidate
+        with the reserve once more), a share whose next decode would not end in time stops. Evaluation mode: every
+        candidate is decoded, a failed worker's here. Returns (candidates, {k: (J, placed, unplaced, s) or None})."""
+        info.update(evaluations=sum(r["evals"] for r in last.values()), rounds=rnd_n)
+        cands = [e[2] for e in best_k[:BEST_K] if e[1] != key_greedy]
+        live = [w for w in range(nproc) if use_workers and nproc > 1 and w in ready and w not in dead]
+        slots = [None] + live
+        share = {k: slots[k % len(slots)] for k in range(len(cands))}
+        decoded_procs[:] = [len({share[k] for k in share}) if share else 1]
+        c0 = info["trace_coarse"][0][1] if info["trace_coarse"] else float("nan")
+        log(f"  optimizer: {info['evaluations']} evaluations in {rnd_n} rounds, coarse J {c0:.2f} -> {best[0]:.2f}; "
+            f"decoding the best {len(cands)} at full resolution in {decoded_procs[0]} process"
+            f"{'es' if decoded_procs[0] > 1 else ''}")
+        sent = []
+        for w in live:
+            tasks = [(k, cands[k][1], cands[k][2], cands[k][3], cands[k][7]) for k in sorted(share) if share[k] == w]
+            if tasks:
+                try:
+                    conns[w].send(("full", tasks, None if evals else t0 + budget))
+                    sent.append(w)
+                except (BrokenPipeError, OSError) as ex:
+                    fail(w, type(ex).__name__)
+        res, t_dec = {}, 0.0
+
+        def here(k, first):
+            b = cands[k]
+            sol = Solution(b[1], b[2], b[3], b[7])
+            order, forced, policy = sol.order(prob)
+            td = time.time()
+            try:
+                # time mode: the decode itself ends with the budget - the first candidate, the search's result, with
+                # its reserve once more (a decode that leaves many copies out searches every orientation, the
+                # cavities and the relaxed fallback for each of them: many times the expected decode)
+                pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat],
+                                policy=policy, deadline=None if evals else t0 + budget + (reserve if first else 0.0))
+            except pc.OutOfTime:
+                info["finish_stopped"] = f"candidate {k + 1} (budget)"
+                log(f"    candidate {k + 1}: stopped at the end of the budget after {time.time() - td:.1f} s")
+                res[k] = None
+                return None
+            res[k] = (objective(pl, un, ctx)[0], pl, un, time.time() - td)
+            return res[k][3]
+        for n, k in enumerate(sorted(k for k in share if share[k] is None)):
+            # time mode: a candidate only while it ends within the budget (the last decode's time); the first one has
+            # the reserve - it is skipped when the search ran past its end by more than half of that (a slow
+            # start-up): the greedy layout is already a valid full-resolution result
+            el = time.time() - t0
+            if not evals and (el + t_dec > budget if n > 0 else el > t_search + 0.5 * reserve):
+                log(f"    candidate {k + 1} and later ones of this process: skipped (budget)")
+                break
+            if cancel and cancel():
+                raise pc.Cancelled()
+            got = here(k, n == 0)
+            if got is None:
+                break
+            t_dec = got
+        for w in sent:
+            got = receive(w, None if evals else t0 + budget + reserve + FULL_GRACE)
+            for k, pld, und, tdk in got or []:
+                if pld is None:
+                    res[k] = None
+                    info["finish_stopped"] = f"candidate {k + 1} (budget)"
+                    continue
+                pl, un = pc._rebuild(pk, templates, (pld, und, None))
+                res[k] = (objective(pl, un, ctx)[0], pl, un, tdk)
+        if evals:                                        # reproducible: every candidate, a failed worker's here
+            for k in range(len(cands)):
+                if k not in res:
+                    here(k, False)
+        return cands, res
     try:
         if nproc > 1:
             import multiprocessing as mp
@@ -619,7 +780,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             info["trace_coarse"].append([round(time.time() - t0, 2), round(reports[0]["J"], 3), round(reports[0]["height"], 1),
                                          reports[0]["placed"]])
         take(reports)
-        t_round, n_first = 0.0, steps
+        t_round, n_first, last_imp = 0.0, steps, 0
         if not evals:                                    # time mode: the first round ends in time too - its length
             per_step = max((sum(r.get("t_eval", 0.0) / max(1, r["evals"]) for c, r in last.items() if owner[c] == w)
                             for w in range(nproc) if w not in dead), default=0.0)    # from the start-up decodes
@@ -644,6 +805,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                     break
             elif el + t_round > t_search or (rnd_n == 0 and n_first < 1):   # the next round would end too late
                 info["stopped_by"] = "time"
+                break
+            elif rnd_n - last_imp >= max(STALL_ROUNDS, rnd_n // 2):   # converged: the rest of the budget is saved
+                info["stopped_by"] = "stagnation"
                 break
             n_steps = n_first if rnd_n == 0 else steps
             if cancel and cancel():
@@ -671,6 +835,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             gather(reports)
             rnd_n += 1
             improved = take(reports)
+            if improved:
+                last_imp = rnd_n
             # replica exchange: neighbouring temperatures swap their chains with the Metropolis criterion, fitting
             # first as in Chain.step: the chain that places more copies always takes the colder temperature
             ordr = sorted(reports, key=lambda c: temps[c])
@@ -692,11 +858,12 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                               J=round(bJ, 3), J_scale="coarse", height_mm=round(bE[4], 1), evaluations=ev, round=rnd_n,
                               elapsed_s=round(time.time() - t0, 1), budget_s=round(budget, 1)))
         info.update(temperatures=[round(temps[c], 3) for c in range(C)])
+        decoded = finish(True)                       # the workers decode their share before they stop
     except pc.Cancelled:
         raise
     except Exception as ex:                              # the search stops; the layouts found so far are still decoded
         info["error"] = f"{type(ex).__name__}: {ex}"
-        info["stopped_by"] = "error"
+        info["stopped_by"] = info["stopped_by"] or "error"
         log(f"  optimizer: search stopped by an error ({info['error']}) - finishing with the best layouts found so far")
     finally:
         for w, cn in enumerate(conns):
@@ -711,6 +878,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             pr.join(timeout=2.0)
             if pr.is_alive():
                 pr.terminate()
+    if decoded is None:                                  # the search failed: the finish in this process alone
+        decoded = finish(False)
     if dead and evals:
         log("  optimizer: a worker failed - this run is not reproducible")
     acc_tot = {}
@@ -718,51 +887,26 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         for k, v in r["acc"].items():
             acc_tot[k] = acc_tot.get(k, 0) + v
     info.update(evaluations=sum(r["evals"] for r in last.values()), rounds=rnd_n, moves_accepted=acc_tot)
-    # ---- finish: the best solutions at full resolution with the exact gap check (the greedy solution itself is the
-    # greedy layout: not decoded again)
-    cands = [e[2] for e in best_k[:BEST_K] if e[1] != key_greedy]
-    c0 = info["trace_coarse"][0][1] if info["trace_coarse"] else float("nan")
-    log(f"  optimizer: {info['evaluations']} evaluations in {rnd_n} rounds, coarse J {c0:.2f} -> {best[0]:.2f}; "
-        f"decoding the best {len(cands)} at full resolution")
+    cands, res = decoded
     out = (J_greedy, placed, unplaced)
     nu = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
     best_sol = Solution(*inits[0])                       # the solution of the layout returned (the greedy one so far)
-    t_dec, t_dec_max = 0.0, None
-    for k, b in enumerate(cands):
-        # time mode: a candidate only while it ends within the budget (the last decode's time); the first one has the
-        # reserve - it is skipped when the search ran past its end by more than half of that (a slow start-up): the
-        # greedy layout is already a valid full-resolution result
-        el = time.time() - t0
-        if not evals and (el + t_dec > budget if k > 0 else el > t_search + 0.5 * reserve):
-            log(f"    candidates {k + 1}-{len(cands)}: skipped (budget)")
-            break
-        if cancel and cancel():
-            raise pc.Cancelled()
-        td = time.time()
-        sol = Solution(b[1], b[2], b[3], b[7])
-        order, forced, policy = sol.order(prob)
-        try:
-            # time mode: the decode itself ends with the budget - the first candidate, the search's result, with its
-            # reserve once more (a decode that leaves many copies out searches every orientation, the cavities and the
-            # relaxed fallback for each of them: many times the expected decode)
-            pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat], policy=policy,
-                            deadline=None if evals else t0 + budget + (reserve if k == 0 else 0.0))
-        except pc.OutOfTime:
-            info["finish_stopped"] = f"candidate {k + 1} (budget)"
-            log(f"    candidate {k + 1}: stopped at the end of the budget after {time.time() - td:.1f} s - "
-                f"candidates {k + 1}-{len(cands)} skipped")
-            t_dec_max = max(t_dec_max or 0.0, time.time() - td)
-            break
-        J = objective(pl, un, ctx)[0]
-        t_dec = time.time() - td
+    t_dec_max = None
+    for k in sorted(res):                                # candidate order: the same choice for any number of processes
+        if res[k] is None:
+            continue
+        J, pl, un, t_dec = res[k]
+        b = cands[k]
         t_dec_max = max(t_dec_max or 0.0, t_dec)
         H = max((float(p.hi[2]) for p in pl), default=0.0)
         log(f"    candidate {k + 1}: coarse J {b[0]:.2f} -> full resolution J {J:.2f} ({len(pl)} placed, height {H:.1f} mm, "
             f"{t_dec:.1f} s)")
         if (nu(un), J) < (nu(out[2]), out[0] - 1e-9):          # fitting first (L0): fewer unplaced, then J
             out = (J, pl, un)
-            best_sol = sol
+            best_sol = Solution(b[1], b[2], b[3], b[7])
             info["trace"].append([round(time.time() - t0, 2), round(J, 3), round(H, 1), sum(ctx.part(p.template)["count"] for p in pl)])
+    info["finish"] = dict(candidates=len(cands), decoded=sum(1 for v in res.values() if v is not None),
+                          processes=decoded_procs[0] if decoded_procs else 1)
     J_opt, placed_o, unplaced = out
     # the returned layout's solution, its genes as rotation matrices: a relaxed step re-indexes the orientation lists
     info["best_solution"] = dict(seq=list(best_sol.seq), tmpl=list(prob.tmpl), strat=int(best_sol.strat),

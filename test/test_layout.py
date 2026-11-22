@@ -1,11 +1,13 @@
 """unit tests of the packing engine's layout changes (knapsack 6): one voxel spacing (packer_spacing) for the packer,
 the tight cavity search, the NEST_MARGIN shortcut, the level quota and the audit's level count; the safe-spacing
 fallback after positions fail the exact gap check; the slide pass (gravity settle and XY slide, judged by J, the gaps,
-the box limits and the voxel anchor kept).
+the box limits and the voxel anchor kept); the optimizer's move at the build top, its stagnation stop (time mode
+only) and its finish decoded on the worker processes.
 
-    python -m unittest discover -s test -p "test_layout.py"
+    python -m unittest discover -s test -p "test_layout.py"        (about two minutes)
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,6 +16,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import knapsack_core as pc  # noqa: E402
+import knapsack_optimizer as po  # noqa: E402
 import knapsack_audit as pa  # noqa: E402
 
 R = REPO / "test" / "rules"
@@ -141,6 +144,68 @@ class SlideTest(unittest.TestCase):
         before = np.array(p.t, float)
         pc.slide_pass(pk, placed, unplaced, ctx)
         np.testing.assert_array_equal(np.asarray(p.t, float), before)
+
+
+class OptimizerTest(unittest.TestCase):
+    def host(self):
+        s = settings()
+        tpl = pc.load_file(R / "bracket_holes.stl", 3, "solid", {}, None) + pc.load_file(R / "tube_60x40.stl", 3, "solid", {}, None)
+        pk, ctx, placed, unplaced = _greedy(tpl, s)
+        prob = po.Problem(tpl, ctx, pk=pk)
+        order0 = [k for k, t in enumerate(tpl) for _ in range(t.qty)]
+        inits = po._initial(prob, tpl, s, order0, placed, 0, 2)
+        payload = po._coarse_payload(pk, tpl, ctx, inits, 0, 1)
+        payload["choices"] = prob.choices
+        return po.Host(payload, [0]).chains[0]
+
+    def test_top_move(self):
+        """the 'top' move changes a copy among the current layout's highest (or unplaced) ones: earlier in the order
+        or another orientation gene"""
+        ch = self.host()
+        moves, top = po.MOVES, po.TOP_MOVE
+        try:
+            po.MOVES, po.TOP_MOVE = (("top", 0.0),), 1.0
+            for _ in range(20):
+                tops = set(ch._top_copies())
+                kind, sol, k = ch._neighbour()
+                if sol is None:
+                    continue
+                self.assertEqual(kind, "top")
+                changed = {c for c in range(len(sol.genes)) if sol.genes[c] != ch.sol.genes[c]}
+                moved = {c for c in tops if sol.seq.index(c) < ch.sol.seq.index(c)}
+                self.assertTrue((changed | moved) & tops)
+                self.assertTrue(sol.key(ch.prob) != ch.sol.key(ch.prob))
+        finally:
+            po.MOVES, po.TOP_MOVE = moves, top
+
+    def test_stagnation_stops_time_mode_only(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tpl = lambda: pc.load_file(R / "bracket_holes.stl", 3, "solid", {}, None) + pc.load_file(R / "block_60.stl", 2, "solid", {}, None)
+        old = po.STALL_ROUNDS
+        try:
+            po.STALL_ROUNDS = 1
+            summ = pc.pack(tpl(), settings(optimizer_time=8.0, compact=False, cross_section=False),
+                           str(Path(tmp.name) / "t"), "tessellated", False, log=lambda m: None, formats=())[0]
+            self.assertEqual(summ["optimizer"]["stopped_by"], "stagnation")
+            summ = pc.pack(tpl(), settings(optimizer_evals=30, compact=False, cross_section=False),
+                           str(Path(tmp.name) / "e"), "tessellated", False, log=lambda m: None, formats=())[0]
+            self.assertEqual(summ["optimizer"]["stopped_by"], "evaluations")
+        finally:
+            po.STALL_ROUNDS = old
+
+    def test_finish_on_the_workers(self):
+        """an evaluation budget with two worker processes decodes the finish's candidates in three processes, every
+        one of them (DeterminismTest: the same layout as in one process)"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tpl = pc.load_file(R / "bracket_holes.stl", 4, "solid", {}, None) + pc.load_file(R / "tube_60x40.stl", 3, "solid", {}, None)
+        summ = pc.pack(tpl, settings(workers=2, optimizer_evals=24, compact=False, cross_section=False),
+                       str(Path(tmp.name) / "w"), "tessellated", False, log=lambda m: None, formats=())[0]
+        fin = summ["optimizer"]["finish"]
+        self.assertEqual(fin["decoded"], fin["candidates"])
+        if fin["candidates"] > 1:
+            self.assertGreater(fin["processes"], 1)
 
 
 if __name__ == "__main__":
