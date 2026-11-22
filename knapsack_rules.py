@@ -79,7 +79,12 @@ FACE_ROLES = {
     "text_embossed": "Raised (embossed) text - face down (HP56 p7 Fig 4; p11 says up, conflict K4)",
     "text_debossed": "Recessed (debossed) text - face up (HP56 p7 Fig 4)",
 }
-GROUPING = {"grouped": "Grouped (side by side, one plane)", "scattered": "Scattered (fill gaps)"}
+# one colour and one short label per face role for the app, the browser and both reports: a categorical set validated
+# (dataviz) on the light (#f7f7f7) and dark (#161616) viewer, always shown with its label
+FACE_ROLE_COLORS = {"cosmetic": "#d55181", "datum": "#008300", "text_embossed": "#c98500", "text_debossed": "#3987e5"}
+FACE_ROLE_LABELS = {"cosmetic": "Cosmetic face (down)", "datum": "Datum / sealing face (down)",
+                    "text_embossed": "Embossed text (down)", "text_debossed": "Debossed text (up)"}
+GROUPING ={"grouped": "Grouped (side by side, one plane)", "scattered": "Scattered (fill gaps)"}
 
 # =========================================================================== rule catalogue
 # id, level, scope, title, sources, rule (what the guide says), impl (what knapsack does), terms (penalty terms that
@@ -696,8 +701,10 @@ def part_grouping(t, settings):
 
 
 # =========================================================================== part analysis
-def _brep_cylinder_axes(shape):
-    """area-weighted axis directions of cylindrical faces (holes weighted x1.5) - exact for STEP input."""
+def _brep_cylinder_axes(shape, holes=None):
+    """area-weighted axis directions of cylindrical faces (holes weighted x1.5) - exact for STEP input. holes:
+    optional list that receives every concave cylindrical face as dict(axis, radius_mm, point, area_mm2) (the
+    report's hole diameters)."""
     try:
         from OCP.BRepAdaptor import BRepAdaptor_Surface
         from OCP.GeomAbs import GeomAbs_Cylinder
@@ -722,6 +729,10 @@ def _brep_cylinder_axes(shape):
         except Exception:
             hole = False
         votes.append((ax, a * (1.5 if hole else 1.0), bool(hole), cyl.Radius()))
+        if hole and holes is not None:
+            loc = cyl.Axis().Location()
+            holes.append(dict(axis=ax.tolist(), radius_mm=float(cyl.Radius()), point=[loc.X(), loc.Y(), loc.Z()],
+                              area_mm2=float(a)))
     clusters = []
     for ax, w, hole, r in votes:
         for c in clusters:
@@ -732,13 +743,15 @@ def _brep_cylinder_axes(shape):
     return clusters
 
 
-def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0, patches=None):
+def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0, patches=None, holes=None):
     """Cylindrical patches of a tessellated mesh (holes and bosses), clustered by axis like _brep_cylinder_axes.
     Adjacent facets of a tessellated cylinder meet at a small angle along edges parallel to its axis, so the
     adjacency edges are grouped by direction and each connected face patch is tested: normals perpendicular to the
     axis and spread around it (>= min_cover deg, so fillets do not count). A circle fit through the facet centres
     along their normals tells a hole (normals point to the axis) from a boss. Holes weigh x1.5 as for STEP input.
-    patches: optional list that receives (axis, face ids, hole) of every accepted patch (issue map)."""
+    patches: optional list that receives (axis, face ids, hole) of every accepted patch (issue map); holes: optional
+    list that receives every hole patch as dict(axis, radius_mm, point, area_mm2), the radius measured at the
+    patch's vertices (they lie on the cylinder, the facet centres inside it)."""
     try:
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
@@ -798,6 +811,12 @@ def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0, patches=None):
             if smooth > 0.5 and length < 0.5 * abs(s_r):
                 continue
             votes.append((ax, float(a[f].sum()) * (1.5 if hole else 1.0), hole))
+            if hole and holes is not None:
+                c1, c2 = np.linalg.lstsq(A, np.stack([C[f] @ u1, C[f] @ u2], 1).ravel(), rcond=None)[0][:2]
+                pt = c1 * u1 + c2 * u2 + float((C[f] @ ax).mean()) * ax
+                q = mesh.vertices[np.unique(mesh.faces[f])] - pt
+                rv = float(np.linalg.norm(q - np.outer(q @ ax, ax), axis=1).mean())
+                holes.append(dict(axis=ax.tolist(), radius_mm=rv, point=pt.tolist(), area_mm2=float(a[f].sum())))
             if patches is not None:
                 patches.append((ax, f, hole))
     if not votes:
@@ -973,7 +992,8 @@ def analyze(t, settings=None):
     flat_panel = plate and (a >= 100.0 or big_face >= 8000.0)     # knapsack class: span (longest) > 100 mm
     core, tmax = _thickness(m, dense_wall)
     dense = core >= DENSE_SHARE
-    cyl = _brep_cylinder_axes(t.shape) if t.shape is not None else _mesh_cylinder_axes(m)
+    hole_faces = []
+    cyl = _brep_cylinder_axes(t.shape, hole_faces) if t.shape is not None else _mesh_cylinder_axes(m, holes=hole_faces)
     tot = sum(x["w"] for x in cyl) or 1.0
     cyl_frac = sum(x["w"] for x in cyl) / (area * 1.5) if cyl else 0.0
     tf = thin_faces(m, thin_mm)
@@ -997,11 +1017,32 @@ def analyze(t, settings=None):
         _obb_axes=axes.T.tolist(),
         _cyl=[dict(ax=x["ax"].tolist(), w=float(x["w"] / tot), holes=int(x.get("holes", 0))) for x in cyl],
         _cyl_frac=float(min(cyl_frac, 1.0)), _planes=planes, _thin_faces=np.flatnonzero(tf).astype(np.int32),
-        _rib_up=rib_up, _dense_wall=dense_wall, _thin_mm=thin_mm,
+        _rib_up=rib_up, _dense_wall=dense_wall, _thin_mm=thin_mm, _holes=merge_holes(hole_faces),
     )
     t.info["classes"] = classes_of(t.info)
     t.planar_groups = None
     return t.info
+
+
+def merge_holes(faces):
+    """the holes of a part from its concave cylinder faces (_brep_cylinder_axes / _mesh_cylinder_axes holes=): faces
+    on one axis line with one radius are one hole (a STEP hole is often two half faces). [dict(axis, radius_mm,
+    faces = cylinder faces merged, point = a point on the axis)], largest radius first."""
+    out = []
+    for h in faces:
+        ax, pt, r = np.asarray(h["axis"], float), np.asarray(h["point"], float), float(h["radius_mm"])
+        for o in out:
+            d = pt - o["_pt"]
+            if abs(o["_ax"] @ ax) > 0.9998 and abs(o["radius_mm"] - r) <= max(0.02, 0.01 * r) \
+                    and np.linalg.norm(d - (d @ o["_ax"]) * o["_ax"]) <= max(0.1, 0.05 * r):
+                o["faces"] += 1
+                break
+        else:
+            out.append(dict(_ax=ax, _pt=pt, axis=[round(float(x), 6) for x in ax], radius_mm=round(r, 4), faces=1,
+                            point=[round(float(x), 4) for x in pt]))
+    for o in out:
+        o.pop("_ax"); o.pop("_pt")
+    return sorted(out, key=lambda o: -o["radius_mm"])
 
 
 def classes_of(info):
