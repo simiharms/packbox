@@ -348,6 +348,7 @@ def check_label(r):
         _need(all(r.get(x) is None or (_num(r[x]) and RANGES["pen"][0] <= r[x] <= RANGES["pen"][1])
                   for x in ("pen_from", "pen_to", "d")), "label: bad penalty")
         _need(r.get("learnable") is None or isinstance(r["learnable"], bool), "label: bad learnable flag")
+        _need(_str(r.get("why"), 300, opt=True), "label: bad reason")
     return r
 
 

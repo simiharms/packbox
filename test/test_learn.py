@@ -662,6 +662,70 @@ class TestOrientEdit(Base):
         self.assertEqual(sorted(r["y"] for r in kl._orient_rows(st)), [0.0, 1.0])
         self.assertEqual(st.stats()["pairs_orient_edit"], 2)
 
+    def test_saved_layouts_replace_their_orientation_labels(self):
+        """the orientation labels of a saved layout follow their save, as layout_edit does: a later save of the job
+        and source replaces them, the packed layout saved again (no moves) withdraws them; the training box counts
+        apart from the Result step, a Label-tab turn is not withdrawn by a save"""
+        st, jid = self.store("oe_saves")
+        lay = dict(layout(), objective=objective())
+        tilt = [dict(op="rotate", part="plate_1", axis="x", deg=90)]
+
+        def save(deg, moves=True):
+            kl.label_layout_edit(st, jid, lay, lay, tilt if moves else [], source="result")
+            return kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(deg), "to", copy=1, source="result") \
+                if deg else None
+        ids = lambda: sorted(r["label"] for r in kl._orient_rows(st) if r["kind"] == "orient_edit")
+        a = save(70.0)
+        self.assertEqual(ids(), [a])
+        b = save(80.0)                                    # saved again with another tilt: the newer label only
+        self.assertEqual(ids(), [b])
+        save(None, moves=False)                           # the packed layout saved again: withdrawn
+        self.assertEqual(ids(), [])
+        c = save(75.0)
+        self.assertEqual(ids(), [c])
+        save(None)                                        # a later save that no longer tilts the copy
+        self.assertEqual(ids(), [])
+        d = kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(65.0), "to", copy=1, source="training")
+        e = kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(85.0), "to", source="label")
+        kl.label_layout_edit(st, jid, lay, lay, [], source="result")
+        self.assertEqual(ids(), sorted([d, e]))
+        self.assertEqual(st.stats()["pairs_orient_edit"], 2)
+        pair = {r["label_id"]: r["pair"] for r in kl.dataset(st).rows("orient_edits")}
+        self.assertEqual([pair[x] for x in (a, b, c, d, e)], [False, False, False, True, True])
+
+    def test_labels_that_cannot_rate_what_the_user_saw(self):
+        """the L1 offset of an orient_edit must be the one the user saw: a record that lost the part's face roles
+        (schema < 4: its candidates carry a U-FACE term, its rules none) and a label whose L1 terms differ from what
+        the server showed (seen) are stored as not learnable, with the reason"""
+        import knapsack_collect as kc
+        st, jid = self.store("oe_lost")
+        rec = st.job(jid)
+        rec["parts"][0]["candidates"][0]["terms"]["faces"] = 0.4      # the packer scored a face role ...
+        jid2 = rec["id"] = "20261101-120000-orient1"                    # ... the record kept none
+        st.log_job(rec)
+        self.assertTrue(kl.faces_lost(rec["parts"][0]))
+        self.assertFalse(kl.faces_lost(st.job(jid)["parts"][0]))
+        lost = kl.label_orient_edit(st, jid2, "plate", np.eye(3), self.rx(70.0), full=True)
+        self.assertGreaterEqual(lost["d"], kl.MIN_DIFF)
+        self.assertFalse(lost["learnable"])
+        self.assertIn("face roles", lost["why"])
+        ok = kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(70.0), full=True,
+                                  seen=[lost["terms_from"], lost["terms_to"]])
+        self.assertTrue(ok["learnable"])
+        self.assertNotIn("why", ok)
+        off = kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(71.0), full=True,
+                                   seen=[dict(faces=0.0), dict(faces=1.0)])
+        self.assertFalse(off["learnable"])
+        self.assertIn("apart from the job", off["why"])
+        self.assertEqual([r["label"] for r in kl._orient_rows(st)], [ok["id"]])
+        for lab in st.labels("orient_edit"):
+            kc.check_label(lab)
+        with self.assertRaises(kc.Bad):
+            kc.check_label(dict(off, why=["x"]))
+        row = {r["label_id"]: r for r in kl.dataset(st).rows("orient_edits")}
+        self.assertEqual((row[off["id"]]["pair"], row[ok["id"]]["pair"]), (False, True))
+        self.assertTrue(row[off["id"]]["why"])
+
     def test_the_model_moves_towards_the_preferred_orientation(self):
         """the user prefers the plate standing (60-83 deg), the rule book flat: after training, the learned penalty
         of the preferred orientations is lower relative to flat than the rule book's"""

@@ -43,16 +43,19 @@ central store of the collection server has the same layout, so every function be
 | `submissions/<sha256>.json`, `incoming/` | receipts of accepted submissions, uploads in progress (central store) |
 | `DEMO` | marks a synthetic store made by `demo_store` (never real prints) |
 
-**A job record** (`knapsack_learn.job_record`, schema 3):
+**A job record** (`knapsack_learn.job_record`, schema 4):
 
 ```
-{"id", "schema": 3, "time", "name", "rulebook", "install" (central store only),
+{"id", "schema": 4, "time", "name", "rulebook", "install" (central store only),
  "settings": {"box": [x, y, z] mm, "gap" mm, "quality" 0-1, "priority", "emphasis": {look, accuracy, mechanical} %,
-              "material", "print_profile", "floor_mode", "run_time", "jump_1mm", "jump_5mm", "peak_x"},
+              "material", "print_profile", "floor_mode", "run_time", "jump_1mm", "jump_5mm", "peak_x",
+              "dense_wall" mm, "thin_wall_mm", "big_part_mm",            # the part analysis' thresholds (schema 4)
+              "wall_xy", "wall_z", "wall_top" mm},                       # the clearances (schema 4)
  "learned": null | {"version", "orient": {term: m}, "build": {term: m}}    # the multipliers the job was packed with
  "parts": [{"key", "name", "mesh", "qty", "classes": [...], "dims": [x, y, z] mm, "quality",
             "weights": {term: w},                      # rule-book goal weights of the orientation terms
-            "rules": {...},                            # the part's own requirements (face roles left out)
+            "rules": {..., "faces": [{"role", "point", "normal", "crease_deg", "drift_deg", "face_ids"}]},
+                                                       # the part's own requirements; schema 4 keeps the face roles
             "candidates": [{"i", "R": 3x3, "terms": {term: value}, "pen"}],
             "copies": [{"copy", "i", "lo": [x, y, z], "hi": [x, y, z], "R": 3x3, "t": [x, y, z]}]}],
  "build": {"requested", "placed", "height_mm", "density": {"used", "box", ...}, "J",
@@ -62,6 +65,18 @@ central store of the collection server has the same layout, so every function be
 
 Conventions:
 
+* **Schemas**: 2 logged the rule-book weights and penalties and the L1 terms, 3 added every copy's `R` and `t`, 4 keeps
+  the settings the part analysis reads (`dense_wall`, `thin_wall_mm`, `big_part_mm`) and the clearances, and the face
+  roles in `rules.faces` (their `face_ids` index the faces of `parts/<mesh>.stl`, which keeps the face order). A
+  rating of the stored mesh (the training box, the Label tab, `orient_edit` labels) then sees the part the packer
+  rated. Older records read as they are: their analysis uses the default thresholds and walls, and a part that had face
+  roles shows them only in its logged candidates' `faces` term (`knapsack_learn.faces_lost`).
+* **Rule book versions**: `rulebook` names the version that scored the record. 6.0 applies one angle tolerance
+  (`ANGLE_EPS` = 0.001°) at every limit and slices O-XSEC 0.002 mm off the round heights, so a face lying exactly at a
+  limit no longer flips with the rounding of R; the same orientation can score slightly apart from 5.0 (mostly the
+  stair-stepping and cross-section terms of faces that lie at a limit). Records and labels of both versions train
+  together: an `orient_pair` uses the terms its record logged, an `orient_edit` the terms the server computed when it
+  was saved - each pair compares two orientations scored by one version.
 * **Coordinates** in mm. A copy is the stored mesh turned and moved: `box = R · v + t` for every vertex `v` of
   `parts/<mesh>.stl`; `lo` / `hi` are its bounding box in the build box (0 … X, 0 … Y, 0 … Z, Z up).
 * **Rotations**: `R` is 3 x 3, part coordinates to box coordinates; row 3 of `R` is the part axis that points up. The
@@ -122,18 +137,26 @@ and in a central store `install`. Notes and comments are cut at 500 / 1000 chara
 | `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds of one install: the higher rating beats the lower |
 | `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment`, `private` (true: saved while the dialog offered sharing, without consent - never sent) | build pairs among the rated runs of one install (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
 | `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's (the newest edit of a job and source; an edit without moves withdraws the earlier ones) |
-| `orient_edit` | Learning view *Label orientations* (*this orientation is better*, `source` "label"), a training box save (`source` "training") or the Result step's *Save layout* (`source` "result") - one label per part turned beyond a Z spin | `part`, `mesh`, `copy` (null in the Label tab), `source`, `winner` (`to`: the new orientation is better, `from`, `tie`), `R_from`, `R_to`, `weights`, `terms_from`, `terms_to`, `pen_from`, `pen_to`, `d`, `learnable`, `defects`, `note` | one orientation pair: `to` against `from` (`tie` and a difference `d` < 0.05 teach nothing; `learnable` says which) |
+| `orient_edit` | Learning view *Label orientations* (*this orientation is better*, `source` "label"), a training box save (`source` "training") or the Result step's *Save layout* (`source` "result"; the save's *store the turned parts as orientation labels* box, on by default) - one label per part turned beyond a Z spin | `part`, `mesh`, `copy` (null in the Label tab), `source`, `winner` (`to`: the new orientation is better, `from`, `tie`), `R_from`, `R_to`, `weights`, `terms_from`, `terms_to`, `pen_from`, `pen_to`, `d`, `learnable`, `why` (when not learnable for another reason than `d`), `defects`, `note` | one orientation pair: `to` against `from` (`tie` and a difference `d` < 0.05 teach nothing; `learnable` says which); a saved layout's labels count while that save is the newest of its job and source |
 
 The newest rating of a job counts (a run rated again counts once; a later flag without a rating keeps the earlier
 rating), and so does the newest layout edit of a job and source: a run edited and saved again counts once, and saving
 the packed layout again in the Result step (*Save* with no moves after a saved edit) stores a `layout_edit` without
-moves that withdraws the earlier edits (it forms no pair). Labels are written by `label_pair`, `label_print`, `label_build`, `flag_run(store, job_id, rating=None,
-reasons=(), comment="")`, `label_layout_edit(store, job_id, original, edited, moves, note="", source="result")` and
-`label_orient_edit(store, job_id, part_key, R_from, R_to, winner="to", copy=None, source="label", note="")`; each
+moves that withdraws the earlier edits (it forms no pair). The orientation labels of a saved layout follow their save
+(`_orient_edits`): a save stores its `layout_edit` first and then one `orient_edit` per part it turned, so a later
+save of the same job and source replaces them (a part still turned gets a new label) and saving the packed layout
+again withdraws them; a Label-tab turn saved twice counts once. Labels are written by `label_pair`, `label_print`,
+`label_build`, `flag_run(store, job_id, rating=None, reasons=(), comment="")`,
+`label_layout_edit(store, job_id, original, edited, moves, note="", source="result")` and
+`label_orient_edit(store, job_id, part_key, R_from, R_to, winner="to", copy=None, source="label", note="", seen=None)`; each
 checks its input and returns the label id. `label_orient_edit` never takes terms from the caller: it rates both
 rotations again on the server from the stored mesh, the record's rules and settings and the rule-book weights
 (`orient_ratings`, the template of the training box and of the app's `/api/learn/rate`) - not from the logged
-candidates, whose terms come from the original file (a STEP part's holes from its B-rep).
+candidates, whose terms come from the original file (a STEP part's holes from its B-rep). It stores the label as not
+learnable (`why`) when its fixed L1 offset is not the one the user saw: a record of schema < 4 lost the part's face
+roles, or the caller passes `seen` - the terms the server showed the user (the Result step rates the job's own
+template) - and an L1 term differs by more than 0.02. Otherwise a face role that decided the user's choice would be
+explained by the learnable multipliers.
 
 **Training pairs** (the `pairs` table, `TrainingData`): every pair says "a is better than b" (`y` = 1; an orientation
 label can also say b: `y` = 0) as features `x` and a fixed offset `o`. The score difference with multipliers `m`
@@ -228,6 +251,12 @@ code in step.
 | `jump_1mm` | float | share | fused-area jump limit within 1 mm (setting) |
 | `jump_5mm` | float | share | fused-area jump limit within 5 mm (setting) |
 | `peak_x` | float | x reference area | peak limit (setting) |
+| `dense_wall_mm` | float | mm | dense part: walls thicker than this (setting; schema &gt;= 4, else None) |
+| `thin_wall_mm` | float | mm | thin wall / small feature limit (setting; schema &gt;= 4) |
+| `big_part_mm` | float | mm | big part: longest dimension above this (setting; schema &gt;= 4) |
+| `wall_xy_mm` | float | mm | clearance to the side walls (setting; schema &gt;= 4) |
+| `wall_z_mm` | float | mm | clearance to the floor (setting; schema &gt;= 4) |
+| `wall_top_mm` | float | mm | clearance below the top (setting; schema &gt;= 4) |
 | `requested` | int | copies | copies asked for |
 | `placed` | int | copies | copies placed |
 | `height_mm` | float | mm | used build height |
@@ -271,7 +300,8 @@ code in step.
 | `dim_y_mm` | float | mm | size as imported, Y |
 | `dim_z_mm` | float | mm | size as imported, Z |
 | `quality` | float | 0-1 | quality used for the part |
-| `rules` | str | JSON | the part's own rules (face roles left out) |
+| `rules` | str | JSON | the part's own rules; a face role's face ids are replaced by their count (n_face_ids). Schema &lt; 4: the face roles are left out |
+| `face_roles` | str |  | the roles of its face regions (U-FACE), space separated (schema &gt;= 4) |
 | `n_candidates` | int |  | candidate orientations logged |
 | `n_copies` | int | copies | copies placed |
 | `w_<term>` | float |  | rule-book goal weight of orientation term &lt;term&gt;, for every term of ORIENT_TERMS |
@@ -359,7 +389,8 @@ code in step.
 | `pen_from` | float | penalty | rule-book penalty before the turn, rated again from the stored mesh |
 | `pen_to` | float | penalty | rule-book penalty after the turn (the same template and settings) |
 | `d` | float |  | sum of \|learnable term differences\| |
-| `pair` | bool |  | a training pair: winner to / from and d &gt;= MIN_DIFF (0.05) |
+| `pair` | bool |  | a training pair: winner to / from, d &gt;= MIN_DIFF (0.05), learnable, and it counts - a Label-tab turn once (its newest label), a saved layout's turn while that save is the newest of its job and source (a later save, or the packed layout saved again, replaces it) |
+| `why` | str |  | why a label with a term difference is not learnable (the face roles / L1 terms it was rated with are not the ones the user saw); '' = none |
 | `up_from_x` | float |  | the part axis that points up before the turn, X (row 3 of R_from) |
 | `up_from_y` | float |  | ... |
 | `up_from_z` | float |  | ... |

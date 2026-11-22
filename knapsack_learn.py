@@ -76,8 +76,11 @@ import numpy as np
 
 import knapsack_rules as pr
 
-SCHEMA = 3                       # 2: rule-book weights, penalties and build terms in a job record; L1 terms logged.
+SCHEMA = 4                       # 2: rule-book weights, penalties and build terms in a job record; L1 terms logged.
 #                                  3: copies carry their rotation R and translation t; run_flag / layout_edit labels
+#                                  4: the settings keep the analysis thresholds and the clearances (RECORD_SETTINGS),
+#                                     the part rules keep the face roles (rules.faces): the stored mesh rated again
+#                                     (training box, Label tab, orient_edit labels) is the part the packer rated
 BOUNDS = (0.5, 2.0)              # a learned multiplier stays within these factors of the rule-book weight
 L2_PRIOR = 16.0                  # pull of log(multiplier) towards 0 (the rule book): one label moves a multiplier by a
                                  # few %, a bound takes about 20 consistent ones
@@ -116,6 +119,13 @@ NOTE_CAP, COMMENT_CAP = 500, 1000
 LABEL_KIND = dict(pair="orient_pair", print="print", build="build", flag="run_flag", edit="layout_edit",
                   orient_edit="orient_edit")
 ID_RE = re.compile(r"[\w-]+")    # job ids and mesh hashes are file names inside the store, never paths
+# the job settings a record keeps: the build, the goals, the fused-area limits, and (schema 4) what the part analysis
+# and the clearances read (dense_wall, thin_wall_mm, big_part_mm: knapsack_rules.analyze / reclassify; the walls)
+RECORD_SETTINGS = ("box", "gap", "quality", "priority", "emphasis", "material", "print_profile", "floor_mode",
+                   "run_time", "jump_1mm", "jump_5mm", "peak_x", "dense_wall", "thin_wall_mm", "big_part_mm",
+                   "wall_xy", "wall_z", "wall_top")
+L1_SEEN_TOL = 0.02               # an L1 term of an orient_edit rated apart from what the user was shown (the job's
+#                                  own template) by more than this: the label does not say what the user saw
 
 
 def default_dir(settings=None):
@@ -364,6 +374,41 @@ def _terms_vec(tm):
     return {k: round(float(tm.get(k, 0.0)), 5) for k in ORIENT_TERMS + L1_TERMS if k in tm}
 
 
+def _record_rules(rules):
+    """the part rules a record keeps: all of them, the face roles (U-FACE) as the app stores them - role, the picked
+    point and normal, the region's limits and its face ids (indices into the part mesh, which the store keeps in the
+    same face order) - so a rating of the stored mesh scores the face roles as the packer did"""
+    out = {k: v for k, v in (rules or {}).items() if k != "faces"}
+    faces = []
+    for f in (rules or {}).get("faces") or []:
+        if not isinstance(f, dict):
+            continue
+        e = {k: f[k] for k in ("role", "crease_deg", "drift_deg") if k in f}
+        try:
+            for k in ("point", "normal"):
+                if f.get(k) is not None:
+                    e[k] = [float(x) for x in np.asarray(f[k], float).ravel()]
+            if f.get("face_ids") is not None:
+                e["face_ids"] = [int(i) for i in np.asarray(f["face_ids"], np.int64).ravel()]
+        except (TypeError, ValueError):                          # what the packer could not read either
+            continue
+        faces.append(e)
+    if faces:
+        out["faces"] = faces
+    return out
+
+
+def faces_lost(part):
+    """a part of a record that kept no face roles (schema < 4) although the packer scored some (its logged candidates
+    carry a U-FACE term): a rating of its stored mesh leaves the face roles out. The v2 'cosmetic' normals were always
+    kept."""
+    rules = part.get("rules") if isinstance(part.get("rules"), dict) else {}
+    if rules.get("faces") or rules.get("cosmetic"):
+        return False
+    return any(_finite((c.get("terms") or {}).get("faces")) and float(c["terms"]["faces"]) > 1e-6
+               for c in part.get("candidates") or [] if isinstance(c, dict) and isinstance(c.get("terms"), dict))
+
+
 def job_record(summary, placed, templates, settings, store, name=""):
     """the learning record of one packing job (see the module doc); part meshes go to the store. Weights, penalties
     and build terms are the rule book's: the learned multipliers of the job (in settings, and summary['learned'] for
@@ -417,7 +462,7 @@ def job_record(summary, placed, templates, settings, store, name=""):
             key=t.uid or t.name, name=t.name, mesh=store.save_mesh(t.mesh), qty=int(t.qty),
             classes=list(t.info.get("classes") or []), dims=[round(float(x), 2) for x in (t.info.get("dims") or [])],
             weights={k: round(float(w0.get(k, 0.0)), 4) for k in ORIENT_TERMS},
-            quality=float(pr.part_quality(t, settings)), rules={k: v for k, v in (t.rules or {}).items() if k != "faces"},
+            quality=float(pr.part_quality(t, settings)), rules=_record_rules(t.rules),
             candidates=cands,
             copies=[dict(copy=int(p.copy), i=int(p.orient_index), lo=np.round(p.lo, 2).tolist(),
                          hi=np.round(p.hi, 2).tolist(), R=np.round(np.asarray(p.R, float), 6).tolist(),
@@ -448,8 +493,7 @@ def job_record(summary, placed, templates, settings, store, name=""):
     s = summary.get("settings") or {}
     return dict(
         id=rid, schema=SCHEMA, time=_now(), name=name, rulebook=pr.RULEBOOK_VERSION,
-        settings={k: s.get(k) for k in ("box", "gap", "quality", "priority", "emphasis", "material", "print_profile",
-                                        "floor_mode", "run_time", "jump_1mm", "jump_5mm", "peak_x") if k in s},
+        settings={k: s.get(k) for k in RECORD_SETTINGS if k in s},
         learned=summary.get("learned"), parts=parts,
         build=dict(requested=summary.get("requested"), placed=summary.get("placed"),
                    height_mm=summary.get("used_height_mm"), density=summary.get("density"),
@@ -797,16 +841,19 @@ def orient_ratings(store, job_id, part_key, Rs):
 
 
 def label_orient_edit(store, job_id, part_key, R_from, R_to, winner="to", copy=None, source="label", note="",
-                      defects=(), full=False):
+                      defects=(), full=False, seen=None):
     """the user turned a logged part from orientation R_from to R_to and says which one is better: label kind
     orient_edit (winner 'to' = the new orientation, 'from', or 'tie'). Both orientations are rated again here with
     the same template and settings (orient_ratings: the stored mesh, the rule book) - no term is taken from the
     caller, and never a logged candidate's terms (they come from the original file and the packer's rounding).
     It trains like an orientation pair (_orient_rows): learnable terms only, L1 terms as the fixed offset, nothing
     when the terms differ by less than MIN_DIFF (the label says so: learnable false) - a turn about Z mostly changes
-    nothing. part_key: the record's part key or a copy name; copy: the copy it was turned in (None in the Label tab).
-    source: label (Label tab), training (training box), result (Result step). Returns the label id (full=True: the
-    stored label)."""
+    nothing. Not learnable either (the reason in 'why') when the L1 offset is not the one the user saw: a record that
+    kept no face roles of a part that has some (schema < 4, faces_lost), or seen = (terms of R_from, terms of R_to)
+    as the server rated them for the user (the Result step: the job's own template) whose L1 terms differ from these
+    by more than L1_SEEN_TOL - else the label could teach the multipliers what a face role decided. part_key: the
+    record's part key or a copy name; copy: the copy it was turned in (None in the Label tab). source: label (Label
+    tab), training (training box), result (Result step). Returns the label id (full=True: the stored label)."""
     store = as_store(store)
     if not _id_ok(job_id) or store.job(job_id) is None:
         raise ValueError("unknown job")
@@ -827,18 +874,58 @@ def label_orient_edit(store, job_id, part_key, R_from, R_to, winner="to", copy=N
             raise ValueError(f"copy {copy} of {part.get('name')} is not in the job")
     tf, tt = _terms_vec(ra["terms"]), _terms_vec(rb["terms"])
     d = _diff(tf, tt)
+    why = ""
+    if faces_lost(part):
+        why = "the job record keeps no face roles (an older record): U-FACE is not rated"
+    elif seen is not None:
+        off = max(abs(float((sv or {}).get(k, 0.0)) - float(tv.get(k, 0.0)))
+                  for sv, tv in zip(seen, (tf, tt)) for k in L1_TERMS)
+        if off > L1_SEEN_TOL:
+            why = f"the stored part rates its face roles / load axis / holes apart from the job ({off:.2f})"
     lab = dict(kind="orient_edit", job=rec["id"], part=part["key"], mesh=part["mesh"], copy=copy, source=source,
                winner=winner, R_from=np.round(np.asarray(ra["R"]), 6).tolist(),
                R_to=np.round(np.asarray(rb["R"]), 6).tolist(),
                weights={k: round(float(prio.get(k, 0.0)), 4) for k in ORIENT_TERMS}, terms_from=tf, terms_to=tt,
                pen_from=round(float(ra["penalty"]), 4), pen_to=round(float(rb["penalty"]), 4), d=round(float(d), 4),
-               learnable=bool(d >= MIN_DIFF), note=str(note or "")[:NOTE_CAP],
+               learnable=bool(d >= MIN_DIFF and not why), note=str(note or "")[:NOTE_CAP],
                defects=[x for x in defects or () if x in DEFECTS])
+    if why:
+        lab["why"] = why
     lid = store.add_label(lab)
     return dict(lab, id=lid) if full else lid
 
 
 # =========================================================================== training rows
+def _orient_edits(labels):
+    """the orient_edit labels that count, in label order. A label of the Label tab: once per turn (the same part, copy
+    and pair of rotations saved again counts with its newest label). A label of a saved layout (Result step, training
+    box) belongs to that save, which stores its layout_edit first and then one orient_edit per part it turned: as for
+    layout_edit only the newest save of a job and source counts - a later save (a later layout_edit of the same job
+    and source) replaces its labels, the packed layout saved again (no moves, no turn) withdraws them - and within it
+    one label per copy."""
+    last = {}
+    for n, r in enumerate(labels):
+        if r.get("kind") == "layout_edit":
+            last[(str(r.get("job")), str(r.get("source")))] = n
+    newest = {}
+    for n, r in enumerate(labels):
+        if r.get("kind") != "orient_edit":
+            continue
+        jid, src = str(r.get("job")), str(r.get("source"))
+        if src in EDIT_SOURCES:
+            if last.get((jid, src), -1) > n:                    # a later save of the layout replaced it
+                continue
+            key = (jid, src, str(r.get("part")), str(r.get("copy")))
+        else:
+            try:
+                key = (jid, src, str(r.get("part")), str(r.get("copy")), _okey(r.get("R_from")), _okey(r.get("R_to")))
+            except (TypeError, ValueError):
+                continue
+        newest.pop(key, None)
+        newest[key] = r
+    return list(newest.values())
+
+
 def _label_weights(store, r, recs):
     """the rule-book weights of an orientation label (labels of schema 1 copied them with the job's learned
     multipliers in)"""
@@ -881,20 +968,9 @@ def _orient_rows(store, labels=None):
                          job=str(r.get("job")), part=str(r.get("part")), d=d))
     # orientation edits (label_orient_edit): the user's orientation 'to' against the one it was turned from, as a pair
     # - the terms the label stored, which the server computed for both sides from the stored mesh (no logged candidate
-    # has them), the weights of the job record like an orientation pair's. The same turn saved again (a layout saved
-    # twice) counts once, with its newest label.
-    newest = {}
-    for r in lab:
-        if r.get("kind") == "orient_edit":
-            try:
-                key = (str(r.get("job")), str(r.get("part")), str(r.get("copy")), str(r.get("source")),
-                       _okey(r.get("R_from")), _okey(r.get("R_to")))
-            except (TypeError, ValueError):
-                continue
-            newest.pop(key, None)
-            newest[key] = r
-    for r in newest.values():
-        if r.get("winner") not in ("to", "from"):
+    # has them), the weights of the job record like an orientation pair's; only the labels that count (_orient_edits)
+    for r in _orient_edits(lab):
+        if r.get("winner") not in ("to", "from") or r.get("learnable") is False:
             continue
         ta, tb = r.get("terms_to"), r.get("terms_from")
         if not isinstance(ta, dict) or not isinstance(tb, dict):
@@ -1553,6 +1629,12 @@ TABLE_DOC = {
         ("jump_1mm", "float", "share", "fused-area jump limit within 1 mm (setting)"),
         ("jump_5mm", "float", "share", "fused-area jump limit within 5 mm (setting)"),
         ("peak_x", "float", "x reference area", "peak limit (setting)"),
+        ("dense_wall_mm", "float", "mm", "dense part: walls thicker than this (setting; schema >= 4, else None)"),
+        ("thin_wall_mm", "float", "mm", "thin wall / small feature limit (setting; schema >= 4)"),
+        ("big_part_mm", "float", "mm", "big part: longest dimension above this (setting; schema >= 4)"),
+        ("wall_xy_mm", "float", "mm", "clearance to the side walls (setting; schema >= 4)"),
+        ("wall_z_mm", "float", "mm", "clearance to the floor (setting; schema >= 4)"),
+        ("wall_top_mm", "float", "mm", "clearance below the top (setting; schema >= 4)"),
         ("requested", "int", "copies", "copies asked for"), ("placed", "int", "copies", "copies placed"),
         ("height_mm", "float", "mm", "used build height"),
         ("density_used", "float", "share", "part volume / (box floor x used height)"),
@@ -1590,7 +1672,9 @@ TABLE_DOC = {
         ("dim_x_mm", "float", "mm", "size as imported, X"), ("dim_y_mm", "float", "mm", "size as imported, Y"),
         ("dim_z_mm", "float", "mm", "size as imported, Z"),
         ("quality", "float", "0-1", "quality used for the part"),
-        ("rules", "str", "JSON", "the part's own rules (face roles left out)"),
+        ("rules", "str", "JSON", "the part's own rules; a face role's face ids are replaced by their count "
+                                 "(n_face_ids). Schema < 4: the face roles are left out"),
+        ("face_roles", "str", "", "the roles of its face regions (U-FACE), space separated (schema >= 4)"),
         ("n_candidates", "int", "", "candidate orientations logged"), ("n_copies", "int", "copies", "copies placed"),
         ("w_<term>", "float", "", "rule-book goal weight of orientation term <term>, for every term of ORIENT_TERMS"),
     ],
@@ -1646,7 +1730,12 @@ TABLE_DOC = {
         ("pen_from", "float", "penalty", "rule-book penalty before the turn, rated again from the stored mesh"),
         ("pen_to", "float", "penalty", "rule-book penalty after the turn (the same template and settings)"),
         ("d", "float", "", "sum of |learnable term differences|"),
-        ("pair", "bool", "", "a training pair: winner to / from and d >= MIN_DIFF (0.05)"),
+        ("pair", "bool", "", "a training pair: winner to / from, d >= MIN_DIFF (0.05), learnable, and it counts - a "
+                             "Label-tab turn once (its newest label), a saved layout's turn while that save is the "
+                             "newest of its job and source (a later save, or the packed layout saved again, replaces "
+                             "it)"),
+        ("why", "str", "", "why a label with a term difference is not learnable (the face roles / L1 terms it was "
+                           "rated with are not the ones the user saw); '' = none"),
         ("up_from_x", "float", "", "the part axis that points up before the turn, X (row 3 of R_from)"),
         ("up_from_y", "float", "", "..."), ("up_from_z", "float", "", "..."),
         ("up_to_x", "float", "", "the part axis that points up after the turn, X (row 3 of R_to)"),
@@ -1696,6 +1785,15 @@ TABLE_DOC = {
         ("dterm_<k>", "float", "J units", "raw build-score term k, edited - original (objective.terms_raw)"),
     ],
 }
+
+
+def _rules_row(rules):
+    """a part's rules for the parts table: the face ids of a face role (thousands of ints) as their count"""
+    r = dict(_d(rules))
+    if isinstance(r.get("faces"), list):
+        r["faces"] = [dict({k: v for k, v in f.items() if k != "face_ids"}, n_face_ids=len(_l(f.get("face_ids"))))
+                      if isinstance(f, dict) else f for f in r["faces"]]
+    return r
 
 
 def _have_pandas():
@@ -1822,6 +1920,9 @@ class Dataset:
                        emphasis_mechanical=_f(em.get("mechanical")), material=s.get("material"),
                        print_profile=s.get("print_profile"), floor_mode=s.get("floor_mode"), run_time=s.get("run_time"),
                        jump_1mm=_f(s.get("jump_1mm")), jump_5mm=_f(s.get("jump_5mm")), peak_x=_f(s.get("peak_x")),
+                       dense_wall_mm=_f(s.get("dense_wall")), thin_wall_mm=_f(s.get("thin_wall_mm")),
+                       big_part_mm=_f(s.get("big_part_mm")), wall_xy_mm=_f(s.get("wall_xy")),
+                       wall_z_mm=_f(s.get("wall_z")), wall_top_mm=_f(s.get("wall_top")),
                        requested=_i(b.get("requested")), placed=_i(b.get("placed")), height_mm=_f(b.get("height_mm")),
                        density_used=_f(dens.get("used")) if isinstance(dens, dict) else _f(dens),
                        density_box=_f(dens.get("box")) if isinstance(dens, dict) else None,
@@ -1850,7 +1951,9 @@ class Dataset:
                            mesh=p.get("mesh"), mesh_stored=p.get("mesh") in self.meshes, qty=_i(p.get("qty")),
                            classes=" ".join(p.get("classes") or []), dim_x_mm=_f(d[0]), dim_y_mm=_f(d[1]),
                            dim_z_mm=_f(d[2]), quality=_f(p.get("quality")),
-                           rules=json.dumps(p.get("rules") or {}, sort_keys=True, default=str),
+                           rules=json.dumps(_rules_row(p.get("rules")), sort_keys=True, default=str),
+                           face_roles=" ".join(str(f.get("role")) for f in _l(_d(p.get("rules")).get("faces"))
+                                               if isinstance(f, dict)),
                            n_candidates=len(p.get("candidates") or []), n_copies=len(p.get("copies") or []))
                 for k in ORIENT_TERMS:
                     row[f"w_{k}"] = _f(w.get(k, 0.0))
@@ -1915,6 +2018,7 @@ class Dataset:
     def _orient_edits(self):
         rows = []
         up = lambda R: [round(float(x), 6) for x in np.asarray(R, float)[2]] if R is not None else [None] * 3
+        counted = {id(r) for r in _orient_edits(self.labels)}
         for r in self.labels:
             if r.get("kind") != "orient_edit":
                 continue
@@ -1928,7 +2032,8 @@ class Dataset:
             row = dict(label_id=r.get("id"), time=r.get("time"), job_id=r.get("job"), install=r.get("install") or "",
                        part=r.get("part"), mesh=r.get("mesh"), copy=_i(r.get("copy")), source=r.get("source"),
                        winner=r.get("winner"), pen_from=_f(r.get("pen_from")), pen_to=_f(r.get("pen_to")), d=d,
-                       pair=r.get("winner") in ("to", "from") and d is not None and d >= MIN_DIFF,
+                       pair=id(r) in counted and r.get("winner") in ("to", "from") and r.get("learnable") is not False
+                       and d is not None and d >= MIN_DIFF, why=r.get("why") or "",
                        up_from_x=ua[0], up_from_y=ua[1], up_from_z=ua[2], up_to_x=ub[0], up_to_y=ub[1], up_to_z=ub[2],
                        R_from=json.dumps(Ra) if Ra is not None else None,
                        R_to=json.dumps(Rb) if Rb is not None else None,
