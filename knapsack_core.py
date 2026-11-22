@@ -1695,16 +1695,17 @@ class Packer:
 
     def dil_of(self, gap):
         """voxels of dilation for a gap: the packer's spacing (packer_spacing 'pack'), the exact check confirms it. A
-        decoder grid (approx = pitch of the exact packer it stands for) keeps the same expected distance as that
-        packer, (r + 1) x pitch for two voxel sets r empty voxels apart - with a radius of its own a 2x coarser grid
-        fills a scarce box much worse (or much better, r = 0) than the exact packer and ranks layouts wrongly. Rounded
-        up where it falls between two radii (a 2x grid: half a voxel at every even rf, the 5 mm default gap among
-        them): the exact packer's spacing is about the gap and its exact check refuses the closest poses, so it keeps
-        more than (rf + 1) x pitch; rounded down (r = 0 at 5 mm: 5.1 mm for its 7.6) the decoder promised copies the
-        full-resolution decode could not place (fleet40's 20 big copies: coarse 16 -> full 14)"""
+        decoder grid (approx = pitch of the exact packer it stands for) keeps the distance that packer keeps in a full
+        box, (r + 1) x pitch for two voxel sets r empty voxels apart - with a radius of its own a 2x coarser grid fills
+        a scarce box much worse (or much better, r = 0) than the exact packer and ranks layouts wrongly. That distance
+        is the 'safe' spacing's (v5's packer, rounded up): the packer's own is about the gap, but its exact check
+        refuses the closest poses and an orientation whose positions fail it takes the safe ones. With the 'pack'
+        spacing the decoder promised copies the full-resolution decode could not place (rounded to the nearest voxel:
+        r = 0 at 5 mm on the bench box, fleet40's 20 big copies coarse 16 -> full 14; rounded up: the testbench's 9
+        plates in 90 x 110 x 87 at 0.73 mm voxels, 7 of 9 placed against v5's 8)"""
         if self.approx:
             pf = float(self.approx)
-            rf = packer_spacing(gap, pf)
+            rf = packer_spacing(gap, pf, "safe")
             return max(0, int(math.ceil((rf + 1) * pf / self.pitch - 1.0 - 1e-9)))
         return packer_spacing(gap, self.pitch)
 

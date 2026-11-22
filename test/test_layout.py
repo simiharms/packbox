@@ -50,15 +50,20 @@ class SpacingTest(unittest.TestCase):
         cp.approx = pk.pitch                       # the coarse decoder: the exact packer's expected distance
         for g in (3.0, 5.0, 10.0):
             rf = pc.packer_spacing(g, pk.pitch)
-            x = (rf + 1) * pk.pitch / cp.pitch - 1.0
+            x = (pc.packer_spacing(g, pk.pitch, "safe") + 1) * pk.pitch / cp.pitch - 1.0
             self.assertEqual(cp.dil_of(g), max(0, int(np.ceil(x - 1e-9))))
-            # never closer than the exact packer's expected spacing (the decoder must not promise copies it cannot keep)
+            # never closer than the exact packer's spacing (the decoder must not promise copies it cannot keep)
             self.assertGreaterEqual((cp.dil_of(g) + 1) * cp.pitch, (rf + 1) * pk.pitch - 1e-9)
         big = pc.Packer(settings(box=(380.0, 284.0, 380.0)), log=None)        # 2.53 mm voxels
         cb = pc.Packer(pc.Settings.from_dict(dict(pc.asdict(big.s), pitch=2 * big.pitch)), log=None)
         cb.approx = big.pitch
         self.assertEqual(big.dil_of(5.0), 2)                # 7.6 mm expected between the voxel sets
         self.assertEqual(cb.dil_of(5.0), 1)                 # the decoder: 10.1 mm, not 5.1 (r = 0)
+        self.assertEqual(cb.dil_of(10.0), 2)
+        small = pc.Packer(settings(box=(90.0, 110.0, 87.0)), log=None)       # 0.73 mm voxels
+        cs = pc.Packer(pc.Settings.from_dict(dict(pc.asdict(small.s), pitch=2 * small.pitch)), log=None)
+        cs.approx = small.pitch
+        self.assertEqual((small.dil_of(5.0), cs.dil_of(5.0)), (7, 4))       # the safe spacing's 8 voxels: 4 coarse
 
     def test_quota_engine_and_audit(self):
         """the engine's level quota and the audit's level count use the same spacing: equal for a flat plate family"""
