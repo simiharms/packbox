@@ -159,11 +159,14 @@ def main(argv=None):
     audit = None
     if a.report_pdf and a.report_parts:                       # both reports: the rule audit runs once
         audit = run_audit(summary, placed, unplaced, templates, settings)
+    failed = False                                            # each report is tried, whether the other one failed or not
     if a.report_pdf and write_report(a.report_pdf, summary, placed, unplaced, templates, settings, audit) is None:
-        return 3                                              # asked for and not written: a script must not assume it exists
+        failed = True
     if a.report_parts and write_parts(a.report_parts, summary, placed, unplaced, templates, settings, audit,
                                       title=Path(a.out).name) is None:
-        return 3
+        failed = True
+    if failed:
+        return 3                                              # asked for and not written: a script must not assume it exists
     return 0 if not unplaced else 2
 
 
@@ -208,15 +211,19 @@ def write_parts(path, summary, placed, unplaced, templates, settings, audit=None
         print(f"knapsack: no part reports - the module knapsack_report is not available ({ex})")
         return None
     used = _used(templates, placed)
+    out = csvp = None
     try:
         out = knapsack_report.write_part_report_pdf(summary, placed, unplaced, used, settings, path, audit=audit, title=title)
-        csvp = knapsack_report.write_measure_csv(summary, placed, unplaced, used, settings,
-                                                 knapsack_report.measure_csv_path(out), title=title)
+        print("knapsack: part reports ->", out)
     except Exception as ex:
         print(f"knapsack: the part reports failed: {type(ex).__name__}: {ex}")
-        return None
-    print("knapsack: part reports ->", out, "  measurement sheet ->", csvp)
-    return out
+    try:                                                      # the sheet does not need the PDF: written either way
+        csvp = knapsack_report.write_measure_csv(summary, placed, unplaced, used, settings,
+                                                 knapsack_report.measure_csv_path(path), title=title)
+        print("knapsack: measurement sheet ->", csvp)
+    except Exception as ex:
+        print(f"knapsack: the measurement sheet failed: {type(ex).__name__}: {ex}")
+    return out if csvp is not None else None
 
 
 if __name__ == "__main__":
