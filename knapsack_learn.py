@@ -21,6 +21,8 @@ Data (one folder; default ~/.knapsack/learning, environment variable KNAPSACK_LE
                       build        a printed build: rating 1-5 and build-level defects
                       run_flag     a packing run rated / flagged in the Result step: rating 1-5, reasons, comment
                       layout_edit  a layout the user improved by hand (Result step or training box): edited > original
+                      orient_edit  an orientation the user turned a part to (Label tab, training box, Result step):
+                                   'to' better / worse than 'from', both rated again from the stored mesh
   models/<n>.json   every trained model (multipliers, data counts, metrics, the plugin that made it); model.json = the
                     newest; models/<n>.card.json its model card (data, evaluation, what it may change)
   active            present = the packer may use model.json (Settings.use_learned "auto")
@@ -108,8 +110,11 @@ BUILD_DEFECTS = ("warpage", "thermal_lines", "rough_tops", "elephant_skin", "col
 FLAG_REASONS = ("orientation", "density", "too_close", "thermal", "grouping", "slow", "other")
 EDIT_SOURCES = ("result", "training")   # a layout edit of the Result step, or of a training box (Learning view)
 EDIT_KEYS = ("rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz")
+ORIENT_SOURCES = ("label", "training", "result")   # an orientation edit: Label tab, training box, Result step
+ORIENT_WINNERS = ("to", "from", "tie")             # the user's orientation (to) or the one it started from is better
 NOTE_CAP, COMMENT_CAP = 500, 1000
-LABEL_KIND = dict(pair="orient_pair", print="print", build="build", flag="run_flag", edit="layout_edit")
+LABEL_KIND = dict(pair="orient_pair", print="print", build="build", flag="run_flag", edit="layout_edit",
+                  orient_edit="orient_edit")
 ID_RE = re.compile(r"[\w-]+")    # job ids and mesh hashes are file names inside the store, never paths
 
 
@@ -334,7 +339,8 @@ class Store:
         flags = [r for r in lab if r.get("kind") == "run_flag"]
         return dict(dir=str(self.root), jobs=self.n_jobs(), labels=kinds,
                     pairs_decisive=sum(1 for r in rows if r["kind"] == "pair"),
-                    pairs_print=sum(1 for r in rows if r["kind"] == "print"), pairs_train=len(rows),
+                    pairs_print=sum(1 for r in rows if r["kind"] == "print"),
+                    pairs_orient_edit=sum(1 for r in rows if r["kind"] == "orient_edit"), pairs_train=len(rows),
                     rated_builds=bc["rated_builds"], rated_runs=bc["rated_runs"], edits=bc["edits"],
                     pairs_edit=bc["edit_pairs"], pairs_build=len(brows), build_units=bc["units"],
                     flags=len(flags), flagged_jobs=len({r.get("job") for r in flags}),
@@ -767,6 +773,71 @@ def label_layout_edit(store, job_id, original, edited, moves, note="", source="r
                                 n_moves=len(mv), note=str(note or "")[:NOTE_CAP]))
 
 
+def orient_ratings(store, job_id, part_key, Rs):
+    """the rule-book ratings (knapsack_rules.rate_orientation with O-XSEC, no face map) of a logged part in the
+    rotations Rs, computed here from the stored mesh, the record's rules and settings - the template of the training
+    box and of the app's /api/learn/rate (knapsack_edit.record_template_cached). Returns (ratings, weights, record,
+    part, copy of a copy name). ValueError for an unknown job / part, a mesh that is not stored or a bad rotation."""
+    try:
+        import knapsack_edit as ke
+    except Exception as ex:                                      # pragma: no cover - part of knapsack
+        raise ValueError(f"orientation not rated: knapsack_edit could not be loaded ({type(ex).__name__}: {ex})")
+    try:
+        t, s, rec, part, cp = ke.record_template_cached(as_store(store), job_id, part_key)
+    except LookupError as ex:
+        raise ValueError(str(ex))
+    prio = pr.part_weights(t, s)
+    out = []
+    for R in Rs:
+        try:
+            out.append(pr.rate_orientation(t, R, s, prio, with_xsec=True, mask=False, issues=False))
+        except ValueError as ex:
+            raise ValueError(f"orientation: {ex}")
+    return out, prio, rec, part, cp
+
+
+def label_orient_edit(store, job_id, part_key, R_from, R_to, winner="to", copy=None, source="label", note="",
+                      defects=(), full=False):
+    """the user turned a logged part from orientation R_from to R_to and says which one is better: label kind
+    orient_edit (winner 'to' = the new orientation, 'from', or 'tie'). Both orientations are rated again here with
+    the same template and settings (orient_ratings: the stored mesh, the rule book) - no term is taken from the
+    caller, and never a logged candidate's terms (they come from the original file and the packer's rounding).
+    It trains like an orientation pair (_orient_rows): learnable terms only, L1 terms as the fixed offset, nothing
+    when the terms differ by less than MIN_DIFF (the label says so: learnable false) - a turn about Z mostly changes
+    nothing. part_key: the record's part key or a copy name; copy: the copy it was turned in (None in the Label tab).
+    source: label (Label tab), training (training box), result (Result step). Returns the label id (full=True: the
+    stored label)."""
+    store = as_store(store)
+    if not _id_ok(job_id) or store.job(job_id) is None:
+        raise ValueError("unknown job")
+    if winner not in ORIENT_WINNERS:
+        raise ValueError("winner must be to, from or tie")
+    if source not in ORIENT_SOURCES:
+        raise ValueError("source must be label, training or result")
+    (ra, rb), prio, rec, part, cp = orient_ratings(store, job_id, part_key, (R_from, R_to))
+    copies = {int(c["copy"]) for c in part.get("copies") or [] if _id_int(c.get("copy"))}
+    if copy is None:
+        copy = cp
+    if copy is not None:
+        try:
+            copy = int(copy)
+        except (TypeError, ValueError):
+            raise ValueError("copy: a copy number expected")
+        if copy not in copies:
+            raise ValueError(f"copy {copy} of {part.get('name')} is not in the job")
+    tf, tt = _terms_vec(ra["terms"]), _terms_vec(rb["terms"])
+    d = _diff(tf, tt)
+    lab = dict(kind="orient_edit", job=rec["id"], part=part["key"], mesh=part["mesh"], copy=copy, source=source,
+               winner=winner, R_from=np.round(np.asarray(ra["R"]), 6).tolist(),
+               R_to=np.round(np.asarray(rb["R"]), 6).tolist(),
+               weights={k: round(float(prio.get(k, 0.0)), 4) for k in ORIENT_TERMS}, terms_from=tf, terms_to=tt,
+               pen_from=round(float(ra["penalty"]), 4), pen_to=round(float(rb["penalty"]), 4), d=round(float(d), 4),
+               learnable=bool(d >= MIN_DIFF), note=str(note or "")[:NOTE_CAP],
+               defects=[x for x in defects or () if x in DEFECTS])
+    lid = store.add_label(lab)
+    return dict(lab, id=lid) if full else lid
+
+
 # =========================================================================== training rows
 def _label_weights(store, r, recs):
     """the rule-book weights of an orientation label (labels of schema 1 copied them with the job's learned
@@ -808,6 +879,41 @@ def _orient_rows(store, labels=None):
         rows.append(dict(x=x, y=1.0 if r["winner"] == "a" else 0.0, kind="pair", o=o,
                          group=str(r.get("mesh") or f"{r.get('job')}/{r.get('part')}"), label=str(r.get("id")),
                          job=str(r.get("job")), part=str(r.get("part")), d=d))
+    # orientation edits (label_orient_edit): the user's orientation 'to' against the one it was turned from, as a pair
+    # - the terms the label stored, which the server computed for both sides from the stored mesh (no logged candidate
+    # has them), the weights of the job record like an orientation pair's. The same turn saved again (a layout saved
+    # twice) counts once, with its newest label.
+    newest = {}
+    for r in lab:
+        if r.get("kind") == "orient_edit":
+            try:
+                key = (str(r.get("job")), str(r.get("part")), str(r.get("copy")), str(r.get("source")),
+                       _okey(r.get("R_from")), _okey(r.get("R_to")))
+            except (TypeError, ValueError):
+                continue
+            newest.pop(key, None)
+            newest[key] = r
+    for r in newest.values():
+        if r.get("winner") not in ("to", "from"):
+            continue
+        ta, tb = r.get("terms_to"), r.get("terms_from")
+        if not isinstance(ta, dict) or not isinstance(tb, dict):
+            continue
+        jid = str(r.get("job"))
+        if jid not in recs:
+            recs[jid] = store.job(jid)
+        part = _part(recs[jid], r.get("part")) or {}
+        w = part.get("weights") or r.get("weights") or {}
+        try:
+            d = _diff(ta, tb)
+            if d < MIN_DIFF:
+                continue
+            x, o = _pair_x(w, ta, tb)
+        except (TypeError, ValueError):
+            continue
+        rows.append(dict(x=x, y=1.0 if r["winner"] == "to" else 0.0, kind="orient_edit", o=o,
+                         group=str(r.get("mesh") or f"{jid}/{r.get('part')}"), label=str(r.get("id")), job=jid,
+                         part=str(r.get("part")), d=d))
     # print feedback: within one part, a copy that printed well beats a copy in another orientation with defects -
     # if the two orientations differ in the terms of those defects (DEFECTS; a copy marked bad without a defect: in
     # any term). Defects no orientation term explains (elephant skin, other) give no pair.
@@ -1075,7 +1181,8 @@ def fit_bt(rows, names, l2=L2_PRIOR, bounds=BOUNDS, beta_min=BETA_MIN["orient"])
 class TrainingData:
     """the training pairs of a store per model kind: 'orient' (features over ORIENT_TERMS: w_k (term_b,k -
     term_a,k)) and 'build' (over BUILD_TERMS: term_b,k - term_a,k); a pair says 'a is better than b' when y = 1. Each
-    row is a dict: x (numpy array), y, kind (pair, print | build, flag, edit), o (the fixed, unscaled part of the score
+    row is a dict: x (numpy array), y, kind (pair, print, orient_edit | build, flag, edit), o (the fixed, unscaled
+    part of the score
     difference), group (cross-validation group: the part's mesh / the jobs linked by build pairs), label (label
     ids), job,
     part, d. A score difference is s = x . m + o with the multipliers m (1 = the rule book): s > 0 means a scores
@@ -1337,6 +1444,7 @@ def train(store, log=print, model=None):
     src_n = lambda kind, s: sum(1 for x in data.sources(kind) if x == s)
     model_d = dict(rulebook=pr.RULEBOOK_VERSION, bounds=list(BOUNDS), l2=L2_PRIOR, orient={}, build={},
                    data=dict(pairs=src_n("orient", "pair"), print_pairs=src_n("orient", "print"),
+                             orient_edit_pairs=src_n("orient", "orient_edit"),
                              rated_builds=c.get("rated_builds", 0), rated_runs=c.get("rated_runs", 0),
                              edits=c.get("edits", 0), edit_pairs=c.get("edit_pairs", 0), build_pairs=data.n("build")),
                    metrics={})
@@ -1419,7 +1527,7 @@ def export_zip(store, path):
 
 
 # =========================================================================== dataset API (data scientist)
-TABLES = ("jobs", "parts", "candidates", "copies", "labels", "pairs", "flags", "edits")
+TABLES = ("jobs", "parts", "candidates", "copies", "labels", "orient_edits", "pairs", "flags", "edits")
 # column, type, unit, meaning. '<term>' columns repeat for every term of the list named in the meaning.
 TABLE_DOC = {
     "jobs": [
@@ -1514,20 +1622,45 @@ TABLE_DOC = {
         ("R", "str", "JSON 3x3", "rotation (schema >= 3: of the copy; schema 2: of its candidate)"),
     ],
     "labels": [
-        ("label_id", "str", "", "label id"), ("kind", "str", "", "orient_pair, print, build, run_flag, layout_edit"),
+        ("label_id", "str", "", "label id"),
+        ("kind", "str", "", "orient_pair, print, build, run_flag, layout_edit, orient_edit"),
         ("time", "str", "ISO 8601", "when it was given"), ("job_id", "str", "", "the job it is about"),
         ("install", "str", "", "provenance"), ("schema", "int", "", "schema when it was written"),
-        ("part", "str", "", "part key (orient_pair, print)"), ("copy", "int", "", "copy number (print)"),
-        ("winner", "str", "", "orient_pair: a, b, tie, both_bad"),
+        ("part", "str", "", "part key (orient_pair, print, orient_edit)"),
+        ("copy", "int", "", "copy number (print; orient_edit: the copy that was turned, None in the Label tab)"),
+        ("winner", "str", "", "orient_pair: a, b, tie, both_bad; orient_edit: to, from, tie"),
         ("rating", "int", "1-5", "build / run_flag rating"), ("ok", "bool", "", "print: the copy printed well"),
         ("defects", "str", "", "defect tags, space separated (DEFECTS, BUILD_DEFECTS)"),
         ("reasons", "str", "", "run_flag reasons, space separated (FLAG_REASONS)"),
-        ("source", "str", "", "layout_edit: result or training"), ("n_moves", "int", "", "layout_edit: moves"),
+        ("source", "str", "", "layout_edit: result or training; orient_edit: label, training or result"),
+        ("n_moves", "int", "", "layout_edit: moves"),
         ("note", "str", "", "note or comment"), ("data", "str", "JSON", "the whole label"),
+    ],
+    "orient_edits": [
+        ("label_id", "str", "", "orient_edit label: a part turned by hand, 'to' (the new orientation) against 'from'"),
+        ("time", "str", "ISO 8601", "when"), ("job_id", "str", "", "job"), ("install", "str", "", "provenance"),
+        ("part", "str", "", "part key"), ("mesh", "str", "", "mesh hash"),
+        ("copy", "int", "", "the copy that was turned (None: the Label tab)"),
+        ("source", "str", "", "label (Label tab), training (training box) or result (Result step)"),
+        ("winner", "str", "", "to (the user's orientation is better), from, tie"),
+        ("pen_from", "float", "penalty", "rule-book penalty before the turn, rated again from the stored mesh"),
+        ("pen_to", "float", "penalty", "rule-book penalty after the turn (the same template and settings)"),
+        ("d", "float", "", "sum of |learnable term differences|"),
+        ("pair", "bool", "", "a training pair: winner to / from and d >= MIN_DIFF (0.05)"),
+        ("up_from_x", "float", "", "the part axis that points up before the turn, X (row 3 of R_from)"),
+        ("up_from_y", "float", "", "..."), ("up_from_z", "float", "", "..."),
+        ("up_to_x", "float", "", "the part axis that points up after the turn, X (row 3 of R_to)"),
+        ("up_to_y", "float", "", "..."), ("up_to_z", "float", "", "..."),
+        ("R_from", "str", "JSON 3x3", "rotation before the turn, part coordinates -> box coordinates"),
+        ("R_to", "str", "JSON 3x3", "rotation after the turn"),
+        ("note", "str", "", "the user's note"),
+        ("tf_<term>", "float", "0 .. ~1", "term before the turn, for every term of ORIENT_TERMS and L1_TERMS"),
+        ("tt_<term>", "float", "0 .. ~1", "term after the turn, for every term of ORIENT_TERMS and L1_TERMS"),
     ],
     "pairs": [
         ("model", "str", "", "orient (orientation multipliers) or build (build-score multipliers)"),
-        ("source", "str", "", "the label kind behind the pair: orient_pair, print, build, run_flag, layout_edit"),
+        ("source", "str", "", "the label kind behind the pair: orient_pair, print, orient_edit, build, run_flag, "
+                              "layout_edit"),
         ("label_id", "str", "", "label id(s), space separated"),
         ("job_a", "str", "", "job of the better side"), ("job_b", "str", "", "job of the worse side"),
         ("part", "str", "", "part key (orientation pairs)"),
@@ -1777,6 +1910,34 @@ class Dataset:
                              reasons=" ".join(map(str, r.get("reasons") or [])), source=r.get("source"),
                              n_moves=_i(r.get("n_moves")), note=r.get("note") or r.get("comment") or "",
                              data=json.dumps(r, sort_keys=True, default=str)))
+        return rows
+
+    def _orient_edits(self):
+        rows = []
+        up = lambda R: [round(float(x), 6) for x in np.asarray(R, float)[2]] if R is not None else [None] * 3
+        for r in self.labels:
+            if r.get("kind") != "orient_edit":
+                continue
+            Ra, Rb = r.get("R_from"), r.get("R_to")
+            try:
+                ua, ub = up(Ra), up(Rb)
+            except (TypeError, ValueError, IndexError):
+                ua = ub = [None] * 3
+            tf, tt = _d(r.get("terms_from")), _d(r.get("terms_to"))
+            d = _f(r.get("d"))
+            row = dict(label_id=r.get("id"), time=r.get("time"), job_id=r.get("job"), install=r.get("install") or "",
+                       part=r.get("part"), mesh=r.get("mesh"), copy=_i(r.get("copy")), source=r.get("source"),
+                       winner=r.get("winner"), pen_from=_f(r.get("pen_from")), pen_to=_f(r.get("pen_to")), d=d,
+                       pair=r.get("winner") in ("to", "from") and d is not None and d >= MIN_DIFF,
+                       up_from_x=ua[0], up_from_y=ua[1], up_from_z=ua[2], up_to_x=ub[0], up_to_y=ub[1], up_to_z=ub[2],
+                       R_from=json.dumps(Ra) if Ra is not None else None,
+                       R_to=json.dumps(Rb) if Rb is not None else None,
+                       note=r.get("note") or "")
+            for k in ORIENT_TERMS + L1_TERMS:
+                row[f"tf_{k}"] = _f(tf.get(k, 0.0))
+            for k in ORIENT_TERMS + L1_TERMS:
+                row[f"tt_{k}"] = _f(tt.get(k, 0.0))
+            rows.append(row)
         return rows
 
     def _pairs(self):
@@ -2111,6 +2272,26 @@ def demo_store(root, seed=0, jobs=16, truth=None, overwrite=False):
                      original=dict(parts=lay, objective=obj(t0)), edited=dict(parts=moved, objective=obj(t1)),
                      moves=[dict(copy=lay[0]["name"], axis="z", mm=10.0)], n_moves=1, note="moved up to smooth the profile"),
                 rec["install"])
+    # orientation edits: a copy turned from its packed candidate to another one, judged by the hidden truth (a random
+    # stream of its own, so the labels above stay what they were before this kind existed)
+    rng2 = np.random.default_rng(seed + 7919)
+    for k, rec in enumerate(recs):
+        if k % 2:
+            continue
+        p = rec["parts"][0]
+        cp = p["copies"][0]
+        a = next(c for c in p["candidates"] if c["i"] == cp["i"])
+        b = p["candidates"][int(rng2.integers(0, len(p["candidates"])))]
+        if b["i"] == a["i"]:
+            continue
+        z = 3.0 * (tm_true(p["weights"], a["terms"]) - tm_true(p["weights"], b["terms"]))
+        win = "to" if rng2.random() < sig(z) else "from"
+        d = _diff(a["terms"], b["terms"])
+        src = ("training", "result", "label")[k % 3]
+        lab(dict(kind="orient_edit", job=rec["id"], part=p["key"], mesh=p["mesh"],
+                 copy=None if src == "label" else cp["copy"], source=src, winner=win, R_from=a["R"], R_to=b["R"],
+                 weights=p["weights"], terms_from=a["terms"], terms_to=b["terms"], pen_from=a["pen"], pen_to=b["pen"],
+                 d=round(d, 4), learnable=d >= MIN_DIFF, note="turned by hand", defects=[]), rec["install"])
     return st
 
 

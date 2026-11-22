@@ -42,8 +42,8 @@ WHAT_IS_SENT = (
     "the job's name and settings (box, gaps, material, goals, quality ...)",
     "the layout: where every copy was placed and how it was turned, with the build figures (height, density, "
     "fused-area profile, build score)",
-    "your labels of the run that were not sent yet: rating, reasons, comment, print feedback, layout edits (a rating "
-    "you saved without ticking this box stays on this computer)",
+    "your labels of the run that were not sent yet: rating, reasons, comment, print feedback, layout edits, the "
+    "orientations you turned parts to (a rating you saved without ticking this box stays on this computer)",
     "a random id of this installation (no name, no e-mail address, no computer name, no file paths)",
 )
 PROGRAM_FILE = Path(__file__).resolve().parent / "knapsack_share.json"

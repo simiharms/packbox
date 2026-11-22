@@ -18,7 +18,7 @@ activated, reads its bounded multipliers.
 ## Contents
 
 1. [The store](#1-the-store) — folders and files of a learning folder or a central store
-2. [Labels and what they teach](#2-labels-and-what-they-teach) — the five label kinds, training pairs, the tier rule
+2. [Labels and what they teach](#2-labels-and-what-they-teach) — the six label kinds, training pairs, the tier rule
 3. [The dataset API](#3-the-dataset-api) — tables as DataFrames, exports, merge
 4. [Tables](#4-tables) — every column with type, unit and meaning
 5. [Model plugins, evaluation, model cards](#5-model-plugins-evaluation-model-cards)
@@ -122,13 +122,18 @@ and in a central store `install`. Notes and comments are cut at 500 / 1000 chara
 | `build` | Learning view, *Print feedback* | `rating` 1-5, `defects` (`BUILD_DEFECTS`), `note` | build pairs among printed builds of one install: the higher rating beats the lower |
 | `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment`, `private` (true: saved while the dialog offered sharing, without consent - never sent) | build pairs among the rated runs of one install (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
 | `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's (the newest edit of a job and source; an edit without moves withdraws the earlier ones) |
+| `orient_edit` | Learning view *Label orientations* (*this orientation is better*, `source` "label"), a training box save (`source` "training") or the Result step's *Save layout* (`source` "result") - one label per part turned beyond a Z spin | `part`, `mesh`, `copy` (null in the Label tab), `source`, `winner` (`to`: the new orientation is better, `from`, `tie`), `R_from`, `R_to`, `weights`, `terms_from`, `terms_to`, `pen_from`, `pen_to`, `d`, `learnable`, `defects`, `note` | one orientation pair: `to` against `from` (`tie` and a difference `d` < 0.05 teach nothing; `learnable` says which) |
 
 The newest rating of a job counts (a run rated again counts once; a later flag without a rating keeps the earlier
 rating), and so does the newest layout edit of a job and source: a run edited and saved again counts once, and saving
 the packed layout again in the Result step (*Save* with no moves after a saved edit) stores a `layout_edit` without
 moves that withdraws the earlier edits (it forms no pair). Labels are written by `label_pair`, `label_print`, `label_build`, `flag_run(store, job_id, rating=None,
-reasons=(), comment="")` and `label_layout_edit(store, job_id, original, edited, moves, note="", source="result")`;
-each checks its input and returns the label id.
+reasons=(), comment="")`, `label_layout_edit(store, job_id, original, edited, moves, note="", source="result")` and
+`label_orient_edit(store, job_id, part_key, R_from, R_to, winner="to", copy=None, source="label", note="")`; each
+checks its input and returns the label id. `label_orient_edit` never takes terms from the caller: it rates both
+rotations again on the server from the stored mesh, the record's rules and settings and the rule-book weights
+(`orient_ratings`, the template of the training box and of the app's `/api/learn/rate`) - not from the logged
+candidates, whose terms come from the original file (a STEP part's holes from its B-rep).
 
 **Training pairs** (the `pairs` table, `TrainingData`): every pair says "a is better than b" (`y` = 1; an orientation
 label can also say b: `y` = 0) as features `x` and a fixed offset `o`. The score difference with multipliers `m`
@@ -136,7 +141,8 @@ label can also say b: `y` = 0) as features `x` and a fixed offset `o`. The score
 
 * orientation pairs, features over `ORIENT_TERMS`: `x_k = w_k (term_b,k − term_a,k)`, `o = 3 Σ_L1 (term_b − term_a)`,
   with the weights and the two candidates' terms of the label's job record (the copies in the label only when the
-  record is gone);
+  record is gone); an `orient_edit` label gives the same pair with a = `to`, b = `from` and the terms the server
+  stored in the label (no candidate has them), with the record's weights;
 * build pairs, features over `BUILD_TERMS`: `x_k = term_b,k − term_a,k` (raw build terms), `o` = the difference of the
   other terms of J (unscaled).
 
@@ -320,29 +326,58 @@ code in step.
 | column | type | unit | meaning |
 |---|---|---|---|
 | `label_id` | str |  | label id |
-| `kind` | str |  | orient_pair, print, build, run_flag, layout_edit |
+| `kind` | str |  | orient_pair, print, build, run_flag, layout_edit, orient_edit |
 | `time` | str | ISO 8601 | when it was given |
 | `job_id` | str |  | the job it is about |
 | `install` | str |  | provenance |
 | `schema` | int |  | schema when it was written |
-| `part` | str |  | part key (orient_pair, print) |
-| `copy` | int |  | copy number (print) |
-| `winner` | str |  | orient_pair: a, b, tie, both_bad |
+| `part` | str |  | part key (orient_pair, print, orient_edit) |
+| `copy` | int |  | copy number (print; orient_edit: the copy that was turned, None in the Label tab) |
+| `winner` | str |  | orient_pair: a, b, tie, both_bad; orient_edit: to, from, tie |
 | `rating` | int | 1-5 | build / run_flag rating |
 | `ok` | bool |  | print: the copy printed well |
 | `defects` | str |  | defect tags, space separated (DEFECTS, BUILD_DEFECTS) |
 | `reasons` | str |  | run_flag reasons, space separated (FLAG_REASONS) |
-| `source` | str |  | layout_edit: result or training |
+| `source` | str |  | layout_edit: result or training; orient_edit: label, training or result |
 | `n_moves` | int |  | layout_edit: moves |
 | `note` | str |  | note or comment |
 | `data` | str | JSON | the whole label |
+
+### orient_edits
+
+| column | type | unit | meaning |
+|---|---|---|---|
+| `label_id` | str |  | orient_edit label: a part turned by hand, 'to' (the new orientation) against 'from' |
+| `time` | str | ISO 8601 | when |
+| `job_id` | str |  | job |
+| `install` | str |  | provenance |
+| `part` | str |  | part key |
+| `mesh` | str |  | mesh hash |
+| `copy` | int |  | the copy that was turned (None: the Label tab) |
+| `source` | str |  | label (Label tab), training (training box) or result (Result step) |
+| `winner` | str |  | to (the user's orientation is better), from, tie |
+| `pen_from` | float | penalty | rule-book penalty before the turn, rated again from the stored mesh |
+| `pen_to` | float | penalty | rule-book penalty after the turn (the same template and settings) |
+| `d` | float |  | sum of \|learnable term differences\| |
+| `pair` | bool |  | a training pair: winner to / from and d &gt;= MIN_DIFF (0.05) |
+| `up_from_x` | float |  | the part axis that points up before the turn, X (row 3 of R_from) |
+| `up_from_y` | float |  | ... |
+| `up_from_z` | float |  | ... |
+| `up_to_x` | float |  | the part axis that points up after the turn, X (row 3 of R_to) |
+| `up_to_y` | float |  | ... |
+| `up_to_z` | float |  | ... |
+| `R_from` | str | JSON 3x3 | rotation before the turn, part coordinates -&gt; box coordinates |
+| `R_to` | str | JSON 3x3 | rotation after the turn |
+| `note` | str |  | the user's note |
+| `tf_<term>` | float | 0 .. ~1 | term before the turn, for every term of ORIENT_TERMS and L1_TERMS |
+| `tt_<term>` | float | 0 .. ~1 | term after the turn, for every term of ORIENT_TERMS and L1_TERMS |
 
 ### pairs
 
 | column | type | unit | meaning |
 |---|---|---|---|
 | `model` | str |  | orient (orientation multipliers) or build (build-score multipliers) |
-| `source` | str |  | the label kind behind the pair: orient_pair, print, build, run_flag, layout_edit |
+| `source` | str |  | the label kind behind the pair: orient_pair, print, orient_edit, build, run_flag, layout_edit |
 | `label_id` | str |  | label id(s), space separated |
 | `job_a` | str |  | job of the better side |
 | `job_b` | str |  | job of the worse side |
@@ -602,7 +637,10 @@ token holder who keeps four slow uploads going can still keep others waiting: li
 **Provenance** is the random per-install id of the manifest: every job and label of a submission is recorded with it,
 whatever a record claims, and a label may only be about a job of the same install (`labels_foreign_job` otherwise).
 An orientation label must name a part and two different candidates of its job record (`labels_bad_part` otherwise):
-training reads the terms and weights of a pair from the job record, not the numbers the label carries.
+training reads the terms and weights of a pair from the job record, not the numbers the label carries. An orientation
+edit (`orient_edit`) must name a part of its job record with the record's mesh, and a copy of that part when it names
+one (`labels_bad_part` otherwise); its terms (within the ranges of the checks) are the ones the sending install's
+server computed for both rotations from that mesh - the standard-library server cannot rate them again.
 The server never stores an IP address or an e-mail address; its log has neither (`submissions/<sha256>.json` holds the
 install id, the app and rule-book versions, the consent version and time, the job ids and the merge counts).
 

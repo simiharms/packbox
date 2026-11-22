@@ -5,6 +5,7 @@ hand-made records.
 
     python -m unittest discover -s test -p "test_learn*.py"
 """
+import copy
 import importlib.util
 import json
 import shutil
@@ -576,6 +577,154 @@ class TestPlugins(Base):
         self.assertTrue({"run_flag", "layout_edit"} <= set(bt["build"]["by_source"]))
         self.assertGreaterEqual(o["agreement_fit"], o["agreement_rulebook"] - 0.05)
         self.assertEqual(kl.evaluate(demo), bt)                     # deterministic
+
+
+class TestOrientEdit(Base):
+    """orient_edit labels (knapsack 6): a part turned by hand; the server rates both orientations again from the stored
+    mesh (never the caller's or the logged numbers), MIN_DIFF as for pairs, training moves towards the user's choice,
+    the collector and the tables know the kind"""
+
+    def record(self, st, rid="20261101-120000-orient0"):
+        """a job record of a flat plate (120 x 80 x 4 mm, mesh stored) with a fake logged candidate (stair 0.9)"""
+        import trimesh
+        import knapsack_rules as pr
+        h = st.save_mesh(trimesh.creation.box((120.0, 80.0, 4.0)))
+        w = pr.mix_weights(pr.goal_shares("balanced"))
+        rec = dict(id=rid, schema=kl.SCHEMA, time="2026-11-01T12:00:00", name="orient", rulebook=pr.RULEBOOK_VERSION,
+                   settings=dict(box=[380.0, 284.0, 380.0], gap=5.0, quality=0.5, priority="balanced", material="PA12",
+                                 print_profile="balanced"),
+                   learned=None, parts=[dict(key="plate", name="plate", mesh=h, qty=2, classes=["plate"],
+                                             dims=[120.0, 80.0, 4.0], weights={k: round(w[k], 4) for k in kl.ORIENT_TERMS},
+                                             quality=0.5, rules=dict(orientation="auto"),
+                                             candidates=[dict(i=0, R=np.eye(3).tolist(), terms=dict(stair=0.9), pen=9.9)],
+                                             copies=[dict(copy=1, i=0, lo=[10.0, 10.0, 5.0], hi=[130.0, 90.0, 9.0],
+                                                          R=np.eye(3).tolist(), t=[70.0, 50.0, 7.0])])],
+                   build=dict(requested=2, placed=1))
+        st.log_job(rec)
+        return rid
+
+    @staticmethod
+    def rx(deg):
+        from scipy.spatial.transform import Rotation as Rot
+        return Rot.from_euler("x", deg, degrees=True).as_matrix()
+
+    def store(self, name):
+        d = self.tmp / name
+        if d.exists():
+            shutil.rmtree(d)
+        st = kl.Store(d).ensure()
+        return st, self.record(st)
+
+    def test_both_sides_rated_on_the_server(self):
+        import knapsack_edit as ke
+        import knapsack_rules as pr
+        st, jid = self.store("oe_server")
+        lab = kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(70.0), "to", copy=1, source="training",
+                                   note="stands better", full=True)
+        t, s, rec, part, _ = ke.record_template_cached(st, jid, "plate")
+        prio = pr.part_weights(t, s)
+        a = pr.rate_orientation(t, np.eye(3), s, prio)
+        b = pr.rate_orientation(t, self.rx(70.0), s, prio)
+        self.assertEqual(lab["terms_from"], kl._terms_vec(a["terms"]))           # recomputed ...
+        self.assertEqual(lab["terms_to"], kl._terms_vec(b["terms"]))
+        self.assertNotEqual(lab["terms_from"].get("stair"), 0.9)                 # ... not the logged candidate's
+        self.assertAlmostEqual(lab["pen_from"], a["penalty"], places=4)
+        self.assertAlmostEqual(lab["pen_to"], b["penalty"], places=4)
+        self.assertTrue(lab["learnable"])
+        stored = [r for r in st.labels("orient_edit") if r["id"] == lab["id"]][0]
+        self.assertEqual((stored["source"], stored["copy"], stored["winner"], stored["mesh"]), ("training", 1, "to", part["mesh"]))
+        self.assertEqual(stored["schema"], kl.SCHEMA)
+        # a copy name works as the part, and gives the copy
+        lab2 = kl.label_orient_edit(st, jid, "plate_1", np.eye(3), self.rx(80.0), full=True)
+        self.assertEqual((lab2["part"], lab2["copy"]), ("plate", 1))
+        for bad in (dict(part_key="nope"), dict(R_to=[[1, 0, 0], [0, 1, 0], [0, 0, -1]]), dict(R_from=[[1, 0], [0, 1]]),
+                    dict(R_to=[[float("nan")] * 3] * 3), dict(winner="a"), dict(source="elsewhere"), dict(copy=7),
+                    dict(job_id="nope-1")):
+            kw = dict(job_id=jid, part_key="plate", R_from=np.eye(3), R_to=self.rx(70.0), winner="to", copy=None,
+                      source="label")
+            kw.update(bad)
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                kl.label_orient_edit(st, **kw)
+
+    def test_min_diff_tie_and_repeats(self):
+        st, jid = self.store("oe_mindiff")
+        rz = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+        spin = kl.label_orient_edit(st, jid, "plate", np.eye(3), rz, full=True)   # a Z spin of a plate: nothing
+        self.assertLess(spin["d"], kl.MIN_DIFF)
+        self.assertFalse(spin["learnable"])
+        kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(90.0), "tie")
+        self.assertEqual(kl._orient_rows(st), [])
+        for _ in range(2):                                                        # the same turn saved twice: once
+            kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(90.0), "to", copy=1, source="result")
+        rows = kl._orient_rows(st)
+        self.assertEqual([(r["kind"], r["y"]) for r in rows], [("orient_edit", 1.0)])
+        kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(90.0), "from", copy=1, source="training")
+        self.assertEqual(sorted(r["y"] for r in kl._orient_rows(st)), [0.0, 1.0])
+        self.assertEqual(st.stats()["pairs_orient_edit"], 2)
+
+    def test_the_model_moves_towards_the_preferred_orientation(self):
+        """the user prefers the plate standing (60-83 deg), the rule book flat: after training, the learned penalty
+        of the preferred orientations is lower relative to flat than the rule book's"""
+        import knapsack_edit as ke
+        import knapsack_rules as pr
+        st, jid = self.store("oe_train")
+        for k in range(24):
+            kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(60.0 + k), "to")
+        self.assertEqual(len(kl._orient_rows(st)), 24)
+        t, s, *_ = ke.record_template_cached(st, jid, "plate")
+        gap = lambda w: np.mean([pr.hp_penalty(t, self.rx(60.0 + k), w, True)[0] - pr.hp_penalty(t, np.eye(3), w, True)[0]
+                                 for k in range(24)])
+        rb = gap(pr.part_weights(t, s))
+        self.assertGreater(rb, 0)                                                # the rule book prefers flat
+        m = kl.train(st, log=lambda x: None)
+        self.assertIsNotNone(m)
+        self.assertEqual(m["data"]["orient_edit_pairs"], 24)
+        self.assertTrue(all(kl.BOUNDS[0] <= v <= kl.BOUNDS[1] for v in m["orient"].values()))
+        s2 = copy.copy(s)
+        s2.learned_weights = dict(orient=m["orient"])
+        self.assertLess(gap(pr.part_weights(t, s2)), rb - 0.01)
+        ev = kl.evaluate(st)["orient"]
+        self.assertIn("orient_edit", ev["by_source"])
+
+    def test_collector_tables_and_share(self):
+        import knapsack_collect as kc
+        st, jid = self.store("oe_collect")
+        lid = kl.label_orient_edit(st, jid, "plate", np.eye(3), self.rx(75.0), "to", copy=1, source="result")
+        lab = [r for r in st.labels() if r["id"] == lid][0]
+        kc.check_label(lab)
+        for k, v in (("winner", "a"), ("source", "x"), ("R_to", [[1, 0], [0, 1]]), ("terms_to", dict(stair=99.0)),
+                     ("mesh", "../x"), ("copy", "1")):
+            with self.assertRaises(kc.Bad, msg=k):
+                kc.check_label(dict(lab, **{k: v}))
+        # merge: a part of the record with its mesh and copy, else labels_bad_part
+        bad = [dict(lab, id="bad000000001", mesh="f" * 16), dict(lab, id="bad000000002", copy=9),
+               dict(lab, id="bad000000003", part="nope")]
+        with open(st.root / "labels.jsonl", "a") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in bad))
+        rep = kl.merge_stores(self.tmp / "oe_central", st, log=None)[0]
+        self.assertEqual((rep["labels_new"], rep["labels_bad_part"]), (1, 3))
+        central = kl.Store(self.tmp / "oe_central")
+        self.assertEqual([r["id"] for r in central.labels("orient_edit")], [lid])
+        self.assertEqual(len(kl._orient_rows(central)), 1)
+        # the tables
+        ds = kl.dataset(central)
+        row = ds.rows("orient_edits")[0]
+        self.assertEqual((row["label_id"], row["source"], row["copy"], row["pair"]), (lid, "result", 1, True))
+        self.assertAlmostEqual(row["up_to_z"], float(self.rx(75.0)[2, 2]), places=5)
+        self.assertEqual(row["tt_stair"], lab["terms_to"].get("stair", 0.0))
+        self.assertIn("orient_edit", {p["source"] for p in ds.rows("pairs")})
+        self.assertIn("orient_edit", {r["kind"] for r in ds.rows("labels")})
+        # sharing: the submission zip passes the server's checks with the label in it
+        import knapsack_share as ks
+        clean = self.tmp / "oe_share"
+        if clean.exists():
+            shutil.rmtree(clean)
+        shutil.copytree(st.root, clean)
+        (clean / "labels.jsonl").write_text("".join(json.dumps(r) + "\n" for r in kl.Store(clean).labels()
+                                                    if not r["id"].startswith("bad")))
+        m = ks.build_submission(clean, [jid], consent=True)
+        self.assertIn(lid, m["labels"])
+        kc.load_source(clean / "outbox" / f"{m['id']}.zip", strict=True)
 
 
 class TestMisc(Base):

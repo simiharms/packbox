@@ -37,6 +37,11 @@ the packed layout; the edit is its own `layout_edit` label). A rating trains the
 print (pairs among your rated runs with the same J0 and J1, each with the next 32 in time); the orientation pairs of a run flagged for a bad
 orientation are offered for labelling first. A layout you improve by hand (the Result step's layout editor, or a
 training box of the Learning view) is stored as a `layout_edit` label: the edited layout beats the packer's (the newest edit of a run counts; saving the packed layout again withdraws it).
+A part you turned beyond a Z spin (about X or Y, or freely) in such a saved edit also gives an `orient_edit` label:
+the orientation you turned it to beats the one it was packed in; the Label tab stores the same kind when you turn a
+part there and say which orientation is better. knapsack rates both orientations again itself, from the part's
+stored mesh with the rule book (the numbers of the issue bar), and a turn that changes no learnable rule term by at
+least 0.05 is kept but teaches nothing - the save's message says how many orientation labels it stored.
 
 ## Share with the knapsack team (opt-in)
 
