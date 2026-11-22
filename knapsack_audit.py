@@ -1258,7 +1258,7 @@ class _Audit:
             return self.na("O-HOLES", "no cylinders or holes detected", c.label)
         if c.info.get("long_thin"):
             return self.add("O-HOLES", c.label, "INFO", "thin & long part", "-", "O-LONG decides the axis (K20)")
-        for cl in cyl[:4]:
+        for cl in cyl[:pr.HOLE_CLUSTERS]:
             a = _from_vertical(c.R @ np.array(cl["ax"]))
             what = f"{cl['holes']} hole(s)" if cl["holes"] else "cylinder"
             self.judge("O-HOLES", c, a <= 10.0, f"{what} axis {a:.0f} deg from vertical (weight {cl['w']:.2f})", "<= 10 deg",
@@ -1365,7 +1365,7 @@ class _Audit:
         if not cyl:
             return self.add("U-HOLES", c.label, "INFO", "no holes detected", "-",
                             "'holes critical' is set but the analysis found no hole: mark the faces or the load axis")
-        for cl in cyl[:4]:
+        for cl in cyl[:pr.HOLE_CLUSTERS]:
             a = _from_vertical(c.R @ np.array(cl["ax"]))
             self.add("U-HOLES", c.label, "PASS" if a <= 10.0 else "WARN", f"{cl['holes']} hole(s): axis {a:.0f} deg from vertical",
                      "<= 10 deg", "x3 hole term (L1)" + ("; K18" if a > 10 else ""))

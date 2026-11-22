@@ -1088,6 +1088,7 @@ def analyze(t, settings=None):
 
 
 HOLE_COVER_DEG = 270.0           # a hole goes round at least this far (merge_holes): no fillet, no slot end
+HOLE_CLUSTERS = 4                # O-HOLES / U-HOLES and the part report judge this many axis clusters (info _cyl)
 
 
 def merge_holes(faces, min_cover=HOLE_COVER_DEG):
