@@ -212,7 +212,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('input, select, textarea')) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if ($('part-dlg').open) { if (popupKey(k)) e.preventDefault(); return; }
+  if ($('part-dlg').open) { if (popupKey(k, e.shiftKey)) e.preventDefault(); return; }
   if (document.querySelector('dialog[open]')) return;
   if (['1', '2', '3', '4'].includes(k)) view.setView(VIEWS[+k - 1]);
   else if (k === 'f') view.fit();
@@ -921,6 +921,16 @@ function syncEdit() {
   $('edit-discard').disabled = !d;
   $('edit-close').disabled = d;
   $('edit-close').title = d ? 'save or discard the changes first' : 'close the editor';
+  // the parts turned beyond a Z spin become orientation labels on save ('this orientation prints better'): the user
+  // sees how many and where the rating disagrees, and can untick it (a part turned only to make it fit)
+  const tilted = on ? (editor.res?.parts || []).filter((p) => p.tilted && !p.cage) : [];
+  const worse = tilted.filter((p) => p.orient && p.orient.pen > p.orient.pen_packed + 0.005).length;
+  $('edit-olab-row').classList.toggle('hidden', !tilted.length);
+  if (tilted.length) {
+    const n = tilted.length;
+    $('edit-olab-txt').innerHTML = `store the ${n > 1 ? `${n} turned parts as orientation labels` : 'turned part as an orientation label'}: “this orientation prints better”`
+      + (worse ? ` <span class="warn-t">· the rule book rates ${n === 1 ? 'it' : `${worse} of them`} worse than packed</span>` : '');
+  }
   $('edit-pad').classList.toggle('hidden', !(on && step === 'result'));
   $('edit-card').classList.toggle('editing', on);
   $('replay-btn').disabled = on || !replayFrames;
@@ -966,7 +976,8 @@ async function saveEdit() {
   const id = editJob, moves = editor.payload(), btn = $('edit-save');
   btn.disabled = true; $('edit-msg').className = 'small muted'; $('edit-msg').textContent = 'saving …';
   try {
-    const d = await api(`/api/job/${id}/edit/save`, { body: { moves } });
+    const olab = !$('edit-olab-row').classList.contains('hidden') ? $('edit-olab').checked : true;
+    const d = await api(`/api/job/${id}/edit/save`, { body: { moves, orient_labels: olab } });
     if (lastResult?.id !== id) return;
     lastResult.s = d.summary; lastResult.view = null;
     setFlagJob(id, d.summary);                                     // the rating now refers to the saved layout

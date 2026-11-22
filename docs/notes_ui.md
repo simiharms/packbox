@@ -2,6 +2,24 @@
 
 ## Progress log (newest first)
 
+* **v6 learning environment, review fixes (v6-learn, 2026-11-22)**
+  * Part popup (`web/popup.js`): *Try* - the rule-book view turns the part ±90° about X / Y / Z (buttons in the
+    explanation, keys T Y R with Shift the other way; free in `popupKey`), the rings of the rotate gizmo (G; off by
+    default in the popup, snap 15°), *rule book* (back) and undo. The bars compare the rule book's orientation with
+    yours (`GET /api/part/<uid>/rate` with the popup's unconfirmed settings and rules: the packer's numbers; an estimate
+    while a ring is dragged), the faces take the issue colours of the exact rating with the legend, a ghost shows the
+    rule book's pose. A try only: nothing is stored. The rule-book view now draws the part's own geometry turned by R
+    (the same mesh as the server's preview) so the gizmo starts from the shown orientation; a settings change rates
+    both sides again.
+  * Label tab: a turn that takes the part (or the gizmo at its centre) out of its view - a 120 mm bar stood up - fits
+    that view again, centred on the part and wide enough for the ghost (`rater.outOfView` / `fitAround`); a part that
+    still fits keeps the view.
+  * Result step: under the buttons, *store the turned part(s) as orientation label(s)* (on by default) appears while a
+    part is tilted and says when the rule book rates it worse than packed; unticked, the save stores no orientation
+    label (`orient_labels: false`) and the message says so.
+  * Browser check (scratchpad `learn_learn/pw_fix.py`, Chromium, deviceScaleFactor 2): 14 checks pass, screenshots
+    `samples/learnfix_*.png`.
+
 * **v6 learning environment, browser part (v6-learn, 2026-11-22)** — the owner: "better controls for the learning
   environment. I want to be able to move the parts such that I can show what orientation would be better than the
   initial orientation. The issue bar showing which factor contributes the most for a bad rating should also update if

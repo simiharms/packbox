@@ -541,6 +541,7 @@ dialog::backdrop { background: var(--backdrop); }
 .pd-explain .pen > b { font-size: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .pd-explain .pen > b.good { color: var(--ok); } .pd-explain .pen > b.bad { color: var(--bad); }
 .pd-explain .pen button { margin-left: auto; }
+.pd-explain .pd-turn { justify-content: flex-start; margin-bottom: 12px; }   /* try another orientation (v6) */
 .pd-form { overflow-y: auto; padding: 16px 28px 20px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin;
   /* a soft shade at the bottom edge while more of the form is below (the 'local' cover hides it at the end) */
   background: linear-gradient(var(--sheet), var(--sheet)) center bottom / 100% 16px no-repeat local,
@@ -840,6 +841,8 @@ a.lbtn:hover { color: var(--ink); }
 .edit-panel:empty { display: none; }
 .edit-acts { gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
 .edit-acts .linkbtn { margin: 0 0 0 auto; }             /* Rate / flag: the quiet end of the review card's actions */
+.edit-olab { display: flex; gap: 6px; align-items: baseline; margin-top: 8px; cursor: pointer; }   /* turned parts -> orientation labels */
+.edit-olab input { margin: 0; flex: none; }
 #edit-msg:empty { display: none; }
 #edit-msg { margin: 10px 0 0; }
 .ok-t { color: var(--ok); }

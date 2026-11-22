@@ -1,13 +1,19 @@
 /* the part popup: opens after each upload (one after the other) and on "Edit". 3D view of the part as imported and
    in its rule-book orientation (penalty + explanation), the part's settings and its face roles: pick a face -> the
    server grows the smooth region around it up to sharp edges (knapsack_rules.segment_region) -> choose its role.
-   Issues (I): the issue map of the part as imported and in the rule-book orientation, live with settings and faces. */
+   Issues (I): the issue map of the part as imported and in the rule-book orientation, live with settings and faces.
+   Knapsack 6: in the rule-book view the part can be turned (±90° about X / Y / Z, keys T Y R with Shift the other
+   way, the rings of the rotate gizmo, G) to see how another orientation rates: the issue bar compares the rule book's
+   orientation with yours (GET /api/part/<uid>/rate - the packer's numbers for this part's settings), the faces show
+   their issues. A try only: nothing is stored, the packer chooses its own orientation. */
 import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry, viewerColor, partColor } from './viewer.js';
 import { $, esc, api, store, GOALS, fmt, penaltyWord, goalPercents, rebalanceGoals, goalFactor, learnedTag } from './util.js';
 import { IssueLegend, issueGeometry, paint, decodeMask, faceTip, rotation4 } from './issues.js';
+import { Rater, Turner, issueBar, rateQuery, axisR, mul3, sameR, boxOf, outOfView, fitAround, wholePart, SNAP_DEG } from './rater.js';
 
 let CFG = null, ctx = null, view = null, cur = null, legend = null;
 let issuesOn = store.get('pdIssues', true);
+let turner = null, rater = null, pRing = store.get('pdRing', false), pSnap = store.get('pdSnap', true);   // rings: off until asked (G)
 const geoCache = new Map();          // uid -> promise of the prepared geometry of mesh.glb (part coordinates)
 const AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
 const GROUPED_HINT = 'Copies side by side in one neighbourhood, bottoms in one plane, same orientation up to a Z rotation, '
@@ -43,6 +49,8 @@ export function initPopup(cfg, context) {
   $('pd-issues').onclick = () => setIssues(!issuesOn);
   legend = new IssueLegend($('pd-legend'), (hidden) => {
     for (const d of Object.values(cur?.iss || {})) if (d?.prep) paint(d.prep.g.attributes.color, d.maskArr, hidden);
+    const g = cur?.ruleObj?.geometry;                 // the turned part's own colours
+    if (turnedP(cur) && g?.userData.mask && g.attributes.color) paint(g.attributes.color, g.userData.mask, hidden);
     view.invalidate();
   });
   $('pd-pick').onclick = () => setPick(cur?.pick === 'face' ? null : 'face');
@@ -104,6 +112,12 @@ function ensureViewer() {
     onHover: (hit, ev) => { $('pd-viewer').style.cursor = cur?.pick ? (hit ? 'crosshair' : 'not-allowed') : ''; issueTip(hit, ev); },
     hoverHighlight: false,
   });
+  turner = new Turner(view, { onDrag: (R) => turnDrag(R), onRelease: (R) => turnTo(R, true),
+    shown: () => cur?.tab === 'rule' && !!cur?.ruleObj, size: 1.2 });
+  turner.setSnap(pSnap); turner.setOn(pRing);
+  rater = new Rater((R, full, c) => `/api/part/${c.part.uid}/rate?${rateQuery(R, full)}&${previewQuery(c)}`, turnRated,
+    (e, q) => { if (q.ctx === cur && cur.turn) { cur.turn.err = e.message; renderExplain(); } });
+  $('pd-explain').addEventListener('click', onTurnClick);
 }
 
 function syncTools() {
@@ -134,7 +148,8 @@ export function editPart(part, { queued = 0, fresh = false } = {}) {
   ensureViewer();
   return new Promise((resolve) => {
     cur = { part, rules: JSON.parse(JSON.stringify(part.rules || {})), qty: part.qty, resolve, tab: 'part', pick: null,
-      seq: 0, iseq: 0, rule: null, iss: null, obj: null, fresh };
+      seq: 0, iseq: 0, rule: null, iss: null, obj: null, fresh, ruleObj: null, turn: null };
+    rater.reset(); turner.attach([]); turner.clearGhost();
     legend.hidden.clear(); legend.hide(); $('pd-tip').classList.add('hidden');
     const i = part.info || {};
     $('pd-swatch').style.background = partColor(part.color);   // the part colour in the theme's step
@@ -173,6 +188,7 @@ function close(how) {
     c.part.rules = c.rules; c.part.qty = c.qty;
   }
   cur = null;
+  rater.reset(); turner.attach([]); turner.clearGhost();
   view.setContent(null);
   legend.hide(); $('pd-tip').classList.add('hidden');
   c.resolve(how);
@@ -202,10 +218,13 @@ async function showTab(tab, first, keepView) {
   } else {
     setPick(null);
     cur.obj = null;
-    if (issueOn(cur, 'best')) await showRuleIssues(keepView);
+    if (turnedP(cur)) await showTurned(keepView);
+    else if (issueOn(cur, 'best')) await showRuleIssues(keepView);
     else if (cur.rule) await showRule(keepView);
     else label('computing …');
   }
+  syncTurner();
+  renderExplain();
 }
 
 const issueOn = (c, orient) => issuesOn && !!c?.iss?.[orient];
@@ -231,7 +250,8 @@ async function showRuleIssues(keepView) {
   const c = cur, d = c.iss.best;
   c.prep = c.prep || await partGeometry(c.part.uid).catch(() => null);
   if (!c.prep || cur !== c || c.tab !== 'rule') return;
-  view.setContent(partMesh(c, d.R), 'rule');
+  c.ruleObj = partMesh(c, d.R);
+  view.setContent(c.ruleObj, 'rule');
   view.content.updateMatrixWorld(true);
   view.drawPlate(view.frameBox3());
   drawAxisArrow(d.R);
@@ -242,6 +262,13 @@ async function showRuleIssues(keepView) {
 /* the legend of the shown orientation */
 function syncLegend() {
   const c = cur, orient = c?.tab === 'rule' ? 'best' : 'imported';
+  if (c?.tab === 'rule' && turnedP(c)) {                // turned: the issues of the exact rating of the turn
+    const d = c.turn.full;
+    if (!issuesOn || !c.turn.mask || !d) { legend.hide(); $('pd-tip').classList.add('hidden'); return; }
+    legend.render(Object.fromEntries((d.issues || []).map((r) => [r.key, r.share])), wholePart(d),
+      { title: 'Printing issues', sub: `turned by you · penalty ${fmt(d.penalty, 2)}` });
+    return;
+  }
   if (!issueOn(c, orient)) { legend.hide(); $('pd-tip').classList.add('hidden'); return; }
   const d = c.iss[orient];
   legend.render(Object.fromEntries(d.issues.map((r) => [r.key, r.share])), d.part,
@@ -273,7 +300,15 @@ function previewQuery(c) {
 async function showRule(keepView) {
   const c = cur;
   if (!c?.rule || c.tab !== 'rule') return;
-  await view.loadModel(c.rule.buf.slice(0), { kind: 'rule' });
+  c.prep = c.prep || await partGeometry(c.part.uid).catch(() => null);
+  if (cur !== c || c.tab !== 'rule') return;
+  if (c.prep && c.rule.R) {                           // the part's own geometry turned by R: the gizmo turns it from there
+    c.ruleObj = partMesh(c, c.rule.R);
+    view.setContent(c.ruleObj, 'rule');
+  } else {
+    c.ruleObj = null;
+    await view.loadModel(c.rule.buf.slice(0), { kind: 'rule' });
+  }
   view.content.updateMatrixWorld(true);
   view.drawPlate(view.frameBox3());
   drawAxisArrow(c.rule.R);
@@ -300,8 +335,12 @@ async function refreshRule() {
     const hj = (k, d) => { try { return JSON.parse(r.headers.get(k) || '') ?? d; } catch { return d; } };
     c.rule = { buf, pen: +r.headers.get('X-HP-Penalty'), explain: hj('X-Explain', []), R: hj('X-Rotation', null), ext: hj('X-Extents', []),
       learned: r.headers.get('X-Learned') || '' };
+    if (c.turn) {                                   // the settings changed: both sides rated again with them
+      c.turn.R0 = c.rule.R || c.turn.R0; c.turn.init = c.turn.init0 = null; c.turn.init0Asked = false;
+      rateInit(c); rater.rate(c.turn.R, true, c);
+    }
     renderExplain();
-    if (c.tab === 'rule' && !issueOn(c, 'best')) await showRule(view.content.userData.kind === 'rule');
+    if (c.tab === 'rule' && !issueOn(c, 'best') && !turnedP(c)) await showRule(view.content.userData.kind === 'rule');
   } catch (e) {
     if (cur === c) $('pd-explain').innerHTML = `<p class="warn">⚠ ${esc(e.message)}</p>`;
   } finally {
@@ -310,10 +349,14 @@ async function refreshRule() {
 }
 
 function renderExplain() {
-  const c = cur, ex = c.rule.explain.filter((e) => e[4] > 0.004).slice(0, 7);
+  const c = cur;
+  if (!c) return;
+  if (turnedP(c)) { renderTurnExplain(); return; }
+  if (!c.rule) return;
+  const ex = c.rule.explain.filter((e) => e[4] > 0.004).slice(0, 7);
   const max = Math.max(0.05, ...ex.map((e) => e[4]));
   const mode = c.rules.orientation || 'auto';
-  $('pd-explain').innerHTML = `<div class="pen"><b class="${c.rule.pen < 0.3 ? 'good' : c.rule.pen < 1 ? '' : 'bad'}">${fmt(c.rule.pen, 2)}</b>
+  $('pd-explain').innerHTML = `${turnBar(c)}<div class="pen"><b class="${c.rule.pen < 0.3 ? 'good' : c.rule.pen < 1 ? '' : 'bad'}">${fmt(c.rule.pen, 2)}</b>
       <span>penalty of the ${mode === 'auto' || mode === 'upright' ? 'rule-book' : 'imported'} orientation · ${penaltyWord(c.rule.pen)}<br>
       <span class="muted">0 = ideal · weighted sum of the rule terms for this part's goal${learnedTag(c.rule.learned)}</span></span>
       <button class="ghost small" id="pd-seerule">show ▸</button></div>
@@ -479,8 +522,11 @@ function drawAxisArrow(R) {
 }
 
 /* keys while the popup is open: views, fit, edges, x-ray, depth shading */
-export function popupKey(k) {
+export function popupKey(k, shift = false) {
   if (!view || !cur) return false;
+  const ax = { t: 'x', y: 'y', r: 'z' }[k];
+  if (ax) { turnBy(ax, shift ? -1 : 1); return true; }
+  if (k === 'g') { setRing(!pRing); return true; }
   if (['1', '2', '3', '4'].includes(k)) view.setView(VIEWS[+k - 1]);
   else if (k === 'f') view.fit();
   else if (k === 'e') view.setEdges(!view.showEdges);
@@ -491,4 +537,164 @@ export function popupKey(k) {
   else return false;
   syncTools();
   return true;
+}
+
+/* ---------- turning the part in the rule-book view (a try: nothing is stored). cur.turn: {R0 (the rule book's), R
+   (now), hist (undo), init / init0 (the rating of R0: exact / estimate), now (the newest rating), full (the newest exact
+   one), est, mask, err}; the ratings come from GET /api/part/<uid>/rate with the popup's settings and rules */
+const turnedP = (c) => !!c?.turn && !!c.turn.R0 && !sameR(c.turn.R, c.turn.R0, 1e-6);
+const ruleR = (c) => c?.rule?.R || c?.iss?.best?.R || null;
+
+function beginTurn(c) {
+  if (c.turn || !ruleR(c)) return c.turn;
+  const R0 = ruleR(c);
+  c.turn = { R0, R: R0, hist: [], init: null, init0: null, init0Asked: false, now: null, full: null, est: false, mask: null, err: '', dragFrom: null };
+  rateInit(c);
+  return c.turn;
+}
+/* the rule book's orientation, rated by the same endpoint as every turn (no jump between the two numbers) */
+function rateInit(c) {
+  const t = c.turn, R0 = t.R0;
+  api(`/api/part/${c.part.uid}/rate?${rateQuery(R0, true)}&${previewQuery(c)}`)
+    .then((d) => { if (cur === c && c.turn === t && sameR(t.R0, R0)) { t.init = d; renderExplain(); } })
+    .catch((e) => { if (cur === c && c.turn === t) { t.err = e.message; renderExplain(); } });
+}
+async function turnBy(ax, sg) {
+  const c = cur;
+  if (!c) return;
+  if (c.tab !== 'rule') await showTab('rule');
+  if (cur !== c || !c.ruleObj || !beginTurn(c)) return;
+  turnTo(mul3(axisR(ax, sg > 0 ? 90 : -90), c.turn.R));
+}
+/* to rotation R (part -> build): a button, undo or the end of a drag (release: the mesh is there already) */
+function turnTo(R, release = false, push = true) {
+  const c = cur, t = c && beginTurn(c);
+  if (!t || !c.ruleObj) return;
+  if (push) t.hist.push(release ? (t.dragFrom || t.R) : t.R);
+  t.dragFrom = null; t.R = R;
+  placeTurned(c);
+  rater.rate(R, true, c);
+  const b = boxOf([c.ruleObj]);
+  if (outOfView(view, b)) fitAround(view, b, c.box0);
+  renderExplain();
+}
+function turnDrag(R) {
+  const c = cur, t = c && beginTurn(c);
+  if (!t) return;
+  if (!t.dragFrom) t.dragFrom = t.R;
+  t.R = R;
+  if (!t.init0 && !t.init0Asked) {                  // the rule book's orientation as an estimate too: alike while turning
+    t.init0Asked = true;
+    api(`/api/part/${c.part.uid}/rate?${rateQuery(t.R0, false)}&${previewQuery(c)}`)
+      .then((d) => { if (cur === c && c.turn === t) { t.init0 = d; renderExplain(); } }).catch(() => { t.init0Asked = false; });
+  }
+  syncTurner();
+  rater.rate(R, false, c);
+}
+/* the shown mesh to the turn's rotation, standing centred on the plate; the gizmo, the ghost and the load axis follow */
+function placeTurned(c) {
+  const m = c.ruleObj;
+  m.position.set(0, 0, 0); m.quaternion.setFromRotationMatrix(rotation4(c.turn.R)); m.updateMatrixWorld(true);
+  const b = boxOf([m]), ctr = b.getCenter(new THREE.Vector3());
+  m.position.set(-ctr.x, -ctr.y, -b.min.z); m.updateMatrixWorld(true);
+  view.drawPlate(view.frameBox3());
+  drawAxisArrow(c.turn.R);
+  syncTurner();
+  view.invalidate();
+}
+function turnRated(d, q) {
+  const c = cur, t = c?.turn;
+  if (q.ctx !== c || !t) return;
+  t.now = d; t.est = !q.full; t.err = '';
+  if (q.full) {
+    t.full = d;
+    if (q.latest) {
+      t.mask = d.mask && c.prep && c.prep.g.attributes.position.count === 3 * d.faces ? decodeMask(d.mask) : null;
+      if (c.tab === 'rule' && turnedP(c)) showTurned(true);
+    }
+  }
+  renderExplain();
+}
+/* the rule tab while turned: the part in the turn's rotation with the issue colours of its exact rating */
+async function showTurned(keepView) {
+  const c = cur, t = c?.turn;
+  c.prep = c.prep || await partGeometry(c.part.uid).catch(() => null);
+  if (!c.prep || cur !== c || c.tab !== 'rule' || !turnedP(c)) return;
+  const old = c.ruleObj?.geometry;
+  const prep = issuesOn && t.mask ? issueGeometry(c.prep, t.mask, legend.hidden) : c.prep;
+  const mesh = view.dress(new THREE.Mesh(), prep, c.part.color);
+  mesh.name = c.part.name;
+  c.ruleObj = mesh;
+  view.setContent(mesh, 'rule');
+  if (old && old.userData.mask && !Object.values(c.iss || {}).some((d) => d?.prep?.g === old)) old.dispose();
+  placeTurned(c);
+  syncLegend();
+  if (!keepView) view.setView(view.curView || 'iso', false);
+  label(`Turned by you · penalty ${fmt(t.now?.penalty ?? NaN, 2)} (rule book ${fmt(t.init?.penalty ?? c.rule?.pen ?? NaN, 2)}) · a try: the packer chooses its own orientation`);
+}
+/* the gizmo on the rule tab's part, the ghost of the rule book's orientation while turned */
+function syncTurner() {
+  const c = cur;
+  if (!turner) return;
+  if (!c || c.tab !== 'rule' || !c.ruleObj) { turner.attach([]); turner.clearGhost(); return; }
+  turner.attach([c.ruleObj]);
+  if (turnedP(c)) {
+    if (!turner.dragging || !turner.ghostG.children.length) turner.ghost([c.turn.R0]);
+    if (!c.box0 && !turner.dragging) c.box0 = boxOf(turner.ghostG.children);
+  } else { turner.clearGhost(); c.box0 = null; }
+}
+/* back at the rule book's orientation (the button, or an undo that arrives there): its own view and explanation */
+function atRule(c) {
+  const t = c.turn;
+  t.R = t.R0; t.now = t.full = t.mask = null; t.est = false;
+  rater.reset();
+  placeTurned(c);
+  if (c.tab === 'rule') showTab('rule', false, true); else renderExplain();
+}
+function backToRule() {
+  const c = cur, t = c?.turn;
+  if (!t || !turnedP(c)) return;
+  t.hist.push(t.R);
+  atRule(c);
+}
+function undoTurn() {
+  const c = cur, t = c?.turn;
+  if (!t?.hist.length) return;
+  const R = t.hist.pop();
+  if (sameR(R, t.R0, 1e-6)) atRule(c); else turnTo(R, false, false);
+}
+function setRing(on) { pRing = on; store.set('pdRing', on); turner.setOn(on); syncTurner(); renderExplain(); }
+
+function turnBar(c) {
+  const t = c.turn, on = turnedP(c);
+  const tb = (ax, key) => `<span class="lt-ax" role="group" aria-label="turn about ${ax}"><b>${ax}</b>`
+    + `<button data-pturn="${ax.toLowerCase()}" data-s="-1" title="turn −90° about ${ax} (Shift+${key})">−90</button>`
+    + `<button data-pturn="${ax.toLowerCase()}" data-s="1" title="turn +90° about ${ax} (${key})">+90</button></span>`;
+  return `<div class="lturn pd-turn" role="toolbar" aria-label="turn the part to see how another orientation rates"><span class="lt-lbl">Try</span>
+    ${tb('X', 'T')}${tb('Y', 'Y')}${tb('Z', 'R')}
+    <button class="lt-btn ${pRing ? 'on' : ''}" data-pact="ring" aria-pressed="${pRing}" title="free rotation in the rule-book view: drag a ring of the gizmo (G)">◎ rings</button>
+    <button class="lt-btn ${pSnap ? 'on' : ''}" data-pact="snap" aria-pressed="${pSnap}" title="the rings turn in steps of ${SNAP_DEG}°">snap ${SNAP_DEG}°</button>
+    <button class="lt-btn" ${on ? '' : 'disabled'} data-pact="initial" title="back to the rule-book orientation">↺ rule book</button>
+    <button class="lt-btn" ${t?.hist.length ? '' : 'disabled'} data-pact="undo" title="undo the last turn">↶</button>
+    <span class="lt-hint muted">${on ? 'a try: nothing is stored' : 'how would another orientation rate?'}</span></div>`;
+}
+/* the explanation while turned: the rule book's orientation vs yours, factor by factor (estimates while a ring is
+   dragged: both without O-XSEC) */
+function renderTurnExplain() {
+  const c = cur, t = c.turn, est = t.est && !!t.init0;
+  const init = est ? t.init0 : t.init, now = t.now;
+  const notes = [now && now.allowed === false ? '<span class="warn-t">⚠ the part\'s orientation rule (fixed / upright) does not allow this orientation</span>' : '',
+    t.err ? `<span class="bad">⚠ ${esc(t.err)}</span>` : ''];
+  $('pd-explain').innerHTML = turnBar(c) + (now ? issueBar(init, now, { estimate: t.est, notes, names: ['rule book', 'now'], link: true,
+    max: 6, what: 'penalty of this orientation' }) : '<p class="muted">rating the turned orientation …</p>');
+  $('pd-explain').querySelectorAll('[data-rule]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); ctx.openRules('catalogue', a.dataset.rule); }));
+}
+function onTurnClick(e) {
+  const b = e.target.closest('button');
+  if (!b || b.disabled || !cur) return;
+  if (b.dataset.pturn) turnBy(b.dataset.pturn, +b.dataset.s);
+  else if (b.dataset.pact === 'ring') setRing(!pRing);
+  else if (b.dataset.pact === 'snap') { pSnap = !pSnap; store.set('pdSnap', pSnap); turner.setSnap(pSnap); renderExplain(); }
+  else if (b.dataset.pact === 'initial') backToRule();
+  else if (b.dataset.pact === 'undo') undoTurn();
 }

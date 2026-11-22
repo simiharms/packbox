@@ -82,6 +82,30 @@ export function reseat(objs, b0) {
   const d = new THREE.Matrix4().makeTranslation(c0.x - c1.x, c0.y - c1.y, b0.min.z - b1.min.z);
   objs.forEach((o) => setWorld(o, d.clone().multiply(o.matrixWorld)));
 }
+/* the box b leaves the free part of the view (the canvas without the viewer's top and bottom bands), or its centre -
+   where the rotate gizmo sits - is so far off the middle (more than centre x the half width / height) that the rings
+   are cut: after a turn of a long part the view has to be fitted again */
+export function outOfView(view, b, centre = 0.5) {
+  const cam = view.camera;
+  cam.updateMatrixWorld();
+  const yt = 1 - (2 * (view.topPad || 0)) / view.H, yb = -1 + (2 * (view.botPad || 0)) / view.H, m = 0.02;
+  for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+    const q = new THREE.Vector3(x, y, z).project(cam);
+    if (q.x < -1 + m || q.x > 1 - m || q.y > yt - m || q.y < yb + m) return true;
+  }
+  const c = b.getCenter(new THREE.Vector3()).project(cam);
+  return Math.abs(c.x) > centre || Math.abs(c.y - (yt + yb) / 2) > (centre * (yt - yb)) / 2;
+}
+/* fit the view again around the box b - centred on it (where the rotate gizmo sits) and wide enough for b0 too (the
+   ghost of the initial pose) - from the direction it looks now */
+export function fitAround(view, b, b0 = null) {
+  const c = b.getCenter(new THREE.Vector3()), u = b.clone();
+  if (b0) u.union(b0);
+  const h = new THREE.Vector3().subVectors(u.max, c).max(new THREE.Vector3().subVectors(c, u.min));
+  view.resize();
+  const dir = view.camera.position.clone().sub(view.controls.target).normalize();
+  view.animateTo(view.computeFit([dir.x, dir.y, dir.z], new THREE.Box3(c.clone().sub(h), c.clone().add(h)), view.camera));
+}
 
 /* ================================================================== the rate client */
 /* url(R, full, ctx) -> the GET url; onResult(rating, {R, full, ctx, latest}); onError(error, {R, full, ctx}); ctx: what

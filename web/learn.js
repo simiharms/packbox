@@ -13,7 +13,7 @@ import { Viewer, THREE, prepGeometry, fetchGLB, firstGeometry } from './viewer.j
 import { $, store, esc, api, fmt } from './util.js';
 import { openTraining } from './training.js';
 import { IssueLegend, issueGeometry, paint as paintIssues, decodeMask } from './issues.js';
-import { TERM_SHORT, Rater, Turner, issueBar, rateQuery, axisR, mul3, tr3, sameR, rowsOf, m4, boxOf, turnObjects, SNAP_DEG } from './rater.js';
+import { TERM_SHORT, Rater, Turner, issueBar, rateQuery, axisR, mul3, tr3, sameR, rowsOf, m4, boxOf, turnObjects, outOfView, fitAround, SNAP_DEG } from './rater.js';
 
 let CFG = null, ctx = null, tab = store.get('learnTab', 'label'), ST = null;
 let views = null, curView = 'iso', queue = [], cur = null, focusJob = null, labelling = false, fetching = null;
@@ -237,6 +237,7 @@ async function loadSide(p, s) {
     st.mesh.quaternion.setFromRotationMatrix(m4(st.R)); st.mesh.updateMatrixWorld(true);
     v.setContent(st.mesh, 'pair');
     seat(s);
+    st.box0 = boxOf([st.mesh]);                      // the logged pose's box (the ghost's while turned)
     v.setView(curView, true);
     showIssues(s, d);
     syncTurn(s); renderSide(s);
@@ -309,7 +310,17 @@ function setR(s, R, push = true) {
 }
 function changed(s) {
   seat(s); syncTurn(s); renderSide(s); renderTurnBar(); syncAsk();
+  keepInView(s);
   raters[s].rate(side[s].R, true, cur);
+}
+/* a turn that takes the part (or the rings at its centre) out of its view - a long bar stood up - fits that view
+   again: centred on the part (where the gizmo sits) and wide enough for the part and the ghost of its logged pose.
+   A part that still fits keeps the view as it is (F fits each view to its own part) */
+function keepInView(s) {
+  const st = side[s];
+  if (!st?.mesh || !views) return;
+  const b = boxOf([st.mesh]);
+  if (outOfView(views[s], b)) fitAround(views[s], b, turned(s) ? st.box0 : null);
 }
 function turnAx(ax, sg) { const st = side[turnSide]; if (st?.R) setR(turnSide, mul3(axisR(ax, sg > 0 ? 90 : -90), st.R)); }
 function undoTurn() { const st = side[turnSide]; if (!st?.hist.length) return; st.fut.push(st.R); setR(turnSide, st.hist.pop(), false); }

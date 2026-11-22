@@ -178,7 +178,7 @@ The interface walks through six steps; the bar at the top shows where you are.
 | step | what you do |
 |---|---|
 | **1 Parts** | Drag STEP / STL / 3MF files onto the window. A multi-solid STEP or a 3MF build is split into its parts. Each part gets a card with thumbnail, quantity, the classes knapsack recognised (plate, long & thin, dense, hollow, thin walls, ...) and a summary of its settings. |
-| **2 Part popup** | Opens after every upload (one after the other for several files). The 3D view shows the part as imported and in the orientation the rule book chooses, with the penalty explained term by term and the **print-risk colours** (**I**). Set the goal mix, quality, gap, orientation mode, grouped / scattered, critical, holes critical, the load axis, and pick **face roles** on the part (cosmetic, datum / sealing, embossed or debossed text). The orientation shown
+| **2 Part popup** | Opens after every upload (one after the other for several files). The 3D view shows the part as imported and in the orientation the rule book chooses, with the penalty explained term by term and the **print-risk colours** (**I**). *Try* turns the part in the rule-book view (±90° about X / Y / Z, keys T Y R, the rings of the rotate gizmo with G) to see how another orientation rates: the bars compare the rule book's orientation with yours, factor by factor, and the faces show their issues - a try only, nothing is stored. Set the goal mix, quality, gap, orientation mode, grouped / scattered, critical, holes critical, the load axis, and pick **face roles** on the part (cosmetic, datum / sealing, embossed or debossed text). The orientation shown
 here is the one the packer uses. **Confirm** closes the popup; *Defaults for the other N* confirms this part and keeps the defaults for the rest. |
 | **3 Build** | Box preset, material, print profile, distances, the build's goal mix, floor mode and quality, the small-parts cage and **parts inside cavities** (on by default, with the smallest opening a cavity needs). Grouping is set per part (popup). The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
 | **4 Run** | The advanced settings in one block before execution: run time (Normal / Quick), relaxed orientation only when a part does not fit, the fused-area limits, orientation search, search mode, optimizer chains and time, compaction, cross-section pass and its extra height, workers, how meshes go into the STEP. The big **Execute** button is at the bottom right. |
@@ -228,7 +228,11 @@ packer's own report stays as `<name>_packed_report.json`, and *Save* with no mov
 same editor opens a logged build of the Learning view as a **training box** (Learning ▸ Print feedback ▸ a build ▸
 *Open as training box*): arrange it by hand - with the view tools of the result (views, Fit, X-ray to see a part
 inside another, Section; keys 1-4, F, O, E, X, S) - and save it as a learning example (your layout counts as better
-than the packed one; it stays on your computer). A saved edit of a logged run is stored as such an example too.
+than the packed one; it stays on your computer). A saved edit of a logged run is stored as such an example too; a
+part turned beyond a Z spin in it also becomes an orientation label ("this orientation prints better") - in the Result
+step the box *store the turned part as an orientation label* under the buttons says so before you save (and whether
+the rule book rates the turn worse); untick it when you turned a part only to make it fit. Saving again replaces the
+run's labels, saving the packed layout again withdraws them.
 Unsaved moves are never dropped without a word: *Close editor* waits for Save or Discard, *Execute* asks for them
 first, the training box's close (or Esc) says how many moves are unsaved and closes on the second press, and the
 browser asks before the page is left. Closing the editor (or leaving the page) drops an unsaved draft, so an invalid
