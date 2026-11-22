@@ -414,22 +414,36 @@
         <span class="seg small" id="lb-views" aria-label="view of both orientations"><button data-view="iso" class="on">Iso</button><button data-view="top">Top</button><button data-view="front">Front</button><button data-view="side">Side</button><button id="lb-fit" title="fit (F)">⤢</button></span></div>
       <div class="lsides">
         <div class="lside" data-side="a">
-          <div class="lview"><div class="lviewer" id="lv-a"></div><span class="lletter">A</span><span class="ltag hidden" id="lb-rej-a">rejected by the quality filter</span><div class="busy hidden" id="lb-busy-a"><i></i>loading …</div></div>
+          <div class="lview"><div class="lviewer" id="lv-a"></div><div class="lbadges"><span class="lletter">A</span><span class="ltag lturned hidden" id="lb-turned-a">turned by you</span><span class="ltag hidden" id="lb-rej-a">rejected by the quality filter</span></div><div class="busy hidden" id="lb-busy-a"><i></i>loading …</div>
+            <div id="lb-leg-a" class="issue-legend lleg hidden" aria-label="issue map legend of A"></div></div>
           <div class="lexplain" id="lb-ex-a"></div>
         </div>
         <div class="lside" data-side="b">
-          <div class="lview"><div class="lviewer" id="lv-b"></div><span class="lletter">B</span><span class="ltag hidden" id="lb-rej-b">rejected by the quality filter</span><div class="busy hidden" id="lb-busy-b"><i></i>loading …</div></div>
+          <div class="lview"><div class="lviewer" id="lv-b"></div><div class="lbadges"><span class="lletter">B</span><span class="ltag lturned hidden" id="lb-turned-b">turned by you</span><span class="ltag hidden" id="lb-rej-b">rejected by the quality filter</span></div><div class="busy hidden" id="lb-busy-b"><i></i>loading …</div>
+            <div id="lb-leg-b" class="issue-legend lleg hidden" aria-label="issue map legend of B"></div></div>
           <div class="lexplain" id="lb-ex-b"></div>
         </div>
       </div>
+      <div class="lturn" id="lb-turn" role="toolbar" aria-label="turn a part to show a better orientation"></div>
       <div class="lask">
-        <div class="lq">Which orientation prints this part better? <span class="muted">Z is the build direction, the grid is the floor</span></div>
+        <div id="lb-ask-pair" class="lask-q">
+        <div class="lq">Which orientation prints this part better? <span class="muted">Z is the build direction, the grid is the floor · or turn one to show a better one</span></div>
         <div class="lbtns">
           <button class="primary" data-win="a" title="key A or ←">◂ A is better <kbd>A</kbd></button>
           <button class="ghost big" data-win="tie" title="key E">Equal <kbd>E</kbd></button>
           <button class="ghost big" data-win="both_bad" title="key X">Both bad <kbd>X</kbd></button>
           <button class="primary" data-win="b" title="key B or →">B is better ▸ <kbd>B</kbd></button>
           <button class="ghost" id="lb-skip" title="key S: another pair">skip <kbd>S</kbd></button>
+        </div>
+        </div>
+        <div id="lb-orient" class="lask-q hidden">
+          <div class="lq" id="lb-oe-q"></div>
+          <div class="lbtns">
+            <button class="primary" data-oe="to" title="store an orientation label: your orientation prints this part better">✓ Save: this orientation is better</button>
+            <button class="ghost big" data-oe="tie" title="store: both print equally well">Equal</button>
+            <button class="ghost big" data-oe="from" id="lb-oe-from"></button>
+            <button class="ghost" id="lb-oe-back" title="drop the turn"></button>
+          </div>
         </div>
         <details class="lmore" id="lb-more"><summary>defects of the worse orientation, note (optional)</summary>
           <div class="chips" id="lb-defects"></div>

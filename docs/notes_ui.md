@@ -2,6 +2,45 @@
 
 ## Progress log (newest first)
 
+* **v6 learning environment, browser part (v6-learn, 2026-11-22)** — the owner: "better controls for the learning
+  environment. I want to be able to move the parts such that I can show what orientation would be better than the
+  initial orientation. The issue bar showing which factor contributes the most for a bad rating should also update if
+  the user moves the part."
+  * `web/rater.js` (new): `Rater` (the client of `GET /api/part|job|learn/.../rate`: one request in flight, the newest
+    rotation wins; `mask=0&xsec=0` while a ring is dragged, the full rating with the face mask on release),
+    `issueBar` (the factors of a rating as bars, largest first, initial vs now in one hue / two steps, the total
+    initial -> now with "better / worse by x", an *estimate* tag while O-XSEC is left out), `Turner` (three r160
+    `TransformControls` in rotate mode, world axes, snap 15°; the orbit pauses while a ring is dragged; "lay a face on
+    the plate" = the smallest rotation of the picked face's normal to -Z, so the heading stays; the ghost of the initial
+    pose; the turned part keeps its box's XY centre and bottom, as knapsack_edit does). `TransformControls.js` is
+    vendored unchanged from three@0.160.0 (MIT, `web/vendor/THREE_LICENSE.txt`), the revision of the vendored three.
+  * Layout editor (Result step and training box, `web/editor.js`): pad rows move / turn / step; turn ±90° about X, Y,
+    Z (buttons; keys T, Y, R, Shift the other way; the cage only about Z), *drag rings* (G), *snap 15°*, *lay a face
+    down* (L, then click the face; Esc cancels), *initial* (back to the packed orientation where the part stands: its
+    turns drop out when it has no moves of its own), *issues* (I: the selected part in its issue colours with the
+    legend `#edit-legend` / `#train-legend`). A drag is one `{op:'orient', R}` move (undo: one step); an orient
+    replaces the turns of the same part right before it (compactMoves). While a ring is dragged only the rating is
+    asked; the layout is validated on release. The panel shows the selected part's issue bar (initial = packed vs
+    now) from the validation's orient rows or the newest rating, the lock and orientation-rule notes. Free keys
+    checked against every keydown handler: T Y L G I (R was the Z turn already).
+  * Training box (`web/training.js`): the live issue bar on `/api/learn/rate`, the J-term bars (packed vs edited,
+    largest first) under the figures, the save message names the orientation labels it stored (`orient_note`).
+  * Label tab (`web/learn.js`): both sides are rated on the server on load (`/api/learn/rate?i=`: the bars are the
+    numbers every turn after it gets; the record's own penalty shows as "logged when packed") and drawn from the
+    stored mesh in part coordinates (`/api/learn/part.glb`) with their issue colours (a legend while a face has a
+    problem). A turn bar acts on side A or B (click a view or the A / B buttons): ±90° about X / Y / Z (T Y R), drag
+    rings, snap, lay a face down, back to the logged orientation, undo / redo (Ctrl+Z / Ctrl+Shift+Z), issues. A turned
+    side shows the ghost of its logged pose and bars "A as logged" vs "yours"; the question below asks "Is your
+    orientation better than A as logged?" with *Save: this orientation is better* / *Equal* / *No - A was better*
+    (`POST /api/learn/orient-edit`, the server rates both) and *back to A*; the A / B keys wait until no side is turned.
+  * Fixed on the way: the camera sync of the two Label views took the follower's distance after moving it to its
+    target (distance 0), which turned the follower into a top view whenever the other view was touched.
+  * Browser check (scratchpad `learn6ui/pw_learn.py`, Chromium, deviceScaleFactor 2): packs a small job in the UI,
+    turns the clamp ring +90° about X with the pad button in the Result editor (bar initial vs now, legend, undo),
+    drags the X ring in the training box's side view (an estimate mid-drag, exact on release), saves a block turned
+    about X (an orientation label), turns side A of a Label pair by the button and by a drag, saves "this orientation is
+    better" and lays a face of B on the plate. Screenshots `samples/learn_*.png`.
+
 * **v5.0 final (branch v5, 2026-10-19)** — v5-int with the three review branches merged (engine, UI, learning). The
   four browser flows pass on it (flow_v5 43/43 with the palette check of UI-1, flow_edit 47/47, flow_main5 43/43,
   flow_learn5 64/64 with the private rating of RL-12). The screenshots were made again with `shots_v5.py` and compared
@@ -303,9 +342,9 @@
 | 3 Build | side panel | preset / box, material, profile, distances, goal mix, floor mode, quality, small-parts cage, class thresholds (v4: no rule priority, no build-level grouping) |
 | 4 Run | side panel | advanced run settings: run time (Normal / Quick), relax orientation, orientation search, search, attempts, optimizer time, workers, fused-area limits; compaction (+ time), cross-section + extra height, mesh in STEP; big Execute bottom right |
 | 5 Build room | `web/motion.js` | frames polled from `/frames`, parts glide (lerp / slerp), "show part motion" switch, stage list and progress |
-| 6 Result | `web/charts.js`, `web/editor.js` | stats, relaxed-orientation note, layout editor (moves by hand, checked like the final check; v5), density vs the HP56 targets, fused area per height with the jump / peak limits (hover = section), grouped parts, conflicts applied, advice, downloads incl. PDF, motion replay |
+| 6 Result | `web/charts.js`, `web/editor.js`, `web/rater.js` | stats, relaxed-orientation note, layout editor (moves and turns by hand, checked like the final check; v5 / v6: turns about X / Y / Z, drag rings, lay a face down, ghost, live issue bar), density vs the HP56 targets, fused area per height with the jump / peak limits (hover = section), grouped parts, conflicts applied, advice, downloads incl. PDF, motion replay |
 | Rules (menu ☰) | `web/rulesview.js` | hierarchy, weight bars per goal (orientation and placement terms), conflicts (HP56 / other HP and partner documents / knapsack), catalogue |
-| Learning (menu ☰) | `web/learn.js`, `web/training.js` | label orientation pairs (A / B / equal / both bad), print feedback per copy and build (a build opens as a training box: the layout editor, saved as a learning example; v5), model: train, multipliers, "Use learned weights in packing", export |
+| Learning (menu ☰) | `web/learn.js`, `web/training.js`, `web/rater.js` | label orientation pairs (A / B / equal / both bad; v6: turn a side to show a better orientation, live issue bar, "Save: this orientation is better"), print feedback per copy and build (a build opens as a training box: the layout editor, saved as a learning example; v5), model: train, multipliers, "Use learned weights in packing", export |
 
 Viewer: views 1-4, ortho O, fit F, section S (bright caps with a thick contour, pale see-through bodies below, arrow keys), edges E, X-ray X (edges stay visible), outline B,
 depth shading A (GTAO, drawn once the camera rests), Issues I (Parts step only), hover tooltip, double-click focus, navy (default) and light theme.

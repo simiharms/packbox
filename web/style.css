@@ -894,11 +894,32 @@ a.lbtn:hover { color: var(--ink); }
 /* ---- v6: turning a part (the editor's pad, the Label tab's turn bar; web/rater.js) */
 .edit-pad .ep-turn button { width: 40px; font-size: 12px; }
 .edit-pad .ep-lbl { font-size: 12px; min-width: 30px; }
-.edit-pad .ep-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.edit-pad .ep-btn.on, .lturn .lt-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
 .warn-t { color: var(--warn); }
 .picking canvas { cursor: crosshair; }
 .tview .issue-legend { width: 250px; max-height: calc(100% - var(--tools-b, 52px) - 230px); }
 #edit-legend { max-height: calc(100% - var(--tools-b, 52px) - 260px); }
+.lturn { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; row-gap: 6px; font-size: 12.5px; }
+.lturn .lt-lbl { font-weight: 600; color: var(--ink); font-size: 13px; }
+.lturn .lt-ax { display: inline-flex; align-items: center; gap: 2px; }
+.lturn .lt-ax b { width: 16px; text-align: center; font-weight: 600; }
+.lturn .lt-ax button, .lturn .lt-btn { height: 30px; padding: 0 10px; border: 1px solid var(--line-2); background: var(--sheet); color: var(--ink);
+  border-radius: 8px; font-size: 12px; cursor: pointer; }
+.lturn .lt-btn { border-radius: 999px; }
+.lturn button:hover:not(:disabled) { border-color: var(--ink); }
+.lturn button:disabled { opacity: .45; cursor: default; }
+.lturn .lt-hint { font-size: 11.5px; }
+.lside.active { border-color: var(--input-line); }
+.lside.turned .lletter { color: var(--accent-text); }
+.lbadges { position: absolute; top: 12px; left: 12px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
+.lbadges .lletter, .lbadges .ltag { position: static; }
+.ltag.lturned { color: var(--accent-text); }
+#learn-dlg:focus-visible, #train-dlg:focus-visible { outline: none; }   /* the dialog itself is no control */
+.lask-q { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.lleg { top: 12px; right: 12px; width: 230px; max-height: calc(100% - 24px); padding: 8px; font-size: 12px; }
+.lleg .ih { margin-bottom: 4px; }
+.lleg .ihint { display: none; }
+
 /* ---- the issue bar (web/rater.js): the factors of a rating, largest first; initial vs now in one hue, two steps
    (initial: the thin light bar, now: the full bar), the values in text colours */
 .ibhead { display: flex; align-items: center; gap: 12px; font-size: 12.5px; line-height: 1.4; }
