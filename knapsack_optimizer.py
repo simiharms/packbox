@@ -408,11 +408,13 @@ class Host:
             out[c] = ch.report()
         return out
 
-    def full(self, tasks, deadline=None):
+    def full(self, tasks, deadline=None, kern=None):
         """the finish's share of this worker: candidates (k, seq, genes, strategy, policy) decoded at full resolution
         with the exact checks, as the main process does (pc.Packer.run, exact=True), by the job's full-resolution
-        templates (payload['full'], built at the first call). Returns [(k, placements, unplaced, s)]; a decode that
-        reaches the deadline (time mode) ends the share: (k, None, None, s), the later candidates are left out"""
+        templates (payload['full'], built at the first call) with the main process's voxel kernels (kern: _kernels;
+        rebuilding them made a worker's first decode 4-6 x slower than the main process's). Returns [(k, placements,
+        unplaced, s)]; a decode that reaches the deadline (time mode) ends the share: (k, None, None, s), the later
+        candidates are left out"""
         if self.fpk is None:
             f = self.payload["full"]
             self.ftemplates = [pc.template_from_data(d) for d in f["tdata"]]
@@ -420,6 +422,10 @@ class Host:
                 t.profiles = dict(d.get("profiles") or {})
                 t.ext = dict(d.get("ext") or {})
             self.fpk = pc.Packer(pc.Settings.from_dict(f["settings"]), log=None, ctx=self.payload["ctx"])
+        for t, kd in zip(self.ftemplates, kern or []):
+            for key, v in kd.items():
+                if key not in t.kernels:
+                    t.kernels[key] = _unpack_kernel(key, v)
         out = []
         idx = {id(t): k for k, t in enumerate(self.ftemplates)}
         for k, seq, genes, strat, pol in tasks:
@@ -447,7 +453,7 @@ def _worker_main(conn, payload, chain_ids):
             if msg[0] == "run":
                 conn.send(("round", host.run(msg[1], msg[2])))
             elif msg[0] == "full":
-                conn.send(("full", host.full(msg[1], msg[2])))
+                conn.send(("full", host.full(msg[1], msg[2], msg[3] if len(msg) > 3 else None)))
             else:
                 break
     except (EOFError, KeyboardInterrupt, BrokenPipeError):
@@ -482,6 +488,29 @@ def _coarse_payload(pk, templates, ctx, inits, seed, fft_workers):
         d["ext"] = {k: v for k, v in t.ext.items()}
         tdata.append(d)
     return dict(tdata=tdata, settings=pc.asdict(sub), ctx=ctx, inits=inits, seed=seed, fft_workers=fft_workers, pitch=pk.pitch)
+
+
+def _kernels(templates):
+    """the voxel kernels the main process has built (Packer.kernel: the kernel with its cavity model, origin, centre,
+    hash, layer counts, and the XY columns), per template, the kernels as packed bits: the expensive part of a
+    full-resolution decode that a worker would otherwise repeat"""
+    out = []
+    for t in templates:
+        kd = {}
+        for key, v in t.kernels.items():
+            if isinstance(key, (int, np.integer)):
+                kd[key] = (np.packbits(v[0], axis=None), v[0].shape) + tuple(v[1:])
+            elif isinstance(key, tuple) and key[0] == "col":
+                kd[key] = v
+        out.append(kd)
+    return out
+
+
+def _unpack_kernel(key, v):
+    if isinstance(key, (int, np.integer)):
+        bits, shape = v[0], v[1]
+        return (np.unpackbits(bits, count=int(np.prod(shape))).reshape(shape).astype(bool),) + tuple(v[2:])
+    return v
 
 
 def _full_payload(pk, templates):
@@ -687,11 +716,12 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             f"decoding the best {len(cands)} at full resolution in {decoded_procs[0]} process"
             f"{'es' if decoded_procs[0] > 1 else ''}")
         sent = []
+        kern = _kernels(templates) if live else None
         for w in live:
             tasks = [(k, cands[k][1], cands[k][2], cands[k][3], cands[k][7]) for k in sorted(share) if share[k] == w]
             if tasks:
                 try:
-                    conns[w].send(("full", tasks, None if evals else t0 + budget))
+                    conns[w].send(("full", tasks, None if evals else t0 + budget, kern))
                     sent.append(w)
                 except (BrokenPipeError, OSError) as ex:
                     fail(w, type(ex).__name__)

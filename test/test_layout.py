@@ -194,6 +194,28 @@ class OptimizerTest(unittest.TestCase):
         finally:
             po.STALL_ROUNDS = old
 
+    def test_kernels_reach_the_workers_unchanged(self):
+        """the main process's voxel kernels go to a finish worker as packed bits and come back identical (the same
+        kernel, cavity model, origin, hash and layer counts: the worker's decode is the main process's)"""
+        t = pc.load_file(R / "tube_60x40.stl", 1, "solid", {}, None)[0]
+        pk = pc.Packer(settings(), log=None)
+        pk.prepare(t)
+        for i in range(min(3, len(t.orients))):
+            pk.kernel(t, i)
+        kd = po._kernels([t])[0]
+        n = 0
+        for key, v in t.kernels.items():
+            if isinstance(key, int):
+                u = po._unpack_kernel(key, kd[key])
+                np.testing.assert_array_equal(u[0], v[0])
+                self.assertEqual(u[0].dtype, v[0].dtype)
+                np.testing.assert_array_equal(u[1], v[1])
+                self.assertEqual(u[3], v[3])
+                np.testing.assert_array_equal(u[4], v[4])
+                self.assertIn(("col", key), kd)
+                n += 1
+        self.assertGreaterEqual(n, 1)
+
     def test_finish_on_the_workers(self):
         """an evaluation budget with two worker processes decodes the finish's candidates in three processes, every
         one of them (DeterminismTest: the same layout as in one process)"""
