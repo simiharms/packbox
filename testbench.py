@@ -905,9 +905,11 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
         # and feature
         check("export parts", "POST", f"/api/job/{jid}/export/parts",
               ok=lambda d, h: ("url" in js(d), js(d).get("url", "")))
+        # (UTF-8 with a byte-order mark, for Excel)
+        sheet = lambda d: d.decode("utf-8-sig", "replace")
         check("measurement sheet", "GET", f"/api/job/{jid}/file/measure", ok=lambda d, h: (
-            d.decode("utf-8", "replace").startswith("job,part,copy,feature,build_axis,designed_mm")
-            and d.decode("utf-8", "replace").count("\n") > 1, f"{d.decode('utf-8', 'replace').count(chr(10)) - 1} rows"))
+            sheet(d).startswith("job,part,copy,feature,build_axis,designed_mm") and sheet(d).count("\n") > 1,
+            f"{sheet(d).count(chr(10)) - 1} rows"))
         # Rate / flag this run (v5): a label in the app's learning folder (inside the output; the job, packed with
         # learning off, is logged first) - never sent: share is not asked for
         check("flag run", "POST", f"/api/job/{jid}/flag", dict(rating=3, reasons=["density"], comment="testbench"),

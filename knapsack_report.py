@@ -389,9 +389,10 @@ def _cell_parts(v):
     return {"text": "" if v is None else str(v)}
 
 
-def table(doc, cols, rows, size=7.0, zebra=False, header=True, pad=1.35):
+def table(doc, cols, rows, size=7.0, zebra=False, header=True, pad=1.35, tail=0.0):
     """paginated table on the current page flow. A row is a dict {col key: value or cell dict}; row options:
-    _bg (fill), _span (key whose cell spans to the right end), _rule (separator colour), _top (extra space)."""
+    _bg (fill), _span (key whose cell spans to the right end), _rule (separator colour), _top (extra space).
+    tail: room (mm) of what follows the table (a legend): the last row keeps it on its page."""
     ty = doc.ty
     lh = size * PT * 1.36
 
@@ -430,7 +431,7 @@ def table(doc, cols, rows, size=7.0, zebra=False, header=True, pad=1.35):
                 break
         n = max([len(cl[4]) for cl in cells] + [1])
         h = n * lh + 2 * pad + row.get("_top", 0.0)
-        if doc.need(h) and header:
+        if doc.need(h + (tail if k == len(rows) - 1 else 0.0)) and header:
             draw_header()
         p = doc.cur
         y0 = p.y + row.get("_top", 0.0)
@@ -1719,16 +1720,17 @@ ISSUE_VW, ISSUE_VH = 36.0, 33.0                     # one part view (mm)
 PART_TERM_MIN = 0.1                                 # weighted contribution from which a part-level term is listed
 
 
-def _issue_views(mesh, R, rgb):
-    """the part in orientation R seen from above and from below (bottom faces carry most problems)"""
+def _issue_views(mesh, R, rgb, azim=-55.0, below_azim=None):
+    """the part in orientation R seen from above and from below (bottom faces carry most problems); azim / below_azim:
+    the cameras' azimuths (the build report: both from the front right)"""
     V = np.asarray(mesh.vertices, float) @ np.asarray(R, float).T
     lo = V.min(0)
     box = tuple(float(x) for x in np.maximum(V.max(0) - lo, 1e-3))
     out = {}
-    below = _Camera(-24, -55)
+    below = _Camera(-24, azim if below_azim is None else below_azim)
     light = below.c - 0.35 * below.u - 0.45 * below.r     # lit from below as well: the bottom faces matter here
     below.light = light / np.linalg.norm(light)
-    for k, cam in (("above", _Camera(24, -55)), ("below", below)):
+    for k, cam in (("above", _Camera(24, azim)), ("below", below)):
         corners = np.array([[x, y, z] for x in (0, box[0]) for y in (0, box[1]) for z in (0, box[2])], float)
         sx, sy, _ = cam.project(corners)
         px = max(np.ptp(sx) * 1.06 / (ISSUE_VW / 25.4 * VIEW_DPI), np.ptp(sy) * 1.06 / (ISSUE_VH / 25.4 * VIEW_DPI), 1e-3)
@@ -2650,7 +2652,10 @@ MEASURE_TOL_MM, MEASURE_TOL_REL = 0.3, 0.003        # knapsack default tolerance
 GAP_CLOSE_MM = 0.5                                  # a copy this close to its gap requirement gets a warning
 MEASURE_COPIES = 6                                  # measured columns per table (more copies: a further table)
 BLANK_ROWS = 6                                      # empty rows for the inspector's own features
+MEASURE_KEEP = 2                                    # rows of the last table that stay with the sign-off lines
 FACE_VIEWS_MAX = 12                                 # pictures of the face roles: up to this many copy orientations
+ROLE_AZIMUTHS = (-55.0, 35.0, 125.0, -145.0)        # the role pictures' camera sides (front right first)
+ORIENT_SHORT = {"fixed": "as imported", "upright": "upright", "free": "free (best fit)"}   # rules.orientation, not auto
 GREY_RGB = (0.86, 0.87, 0.89)                       # the other parts in a locator view
 LOC_W = (CW - 6.0) / 2                              # one locator view (top / front), mm
 
@@ -2694,7 +2699,7 @@ def _axes_text(t, R):
     nm = _axis_name(ax["long"])
     along = f"along {nm}" if len(nm) == 1 else f"{nm.split()[1]} from {nm.split()[0]}"     # 'along X' / '22° from X'
     if a <= 1.0:
-        return "long axis up (standing)" if up == "long" else f"long axis along {nm}, {up} axis up"
+        return "long axis up (standing)" if up == "long" else f"long axis {along}, {up} axis up"
     return f"long axis {along}" + ("" if up == "long" else f", {up} axis {a:.0f}° from up")
 
 
@@ -3002,16 +3007,44 @@ def _locator_marks(page, x, w, view, labels, kind, caption, rect):
     return ix, iy, iw, ih
 
 
+def _role_azimuth(t, R, regs):
+    """the azimuth of the role pictures' cameras for orientation R: 'from above' looks from that side, 'from below'
+    from the opposite side (the two cameras point opposite ways, so every face faces one of them). Of the four
+    three-quarter views, the one that shows the role regions most squarely (each region's projected share counted
+    equally); on a tie the one that shows them from above (a face standing sideways then lies in the first picture),
+    then the front right, as in the build report"""
+    m = t.mesh
+    N = np.asarray(m.face_normals, float) @ np.asarray(R, float).T
+    a = np.asarray(m.area_faces, float)
+    best, score = ROLE_AZIMUTHS[0], None
+    for az in ROLE_AZIMUTHS:
+        c = _Camera(24, az).c
+        s = s_up = 0.0
+        for _, f in regs:
+            f = np.asarray(f, int)
+            if len(f):
+                d, A = N[f] @ c, max(float(a[f].sum()), 1e-12)
+                s += float((a[f] * np.abs(d)).sum() / A)
+                s_up += float((a[f] * np.clip(d, 0.0, None)).sum() / A)
+        sc = (round(s, 3), round(s_up, 3))
+        if score is None or sc > score:
+            best, score = az, sc
+    return best
+
+
 def _role_views(job, t, R):
-    """the part in orientation R from above and from below, the face-role regions in their colours (cached)"""
+    """the part in orientation R from above and from below (from opposite sides, turned so the face-role regions face
+    the cameras: _role_azimuth), the regions in their colours (cached)"""
     cache = job.__dict__.setdefault("_rv", {})
     key = (id(t), np.round(np.asarray(R, float), 4).tobytes())
     if key in cache:
         return cache[key]
     rgb = np.tile(np.asarray(ISSUE_BASE, float), (len(t.mesh.faces), 1))
-    for role, f in rb.face_role_regions(t):
+    regs = rb.face_role_regions(t)
+    for role, f in regs:
         rgb[f] = _rgb(rb.FACE_ROLE_COLORS.get(role, "#d55181"))
-    cache[key] = _issue_views(t.mesh, R, rgb)
+    az = _role_azimuth(t, R, regs)
+    cache[key] = _issue_views(t.mesh, R, rgb, azim=az, below_azim=az + 180.0)
     return cache[key]
 
 
@@ -3041,10 +3074,43 @@ def _unit_text(v):
 
 
 def _copies_text(nums, all_n):
+    """copy numbers as '#1-#4, #7, #8' (a run of three or more as a range); 'all' when they are all all_n copies"""
     nums = sorted(set(int(n) for n in nums))
     if all_n > 1 and len(nums) == all_n:
         return "all"
-    return ", ".join(f"#{n}" for n in nums) if nums else "-"
+    runs = []
+    for n in nums:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    out = []
+    for a, b in runs:
+        out += [f"#{a}-#{b}"] if b - a >= 2 else [f"#{n}" for n in range(a, b + 1)]
+    return ", ".join(out) if out else "-"
+
+
+def _legend_h(doc, s, size, gap=2.5):
+    """the height (mm) of a paragraph across the content width (_Page.intro)"""
+    return size * PT + len(doc.ty.wrap(s, CW, size)) * size * PT * 1.38 + gap
+
+
+def _legend(doc, s, size, gap=2.5):
+    """a paragraph across the content width below a table, never into the footer (a table reserves its room with
+    tail=_legend_h)"""
+    doc.need(_legend_h(doc, s, size, gap))
+    doc.cur.intro(s, size=size, gap=gap)
+
+
+def _wrap_max(ty, s, width, size, n=2):
+    """s wrapped to width mm in at most n lines (the last one cut with ' ...')"""
+    lines = ty.wrap(s, width, size)
+    if len(lines) > n:
+        lines = lines[:n]
+        while lines[-1] and ty.width(lines[-1] + " ...", size) > width:
+            lines[-1] = lines[-1].rsplit(" ", 1)[0] if " " in lines[-1] else lines[-1][:-1]
+        lines[-1] = lines[-1].rstrip(",") + " ..."
+    return lines
 
 
 def _part_warnings(job, t, cps, ci, unpl):
@@ -3276,7 +3342,8 @@ def _section_position(doc, job, e, views):
                  f"{LAYER_MM:g} mm counted from the floor.", 6.6, "normal", MUTED)
     doc.cur.y += 4.2
     table(doc, cols, rows, size=6.9)
-    # orientation and clearance
+    # orientation and clearance; a part with its own orientation mode (not 'auto') has no rule-book lock
+    mode = str((getattr(t, "rules", None) or {}).get("orientation") or "auto")
     cols = [_Col("c", "Copy", 13, weight=doc.ty.semibold), _Col("e", "Rotation x, y, z [°]", 27, "right"),
             _Col("a", "Part axes in the build", 45), _Col("g", "Nearest part / required", 30, "right"),
             _Col("o", "Orientation", 22), _Col("n", "Nested in / cage", 41)]
@@ -3294,17 +3361,21 @@ def _section_position(doc, job, e, views):
         rows.append(dict(c=f"#{d['n']}", e="{:.1f}, {:.1f}, {:.1f}".format(*d["euler"]), a=d["axes"],
                          g={"text": f"{g} / {d['req']:g}", "color": WARN if low else INK},
                          o={"text": "turned by hand" if d["hand"] else "relaxed", "color": WARN} if d["relaxed"] else
-                         {"text": "locked", "color": MUTED},
+                         {"text": "locked" if mode == "auto" else ORIENT_SHORT.get(mode, mode), "color": MUTED},
                          n=", ".join(nest) or {"text": "-", "color": MUTED}))
+    leg = ("Rotation: Euler angles x, y, z of the copy against the CAD file (the matrix R of the STEP / 3MF). "
+           "Part axes: the long / mid / thin edge of the part's oriented box and the build axis it lies along. "
+           + ("Locked: within the quality tolerance of the rule-book best orientation; relaxed: a worse one, "
+              "because no locked orientation fitted at the copy's turn; turned by hand: out of the lock in the "
+              "layout editor. " if mode == "auto" else
+              f"{ORIENT_SHORT.get(mode, mode).capitalize()}: the part's own orientation mode "
+              f"'{rb.ORIENT_RULES.get(mode, mode)}' (Settings used); the rule book's orientation lock does not "
+              "apply to it. ")
+           + "Nearest part of a copy in the small-parts cage: the cage packs its contents at the cage gap.")
     doc.need(16)
     doc.cur.y += 2.0
-    table(doc, cols, rows, size=6.9)
-    doc.cur.intro("Rotation: Euler angles x, y, z of the copy against the CAD file (the matrix R of the STEP / 3MF). "
-                  "Part axes: the long / mid / thin edge of the part's oriented box and the build axis it lies along. "
-                  "Locked: within the quality tolerance of the rule-book best orientation; relaxed: a worse one, "
-                  "because no locked orientation fitted at the copy's turn; turned by hand: out of the lock in the "
-                  "layout editor. Nearest part of a copy in the small-parts cage: the cage packs its contents at the "
-                  "cage gap.", size=6.5)
+    table(doc, cols, rows, size=6.9, tail=_legend_h(doc, leg, 6.5))
+    _legend(doc, leg, 6.5)
 
 
 def _section_settings(doc, job, e):
@@ -3388,16 +3459,17 @@ def _section_faces(doc, job, e):
         p.para(MX, p.y + 2.6, CW, "No faces marked for special treatment.", 7.6, color=INK)
         p.y += 6.0
         return
-    # the pictures: one per up direction (a turn about Z only spins them); the table: one row per orientation R,
-    # since a copy's normal in the build (and a hole or load axis) turns with its Z spin too
+    # the pictures: one pair per up direction (a copy turned about Z looks the same from another side: _role_views
+    # turns its cameras with the part); the table: one row per orientation R, since a copy's normal in the build (and
+    # a hole or load axis) turns with its Z spin too
     groups, rgroups = {}, {}
     for q in cps:
         groups.setdefault(tuple(np.round(ci[id(q)]["R"][2], 3)), []).append(q)
         rgroups.setdefault(tuple(np.round(ci[id(q)]["R"], 3).ravel()), []).append(q)
     groups, rgroups = list(groups.values()), list(rgroups.values())
     if regs:
-        # small pictures: the part as placed, from above and below, the roles in their colours - one pair per up
-        # direction of the copies, in rows of three; the key of the role colours on a line above them
+        # small pictures: the part as placed, from above and below (opposite sides), the roles in their colours - one
+        # pair per up direction of the copies, in rows of three; the key of the role colours on a line above them
         shown = groups[:FACE_VIEWS_MAX]
         vw = 30.0 if len(shown) <= 2 else 26.0
         vh = 0.9 * vw
@@ -3417,36 +3489,43 @@ def _section_faces(doc, job, e):
             p.text(x + 3.6, ky, lab, 6.6, "normal", INK)
             x += w
         p.y = ky + 1.6
+        pw = 2 * vw + 1.5                               # one pair of pictures: the captions stay within it
         for r0 in range(0, len(shown), per_row):
             row = []
             for g in shown[r0:r0 + per_row]:
-                # the pictures show the group's first copy; copies with the same up direction but another Z spin are
-                # named under them (their pictures are the same, turned in the plane of the page)
+                # the pictures show the group's first copy and the copies in the same orientation; the copies with the
+                # same up direction but another Z spin are named under them: the same pictures seen from another side
+                # (_role_views turns the cameras with the part, towards the marked faces)
                 same = [q for q in g if np.abs(ci[id(q)]["R"] - ci[id(g[0])]["R"]).max() < 1e-3]
-                row.append((g, same, [q for q in g if all(q is not r_ for r_ in same)]))
-            h = vh + (10.0 if any(sp for _, _, sp in row) else 7.5)
+                spun = [q for q in g if all(q is not r_ for r_ in same)]
+                cpt = _copies_text([q.copy for q in same], len(cps))
+                lines = [(ln, 6.2, INK) for ln in _wrap_max(doc.ty, "all copies" if cpt == "all" else
+                                                            f"cop{'y' if len(same) == 1 else 'ies'} {cpt}", pw, 6.2)]
+                if spun:
+                    lines += [(ln, 5.8, MUTED) for ln in _wrap_max(
+                        doc.ty, f"also {_copies_text([q.copy for q in spun], 0)}: turned about Z", pw, 5.8)]
+                row.append((g, lines))
+            h = vh + 3.0 + max(sum(s * PT * 1.38 for _, s, _ in ls) for _, ls in row) + 1.5
             doc.need(h + 1.0)
             p = doc.cur
             y0, x = p.y + 1.0, MX
-            for g, same, spun in row:
+            for g, lines in row:
                 try:
                     vs = _role_views(job, t, ci[id(g[0])]["R"])
                 except Exception:
                     log.exception("role view of %s", t.name)
                     vs = None
-                cpt = _copies_text([q.copy for q in same], len(cps))
-                for k in ("above", "below"):
-                    p.rect(x, y0, vw, vh, fc="white", ec=LINE, lw=0.5, r=1.2)
+                for j, k in enumerate(("above", "below")):
+                    xk = x + j * (vw + 1.5)
+                    p.rect(xk, y0, vw, vh, fc="white", ec=LINE, lw=0.5, r=1.2)
                     if vs:
-                        draw_view(p, x + 0.8, y0 + 0.8, vw - 1.6, vh - 1.6, vs[k])
-                    p.text(x + vw / 2, y0 + vh + 3.0, f"{'all copies' if cpt == 'all' else cpt}, from {k}", 6.2,
-                           "normal", MUTED, ha="center")
-                    x += vw + 1.5
-                if spun:
-                    others = [f"#{q.copy}" for q in sorted(spun, key=lambda q: q.copy)]
-                    p.text(x - vw - 2.25, y0 + vh + 6.0, f"also {_short_list(others, 5)}: turned about Z", 5.8,
-                           "normal", MUTED, ha="center")
-                x += 3.0
+                        draw_view(p, xk + 0.8, y0 + 0.8, vw - 1.6, vh - 1.6, vs[k])
+                    p.text(xk + vw / 2, y0 + vh + 3.0, f"from {k}", 6.2, "normal", MUTED, ha="center")
+                yl = y0 + vh + 3.0
+                for ln, s, colr in lines:
+                    yl += s * PT * 1.38
+                    p.text(x + pw / 2, yl, ln, s, "normal", colr, ha="center")
+                x += pw + 4.5
             p.y = y0 + h
         if len(groups) > len(shown):
             k = len(groups) - len(shown)
@@ -3476,7 +3555,7 @@ def _section_faces(doc, job, e):
         first = True
         for g in rgroups:
             R = ci[id(g[0])]["R"]
-            for cl in cyl[:3]:
+            for cl in cyl[:rb.HOLE_CLUSTERS]:                       # the clusters U-HOLES judges
                 v = R @ np.asarray(cl["ax"], float)
                 a = math.degrees(math.acos(min(1.0, abs(float(v[2])) / (np.linalg.norm(v) + 1e-12))))
                 rows.append(dict(role={"text": "Holes (critical)" if first else ""},
@@ -3497,10 +3576,14 @@ def _section_faces(doc, job, e):
                                   "(the layers are weakest across Z)", "status": "PASS" if a <= 10.0 else "WARN"},
                              _top=0.8 if first and rows else 0.0))
             first = False
-    table(doc, cols, rows, size=6.8)
-    doc.cur.intro("Normal: the direction the face points in the build (unit vector, box frame); to up: its angle to +Z "
-                  "(0° faces up, 180° faces down). Cosmetic, datum and embossed-text faces face down, debossed text up "
-                  "(HP56 p7, p24), flat or tilted out of the stepping band.", size=6.5)
+    leg = ("Normal: the direction the face points in the build (unit vector, box frame); to up: its angle to +Z "
+           "(0° faces up, 180° faces down). Cosmetic, datum and embossed-text faces face down, debossed text up "
+           "(HP56 p7, p24), flat or tilted out of the stepping band."
+           + (" Pictures: the copies named under them as they lie in the build, from above and from below on "
+              "opposite sides, from the side the marked faces face; a copy 'turned about Z' has the same up "
+              "direction and looks the same from another side (the table gives its own normal)." if regs else ""))
+    table(doc, cols, rows, size=6.8, tail=_legend_h(doc, leg, 6.5))
+    _legend(doc, leg, 6.5)
 
 
 def _section_warnings(doc, job, e):
@@ -3518,18 +3601,20 @@ def _section_warnings(doc, job, e):
     cols = [_Col("s", "Severity", 16), _Col("c", "Copies", 22), _Col("r", "Check", 20, weight=doc.ty.semibold),
             _Col("w", "What", 120)]
     rows = [dict(s={"text": "", "status": st}, c=_copies_text(ns, len(cps)), r=rule, w=txt) for st, ns, rule, txt in ws]
-    table(doc, cols, rows, size=6.7)
+    leg = None
     if any("Weighted penalty" in w[3] or "packer's HP penalty" in w[3] for w in ws):
         # the penalty sources on this page, said (critic R1): the build report's parts table uses the same recomputation
         rough = [ci[id(q)]["n"] for q in cps if ci[id(q)]["terms"][0] is not None and not ci[id(q)]["terms"][2]]
-        doc.need(8)
+        leg = ("Weighted penalty: the rule-book terms (knapsack_rules.hp_penalty) recomputed on each copy's final "
+               "orientation, as in the build report's parts table"
+               + (f", without the cross-section term O-XSEC for {_copies_text(rough, 0)} (the report's time "
+                  "budget ran out)" if rough else "")
+               + ". The packer's HP penalty (hp_penalty in the report CSV / JSON) is the value the orientation "
+               "lock compares.")
+    table(doc, cols, rows, size=6.7, tail=_legend_h(doc, leg, 6.5) + 1.2 if leg else 0.0)
+    if leg:
         doc.cur.y += 1.2
-        doc.cur.intro("Weighted penalty: the rule-book terms (knapsack_rules.hp_penalty) recomputed on each copy's final "
-                      "orientation, as in the build report's parts table"
-                      + (f", without the cross-section term O-XSEC for {_copies_text(rough, 0)} (the report's time "
-                         "budget ran out)" if rough else "")
-                      + ". The packer's HP penalty (hp_penalty in the report CSV / JSON) is the value the orientation "
-                      "lock compares.", size=6.5)
+        _legend(doc, leg, 6.5)
 
 
 def _section_measure(doc, job, e):
@@ -3551,9 +3636,11 @@ def _section_measure(doc, job, e):
         return
     nums = [ci[id(q)]["n"] for q in cps]
     chunks = [list(range(i, min(i + MEASURE_COPIES, len(cps)))) for i in range(0, len(cps), MEASURE_COPIES)]
-    for ch in chunks:
-        _measure_table(doc, job, feats, cps, ci, ch, len(chunks) > 1)
-    doc.need(18)
+    sign = 18.0 + (4.0 if len(nums) > 1 else 0.0)  # the sign-off lines (and the note on the copy numbers) below
+    for k, ch in enumerate(chunks):
+        _measure_table(doc, job, feats, cps, ci, ch, len(chunks) > 1, keep=k > 0,
+                       tail=sign if k == len(chunks) - 1 else 0.0)
+    doc.need(sign)
     p = doc.cur
     for i, lab in enumerate(("Inspector", "Date", "Measuring tool", "Signature")):
         x = MX + i * (CW / 4)
@@ -3566,8 +3653,11 @@ def _section_measure(doc, job, e):
         p.y += 4.0
 
 
-def _measure_table(doc, job, feats, cps, ci, ch, split):
-    """one measurement table: feature | build axis | designed | tol | one empty box per copy | max deviation"""
+def _measure_table(doc, job, feats, cps, ci, ch, split, keep=False, tail=0.0):
+    """one measurement table: feature | build axis | designed | tol | one empty box per copy | max deviation.
+    keep: a further table of copies starts on a new page when it does not fit on this one but fits on one; tail: the
+    room (mm) of the sign-off below the last table, which takes at least the last MEASURE_KEEP rows with it (no page
+    with the sign-off alone)"""
     ty = doc.ty
     n = len(ch)
     wf, wa, wd, wt, wdev = 44.0, 15.0, 17.0, 13.0, 17.0
@@ -3575,7 +3665,17 @@ def _measure_table(doc, job, feats, cps, ci, ch, split):
     wc = min(wc, 24.0)
     total = wf + wa + wd + wt + n * wc + wdev
     rh = 7.6                                        # row height: room to write a number by hand
-    doc.need(10 + 3 * rh)
+    rows = [(f, False) for f in feats] + [(None, True)] * BLANK_ROWS
+    lay = []                                        # (feature lines, source lines, row height) per row
+    for f, _ in rows:
+        lines = ty.wrap(f["feature"], wf - 2.0, 7.0) if f else [""]
+        src = ty.wrap(f["src"], wf - 2.0, 5.6)[:2] if f and f.get("src") else []     # where the designed value comes from
+        lay.append((lines, src, max(rh, len(lines) * 7.0 * PT * 1.3 + len(src) * 5.6 * PT * 1.25 + 3.4)))
+    whole = (4.6 if split else 0.0) + 3.0 + 4.8 + sum(h for _, _, h in lay) + tail
+    if keep and whole <= BOTTOM - TOP - 16.5:       # fits below a continuation page's heading: kept in one piece
+        doc.need(whole)
+    else:
+        doc.need(10 + 3 * rh)
     p = doc.cur
     if split:
         p.text(MX, p.y + 3.0, f"Copies {_copies_text([cps[i].copy for i in ch], 0)}", 7.2, ty.semibold, INK)
@@ -3597,12 +3697,9 @@ def _measure_table(doc, job, feats, cps, ci, ch, split):
     doc.need(6)
     doc.cur.y += 3.0
     header()
-    rows = [(f, False) for f in feats] + [(None, True)] * BLANK_ROWS
-    for f, blank in rows:
-        lines = ty.wrap(f["feature"], wf - 2.0, 7.0) if f else [""]
-        src = ty.wrap(f["src"], wf - 2.0, 5.6)[:2] if f and f.get("src") else []     # where the designed value comes from
-        h = max(rh, len(lines) * 7.0 * PT * 1.3 + len(src) * 5.6 * PT * 1.25 + 3.4)
-        if doc.need(h):
+    for r_, ((f, blank), (lines, src, h)) in enumerate(zip(rows, lay)):
+        rest = len(rows) - r_
+        if doc.need(h if not tail or rest > MEASURE_KEEP else sum(x[2] for x in lay[r_:]) + tail):
             header()
         p = doc.cur
         y0 = p.y
@@ -3810,12 +3907,14 @@ def measure_rows(summary, placed, unplaced, templates, settings, title=None, par
 
 
 def write_measure_csv(summary, placed, unplaced, templates, settings, path, title=None, parts=None) -> str:
-    """<stem>_measure.csv: the measurement sheet as a table to fill in a spreadsheet (written with the part reports)"""
+    """<stem>_measure.csv: the measurement sheet as a table to fill in a spreadsheet (written with the part reports).
+    UTF-8 with a byte-order mark: Excel opens it by double-click with the right characters (°, ±, part names), not in
+    the ANSI code page; Python reads it with encoding 'utf-8-sig'"""
     import csv
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = measure_rows(summary, placed, unplaced, templates, settings, title or path.stem.replace("_measure", ""), parts)
-    with open(path, "w", newline="", encoding="utf-8") as f:
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=list(MEASURE_FIELDS))
         w.writeheader()
         for r in rows:
