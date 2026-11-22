@@ -50,8 +50,12 @@ CLIENT_HEADER = "X-Knapsack"
 SIMPLE_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
 JSON_CAP = 32_000_000            # largest JSON request body (face roles with their face ids included)
 UPLOAD_CAP = 1_000_000_000       # largest part file of an upload
-# face roles: categorical set validated (dataviz) on the light (#f7f7f7) and dark (#161616) viewer, always labelled
-FACE_ROLE_COLORS = {"cosmetic": "#d55181", "datum": "#008300", "text_embossed": "#c98500", "text_debossed": "#3987e5"}
+# face roles: categorical set validated (dataviz) on the light (#f7f7f7) and dark (#161616) viewer, always labelled;
+# one definition in the rule book for the app, the browser (GET /api/config) and both reports
+FACE_ROLE_COLORS = pr.FACE_ROLE_COLORS
+FACE_ROLE_LABELS = pr.FACE_ROLE_LABELS
+# the report files a job can export (POST /api/job/<id>/export/<kind>); parts also writes the measurement sheet
+REPORT_KINDS = ("pdf", "parts", "measure")
 FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
                "off": "Off: no floor preference"}
 RUN_TIMES = {"normal": "Normal (up to ~5 min)", "quick": "Quick"}
@@ -94,7 +98,8 @@ class State:
                 d = rep.parent
                 files = {k: str(d / f) for k, f in (("step", stem + ".step"), ("3mf", stem + ".3mf"), ("glb", stem + "_view.glb"),
                                                      ("csv", stem + "_report.csv"), ("json", stem + "_report.json"),
-                                                     ("png", stem + "_preview.png"), ("pdf", stem + "_report.pdf"))
+                                                     ("png", stem + "_preview.png"), ("pdf", stem + "_report.pdf"),
+                                                     ("parts", stem + "_parts.pdf"), ("measure", stem + "_measure.csv"))
                          if (d / f).exists()}
                 summ["files"] = files
                 self.jobs[d.name] = new_job(status="done", t0=rep.stat().st_mtime, summary=summ, name=stem)
@@ -697,6 +702,20 @@ def checked(lay, moves):
         raise Refused(400, str(ex))
 
 
+def job_audit(job):
+    """knapsack_audit rows of the job's saved layout, run once and kept (dropped by edit_save): the build report and the
+    part reports share them. None when the audit cannot run (each report then says why)."""
+    if "audit_rows" not in job:
+        try:
+            kr = importlib.import_module("knapsack_report")
+            job["audit_rows"] = kr.audit_rows(job["summary"], job["placed"], job["unplaced"], job["templates"],
+                                              job["settings"])
+        except Exception:
+            job["log"].append(traceback.format_exc())
+            job["audit_rows"] = None
+    return job["audit_rows"]
+
+
 def edit_validate(job, moves):
     """validate the layout after the moves; an invalid draft blocks the exports until it is valid again, saved, or
     the editor closes (edit_close)"""
@@ -745,10 +764,11 @@ def edit_save(job, moves, note=""):
         if moves and not keep.exists() and files.get("json") and Path(files["json"]).exists() \
                 and not job["summary"].get("manual_edits"):
             shutil.copyfile(files["json"], keep)                  # the packer's report, once, before the first edit
-        for k in ("step", "3mf", "png", "pdf"):                   # made again from the edited layout when pressed
+        for k in ("step", "3mf", "png") + REPORT_KINDS:          # made again from the edited layout when pressed
             f = files.pop(k, None)
             if f:
                 Path(f).unlink(missing_ok=True)
+        job.pop("audit_rows", None)                               # the audit of the packed layout no longer applies
         log = lambda m: job["log"].append(m)
         new = pc.write_outputs(placed, lay.unplaced, job["templates"], job["settings"], out, S, job["mesh_in_step"],
                                preview=False, log=log, formats=())
@@ -954,9 +974,11 @@ class Handler(BaseHTTPRequestHandler):
                                    goals=pc.GOAL_LABELS, emphasis_presets=pc.EMPHASIS_PRESETS,
                                    defaults=dataclasses.asdict(pc.Settings()), work=str(STATE.work),
                                    rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
-                                   face_role_colors=FACE_ROLE_COLORS, floor_modes=FLOOR_MODES,
+                                   face_role_colors=FACE_ROLE_COLORS, face_role_labels=FACE_ROLE_LABELS,
+                                   floor_modes=FLOOR_MODES,
                                    run_times=RUN_TIMES, frames=FRAMES, upload_cap=UPLOAD_CAP,
                                    pdf=importlib.util.find_spec("knapsack_report") is not None,
+                                   parts_report=importlib.util.find_spec("knapsack_report") is not None,
                                    learn=importlib.util.find_spec("knapsack_learn") is not None,
                                    edit=importlib.util.find_spec("knapsack_edit") is not None,
                                    nesting_check=hasattr(pc, "detangle_ok")))
@@ -1345,7 +1367,7 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.busy = job_id
             threading.Thread(target=run_job, args=(job_id, payload), daemon=True).start()
             return self._json(dict(id=job_id, frames_supported=FRAMES))
-        m = re.match(r"^/api/job/([\w-]+)/export/(step|3mf|png|pdf)$", p)
+        m = re.match(r"^/api/job/([\w-]+)/export/(step|3mf|png|pdf|parts|measure)$", p)
         if m:
             return self._export(m.group(1), m.group(2))
         m = re.match(r"^/api/job/([\w-]+)/edit/(validate|save|close)$", p)   # the layout editor (knapsack_edit)
@@ -1471,25 +1493,36 @@ class Handler(BaseHTTPRequestHandler):
         if "placed" not in job:                         # restored jobs keep no placement (a live one may place none)
             return self._json({"error": "this result is no longer in memory (restored from disk or an older job) - "
                                         "pack again to export"}, 410)
-        if not job["placed"] and kind != "pdf":
+        if not job["placed"] and kind not in REPORT_KINDS:
             return self._json({"error": f"no part was placed - nothing to export as {kind.upper()} "
                                         f"(the PDF report lists the unplaced parts)"}, 409)
-        if kind == "pdf":
+        if kind in REPORT_KINDS:
             try:
-                write_pdf = importlib.import_module("knapsack_report").write_report_pdf
+                kr = importlib.import_module("knapsack_report")
+                if kind != "pdf":
+                    kr.write_part_report_pdf             # an older report module has no part reports
             except Exception as ex:
-                return self._json({"error": f"PDF report not available: knapsack_report could not be loaded "
-                                            f"({type(ex).__name__}: {ex})"}, 501)
+                return self._json({"error": f"{'PDF report' if kind == 'pdf' else 'part reports'} not available: "
+                                            f"knapsack_report could not be loaded ({type(ex).__name__}: {ex})"}, 501)
         with job["export_lock"]:
             t0 = time.time()
-            if kind == "pdf":
-                path = Path(job["out"]).parent / (Path(job["out"]).stem + "_report.pdf")
+            if kind in REPORT_KINDS:
+                out = Path(job["out"])
+                args = (job["summary"], job["placed"], job["unplaced"], job["templates"], job["settings"])
                 try:
-                    f = {"pdf": write_pdf(job["summary"], job["placed"], job["unplaced"], job["templates"], job["settings"],
-                                          str(path), title=job["name"]) or str(path)}
+                    rows = job_audit(job)                 # the rule audit once for both PDFs
+                    if kind == "pdf":
+                        path = out.parent / (out.stem + "_report.pdf")
+                        f = {"pdf": kr.write_report_pdf(*args, str(path), audit=rows, title=job["name"]) or str(path)}
+                    else:                                 # the part reports and their measurement sheet together
+                        path = out.parent / (out.stem + "_parts.pdf")
+                        f = {"parts": kr.write_part_report_pdf(*args, str(path), audit=rows, title=job["name"]) or str(path)}
+                        f["measure"] = kr.write_measure_csv(*args, str(out.parent / (out.stem + "_measure.csv")),
+                                                            title=job["name"])
                 except Exception as ex:
                     job["log"].append(traceback.format_exc())
-                    return self._json({"error": f"PDF report failed: {type(ex).__name__}: {ex}"}, 500)
+                    return self._json({"error": f"{'PDF report' if kind == 'pdf' else 'part reports'} failed: "
+                                                f"{type(ex).__name__}: {ex}"}, 500)
             else:
                 f = pc.export_files(job["placed"], job["templates"], job["settings"], job["out"], job["summary"], [kind],
                                     job["mesh_in_step"], log=lambda m: job["log"].append(m))

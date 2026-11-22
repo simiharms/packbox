@@ -6,7 +6,8 @@ knapsack - command line.  (Browser interface: python knapsack_app.py)
     python knapsack.py --job job.json -o build
 
 See README.md (usage) and RULES.md (HP Multi Jet Fusion orientation rules used by --quality).
-Exit code: 0 every part fits, 2 some parts did not fit, 3 the PDF report (--report-pdf) was asked for but not written.
+Exit code: 0 every part fits, 2 some parts did not fit, 3 a PDF report (--report-pdf, --report-parts) was asked for
+but not written.
 """
 from __future__ import annotations
 import argparse, json, sys, time
@@ -17,8 +18,8 @@ import knapsack_core as pc
 def main(argv=None):
     d = pc.Settings()                                         # the defaults named in the help texts
     ap = argparse.ArgumentParser(description="Pack STEP/STL/3MF parts into a build box (HP MJF rules).",
-                                 epilog="exit code: 0 every part fits, 2 some parts did not fit, 3 the PDF report "
-                                        "(--report-pdf) was asked for but not written")
+                                 epilog="exit code: 0 every part fits, 2 some parts did not fit, 3 a PDF report "
+                                        "(--report-pdf, --report-parts) was asked for but not written")
     ap.add_argument("inputs", nargs="*", help="files or folders, optional quantity suffix  part.step:4")
     ap.add_argument("--job", help="job file (JSON): any build setting (box, gap, wall_xy, wall_z, wall_top, quality, priority, "
                                   "emphasis, grouping, material, print_profile, floor_mode, ...), items[...] "
@@ -80,6 +81,9 @@ def main(argv=None):
     ap.add_argument("--mesh-in-step", choices=("tessellated", "brep", "none"), default="tessellated")
     ap.add_argument("-o", "--out", default="packed")
     ap.add_argument("--report-pdf", metavar="PATH", help="also write the PDF report of the build (knapsack_report)")
+    ap.add_argument("--report-parts", metavar="PATH", help="also write the part reports (one section per part type: "
+                    "positions, settings, faces, warnings, measurement sheet) and the measurement sheet "
+                    "<stem>_measure.csv next to it")
     ap.add_argument("--no-preview", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
@@ -152,28 +156,66 @@ def main(argv=None):
             if r["placed"] < r["requested"]:
                 print(f"   - {r['name']}: {r['placed']} of {r['requested']}")
     print("knapsack: files ->", ", ".join(summary["files"].values()))
-    if a.report_pdf and write_report(a.report_pdf, summary, placed, unplaced, templates, settings) is None:
+    audit = None
+    if a.report_pdf and a.report_parts:                       # both reports: the rule audit runs once
+        audit = run_audit(summary, placed, unplaced, templates, settings)
+    if a.report_pdf and write_report(a.report_pdf, summary, placed, unplaced, templates, settings, audit) is None:
         return 3                                              # asked for and not written: a script must not assume it exists
+    if a.report_parts and write_parts(a.report_parts, summary, placed, unplaced, templates, settings, audit,
+                                      title=Path(a.out).name) is None:
+        return 3
     return 0 if not unplaced else 2
 
 
-def write_report(path, summary, placed, unplaced, templates, settings):
+def _used(templates, placed):
+    used = list(templates)
+    for p in placed:                                          # the small-parts cage is a template of the build too
+        if all(p.template is not t for t in used):
+            used.append(p.template)
+    return used
+
+
+def run_audit(summary, placed, unplaced, templates, settings):
+    """knapsack_audit rows for both reports (None: each report runs it, or says why it could not)"""
+    try:
+        import knapsack_report
+        return knapsack_report.audit_rows(summary, placed, unplaced, _used(templates, placed), settings)
+    except Exception:
+        return None
+
+
+def write_report(path, summary, placed, unplaced, templates, settings, audit=None):
     """the PDF report (knapsack_report, imported only when asked for); a missing module is not an error of the packing"""
     try:
         import knapsack_report
     except ImportError as ex:
         print(f"knapsack: no PDF report - the module knapsack_report is not available ({ex})")
         return None
-    used = list(templates)
-    for p in placed:                                          # the small-parts cage is a template of the build too
-        if all(p.template is not t for t in used):
-            used.append(p.template)
     try:
-        out = knapsack_report.write_report_pdf(summary, placed, unplaced, used, settings, path)
+        out = knapsack_report.write_report_pdf(summary, placed, unplaced, _used(templates, placed), settings, path, audit=audit)
     except Exception as ex:
         print(f"knapsack: the PDF report failed: {type(ex).__name__}: {ex}")
         return None
     print("knapsack: report ->", out)
+    return out
+
+
+def write_parts(path, summary, placed, unplaced, templates, settings, audit=None, title=None):
+    """the part reports and, next to them, the measurement sheet <stem>_measure.csv (knapsack_report)"""
+    try:
+        import knapsack_report
+    except ImportError as ex:
+        print(f"knapsack: no part reports - the module knapsack_report is not available ({ex})")
+        return None
+    used = _used(templates, placed)
+    try:
+        out = knapsack_report.write_part_report_pdf(summary, placed, unplaced, used, settings, path, audit=audit, title=title)
+        csvp = knapsack_report.write_measure_csv(summary, placed, unplaced, used, settings,
+                                                 knapsack_report.measure_csv_path(out), title=title)
+    except Exception as ex:
+        print(f"knapsack: the part reports failed: {type(ex).__name__}: {ex}")
+        return None
+    print("knapsack: part reports ->", out, "  measurement sheet ->", csvp)
     return out
 
 

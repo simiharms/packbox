@@ -2925,12 +2925,17 @@ def _locator_marks(page, x, w, view, labels, kind, caption, rect):
         px_, py_ = to_page(float(c[0]), float(c[1]))
         tw = page.ty.width(text, 6.6, "bold") + 2.0
         bh = 3.4
+        free = lambda bx_, by_: (iy <= by_ and by_ + bh <= iy + ih and ix <= bx_ and bx_ + tw <= ix + iw and not any(
+            bx_ < b[0] + b[2] and b[0] < bx_ + tw and by_ < b[1] + b[3] and b[1] < by_ + bh for b in placed_boxes))
         bx, by = px_ - tw / 2, py_ - bh / 2
-        for _ in range(4):                               # nudge a label off the ones already placed
-            hit = next((b for b in placed_boxes if bx < b[0] + b[2] and b[0] < bx + tw and by < b[1] + b[3] and b[1] < by + bh), None)
-            if hit is None:
-                break
-            by = hit[1] + hit[3] + 0.3
+        # a label that would cover another one moves up or down (then sideways), inside the picture, with a leader
+        cands = [(0.0, 0.0)] + [(dx, sg * k * (bh + 0.4)) for k in (1, 2, 3) for dx in (0.0,) for sg in (-1, 1)] \
+            + [(sg * (tw + 0.6), dy) for dy in (0.0, -(bh + 0.4), bh + 0.4) for sg in (1, -1)]
+        dx, dy = next(((dx, dy) for dx, dy in cands if free(bx + dx, by + dy)), (0.0, 0.0))
+        if dx or dy:
+            page.ax.plot([px_, bx + dx + tw / 2], [py_, by + dy + bh / 2], color=INK, lw=0.4, zorder=5)
+            page.ax.plot([px_], [py_], "o", ms=1.6, color=INK, zorder=5)
+        bx, by = bx + dx, by + dy
         placed_boxes.append((bx, by, tw, bh))
         page.rect(bx, by, tw, bh, fc="white", ec=INK if not hidden else MUTED, lw=0.5, r=0.8, z=6)
         page.text(bx + tw / 2, by + bh / 2 + 0.05, text, 6.6, "bold", INK if not hidden else MUTED, ha="center",
@@ -3037,17 +3042,21 @@ def _part_warnings(job, t, cps, ci, unpl):
                     f"out first."))
     for c in sorted(unpl):
         out.append(("FAIL", [int(c)], "INV-count", f"Copy #{c} was not placed: it is not in this build."))
+    jumps = {}                                          # fused-area jumps in a copy's height range, per set of copies
     for v in (job.jumps or {}).get("violations") or []:
         z = _num(v.get("z_mm"))
         if z is None:
             continue
-        ns = [ci[id(q)]["n"] for q in cps if ci[id(q)]["lo"][2] - 0.5 <= z <= ci[id(q)]["hi"][2] + 0.5]
+        ns = tuple(ci[id(q)]["n"] for q in cps if ci[id(q)]["lo"][2] - 0.5 <= z <= ci[id(q)]["hi"][2] + 0.5)
         if ns:
             kind = str(v.get("kind", ""))
             lab = {"1mm": "jump within 1 mm", "5mm": "change over 5 mm", "peak": "peak layer", "onset": "large start",
                    "finish": "large finish", "gap": "near-zero gap"}.get(kind, kind)
-            out.append(("WARN", ns, "P-JUMPS", f"Fused-area {lab} at z {z:.1f} mm (layer {int(z / LAYER_MM) + 1}), inside "
-                        f"this copy's height range: possible visible line or warpage there."))
+            jumps.setdefault(ns, []).append(f"z {z:.1f} mm (layer {int(z / LAYER_MM) + 1}, {lab})")
+    for ns, js in jumps.items():
+        out.append(("WARN", list(ns), "P-JUMPS", f"Fused-area change{'s' if len(js) > 1 else ''} inside the copy's height "
+                    f"range at {_short_list(js, 8)}: possible visible lines or warpage there (P-JUMPS, the build "
+                    f"report's fused-area page)."))
     out.sort(key=lambda w: (-STATUS_RANK.get(w[0], 0), min(w[1]) if w[1] else 0))
     return out
 
@@ -3069,7 +3078,7 @@ def page_parts_cover(doc, job, entries, views):
     p.y = y + 3.0
     tw, th = (CW - 4 * 3.0) / 5, 27.0
     n_types = len(entries)
-    tiles = [("Box (X × Y × Z)", f"{X:g} × {Y:g} × {Z:g}", "mm, X width, Y depth, Z up"),
+    tiles = [("Box (X × Y × Z)", f"{X:g}×{Y:g}×{Z:g}", "mm: X width, Y depth, Z up"),
              ("Used height", _f(job.height, 1, "mm") if job.placed else "-",
               f"layers 1-{int(math.ceil((job.height or 0) / LAYER_MM))} of {LAYER_MM:g} mm" if job.height else ""),
              ("Packing density", _pct(job.density), "part volume / (floor area × used height)"),
@@ -3412,14 +3421,13 @@ def _section_measure(doc, job, e):
     chunks = [list(range(i, min(i + MEASURE_COPIES, len(cps)))) for i in range(0, len(cps), MEASURE_COPIES)]
     for ch in chunks:
         _measure_table(doc, job, feats, cps, ci, ch, len(chunks) > 1)
-    doc.need(26)
+    doc.need(18)
     p = doc.cur
-    p.y += 4.0
     for i, lab in enumerate(("Inspector", "Date", "Measuring tool", "Signature")):
         x = MX + i * (CW / 4)
         p.hline(x, x + CW / 4 - 6.0, p.y + 10.0, INK, 0.5)
         p.text(x, p.y + 13.5, lab, 6.8, "normal", MUTED)
-    p.y += 18.0
+    p.y += 17.0
     if len(nums) > 1:
         p.text(MX, p.y, f"Copies {_copies_text(nums, 0)}: the copy number is in the 3MF / STEP name ({t.name}_<n>) "
                f"and on the position views of this part's section.", 6.4, "normal", MUTED)
@@ -3434,7 +3442,7 @@ def _measure_table(doc, job, feats, cps, ci, ch, split):
     wc = (CW - wf - wa - wd - wt - wdev) / max(n, 1)
     wc = min(wc, 24.0)
     total = wf + wa + wd + wt + n * wc + wdev
-    rh = 8.2                                        # row height: room to write a number by hand
+    rh = 7.6                                        # row height: room to write a number by hand
     doc.need(10 + 3 * rh)
     p = doc.cur
     if split:
