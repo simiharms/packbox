@@ -2798,7 +2798,7 @@ def _datum_pairs(t):
             continue
         a = m.area_faces[f]
         c = (m.triangles_center[f] * a[:, None]).sum(0) / max(a.sum(), 1e-12)
-        pl.append((k, np.asarray(inf["normal"], float), c))
+        pl.append((k, np.asarray(inf["normal_exact"], float), c))
     out = []
     for a in range(len(pl)):
         for b in range(a + 1, len(pl)):

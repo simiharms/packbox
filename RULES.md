@@ -344,7 +344,7 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 | thinwall | Thin vertical wall | O-THINWALL | `#eda100` / `#c98500` | wall under the thin-wall limit standing within 15 deg of vertical: porosity (HP first) | tilt the wall more than 15 deg |
 | smallup | Fine feature facing up | O-SMALL | `#e87ba4` / `#d55181` | thin detail facing up: bubbles, sinks, abrasion | turn the detail face down |
 | hole | Hole / pin not vertical | O-HOLES | `#008300` / `#008300` | cylinder axis more than 15 deg from Z: oval holes, faceted pins | stand the axis upright |
-| face | Required face wrong way | U-FACE | `#6250d6` / `#9085e9` | a face role picked on the part points the wrong way or lies in the stair band | re-orient or change the face role |
+| face | Required face wrong way | U-FACE | `#6250d6` / `#9085e9` | a face role picked on the part stands 60 deg or more from the way it should face, or lies in the stair band | re-orient or change the face role |
 | tiger | Tiger stripes | O-TIGER | `#e34948` / `#e66767` | PA12S / PA12W: plane facing the front or rear (Y) | turn the plane away from Y |
 
 ## Conflicts and how they are resolved

@@ -189,7 +189,9 @@ export function issueBar(init, now, o = {}) {
       map.set(x.term, e);
     }
   }
-  const all = [...map.values()].sort((x, y) => (y.b - x.b) || ((y.a || 0) - (x.a || 0)));
+  // largest first on either side, so a factor the turn removed (initial 0.27 -> now 0) stays in view
+  const big = (e) => Math.max(e.b, e.a || 0);
+  const all = [...map.values()].sort((x, y) => (big(y) - big(x)) || (y.b - x.b));
   const n = o.max || 7, shown = all.slice(0, n);
   const rows = shown.map((e) => ({
     label: `${o.link ? `<a href="#" data-rule="${esc(e.rule)}">${esc(e.rule || e.term)}</a>` : `<span class="rid">${esc(e.rule || e.term)}</span>`} <span class="muted">${esc(termShort(e.term))}</span>`,

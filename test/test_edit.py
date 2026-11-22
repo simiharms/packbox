@@ -401,6 +401,35 @@ class EditTest(unittest.TestCase):
         self.assertTrue({"faces", "load", "holes"} <= {x["term"] for x in r["explain"]})
         self.assertTrue(all(x["weight"] == pr.L1_WEIGHT for x in r["explain"] if x["term"] in pr.L1_TERMS))
 
+    def test_face_role_at_the_limit_judged_alike(self):
+        """a face role whose normal lies along no part axis, turned exactly to the stepping limit (and to 61 deg, where
+        it stands sideways): the audit's U-FACE (face_checks), hp_penalty's faces term and the issue map's face colour
+        give the same verdict"""
+        import knapsack_audit as ka
+        import knapsack_rules as pr
+        for seed in (0, 10, 16, 24):
+            Q = Rot.random(random_state=seed).as_matrix()
+            m = trimesh.creation.box((40.0, 30.0, 20.0))
+            m.apply_transform(np.r_[np.c_[Q, [0.0, 0.0, 0.0]], [[0.0, 0.0, 0.0, 1.0]]])
+            n0 = Q @ np.array([0.0, 0.0, -1.0])
+            fids = np.flatnonzero(m.face_normals @ n0 > 0.999)
+            t = pc.Template(name="b", source="b.stl", mesh=m, qty=1, uid="b",
+                            rules=dict(faces=[dict(role="cosmetic", face_ids=fids.tolist())]))
+            pc.analyze(t)
+            prio = pc.part_weights(t, self.s)
+            down = pr._align(n0, [0.0, 0.0, -1.0]).as_matrix()
+            for tilt, band, ok in ((15.0, False, True), (14.9, True, False), (61.0, False, False)):
+                R = Rot.from_euler("x", tilt, degrees=True).as_matrix() @ down
+                fc = ka.face_checks(t, R, "PA12", (25.0, 15.0))[0]
+                faces = pc.hp_penalty(t, R, prio)[1]["faces"]
+                im = pr.issue_map(t, R, prio=prio)
+                coloured = next(d for d in im["issues"] if d["key"] == "face")["faces"] > 0
+                msg = (seed, tilt, fc["tilt_deg"], fc["reason"], faces)
+                self.assertEqual((fc["band"], fc["ok"]), (band, ok), msg)
+                self.assertEqual(coloured, not ok, msg)
+                self.assertEqual(faces > 0.3, band, msg)              # the band adds 0.5 to the faces term
+                self.assertEqual(ka.issue_consistency(t, R, prio, im=im), [], msg)
+
     def test_cage_moves_as_one(self):
         lay = self.lay()
         base = lay.validate([])

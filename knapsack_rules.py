@@ -1254,11 +1254,14 @@ def seed_face(mesh, point, normal=None):
 
 
 def region_info(mesh, faces):
+    """faces, area, the area-weighted normal (normal: rounded to 4 decimals, for display; normal_exact: unrounded -
+    the rounding moves it by up to ~0.005 deg, more than ANGLE_EPS, so every limit test uses normal_exact) and planar"""
     a = mesh.area_faces[faces]
     nrm = (mesh.face_normals[faces] * a[:, None]).sum(0)
     nl = float(np.linalg.norm(nrm))
+    ex = (nrm / nl).tolist() if nl > 1e-9 else [0.0, 0.0, 1.0]
     return dict(faces=len(faces), area_mm2=round(float(a.sum()), 1),
-                normal=(nrm / nl).round(4).tolist() if nl > 1e-9 else [0.0, 0.0, 1.0],
+                normal=np.round(ex, 4).tolist(), normal_exact=[float(x) for x in ex],
                 planar=bool(nl / max(a.sum(), 1e-9) > 0.995))
 
 
@@ -1316,7 +1319,8 @@ ISSUES = [
     dict(key="hole", label="Hole / pin not vertical", rule="O-HOLES", color="#008300", dark="#008300",
          what="cylinder axis more than 15 deg from Z: oval holes, faceted pins", fix="stand the axis upright"),
     dict(key="face", label="Required face wrong way", rule="U-FACE", color="#6250d6", dark="#9085e9",
-         what="a face role picked on the part points the wrong way or lies in the stair band", fix="re-orient or change the face role"),
+         what="a face role picked on the part stands 60 deg or more from the way it should face, or lies in the stair band",
+         fix="re-orient or change the face role"),
     dict(key="tiger", label="Tiger stripes", rule="O-TIGER", color="#e34948", dark="#e66767",
          what="PA12S / PA12W: plane facing the front or rear (Y)", fix="turn the plane away from Y"),
 ]
@@ -1382,14 +1386,17 @@ def issue_map(t, R=None, settings=None, prio=None):
         if _above(_tilt_from((R @ np.asarray(ax, float))[2]), 15.0):
             hole[f] = True
     hit["hole"] = hole
+    # a face role is wrong where the audit's U-FACE (knapsack_audit.face_checks) calls it wrong: 60 deg or more from
+    # the direction it should face (it stands sideways or points the other way), or inside the stepping band
     face = np.zeros(len(a), bool)
     for role, f in face_role_regions(t):
         want_up = role == "text_debossed"
         nzf, angf = nz[f], ang[f]
+        away = ~_below(np.degrees(np.arccos(np.clip(nzf if want_up else -nzf, -1.0, 1.0))), 60.0)
         if want_up:
-            bad = (nzf < -sin15_up) | ((nzf > 0) & _above(angf, 0.05) & _below(angf, th_up))
+            bad = away | ((nzf > 0) & _above(angf, 0.05) & _below(angf, th_up))
         else:
-            bad = (nzf > sin15_up) | ((nzf < 0) & _above(angf, 0.05) & _below(angf, th_dn))
+            bad = away | ((nzf < 0) & _above(angf, 0.05) & _below(angf, th_dn))
         face[f[bad]] = True
     hit["face"] = face
     tiger = np.zeros(len(a), bool)
@@ -1519,7 +1526,7 @@ def candidate_orientations(t, level: str) -> list[np.ndarray]:
                         rs.append(Rot.from_euler(axn, tilt, degrees=True) * b2)
     # face roles: region normal down (or up), plus tilts of 15 / 20 deg (down-facing smoothness, HP56 p24)
     for role, f in face_role_regions(t):
-        nrm = region_info(mesh, f)["normal"]
+        nrm = region_info(mesh, f)["normal_exact"]
         want = [0, 0, 1] if role == "text_debossed" else [0, 0, -1]
         for w in (want, [0, 0, -want[2]]):
             base = _align(nrm, w)

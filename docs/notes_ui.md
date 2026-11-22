@@ -26,7 +26,8 @@
   the user moves the part."
   * `web/rater.js` (new): `Rater` (the client of `GET /api/part|job|learn/.../rate`: one request in flight, the newest
     rotation wins; `mask=0&xsec=0` while a ring is dragged, the full rating with the face mask on release),
-    `issueBar` (the factors of a rating as bars, largest first, initial vs now in one hue / two steps, the total
+    `issueBar` (the factors of a rating as bars, largest first on either side - a factor the turn removed stays in view -,
+    initial vs now in one hue / two steps, the total
     initial -> now with "better / worse by x", an *estimate* tag while O-XSEC is left out), `Turner` (three r160
     `TransformControls` in rotate mode, world axes, snap 15°; the orbit pauses while a ring is dragged; "lay a face on
     the plate" = the smallest rotation of the picked face's normal to -Z, so the heading stays; the ghost of the initial

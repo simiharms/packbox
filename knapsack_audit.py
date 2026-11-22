@@ -285,7 +285,7 @@ def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
     above, below = pr._above, pr._below
     for role, f in pr.face_role_regions(t):
         inf = pr.region_info(m, f)
-        nb = R @ np.array(inf["normal"], float)
+        nb = R @ np.array(inf["normal_exact"], float)
         up = role == "text_debossed"                         # K4: embossed text faces down (HP56 p7-8 Fig 4)
         tilt = _ang(nb, [0, 0, 1] if up else [0, 0, -1])
         th = float(stair[0] if up else stair[1])
