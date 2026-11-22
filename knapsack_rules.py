@@ -84,7 +84,7 @@ FACE_ROLES = {
 FACE_ROLE_COLORS = {"cosmetic": "#d55181", "datum": "#008300", "text_embossed": "#c98500", "text_debossed": "#3987e5"}
 FACE_ROLE_LABELS = {"cosmetic": "Cosmetic face (down)", "datum": "Datum / sealing face (down)",
                     "text_embossed": "Embossed text (down)", "text_debossed": "Debossed text (up)"}
-GROUPING ={"grouped": "Grouped (side by side, one plane)", "scattered": "Scattered (fill gaps)"}
+GROUPING = {"grouped": "Grouped (side by side, one plane)", "scattered": "Scattered (fill gaps)"}
 
 # =========================================================================== rule catalogue
 # id, level, scope, title, sources, rule (what the guide says), impl (what knapsack does), terms (penalty terms that
@@ -703,8 +703,9 @@ def part_grouping(t, settings):
 # =========================================================================== part analysis
 def _brep_cylinder_axes(shape, holes=None):
     """area-weighted axis directions of cylindrical faces (holes weighted x1.5) - exact for STEP input. holes:
-    optional list that receives every concave cylindrical face as dict(axis, radius_mm, point, area_mm2) (the
-    report's hole diameters)."""
+    optional list that receives every concave cylindrical face as dict(axis, radius_mm, point, area_mm2, arc,
+    source='brep'), arc = its angular range about the axis (deg, _cyl_arc): merge_holes keeps a hole only when its
+    faces go round far enough, so an inside-corner fillet is no hole (the report's hole diameters)."""
     try:
         from OCP.BRepAdaptor import BRepAdaptor_Surface
         from OCP.GeomAbs import GeomAbs_Cylinder
@@ -731,8 +732,12 @@ def _brep_cylinder_axes(shape, holes=None):
         votes.append((ax, a * (1.5 if hole else 1.0), bool(hole), cyl.Radius()))
         if hole and holes is not None:
             loc = cyl.Axis().Location()
+            try:
+                arc = _cyl_arc(cyl, ad.FirstUParameter(), ad.LastUParameter())
+            except Exception:
+                arc = None
             holes.append(dict(axis=ax.tolist(), radius_mm=float(cyl.Radius()), point=[loc.X(), loc.Y(), loc.Z()],
-                              area_mm2=float(a)))
+                              area_mm2=float(a), arc=arc, source="brep"))
     clusters = []
     for ax, w, hole, r in votes:
         for c in clusters:
@@ -743,6 +748,66 @@ def _brep_cylinder_axes(shape, holes=None):
     return clusters
 
 
+def _axis_frame(ax):
+    """(axis with its largest component positive, e1, e2): a frame about a cylinder axis that does not depend on the
+    face it came from, so that the angles of the faces of one hole compare"""
+    ax = np.asarray(ax, float) / (np.linalg.norm(ax) + 1e-12)
+    ax = ax * (1.0 if ax[int(np.argmax(np.abs(ax)))] > 0 else -1.0)
+    e1 = np.cross(ax, [1.0, 0, 0] if abs(ax[0]) < 0.9 else [0, 1.0, 0])
+    e1 /= np.linalg.norm(e1)
+    return ax, e1, np.cross(ax, e1)
+
+
+def _cyl_arc(cyl, u0, u1):
+    """[start, end] deg of a cylindrical face's angular range u0..u1 (its u parameters, radians) about the axis, in the
+    frame of _axis_frame (end - start = the face's span; start may be negative)"""
+    pos = cyl.Position()
+    X = np.array([pos.XDirection().X(), pos.XDirection().Y(), pos.XDirection().Z()])
+    Y = np.array([pos.YDirection().X(), pos.YDirection().Y(), pos.YDirection().Z()])
+    d = cyl.Axis().Direction()
+    _, e1, e2 = _axis_frame([d.X(), d.Y(), d.Z()])
+    u = np.linspace(float(u0), float(u1), max(int(abs(u1 - u0) / math.radians(5.0)) + 2, 3))
+    w = np.cos(u)[:, None] * X + np.sin(u)[:, None] * Y
+    th = np.degrees(np.unwrap(np.arctan2(w @ e2, w @ e1)))
+    return [round(float(th.min()), 3), round(float(th.max()), 3)]
+
+
+def _patch_arc(normals, ax):
+    """[start, end] deg that the facet normals of a cylinder patch go round its axis (the circle minus the largest
+    gap between them), in the frame of _axis_frame - as _cyl_arc for a B-rep face"""
+    _, e1, e2 = _axis_frame(ax)
+    th = np.sort(np.degrees(np.arctan2(normals @ e2, normals @ e1)))
+    gaps = np.diff(np.r_[th, th[0] + 360.0])
+    i = int(np.argmax(gaps))
+    a0, a1 = (th[0], th[-1]) if i == len(th) - 1 else (th[i + 1], th[i] + 360.0)
+    return [round(float(a0), 3), round(float(a1), 3)]
+
+
+def _mesh_hole(mesh, f, ax):
+    """the hole of a concave cylinder patch f (axis estimate ax): dict(axis, radius_mm, point, area_mm2, arc,
+    source='mesh'), or None when its vertices do not lie on one circle. The axis is refined to the direction all the
+    facet normals are perpendicular to (the edge directions behind ax can be a few degrees off, which spreads the
+    radii); the radius is measured at the vertices (they lie on the cylinder, the facet centres inside it)."""
+    n, a, C = mesh.face_normals[f], mesh.area_faces[f], mesh.triangles_center[f]
+    _, _, Vt = np.linalg.svd(n * np.sqrt(a)[:, None], full_matrices=False)
+    ax = Vt[-1] * (1.0 if Vt[-1] @ np.asarray(ax, float) >= 0 else -1.0)
+    _, u1, u2 = _axis_frame(ax)
+    m = np.stack([n @ u1, n @ u2], 1)
+    m /= np.linalg.norm(m, axis=1, keepdims=True) + 1e-12
+    A = np.zeros((2 * len(f), 3)); A[0::2, 0] = 1; A[1::2, 1] = 1; A[0::2, 2] = m[:, 0]; A[1::2, 2] = m[:, 1]
+    c1, c2 = np.linalg.lstsq(A, np.stack([C @ u1, C @ u2], 1).ravel(), rcond=None)[0][:2]
+    pt = c1 * u1 + c2 * u2 + float((C @ ax).mean()) * ax
+    q = mesh.vertices[np.unique(mesh.faces[f])] - pt
+    rr = np.linalg.norm(q - np.outer(q @ ax, ax), axis=1)
+    rv = float(rr.mean())
+    # one circle: the vertices of a hole lie on it; a patch of several arcs on parallel axes (the two ends of a slot)
+    # fits a circle that is none of them - no diameter to measure
+    if float(rr.std()) > max(0.05, 0.03 * rv):
+        return None
+    return dict(axis=ax.tolist(), radius_mm=rv, point=pt.tolist(), area_mm2=float(a.sum()), arc=_patch_arc(n, ax),
+                source="mesh")
+
+
 def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0, patches=None, holes=None):
     """Cylindrical patches of a tessellated mesh (holes and bosses), clustered by axis like _brep_cylinder_axes.
     Adjacent facets of a tessellated cylinder meet at a small angle along edges parallel to its axis, so the
@@ -750,8 +815,8 @@ def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0, patches=None, hole
     axis and spread around it (>= min_cover deg, so fillets do not count). A circle fit through the facet centres
     along their normals tells a hole (normals point to the axis) from a boss. Holes weigh x1.5 as for STEP input.
     patches: optional list that receives (axis, face ids, hole) of every accepted patch (issue map); holes: optional
-    list that receives every hole patch as dict(axis, radius_mm, point, area_mm2), the radius measured at the
-    patch's vertices (they lie on the cylinder, the facet centres inside it)."""
+    list that receives every hole patch whose vertices lie on one circle (_mesh_hole: refined axis, the radius at the
+    vertices - approximate for an STL, arc as _patch_arc)."""
     try:
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
@@ -812,11 +877,9 @@ def _mesh_cylinder_axes(mesh, max_step=50.0, min_cover=150.0, patches=None, hole
                 continue
             votes.append((ax, float(a[f].sum()) * (1.5 if hole else 1.0), hole))
             if hole and holes is not None:
-                c1, c2 = np.linalg.lstsq(A, np.stack([C[f] @ u1, C[f] @ u2], 1).ravel(), rcond=None)[0][:2]
-                pt = c1 * u1 + c2 * u2 + float((C[f] @ ax).mean()) * ax
-                q = mesh.vertices[np.unique(mesh.faces[f])] - pt
-                rv = float(np.linalg.norm(q - np.outer(q @ ax, ax), axis=1).mean())
-                holes.append(dict(axis=ax.tolist(), radius_mm=rv, point=pt.tolist(), area_mm2=float(a[f].sum())))
+                hh = _mesh_hole(mesh, f, ax)
+                if hh is not None:
+                    holes.append(hh)
             if patches is not None:
                 patches.append((ax, f, hole))
     if not votes:
@@ -1024,25 +1087,45 @@ def analyze(t, settings=None):
     return t.info
 
 
-def merge_holes(faces):
+HOLE_COVER_DEG = 270.0           # a hole goes round at least this far (merge_holes): no fillet, no slot end
+
+
+def merge_holes(faces, min_cover=HOLE_COVER_DEG):
     """the holes of a part from its concave cylinder faces (_brep_cylinder_axes / _mesh_cylinder_axes holes=): faces
-    on one axis line with one radius are one hole (a STEP hole is often two half faces). [dict(axis, radius_mm,
-    faces = cylinder faces merged, point = a point on the axis)], largest radius first."""
+    on one axis line with one radius are one hole (a STEP hole is often two half faces). A hole must go round
+    >= min_cover deg (the union of its faces' arcs, B-rep faces and mesh patches alike): an inside-corner fillet or
+    the end of a slot is concave too, but no hole to measure, and a STEP and its STL give the same holes.
+    [dict(axis, radius_mm, faces = cylinder faces merged, point = a point on the axis, source = 'brep' exact / 'mesh'
+    measured on the facets, cover_deg = how far its faces go round, None when not known)], largest radius first."""
     out = []
     for h in faces:
         ax, pt, r = np.asarray(h["axis"], float), np.asarray(h["point"], float), float(h["radius_mm"])
+        arc = h.get("arc")
         for o in out:
             d = pt - o["_pt"]
             if abs(o["_ax"] @ ax) > 0.9998 and abs(o["radius_mm"] - r) <= max(0.02, 0.01 * r) \
                     and np.linalg.norm(d - (d @ o["_ax"]) * o["_ax"]) <= max(0.1, 0.05 * r):
                 o["faces"] += 1
+                o["_arcs"].append(arc)
                 break
         else:
-            out.append(dict(_ax=ax, _pt=pt, axis=[round(float(x), 6) for x in ax], radius_mm=round(r, 4), faces=1,
-                            point=[round(float(x), 4) for x in pt]))
+            out.append(dict(_ax=ax, _pt=pt, _arcs=[arc], axis=[round(float(x), 6) for x in ax], radius_mm=round(r, 4),
+                            faces=1, point=[round(float(x), 4) for x in pt], source=str(h.get("source", "mesh"))))
+    keep = []
     for o in out:
         o.pop("_ax"); o.pop("_pt")
-    return sorted(out, key=lambda o: -o["radius_mm"])
+        arcs = o.pop("_arcs")
+        if any(a is None for a in arcs):              # no arc known (a face OCP could not measure): kept
+            o["cover_deg"] = None
+        else:
+            on = np.zeros(360, bool)                  # union of the arcs, 1 deg bins
+            for a0, a1 in arcs:
+                on[np.arange(int(math.floor(a0)), int(math.ceil(a1))) % 360] = True
+            o["cover_deg"] = int(on.sum())
+            if o["cover_deg"] < min_cover:
+                continue
+        keep.append(o)
+    return sorted(keep, key=lambda o: -o["radius_mm"])
 
 
 def classes_of(info):
