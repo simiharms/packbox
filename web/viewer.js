@@ -186,6 +186,7 @@ export class Viewer {
     this.frameMode = opt.frameMode || 'parts'; this.curView = 'iso'; this.anim = null;
     this.dirty = true; this.lastChange = 0; this.aoShown = false; this.composer = null;
     this.hoverObj = null; this.dragging = false;
+    this.tc = null; this.tcTick = null; this.clickGuard = null;   // a rotate gizmo, its frame hook, its click guard (web/rater.js Turner)
     this.ray = new THREE.Raycaster(); this.ndc = new THREE.Vector2();
     if (opt.axes !== false) this._axes();
     this._events();
@@ -240,6 +241,10 @@ export class Viewer {
     requestAnimationFrame(this._loop);
     if (!this.host.offsetParent) return;                 // hidden (closed popup, collapsed panel)
     let moving = this._stepAnim(now);
+    if (this.tc) {                                   // the rotate gizmo (web/rater.js): shown only with its part, our camera
+      this.tcTick?.();
+      if (this.tc.camera !== this.camera) { this.tc.camera = this.camera; this.dirty = true; }
+    }
     if (this.controls.update()) moving = true;
     if (this.onFrame && this.onFrame(now)) moving = true;   // part motion of the build room
     if (moving) { this.lastChange = now; this.dirty = true; }
@@ -701,6 +706,7 @@ export class Viewer {
     el.addEventListener('pointerup', (ev) => {
       if (!downAt || Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]) > 4) { downAt = null; return; }
       downAt = null;
+      if (this.clickGuard?.()) return;              // the press turned a part with the rotate gizmo (web/rater.js)
       if (ev.button === 0) this.opt.onClick?.(this.pick(ev), ev);
     });
     el.addEventListener('pointermove', (ev) => {
