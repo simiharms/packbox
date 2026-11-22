@@ -1,4 +1,7 @@
-# knapsack 5.0 — HP MJF 5600 build packer with a rule book
+# knapsack 6.0 — HP MJF 5600 build packer with a rule book
+
+*An internal tool for local use: the app runs on your own computer and listens on 127.0.0.1 only unless it is
+started with `--host` (see [Start](#start)).*
 
 *knapsack is the new name of packbox (same project; the GitHub repository is still `simiharms/packbox`, so a
 `git clone` creates a folder named `packbox` - the instructions below call the folder `knapsack`).*
@@ -28,10 +31,32 @@ rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and le
 **[LEARNING.md](LEARNING.md)**; the learning data platform for a data scientist and the collection server:
 **[docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)**.
 
-## What is new in 5.0
+## What is new in 6.0
 
-knapsack 5 is made to be handed to customers: easier to read and to correct by hand, and every run can teach the
-packer - without losing any tool of 4.0.
+* **Part reports for the shop floor.** *Part reports (PDF)* in the Result step's downloads, or `--report-parts` on the
+  command line: one section per part type with where each copy is in the build unit (top and front view with the
+  copies numbered, centre, X / Y / Z range, layers, which part axis lies along which build axis), the settings used,
+  the faces for special treatment judged per copy in its own orientation, the warnings that concern the part, and a
+  measurement sheet with the designed values (and their source: STEP B-rep or mesh) and empty boxes for the values
+  measured after printing. The same sheet comes as a CSV for a spreadsheet (*Measurement sheet (CSV)*).
+* **Turn a part to show a better orientation.** In the layout editor of the Result step, in the training box and in
+  the Label tab of the Learning view a part turns ±90° about X, Y or Z (buttons; keys T, Y, R), freely with the rings
+  of a rotate gizmo (G; snap 15°) or by laying a picked face on the plate (L), and back to its initial orientation. A
+  translucent ghost keeps the initial pose in view. The part popup has the same controls as a try (nothing stored).
+* **The issue bar follows the part.** The bar of the rating's factors - largest first, initial against now, with the
+  total and "better / worse by x" - updates while a ring is dragged (an estimate without the slow cross-section term)
+  and exactly on release, when the faces take their issue colours. *Save: this orientation is better* stores the turn
+  as an orientation label for learning; in the Result step a box under the buttons lets you leave out a part you
+  turned only to make it fit.
+* **One rating for every rotation (rule book 6.0).** The popup, the editor, the issue bars, the audit and the reports
+  rate an orientation with the same function, with one angle tolerance at every limit, so they cannot disagree at a
+  limit. A few orientations that sit exactly on a limit score differently from 5.0; learning records carry the rule
+  book version and now keep the part's face roles (record schema 4).
+
+## What was new in 5.0
+
+knapsack 5 made the packer easier to read and to correct by hand, and let every run teach it - without losing any
+tool of 4.0.
 
 * **Dark navy theme.** The whole app - page, panels, dialogs, 3D viewer and charts - opens in a dark navy theme; the
   theme button next to the status chip switches to the light theme of 4.0 (remembered by the browser). The part,
@@ -49,10 +74,7 @@ packer - without losing any tool of 4.0.
   does the level merge. The result panel, the layout editor and the PDF report list the nested parts with their host and
   the direction to take them out. Build step ▸ *Parts inside cavities* (on by default).
 * **Edit layout.** After packing and before exporting, move parts by hand in the Result step: click a part, move it
-  with the X / Y / Z arrow buttons or the keys, turn it ±90° about X, Y or Z, freely with the rings of a rotate
-  gizmo (snap 15°) or by laying a picked face on the plate, undo / redo, reset. A ghost shows the part's packed pose
-  and its issue bar compares the packed orientation with yours, factor by factor, while you turn it. Every move is
-  checked on the
+  with the X / Y / Z arrow buttons or the keys, turn it 90° about Z, undo / redo, reset. Every move is checked on the
   server like the final check (box clearances, gaps, detangling - also of parts locked together as a set); a part
   that breaks one turns red, hatched, with the reason, and export waits until the layout is valid and saved. The
   figures of the result panel follow every move, the exports and the PDF report (with its audit) use the edited
@@ -60,9 +82,7 @@ packer - without losing any tool of 4.0.
   an unsaved draft.
 * **Training box.** The same editor opens a logged build of the Learning view (Print feedback ▸ a build ▸ *Open as
   training box*): arrange it by hand, with the view tools of the result (views, Fit, X-ray, Section), and save it as
-  a learning example (your layout counts as better than the packed one; every part you turned beyond a Z spin also
-  becomes an orientation label). In the Label tab of the Learning view either orientation of a pair can be turned
-  the same way to show a better one: *Save: this orientation is better*.
+  a learning example (your layout counts as better than the packed one).
 * **Rate / flag a run.** Next to *Edit layout*, rate the run 1-5, flag what is wrong (bad orientation, bad packing
   density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other) and comment. It is
   stored at once as learning data on your computer. After a saved layout edit the dialog says that you rate the

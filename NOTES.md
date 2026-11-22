@@ -1,4 +1,4 @@
-# knapsack 5 — project notes
+# knapsack 6 — project notes
 
 Notes for the owner: what the viewer leaves out because it costs too much, decisions knapsack had to take where
 the guides or the brief leave room, known limits, and open questions. The day-to-day details of each part of the
@@ -6,6 +6,26 @@ program are in `docs/notes_ui.md`, `docs/notes_report.md` and `docs/notes_audit.
 and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding and fix `docs/REVIEW_v3.md` and
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
 changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
+
+## What v6 changed
+
+The owner's requests of 2026-11-22: a better packing algorithm; part reports for the shop floor (where each copy is
+in the build unit, the settings, the faces for special treatment, the warnings, room for the designed and the measured
+dimensions); better controls in the learning environment (turn a part to show a better orientation, with the issue bar
+following the part). knapsack stays an **internal tool for local use**: the order portal prototype (a separate branch,
+never part of knapsack) is dropped, and nothing in v6 is made for customers.
+
+* **Part reports** (`knapsack_report.write_part_report_pdf`, `write_measure_csv`): one section per part type; per copy
+  its centre, X / Y / Z range, layers, rotation and part axes, locked / relaxed / turned by hand, nesting and cage; the
+  faces for special treatment judged per copy orientation with the same function as the audit's U-FACE
+  (`knapsack_audit.face_checks`); the audit rows that name the copy; the measurement sheet. Details and limits:
+  `docs/notes_report.md`.
+* **Turning parts in the learning views** (`web/rater.js`, `web/editor.js`, `web/learn.js`, `web/training.js`): turns
+  about X / Y / Z, the rotate gizmo, lay a face on the plate, a ghost of the initial pose, and the live issue bar
+  (`GET /api/.../rate`, the rule book's `rate_orientation`). Saved turns are `orient_edit` labels. Details:
+  `docs/notes_ui.md`, `LEARNING.md`.
+* **Rule book 6.0**: one rating function for any rotation and one angle tolerance (`ANGLE_EPS`) at every limit, used by
+  the popup, the editor, the issue bars, the audit and both reports.
 
 ## What v5 changed
 

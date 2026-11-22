@@ -1,5 +1,5 @@
 """
-knapsack_rules - the rule book of knapsack 5: rule catalogue with sources, hierarchy and conflicts, part analysis,
+knapsack_rules - the rule book of knapsack 6: rule catalogue with sources, hierarchy and conflicts, part analysis,
 orientation penalty, face regions (cosmetic / text / datum faces) and process advice.
 
 Sources (HP and HP-partner documents only; HP56 page numbers are the PDF pages of the local file):

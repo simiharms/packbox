@@ -282,9 +282,7 @@ def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
     R = np.asarray(R, float)
     material = str(material).upper()
     # the limits compare like hp_penalty's faces term: through the rule book's _above / _below (one angle tolerance)
-    # where it has them, else the plain comparisons hp_penalty uses without one
-    above = getattr(pr, "_above", None) or (lambda a, lim: a >= lim)
-    below = getattr(pr, "_below", None) or (lambda a, lim: a < lim)
+    above, below = pr._above, pr._below
     for role, f in pr.face_role_regions(t):
         inf = pr.region_info(m, f)
         nb = R @ np.array(inf["normal"], float)
