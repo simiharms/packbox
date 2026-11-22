@@ -4,7 +4,9 @@ read back with pdftotext (every copy name, the centre coordinates of each copy, 
 PASS / WARN, a hole-diameter row, the measurement form), the measurement CSV, an edited layout (a move through
 knapsack_edit moves the printed coordinates), summary-only / empty / odd inputs without an ERROR section, the new
 report_rows keys and the audit's copies lists, the CLI flag, and the app's export (ok, 409 while the edit draft is
-invalid, dropped by a saved edit).
+invalid, dropped by a saved edit). Review cases: an inside fillet or a slot end is no hole (STEP and STL alike), the
+cage's contents get no close-gap warning, a copy turned out of its lock by hand is said to be, the CLI tries the part
+reports when the build report fails, the sheet of placements without bounds, the faces table per copy orientation.
 
     python -m unittest discover -s test -p "test_report.py"        (about a minute)
 """
@@ -278,6 +280,192 @@ class PartReportTest(unittest.TestCase):
         with open(out / "c_measure.csv") as f:
             rows = list(csv.DictReader(f))
         self.assertEqual({r_["copy"] for r_ in rows}, {"cube_1", "cube_2"})
+
+
+def boxes_job(tmp, parts, box):
+    """a FAST pack of simple parts [(name, mesh, qty)] in box: summary, placed, unplaced, templates (with the cage), s"""
+    s = pc.Settings.from_dict(dict(FAST, box=box))
+    ts = []
+    for name, mesh, qty in parts:
+        t = pc.Template(name=name, source=name + ".stl", mesh=mesh, qty=qty, uid=name)
+        pc.analyze(t)
+        ts.append(t)
+    summ, placed, unplaced = pc.pack(ts, s, Path(tmp) / name / "build", preview=False, formats=(), log=lambda m: None)
+    return summ, placed, unplaced, list(ts) + [p.template for p in placed if all(p.template is not t for t in ts)], s
+
+
+def section_of(txt, part):
+    """the text of one part's section, its pages up to the next part's (pdftotext without -layout)"""
+    m = re.search(r"PART (\d+) OF \d+\s+" + re.escape(part) + r"\n", txt)
+    assert m, f"no section of {part}"
+    j = txt.find(f"PART {int(m.group(1)) + 1} OF", m.end())
+    return txt[m.start():j if j > 0 else None]
+
+
+@unittest.skipIf(PDFTOTEXT is None, "pdftotext is not installed")
+class PartReportCasesTest(unittest.TestCase):
+    """findings of the review: fillets are no holes, the cage's gap, a copy turned by hand, the CLI with a failing
+    build report, the measurement sheet of placements without bounds, the faces table per orientation"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="knapsack_report_cases_"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_fillet_is_no_hole(self):
+        try:
+            import cadquery as cq
+        except ImportError:
+            self.skipTest("cadquery is not installed")
+        L = (cq.Workplane("XY").box(60, 40, 6, centered=(False, False, False))
+             .union(cq.Workplane("XY").box(6, 40, 50, centered=(False, False, False))))
+        L = L.edges("|Y").edges(cq.selectors.NearestToPointSelector((6, 20, 6))).fillet(3.0)     # inside corner
+        plate = (cq.Workplane("XY").box(80, 40, 8).faces(">Z").workplane().pushPoints([(-25, 0), (25, 0)]).hole(10)
+                 .faces(">Z").workplane().slot2D(20, 6).cutThruAll())                          # two holes, a slot
+        for name, shape, want in (("lbr", L, []), ("plate", plate, [10.0, 10.0])):
+            step = self.tmp / f"{name}.step"
+            cq.exporters.export(shape, str(step))
+            t = pc.load_file(str(step), qty=1)[0]
+            pc.analyze(t)
+            stl = self.tmp / f"{name}.stl"
+            t.mesh.export(str(stl))
+            m = pc.load_file(str(stl), qty=1)[0]
+            pc.analyze(m)
+            for tt, tol in ((t, 1e-3), (m, 0.05)):
+                got = sorted(2 * h["radius_mm"] for h in tt.info["_holes"])
+                self.assertEqual(len(got), len(want), (name, tt.source, tt.info["_holes"]))
+                self.assertTrue(all(abs(a - b) < tol for a, b in zip(got, want)), (name, got))
+            feats = [f["feature"] for f in kr.part_features(None, t, [])]
+            self.assertEqual(any(f.startswith("Hole diameter") for f in feats), bool(want), feats)
+
+    def test_cage_copies_no_close_gap_warning(self):
+        summ, placed, unplaced, tl, s = boxes_job(self.tmp, [
+            ("pin", trimesh.creation.cylinder(radius=2.0, height=14.0), 6), ("washer", trimesh.creation.box((8.0, 8.0, 2.0)), 5),
+            ("block", trimesh.creation.box((40.0, 30.0, 20.0)), 2)], (220.0, 180.0, 130.0))
+        caged = [p for p in placed if (p.template.info or {}).get("in_cage") and p.template.source != pc.CAGE_SRC]
+        if not caged:
+            self.skipTest("no small-parts cage in this pack")
+        txt = text_of(kr.write_part_report_pdf(summ, placed, unplaced, tl, s, self.tmp / "cage_parts.pdf"), layout=False)
+        flat = re.sub(r"\s+", " ", txt)
+        self.assertRegex(flat, r"small.parts cage")
+        for name in {p.template.name for p in caged}:
+            sec = re.sub(r"\s+", " ", section_of(txt, name))
+            self.assertNotIn("Check the powder between them", sec, name)      # packed at the cage gap by design
+            self.assertNotIn("below the required", sec, name)
+
+    def test_hand_turned_copy(self):
+        import knapsack_audit as ka
+        import knapsack_edit as ke
+        summ, placed, unplaced, tl, s = boxes_job(self.tmp, [
+            ("bar", trimesh.creation.box((160.0, 14.0, 8.0)), 2), ("plate", trimesh.creation.box((90.0, 60.0, 3.0)), 2),
+            ("block", trimesh.creation.box((40.0, 30.0, 20.0)), 1)], (300.0, 250.0, 150.0))
+        lay = ke.EditLayout(placed, unplaced, tl, s, summary=summ)
+        found = None
+        for p in placed:
+            for deg in (90, 270, 180):
+                mv = [dict(op="rotate", part=p.name, deg=deg)]
+                r = lay.validate(mv)
+                if r["ok"] and next(x for x in r["parts"] if x["name"] == p.name).get("out_of_lock"):
+                    found = mv
+                    break
+            if found:
+                break
+        if not found:
+            self.skipTest("no copy can be turned out of its lock in this layout")
+        name = found[0]["part"]
+        S, pl2, _ = lay.build(found, final=True)
+        S.pop("_trapped", None)
+        self.assertIn(name, S["manual_edits"]["spun_out_of_lock"])
+        rows = ka.audit(S, pl2, lay.unplaced, tl, s)
+        lock = [r for r in rows if r["rule"] == "ORI-lock" and name in (r.get("copies") or [])
+                and not r["part"].endswith(": stair")]
+        self.assertTrue(lock)
+        for r in lock:                                           # the user's turn, not the engine's relaxed search
+            self.assertIn("by hand", r["note"])
+            self.assertNotIn("fit in no locked orientation", r["note"])
+        self.assertEqual([r for r in rows if r["status"] in ("FAIL", "ERROR")], [])
+        txt = text_of(kr.write_part_report_pdf(S, pl2, lay.unplaced, tl, s, self.tmp / "turned_parts.pdf", audit=rows),
+                      layout=False)
+        sec = re.sub(r"\s+", " ", section_of(txt, name.rsplit("_", 1)[0]))
+        self.assertIn("turned by hand", sec)
+        self.assertNotIn("fitted in no orientation", sec)
+        self.assertEqual(len(re.findall(r"ORI-lock", sec)), 1, sec)       # one row for the copy, not two
+        # without the audit the report's own row says the same
+        txt2 = text_of(kr.write_part_report_pdf(S, pl2, lay.unplaced, tl, s, self.tmp / "turned2_parts.pdf", audit=[]),
+                       layout=False)
+        sec2 = re.sub(r"\s+", " ", section_of(txt2, name.rsplit("_", 1)[0]))
+        self.assertIn("by hand in the layout editor", sec2)
+        self.assertNotIn("fitted in no orientation", sec2)
+
+    def test_cli_tries_both_reports(self):
+        import os
+        from unittest import mock
+        import knapsack
+        stl = self.tmp / "cube.stl"
+        trimesh.creation.box((30.0, 20.0, 10.0)).export(str(stl))
+        out = self.tmp / "cli_fail"
+
+        def boom(*a, **k):
+            raise RuntimeError("simulated failure of the build report")
+        args = [f"{stl}:2", "--box", *map(str, BOX), "--run-time", "quick", "--optimizer", "off", "--compact", "off",
+                "--cross-section", "off", "--workers", "1", "--formats", "3mf", "--no-preview", "--quiet", "-o",
+                str(out / "c"), "--report-pdf", str(out / "c_report.pdf"), "--report-parts", str(out / "c_parts.pdf")]
+        import contextlib
+        import io
+        said = io.StringIO()
+        with mock.patch.object(kr, "write_report_pdf", boom), contextlib.redirect_stdout(said), \
+                mock.patch.dict(os.environ, {"KNAPSACK_LEARN_DIR": str(self.tmp / "learn")}):
+            rc = knapsack.main(args)
+        self.assertIn("the PDF report failed", said.getvalue())
+        self.assertEqual(rc, 3)                                  # one report failed: 3, and 3 wins over 2
+        self.assertFalse((out / "c_report.pdf").exists())
+        self.assertTrue((out / "c_parts.pdf").exists())           # the other one is written all the same
+        self.assertTrue((out / "c_measure.csv").exists())
+
+    def test_measure_rows_without_bounds_and_faces_per_orientation(self):
+        import copy
+        import knapsack_audit as ka
+        import knapsack_rules as rb
+        tmp = self.tmp / "spun"
+        summ, placed, unplaced, tl, s = pack(tmp)
+        br = [p for p in placed if p.template.name == "bracket"]
+        # the bracket copies tilted alike (one up direction) with other Z spins, by hand (t kept): the datum normal
+        # turns with the spin, so every copy has its own normal in the build
+        c, sn = np.cos(np.radians(20.0)), np.sin(np.radians(20.0))
+        Rx = np.array([[1.0, 0, 0], [0, c, -sn], [0, sn, c]])
+        qs = []
+        for k, p in enumerate(placed):
+            q = copy.copy(p)
+            if q.template.name == "bracket":
+                a = np.radians(90.0 * k)
+                Rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1.0]])
+                q.R = Rz @ Rx @ np.asarray(p.R, float)
+            q.lo = q.hi = None                                     # placements without bounds (built by hand)
+            qs.append(q)
+        rows = kr.measure_rows(summ, qs, unplaced, tl, s)
+        ext = [r for r in rows if r["feature"].startswith("Extent along")]
+        self.assertEqual(len(ext), 3 * len(placed))               # every copy's X / Y / Z extents
+        self.assertTrue(all(float(r["designed_mm"]) > 0 for r in ext))
+        self.assertTrue(all(r["note"].startswith("source: ") for r in rows))
+        hole = [r for r in rows if r["feature"].startswith("Hole diameter")]
+        self.assertTrue(hole and all("B-rep, exact" in r["note"] for r in hole))
+        txt = re.sub(r"\s+", " ", text_of(kr.write_part_report_pdf(summ, qs, unplaced, tl, s, tmp / "spun_parts.pdf",
+                                                                   audit=[]), layout=False))
+        self.assertNotIn("could not be completed", txt)
+        lim = rb.stair_limits(s.material, s.print_profile)
+        t = br[0].template
+        normals = set()
+        for q in qs:
+            if q.template is t:                                  # each copy's own normal is on the page
+                n = ", ".join(f"{0.0 if abs(x) < 0.005 else x:.2f}"
+                              for x in ka.face_checks(t, q.R, s.material, lim)[0]["normal_build"])
+                self.assertIn("[" + n, txt)
+                normals.add(n)
+        self.assertEqual(len(normals), len(br))
+        self.assertIn("turned about Z", txt)                     # the pictures say which copy they show
 
 
 SETTINGS = dict(run_time="quick", optimize=False, compact=False, cross_section=False, attempts=1, workers=1,
