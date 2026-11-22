@@ -254,6 +254,23 @@ def issue_consistency(t, R, prio, im=None, terms=None):
     return out
 
 
+def hand_turned(summary):
+    """the copies of a layout edited by hand that the USER turned out of the orientation lock, as a test on the copy
+    name (for a copy already known to be out of the lock): summary.manual_edits.spun_out_of_lock (this edit), or -
+    when the engine records each relaxed copy's turn (relaxed_search.turns) - a copy it never relaxed (turned in an
+    earlier edit). None when the layout was not edited."""
+    me = summary.get("manual_edits") if isinstance(summary, dict) else None
+    try:
+        if not isinstance(me, dict) or int(me.get("n_moves") or 0) <= 0:
+            return None
+    except (TypeError, ValueError):
+        return None
+    spun = {str(x) for x in (me.get("spun_out_of_lock") or []) if isinstance(x, str)}
+    rs = summary.get("relaxed_search")
+    turns = rs.get("turns") if isinstance(rs, dict) and isinstance(rs.get("turns"), dict) else None
+    return lambda name: str(name) in spun or (turns is not None and str(name) not in turns)
+
+
 def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
     """U-FACE for part t in orientation R: one dict per face-role region (knapsack_rules.face_role_regions) with role,
     faces, area_mm2, normal (part frame), normal_build (R @ normal), target ('down', 'up' for debossed text), tilt_deg
@@ -264,6 +281,10 @@ def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
     m = t.mesh
     R = np.asarray(R, float)
     material = str(material).upper()
+    # the limits compare like hp_penalty's faces term: through the rule book's _above / _below (one angle tolerance)
+    # where it has them, else the plain comparisons hp_penalty uses without one
+    above = getattr(pr, "_above", None) or (lambda a, lim: a >= lim)
+    below = getattr(pr, "_below", None) or (lambda a, lim: a < lim)
     for role, f in pr.face_role_regions(t):
         inf = pr.region_info(m, f)
         nb = R @ np.array(inf["normal"], float)
@@ -273,8 +294,8 @@ def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
         a = m.area_faces[f]
         nz = m.face_normals[f] @ R[2]
         wrong = float((a * ((1 - nz) / 2 if up else (1 + nz) / 2)).sum() / a.sum())
-        facing = tilt < 60.0
-        band = 0.05 <= tilt < th
+        facing = bool(below(tilt, 60.0))
+        band = bool(above(tilt, 0.05) and below(tilt, th))
         ok = facing and not band
         want = "up" if up else "down"
         if not facing:
@@ -285,7 +306,7 @@ def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
                       f"layer steps; lay it flat or tilt it >= {th:g} deg")
         else:
             reason = f"faces {want}" + (" (flat)" if tilt < 0.05 else f", tilted {tilt:.1f} deg (outside the stepping band)")
-        if material == "PA12W" and not up and tilt < th:
+        if material == "PA12W" and not up and below(tilt, th):
             ok, reason = False, f"PA12W: a down-facing face must be tilted >= {th:g} deg (K23), it is {tilt:.1f} deg"
         out.append(dict(role=role, faces=inf["faces"], area_mm2=inf["area_mm2"], normal=inf["normal"],
                         normal_build=[round(float(x), 4) for x in nb], target=want, tilt_deg=round(float(tilt), 2),
@@ -1369,7 +1390,8 @@ class _Audit:
         locked candidate, or when a locked orientation fits the final layout while the copy and every copy placed
         before it are still where they were at its turn (the room was there then). Otherwise a relaxed copy for
         which a locked orientation fits the final layout is named in the WARN (room that opened after its turn).
-        Engine bookkeeping:
+        A copy the user turned out of the lock in the layout editor (hand_turned) is not the engine's choice: its
+        own WARN says so, and the relaxed-orientation checks judge the engine's copies. Engine bookkeeping:
         every copy's penalty <= t.pen_lock, pen_lock >= the best penalty + orient_tol(q). Then the owner's question
         'did you really avoid stair-stepping?': the O-STAIR share of the chosen orientation vs. the best one, per part
         and over the build (rule-book terms recomputed on the final R)."""
@@ -1385,6 +1407,7 @@ class _Audit:
         left_n = rs.get("locked_unplaced") if isinstance(rs, dict) and isinstance(rs.get("locked_unplaced"), dict) else None
         # ... and per relaxed copy its turn (None: an engine that does not record it)
         turns = rs.get("turns") if isinstance(rs, dict) and isinstance(rs.get("turns"), dict) else None
+        by_hand = hand_turned(self.summ)
         n_all = a_chosen = a_best = 0.0
         for ks in by_t.values():
             t = self.placed[ks[0]].template
@@ -1405,13 +1428,13 @@ class _Audit:
             relaxed = t.name in self.relaxed
             pen, orients = getattr(t, "penalty", None), list(getattr(t, "orients", None) or [])
             lock = float(getattr(t, "pen_lock", float("inf")))
-            Rbest, above, above_k = None, [], []
+            Rbest, above, above_k, hand = None, [], [], []
             if pen is None or not len(pen) or len(orients) != len(pen):
                 self.add("ORI-lock", label, "INFO", "no orientation list", "-", "the engine keeps no penalties for this part")
             else:
                 pen = np.asarray(pen, float)
                 Rbest = np.asarray(orients[int(np.argmin(pen))], float)
-                foreign = []
+                foreign = []                 # a row about some of the copies names just those (copies=)
                 for k in ks:
                     oi = int(getattr(self.placed[k], "orient_index", -1))
                     if not 0 <= oi < len(pen) or np.abs(np.asarray(orients[oi], float) - self.geo[k]["R"]).max() > 1e-6:
@@ -1421,7 +1444,8 @@ class _Audit:
                         above_k.append(k)
                 if foreign:
                     self.add("ORI-lock", label, "FAIL", f"{len(foreign)} copies whose R is not orients[orient_index]",
-                             "R = the engine's orientation of the copy", "engine bookkeeping: " + ", ".join(foreign[:4]))
+                             "R = the engine's orientation of the copy", "engine bookkeeping: " + ", ".join(foreign[:4]),
+                             copies=foreign)
                 if not np.isfinite(lock):
                     self.add("ORI-lock", label, "FAIL", "pen_lock not set", f"best + {tol:.2f}",
                              "engine bookkeeping: an auto-oriented part without the quality filter's limit")
@@ -1431,11 +1455,25 @@ class _Audit:
                                  f"pen_lock >= best + {tol:.2f} (quality {q:.2f})",
                                  "engine bookkeeping: the lock is tighter than the quality filter (best orientation missing)")
                     val = f"{len(ks) - len(above)} of {len(ks)} copies within the lock {lock:.3f} (best {pen.min():.3f} + {tol:.2f})"
+                    # turned out of the lock by hand in the layout editor: the user's choice, said as such
+                    if by_hand is not None:
+                        hand = [(nm, d, k) for (nm, d), k in zip(above, above_k) if by_hand(nm)]
+                    if hand:
+                        val += f"; {len(hand)} turned out of it by hand"
+                        self.add("ORI-lock", label, "WARN", val, "every copy <= pen_lock",
+                                 "layout edited by hand (summary.manual_edits): the user turned "
+                                 + ", ".join(f"{nm} (penalty {lock + d:.2f}, +{d:.2f} over the lock)" for nm, d, _ in hand[:4])
+                                 + " out of the orientation lock - not the engine's choice; each counts as a relaxed copy, "
+                                   "an L1 unit of J", copies=self.names([k for _, _, k in hand]))
+                        hk = {k for _, _, k in hand}
+                        above = [a for a, k in zip(above, above_k) if k not in hk]
+                        above_k = [k for k in above_k if k not in hk]
                     if not above:
-                        self.add("ORI-lock", label, "PASS", val, "every copy <= pen_lock",
-                                 "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
-                                 ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5 else
-                                  f"quality {q:.2f} < 0.5: the filter allows worse orientations for the packing"))
+                        if not hand:                    # else every copy out of the lock is the user's (the row above)
+                            self.add("ORI-lock", label, "PASS", val, "every copy <= pen_lock",
+                                     "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
+                                     ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5
+                                      else f"quality {q:.2f} < 0.5: the filter allows worse orientations for the packing"))
                     elif relaxed and relax_on:
                         # strict D5 (knapsack's reading of the orientation lock): a copy takes a relaxed
                         # orientation only as the fallback of its own turn, when it fits in no locked orientation then. Not a count: a relaxed search places in its own
@@ -1462,7 +1500,7 @@ class _Audit:
                                            "the copy nor any copy placed before it moved since its turn")
                         if bad:
                             self.add("ORI-lock", label, "FAIL", val, exp, "strict D5: a relaxed orientation only for a copy "
-                                     "that fits in no locked one at its turn - " + "; ".join(bad[:4]))
+                                     "that fits in no locked one at its turn - " + "; ".join(bad[:4]), copies=self.names(above_k))
                         else:
                             self.add("ORI-lock", label, "WARN", val, exp,
                                      "relaxed_orientation: copies that fit in no locked orientation at their turn (L0 before "
@@ -1473,12 +1511,14 @@ class _Audit:
                                         "after the copy's turn (compaction, level merge, cross-section)" if room else
                                         "; no locked orientation of these copies fits the final layout")
                                      + (f"; more relaxed copies than the {nl} the locked search left over (the relaxed "
-                                        "search places in its own order)" if nl is not None and len(above) > nl else ""))
+                                        "search places in its own order)" if nl is not None and len(above) > nl else ""),
+                                     copies=self.names(above_k))
                     else:
                         self.add("ORI-lock", label, "FAIL", val + f"; {len(above)} above, up to +{max(d for _, d in above):.2f}",
                                  "every copy <= pen_lock unless the part is relaxed",
                                  ("relax_orientation is off" if relaxed else "the part is not listed in relaxed_orientation")
-                                 + ": the orientation lock is broken (" + ", ".join(n for n, _ in above[:4]) + ")")
+                                 + ": the orientation lock is broken (" + ", ".join(n for n, _ in above[:4]) + ")",
+                                 copies=self.names(above_k))
             # ---- stair-stepping of the chosen vs. the best orientation (spin-invariant: one value per Z direction)
             Rs, _, cterms = self.candidates(t, prio)
             if Rbest is None:
@@ -1497,7 +1537,8 @@ class _Audit:
             note = (f"least stair-stepping of any candidate {100 * smin:.1f} %: the best orientation trades it against other "
                     f"rules" if smin < sb - STAIR_SLACK else "")
             if not ok:
-                why = "relaxed orientation" if relaxed and above else f"within the quality tolerance {tol:.2f} (quality {q:.2f})"
+                why = ("relaxed orientation" if relaxed and above else "turned out of the lock by hand" if hand else
+                       f"within the quality tolerance {tol:.2f} (quality {q:.2f})")
                 note = why + ("; " + note if note else "")
             self.add("ORI-lock", label + ": stair", "PASS" if ok else "WARN",
                      f"stair-stepping {100 * float(np.mean(sc)):.1f} % of the surface (worst copy {100 * max(sc):.1f} %)",
@@ -1617,8 +1658,12 @@ class _Audit:
         if not inb:
             self.add("P-EDGE", "-", "PASS", f"no part within {band:g} mm of a side wall", f">= {band:g} mm (soft band, K15)", "")
         elif sens or self.material == "PA12S":
+            # the WARN judges the critical / dense copies (PA12S: every copy in the band); the INFO every copy in it
+            pa12s = self.material == "PA12S"
             self.add("P-EDGE", "-", "WARN", f"{len(inb)} part(s) in the {self.s.wall_xy:g}-{band:g} mm band: {names}",
-                     f">= {band:g} mm for " + ("PA12S (HP56 p39 lava)" if self.material == "PA12S" else "critical / dense parts"), "K15")
+                     f">= {band:g} mm for " + ("PA12S (HP56 p39 lava)" if pa12s else "critical / dense parts"),
+                     "K15" + ("" if pa12s else ": critical / dense " + ", ".join(self.names([k for k, _ in sens[:6]]))),
+                     copies=self.names([k for k, _ in (inb if pa12s else sens)]))
         else:
             self.add("P-EDGE", "-", "INFO", f"{len(inb)} part(s) in the {self.s.wall_xy:g}-{band:g} mm band: {names}",
                      f">= {band:g} mm (soft cost)", "K15: 10 mm hard, the band to 15 mm is a soft cost")
