@@ -1,7 +1,7 @@
 # knapsack testbench 5
 
 The testbench packs test jobs with the real engine and audits every finished layout against the rule book
-(`knapsack_rules`, rule book 5.0: HP documents and HP partners only, and the owner's requirements), one or more result
+(`knapsack_rules`, rule book 6.0: HP documents and HP partners only, and the owner's requirements), one or more result
 rows per rule id - every rule 1:1, **isolated** (one part per job, and scenarios that exercise one rule) and
 **holistic** (many parts per job). It answers two questions of the owner (requirement 2, 2026-10-17): **where does the
 code break** (FAIL / ERROR) and **where are the guides ambiguous** (AMBIG, with the conflict id K* of

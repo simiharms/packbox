@@ -36,7 +36,9 @@ from scipy.spatial.transform import Rotation as Rot
 
 from knapsack_geom import surface_samples, voxelize_solid, area_profile
 
-RULEBOOK_VERSION = "5.0"
+RULEBOOK_VERSION = "6.0"         # 6.0: one angle tolerance (ANGLE_EPS) for every limit and O-XSEC off the round
+#                                  heights (XSEC_OFFSET) - the same orientation scores slightly apart from 5.0; learning
+#                                  records and models keep the version that scored them
 SOURCES = {
     "HP56": "HP Jet Fusion 5600 Series - Process recommendations for part quality (Technical Newsletter, Ed. 3, Aug 2026)",
     "HP17": "HP Multi Jet Fusion printing tips and tricks (2017), hosted by Cimquest / Endeavor 3D (excerpts)",
