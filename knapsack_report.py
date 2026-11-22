@@ -496,7 +496,8 @@ class _Cfg:
     """build settings from a Settings object, a dict or summary['settings'] (in that order)"""
 
     def __init__(self, settings, summary):
-        d = dict(_d(summary, "settings", default={}) or {})
+        st = _d(summary, "settings", default={})
+        d = dict(st) if isinstance(st, dict) else {}        # a malformed summary['settings'] is no settings
         if isinstance(settings, dict):
             d.update(settings)
             settings = None
@@ -3153,7 +3154,9 @@ def _section_position(doc, job, e, views):
     t, cps, ci = e["t"], e["cps"], e["ci"]
     p = doc.cur
     p.h2("Position in the build", "this part's copies in colour with their numbers, the other parts grey")
-    if not views:
+    if not cps:
+        p.note_box("No copy of this part was placed: it is not in this build.", "FAIL")
+    elif not views:
         p.note_box("The views could not be rendered.", "INFO")
     else:
         idx = {id(q): k for k, q in enumerate(job.placed)}
@@ -3289,6 +3292,10 @@ def _section_faces(doc, job, e):
         regs = []
     hc = bool(r.get("holes_critical")) and any(c.get("holes") for c in (t.info or {}).get("_cyl") or [])
     lax = r.get("load_axis")
+    if (regs or hc or lax) and not cps:
+        p.para(MX, p.y + 2.6, CW, "No copy of this part was placed: there is no orientation to judge.", 7.6, color=INK)
+        p.y += 6.0
+        return
     if not regs and not hc and not lax:
         p.para(MX, p.y + 2.6, CW, "No faces marked for special treatment.", 7.6, color=INK)
         p.y += 6.0
