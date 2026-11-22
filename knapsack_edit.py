@@ -75,6 +75,12 @@ ROT_AX = {ax: {d: np.round(Rot.from_euler(ax, d, degrees=True).as_matrix()) for 
 ROT_AX["z"] = ROT_Z
 ORIENT_TOP = 6                      # explain rows per side in validate's orientation rows ...
 ORIENT_MIN = 0.004                  # ... that cost at least this (as the part popup's bars)
+EDIT_ORIENTS = 32                   # orientations the editor adds to a template beyond the engine's list: the least
+#                                     recently used one is reused (its index stays, its caches go) - free turns and
+#                                     drags do not grow the job's lists without bound
+# the kernel caches of an orientation index (knapsack_core: kernel, column map, line maps, area, dilated, coarse,
+# pair, room) - dropped when the editor reuses the index for another rotation
+_KERNEL_KEYS = ("col", "lm", "area", "d", "c", "pair")
 
 
 def _inside_fn():
@@ -282,17 +288,25 @@ class EditLayout:
         self.trust_base = kind == "result" and self.nest_on and isinstance(self.summary0.get("nesting"), list)
 
     # ------------------------------------------------------------------ poses
-    def _orient_index(self, t, R, oi0):
+    def _orient_index(self, t, R, oi0, keep=()):
         """the index of rotation R in t.orients (the packed copy's own first); a new one (a turn the packer did not
-        list) is appended with its penalty and terms - O-XSEC only depends on the z row, so a Z turn keeps the packed
-        orientation's (as Packer._add_spins), a turn about X / Y or an orient computes its own; the engine's lists keep
-        their indices"""
+        list) gets its penalty and terms - O-XSEC only depends on the z row, so a Z turn keeps the packed
+        orientation's (as Packer._add_spins), a turn about X / Y or an orient computes its own. The engine's lists keep
+        their indices; the editor's own (beyond them) are at most EDIT_ORIENTS per template: past that the least
+        recently used one that no pose in use holds (keep: the indices of t this pose took already; the last
+        validation's; a saved layout's: _pin) takes the new rotation (_reuse)"""
         if t.orients is not None and oi0 < len(t.orients) and np.abs(np.asarray(t.orients[oi0]) - R).max() < 1e-6:
             return oi0
+        slots = getattr(t, "_edit_slots", None)
+        if slots is None:                                # first sight: the engine's list ends here
+            slots = t._edit_slots = OrderedDict()
+            t._edit_n0, t._edit_pins = len(t.orients or []), set()
         if t.orients:
             d = np.abs(np.asarray(t.orients, float) - R).max(axis=(1, 2))
             j = int(np.argmin(d))
             if d[j] < 1e-6:
+                if j in slots:
+                    slots.move_to_end(j)
                 return j
         mode = (t.rules or {}).get("orientation", "auto")
         base_terms = (t.terms[oi0] if t.terms and oi0 < len(t.terms) else None) or {}
@@ -307,6 +321,15 @@ class EditLayout:
                 pen, tm = pc.hp_penalty(t, R, prio, with_xsec=True)
         else:
             pen, tm = 0.0, None
+        if len(slots) >= EDIT_ORIENTS:
+            last = zip(self.base, self._last[3]) if self._last is not None else ()
+            busy = set(keep) | t._edit_pins | {int(i) for b, i in last if b["t"] is t}
+            j = next((i for i in slots if i not in busy), None)
+            if j is not None:
+                del slots[j]
+                self._reuse(t, j, R, pen, tm)
+                slots[j] = None
+                return j
         if t.orients is None:
             t.orients, t.penalty, t.terms = [], np.zeros(0), []
         t.orients.append(np.asarray(R, float).copy())
@@ -314,7 +337,29 @@ class EditLayout:
         if t.terms is None:
             t.terms = [None] * (len(t.orients) - 1)
         t.terms.append(tm)
+        slots[len(t.orients) - 1] = None
         return len(t.orients) - 1
+
+    @staticmethod
+    def _reuse(t, j, R, pen, tm):
+        """editor orientation j of t to rotation R: its penalty and terms, and none of its caches of the old one
+        (extents, profile, kernels; a profile keyed by the z row stays - it is the row's)"""
+        t.orients[j] = np.asarray(R, float).copy()
+        t.penalty[j] = pen
+        t.terms[j] = tm
+        t.ext.pop(j, None)
+        t.profiles.pop(j, None)
+        for k in list(t.kernels):
+            if (not isinstance(k, tuple) and k == j) or (isinstance(k, tuple) and len(k) > 1 and (
+                    (k[0] in _KERNEL_KEYS and k[1] == j) or (k[0] == "room" and k[-1] == j))):
+                del t.kernels[k]
+
+    def _pin(self, placed):
+        """the orientations of saved placements (the job's result, its exports) are never reused"""
+        for p in placed:
+            t = p.template
+            if getattr(t, "_edit_slots", None) is not None and p.orient_index >= t._edit_n0:
+                t._edit_pins.add(int(p.orient_index))
 
     def _ext(self, t, oi):
         return pc.orient_ext(t, oi)
@@ -425,7 +470,8 @@ class EditLayout:
             if np.abs(R[j] - e["R"]).max() < 1e-9 or self.units[self.unit_of[e["name"]]]["cage"]:
                 OI.append(e["oi"])
             else:
-                oi = self._orient_index(e["t"], R[j], e["oi"])
+                keep = [OI[i] for i in range(j) if self.base[i]["t"] is e["t"]]   # its copies' indices so far
+                oi = self._orient_index(e["t"], R[j], e["oi"], keep=keep)
                 self._ensure_kernel(e["t"], oi)
                 OI.append(oi)
         return R, T, OI, shift, turn
@@ -1137,6 +1183,8 @@ class EditLayout:
                 except Exception as ex:                       # never break a save; the validation above judged it
                     out["nesting_error"] = f"{type(ex).__name__}: {ex}"
             out["manual_edits"] = self.edits_record(mv, shift, turn, vres)
+            if final:                                         # the job's result from now on: its orientations stay
+                self._pin(placed + view)
             return out, placed, view
 
     def edits_record(self, moves, shift, turn, vres):
@@ -1244,10 +1292,44 @@ def record_part(rec, name):
     return None, None
 
 
+def record_rules(rules, n_faces):
+    """the rules of a logged part as its Template takes them: the record's (schema 4: with the face roles), a face
+    role kept only when it is one of the rule book's with a finite point and normal, its region limits clipped as the
+    app clips them and its face ids inside the mesh - a record merged from elsewhere cannot break a rating"""
+    rules = rules if isinstance(rules, dict) else {}
+    r = {k: v for k, v in rules.items() if k != "faces"}
+    faces = []
+    for f in rules["faces"] if isinstance(rules.get("faces"), list) else []:
+        if not isinstance(f, dict) or f.get("role") not in pr.FACE_ROLES:
+            continue
+        try:
+            pt = np.asarray(f.get("point"), float).ravel()
+            nv = np.asarray(f.get("normal") if f.get("normal") is not None else [0.0, 0.0, -1.0], float).ravel()
+            cr = float(np.clip(float(f.get("crease_deg") or 25.0), 1.0, 89.0))
+            dr = float(np.clip(float(f.get("drift_deg") or 70.0), 5.0, 180.0))
+        except (TypeError, ValueError):
+            continue
+        if pt.shape != (3,) or nv.shape != (3,) or not (np.isfinite(pt).all() and np.isfinite(nv).all()):
+            continue
+        e = dict(role=f["role"], point=pt.tolist(), normal=nv.tolist(), crease_deg=cr, drift_deg=dr)
+        ids = f.get("face_ids")
+        if isinstance(ids, list) and ids:
+            ids = [i for i in ids[:n_faces] if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < n_faces]
+            if ids:
+                e["face_ids"] = ids
+        faces.append(e)
+        if len(faces) >= 12:                              # as many as the part popup gives
+            break
+    if faces:
+        r["faces"] = faces
+    return r
+
+
 def record_template(store, part, settings, k=0):
     """the Template of a logged part, the one shared by the training box, /api/learn/rate and the orientation labels
     (knapsack_learn.label_orient_edit): the stored mesh (its face order is the one of /api/learn/part.glb and of the
-    issue mask), the record's rules (a record keeps no face roles), the analysis (once per mesh in this process), the
+    issue mask, and of the face ids of the face roles), the record's rules (record_rules; schema 4 keeps the face
+    roles, older records lost them - knapsack_learn.faces_lost), the analysis (once per mesh in this process), the
     candidates as its orientation list - rescored here with the rule book (O-XSEC included): the logged penalties are
     the packer's on the original file (a STEP part's holes come from its B-rep, a stored mesh's from its facets), so
     a rating of the stored mesh never mixes with them - and the lock (the best candidate the quality filter kept +
@@ -1259,7 +1341,8 @@ def record_template(store, part, settings, k=0):
     mesh = trimesh.load(str(f), file_type="stl", force="mesh")
     cands = [c for c in part.get("candidates") or [] if isinstance(c, dict) and c.get("R") is not None]
     t = pc.Template(name=str(part.get("name") or f"part{k}"), source=str(part.get("name") or ""), mesh=mesh,
-                    qty=int(part.get("qty") or len(part.get("copies") or []) or 1), rules=dict(part.get("rules") or {}),
+                    qty=int(part.get("qty") or len(part.get("copies") or []) or 1),
+                    rules=record_rules(part.get("rules"), len(mesh.faces)),
                     uid=str(part.get("key") or part.get("name")))
     _info_of(t, settings, part.get("mesh"))
     t.info["color"] = pc.PALETTE[k % len(pc.PALETTE)]
@@ -1324,11 +1407,11 @@ def record_template_cached(store, job_id, name):
 def training_layout(store, job_id):
     """an EditLayout of a logged learning job (knapsack_learn.Store record) for the training box: the stored part
     meshes in the logged orientations and positions (schema 3: R and t of every copy; older records: the candidate's
-    R and the bounding box's corner), the job's settings (the clearances a record does not keep: the defaults, lowered
-    to what the logged layout keeps), the candidates rescored with the rule book on the stored mesh and the lock (best
-    + the quality filter's tolerance; record_template), and a context from the record (reference area of its
-    fused-area figures, scarcity from its height term). Parts in the small-parts cage are not logged, so the box shows
-    the other parts."""
+    R and the bounding box's corner), the job's settings (schema 4 keeps the clearances; older records: the defaults;
+    either lowered to what the logged layout keeps), the candidates rescored with the rule book on the stored mesh and
+    the lock (best + the quality filter's tolerance; record_template), and a context from the record (reference area
+    of its fused-area figures, scarcity from its height term). Parts in the small-parts cage are not logged, so the
+    box shows the other parts."""
     rec = store.job(job_id)
     if rec is None:
         raise LookupError("unknown job")
@@ -1371,7 +1454,7 @@ def training_layout(store, job_id):
         templates.append(t)
     if not placed:
         raise LookupError("this job has no placed copies to arrange (a parts-only record)")
-    # clearances a record does not keep: the defaults, lowered to what the logged layout keeps
+    # the clearances (schema 4: the job's; older records: the defaults), lowered to what the logged layout keeps
     lo = np.min([p.lo for p in placed], axis=0); hi = np.max([p.hi for p in placed], axis=0)
     box = np.asarray(s.box, float)
     s.wall_xy = float(max(0.0, min(s.wall_xy, lo[0] - pc.TESS_TOL, lo[1] - pc.TESS_TOL, box[0] - hi[0] - pc.TESS_TOL,

@@ -338,6 +338,43 @@ class EditTest(unittest.TestCase):
         o = self.part(r, "ell_1")["orient"]
         self.assertLess(o["pen"], o["pen_packed"])
 
+    def test_editor_orientations_are_capped(self):
+        """free orientations (snap off, drags, lay-flat) do not grow the job's lists without bound: past EDIT_ORIENTS
+        new rotations of a template the least recently used editor orientation takes the new one - its penalty,
+        terms, extents and kernels then are the new rotation's - and the orientations of a saved layout stay"""
+        lay = self.lay()
+        j = lay.index["solid_1"]
+        t = lay.base[j]["t"]
+        rng = np.random.default_rng(3)
+        rots = [np.round(Rot.from_rotvec(rng.normal(size=3)).as_matrix(), 6) for _ in range(ke.EDIT_ORIENTS + 10)]
+        orient = lambda R: [dict(op="orient", part="solid_1", R=R.tolist())]
+        lay.validate(orient(rots[0]))
+        _, placed, _ = lay.build(orient(rots[0]), final=True)              # saved: the job's result
+        j0 = next(p.orient_index for p in placed if p.name == "solid_1")
+        R0 = np.array(t.orients[j0])
+        for R in rots[1:-1]:
+            lay.validate(orient(R), summary=False)
+        n0 = t._edit_n0
+        self.assertEqual(len(t.orients), n0 + ke.EDIT_ORIENTS)
+        np.testing.assert_allclose(t.orients[j0], R0)                       # a saved orientation is never reused
+        busy = t._edit_pins | {int(i) for b, i in zip(lay.base, lay._last[3]) if b["t"] is t}
+        lru = next(i for i in t._edit_slots if i not in busy)
+        old = (t.kernels.get(lru), t.kernels.get(("col", lru)), t.ext.get(lru))
+        r = lay.validate(orient(rots[-1]))
+        oi = lay._last[3][j]
+        self.assertEqual((oi, len(t.orients)), (lru, n0 + ke.EDIT_ORIENTS))
+        np.testing.assert_allclose(t.orients[oi], lay._last[1][j], atol=1e-12)
+        prio = pc.part_weights(t, self.s)
+        pen, tm = pc.hp_penalty(t, t.orients[oi], prio, with_xsec=True)
+        self.assertAlmostEqual(float(t.penalty[oi]), pen, places=6)
+        self.assertEqual(t.terms[oi], tm)
+        V = np.asarray(t.mesh.convex_hull.vertices, float) @ np.asarray(t.orients[oi]).T
+        np.testing.assert_allclose(pc.orient_ext(t, oi)[0], V.min(0), atol=1e-9)
+        if old[1] is not None:                                              # the kernels built again for the new R
+            self.assertIsNot(t.kernels.get(("col", oi)), old[1])
+            self.assertIsNot(t.kernels.get(oi), old[0])
+        self.assertAlmostEqual(self.part(r, "solid_1")["orient"]["pen"], pen, places=3)
+
     def test_rounded_rotations_score_the_same(self):
         """the rule book's thresholds take a rotation rounded to 6 decimals (a learning record, a move) or float32 as
         the exact one: the packer's candidates score the same (stair limits, flat faces, O-XSEC)"""
@@ -630,6 +667,77 @@ class TrainingBoxTest(unittest.TestCase):
 
     def part_of(self, res, name):
         return next(p for p in res["parts"] if p["name"] == name)
+
+    def test_logged_face_roles_rate_as_the_job(self):
+        """schema 4: the record keeps the part's face roles and the settings the analysis and the clearances read, so
+        the stored mesh rated again (orientation labels, training box) scores the face role as the job did; an older
+        record that lost them, or a label whose L1 terms differ from what the user saw, teaches nothing"""
+        import copy as copy_
+        import knapsack_learn as kl
+        import knapsack_rules as pr
+        tmp = Path(tempfile.mkdtemp(prefix="knapsack_faces_"))
+        try:
+            st = kl.Store(tmp / "learn")
+            bar = trimesh.creation.box((120.0, 12.0, 8.0))
+            top = np.flatnonzero(bar.face_normals @ np.array([0.0, 0.0, 1.0]) > 0.95)
+            role = dict(role="cosmetic", point=bar.triangles_center[top[0]].tolist(), normal=[0.0, 0.0, 1.0],
+                        crease_deg=25.0, drift_deg=70.0, face_ids=top.tolist())
+            ts = [pc.Template(name="bar", source="bar.stl", mesh=bar, qty=1, uid="bar", rules=dict(faces=[role])),
+                  pc.Template(name="block", source="block.stl", mesh=trimesh.creation.box((40.0, 30.0, 20.0)), qty=2,
+                              uid="block")]
+            for t in ts:
+                pc.analyze(t)
+            s = pc.Settings.from_dict(dict(FAST, box=BOX, learn_log=True, learn_dir=str(st.root), dense_wall=8.0,
+                                           wall_xy=12.0))
+            summ, placed, unplaced = pc.pack(ts, s, tmp / "job" / "build", preview=False, formats=(), log=lambda m: None)
+            jid = summ.get("learning_job")
+            rec = st.job(jid)
+            self.assertEqual(rec["schema"], kl.SCHEMA)
+            self.assertGreaterEqual(kl.SCHEMA, 4)
+            for k, v in dict(dense_wall=8.0, wall_xy=12.0, thin_wall_mm=s.thin_wall_mm, big_part_mm=s.big_part_mm,
+                             wall_z=s.wall_z, wall_top=s.wall_top).items():
+                self.assertEqual(rec["settings"][k], v, k)
+            pb = next(p for p in rec["parts"] if p["name"] == "bar")
+            self.assertEqual(pb["rules"]["faces"][0]["face_ids"], top.tolist())
+            self.assertEqual(pb["rules"]["faces"][0]["role"], "cosmetic")
+            # the Result step: the job's template (what the bar showed) against the label (the stored mesh)
+            tl = list({id(p.template): p.template for p in placed}.values())
+            lay = ke.EditLayout(placed, unplaced, tl, s, summary=summ)
+            _, t, cp, R0, R1 = lay.reoriented([dict(op="rotate", part="bar_1", axis="x", deg=90)])[0]
+            prio = pc.part_weights(t, s)
+            seen = [pr.rate_orientation(t, R, s, prio, with_xsec=False, mask=False, issues=False)["terms"] for R in (R0, R1)]
+            self.assertGreater(abs(seen[0]["faces"] - seen[1]["faces"]), 0.1)        # the turn moves the face role
+            lab = kl.label_orient_edit(st, jid, t.uid, R0, R1, "to", cp, "result", full=True, seen=seen)
+            self.assertAlmostEqual(lab["terms_from"]["faces"], seen[0]["faces"], places=3)
+            self.assertAlmostEqual(lab["terms_to"]["faces"], seen[1]["faces"], places=3)
+            self.assertNotIn("why", lab)
+            self.assertEqual(lab["learnable"], lab["d"] >= kl.MIN_DIFF)
+            # the training box: the face role and the job's thresholds and clearances
+            tb = ke.training_layout(st, jid)
+            tt = tb.base[tb.index["bar_1"]]["t"]
+            self.assertEqual([f["face_ids"] for f in tt.rules["faces"]], [top.tolist()])
+            self.assertEqual(tb.s.dense_wall, 8.0)
+            self.assertGreater(tb.s.wall_xy, 10.0)
+            # an older record lost the face roles: its labels teach nothing
+            old = copy_.deepcopy(rec)
+            old["id"], old["schema"] = rec["id"][:-6] + "old000", 3
+            for p in old["parts"]:
+                p["rules"].pop("faces", None)
+                for c in p["candidates"]:
+                    c["terms"]["faces"] = max(float(c["terms"].get("faces", 0.0)), 0.5 if p["name"] == "bar" else 0.0)
+            st.log_job(old)
+            lab3 = kl.label_orient_edit(st, old["id"], t.uid, R0, R1, "to", cp, "result", full=True)
+            self.assertFalse(lab3["learnable"])
+            self.assertIn("face roles", lab3["why"])
+            # a record's face roles are checked before a template takes them
+            r = ke.record_rules(dict(orientation="auto", faces=[
+                dict(role="cosmetic", point=["x", 1, 2]), dict(role="nope", point=[0, 0, 0]), "junk",
+                dict(role="datum", point=[0, 0, 4], normal=[0, 0, 1], face_ids=[1, -3, 10 ** 9, True, "2"], crease_deg="99")]), 12)
+            self.assertEqual(r, dict(orientation="auto", faces=[dict(role="datum", point=[0.0, 0.0, 4.0], normal=[0.0, 0.0, 1.0],
+                                                                    crease_deg=89.0, drift_deg=70.0, face_ids=[1])]))
+            self.assertEqual(ke.record_rules(dict(faces="x"), 12), {})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

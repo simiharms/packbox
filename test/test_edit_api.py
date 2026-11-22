@@ -418,14 +418,21 @@ class EditApiTest(unittest.TestCase):
                    for ax in ("x", "y") if self.V([dict(op="rotate", part=p["name"], axis=ax, deg=90)])["ok"]), None)
         self.assertIsNotNone(mv, "no copy of the packed job can be turned about X / Y in place")
         if mv:
+            d, _ = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=mv, orient_labels=False))
+            self.assertEqual(d["orient_labels"], [])                                  # unticked: none stored
+            self.assertIn("unticked", d["orient_note"])
+            self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=[]))
             d, _ = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=mv))
             self.assertEqual([x["part"] for x in d["orient_labels"]], [mv[0]["part"]])
             self.assertTrue(any(x["source"] == "result" and x["id"] == d["orient_labels"][0]["id"] for x in st.labels("orient_edit")))
+            counted = lambda: {r["id"] for r in kl._orient_edits(st.labels()) if r["source"] == "result" and r["job"] == jid}
+            self.assertEqual(counted(), {d["orient_labels"][0]["id"]})
             spin = [dict(op="rotate", part=mv[0]["part"], deg=180)]                  # a half turn keeps the box
             if self.V(spin)["ok"]:
                 d, _ = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=spin))
                 self.assertEqual(d["orient_labels"], [])
             self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=[]))      # back to the packed layout
+            self.assertEqual(counted(), set())                                         # ... withdraws the turn's label
 
 
 if __name__ == "__main__":

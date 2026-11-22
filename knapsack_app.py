@@ -495,31 +495,45 @@ def rate_part(t, settings, rules, ckey):
     return c
 
 
-def orient_edit_labels(pl, st, jid, lay, moves, source, note=""):
+def orient_edit_labels(pl, st, jid, lay, moves, source, note="", store=True):
     """the orientation labels of a saved edit (knapsack_learn.label_orient_edit, winner 'to'): one per part the moves
-    turned beyond a Z spin, its packed orientation against the edited one. Returns ([{id, part, pen_from, pen_to,
-    learnable}], a line for the message or None)."""
+    turned beyond a Z spin, its packed orientation against the edited one. The label rates both from the stored mesh;
+    it is given the L1 terms the user was shown (the layout's own template - in the Result step the job's) and is
+    not learnable when they differ. store=False (the user unticked 'turned parts print better'): none is stored.
+    Returns ([{id, part, pen_from, pen_to, learnable, why}], a line for the message or None)."""
     if not hasattr(pl, "label_orient_edit"):
         return [], None
+    turned = lay.reoriented(moves)
+    if not store:
+        return [], (f"{len(turned)} turned part{'' if len(turned) == 1 else 's'} not stored as orientation labels "
+                    "(unticked)") if turned else None
     out, bad = [], []
-    for name, t, cp, R0, R1 in lay.reoriented(moves):
+    for name, t, cp, R0, R1 in turned:
         key = t.uid or t.name
         try:
+            prio = pc.part_weights(t, lay.s)
+            seen = [pr.rate_orientation(t, R, lay.s, prio, with_xsec=False, mask=False, issues=False)["terms"]
+                    for R in (R0, R1)]
             _edit().record_template_cached(st, jid, key)        # the slow part (analysis) outside the lock
             with LEARN_LOCK:
-                lab = pl.label_orient_edit(st, jid, key, R0, R1, "to", cp, source, note, full=True)
+                lab = pl.label_orient_edit(st, jid, key, R0, R1, "to", cp, source, note, full=True, seen=seen)
         except (LookupError, ValueError) as ex:
             bad.append(f"{name}: {ex}")
             continue
         out.append(dict(id=lab["id"], part=name, pen_from=lab["pen_from"], pen_to=lab["pen_to"],
-                        learnable=lab["learnable"]))
+                        learnable=lab["learnable"], why=lab.get("why") or ""))
     if not out and not bad:
         return out, None
-    n, k = len(out), sum(1 for x in out if x["learnable"])
+    n = len(out)
     msg = f"{n} orientation label{'' if n == 1 else 's'} stored ({', '.join(x['part'] for x in out[:6])})" if n else \
         "no orientation label stored"
-    if n and k < n:
-        msg += f"; {n - k} of them change no learnable rule term"
+    flat = [x for x in out if not x["learnable"] and not x["why"]]
+    off = [x for x in out if x["why"]]
+    if flat:
+        msg += f"; {len(flat)} of them change{'s' if len(flat) == 1 else ''} no learnable rule term"
+    if off:
+        msg += f"; not used for training: {off[0]['part']} - {off[0]['why']}" + (
+            f" (+{len(off) - 1})" if len(off) > 1 else "")
     if bad:
         msg += "; not stored: " + "; ".join(bad[:3])
     return out, msg
@@ -837,13 +851,14 @@ def edit_close(job):
     return dict(ok=True)
 
 
-def edit_save(job, moves, note=""):
+def edit_save(job, moves, note="", orient_labels=True):
     """write the layout after the moves as the job's result: the viewer GLB, the CSV / JSON report with
     summary.manual_edits now; STEP / 3MF / PNG / PDF are made again from it when their download is pressed. No moves:
     the packed layout and its summary again. Refused (409) while a part is invalid. A layout_edit label (edited >
     packed, knapsack_learn.label_layout_edit, source 'result') is stored when the learning module has it and the job
     is logged; a reset after a saved edit stores one without moves, which withdraws the earlier (only the newest edit
-    of a run counts). Returns (http code, response)."""
+    of a run counts). Each part turned beyond a Z spin also gives an orientation label (orient_edit_labels: 'the
+    edited orientation prints better') unless orient_labels is false. Returns (http code, response)."""
     lay = job_layout(job)
     had_edit = bool(job["summary"].get("manual_edits"))
     with job["export_lock"]:
@@ -900,7 +915,8 @@ def edit_save(job, moves, note=""):
                     label = pl.label_layout_edit(st, jid, orig, lay.label_layout(moves, S) if moves else orig, moves,
                                                  str(note or "")[:NOTE_CAP], source="result")
                 # the parts turned beyond a Z spin: an orientation label each (the edited orientation is better)
-                olab, onote = orient_edit_labels(pl, st, jid, lay, moves, "result", str(note or "")[:NOTE_CAP])
+                olab, onote = orient_edit_labels(pl, st, jid, lay, moves, "result", str(note or "")[:NOTE_CAP],
+                                                 store=orient_labels)
                 if onote:
                     job["log"].append(f"knapsack: {onote}")
             else:
@@ -1392,7 +1408,8 @@ class Handler(BaseHTTPRequestHandler):
                                                moves, note, source="training")
                 except ValueError as ex:
                     return self._json({"error": f"label not stored: {ex}"}, 400)
-            olab, onote = orient_edit_labels(pl, st, jid, lay, moves, "training", note)
+            olab, onote = orient_edit_labels(pl, st, jid, lay, moves, "training", note,
+                                             store=d.get("orient_labels") is not False)
             return self._json(dict(ok=True, id=lid, summary=res["summary"], status=learn_status(st), orient_labels=olab,
                                    orient_note=onote))
         return self._json({"error": "not found"}, 404)
@@ -1595,7 +1612,7 @@ class Handler(BaseHTTPRequestHandler):
             moves = _moves(d)
             if m.group(2) == "validate":
                 return self._json(edit_validate(job, moves))
-            code, res = edit_save(job, moves, d.get("note"))
+            code, res = edit_save(job, moves, d.get("note"), orient_labels=d.get("orient_labels") is not False)
             return self._json(res, code)
         m = re.match(r"^/api/part/([\w-]+)/rules$", p)
         if m and m.group(1) in STATE.parts:                     # {rule keys..., qty?}: the part's settings
