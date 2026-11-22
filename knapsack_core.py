@@ -4398,13 +4398,55 @@ def _top_terms(t, i, n=3, settings=None):
     return "; ".join(f"{k} ({rid}) {c:.2f}" for k, rid, v, w, c in ex)
 
 
+LAYER_MM = 0.08                     # MJF layer thickness (the report's layer numbers: layer 1 = z 0-0.08 mm)
+LIST_KEYS = ("matrix", "lo_mm", "hi_mm", "centre_mm", "size_mm", "layers", "face_roles")   # JSON only, not in the CSV
+
+
+def _rules_text(rules):
+    """the part settings of a report row as JSON, without the face ids of the face roles (thousands of ints)"""
+    r = {k: v for k, v in (rules or {}).items() if k not in ("orientation",) and v}
+    if isinstance(r.get("faces"), list):
+        r["faces"] = [{k: v for k, v in f.items() if k != "face_ids"} if isinstance(f, dict) else f for f in r["faces"]]
+    return json.dumps(r) if r else ""
+
+
+def copy_face_roles(t, R, settings=None):
+    """compact U-FACE result of one copy, [dict(role, area_mm2, normal_build, tilt_deg, ok)] (knapsack_audit.face_checks;
+    cached per template and R; [] without face roles or without the audit module)"""
+    if not ((t.rules or {}).get("faces") or (t.rules or {}).get("cosmetic")):
+        return []
+    from knapsack_rules import stair_limits
+    mat = str(getattr(settings, "material", "PA12") or "PA12")
+    stair = stair_limits(mat, getattr(settings, "print_profile", "balanced") or "balanced")
+    key = (np.round(np.asarray(R, float), 6).tobytes(), mat, stair, repr((t.rules.get("faces"), t.rules.get("cosmetic"))))
+    cache = t.__dict__.setdefault("_face_rows", {})
+    if key not in cache:
+        try:
+            from knapsack_audit import face_checks
+            cache[key] = [dict(role=f["role"], area_mm2=f["area_mm2"], normal_build=f["normal_build"],
+                               tilt_deg=f["tilt_deg"], ok=f["ok"]) for f in face_checks(t, R, mat, stair)]
+        except Exception:
+            cache[key] = []
+    return [dict(f) for f in cache[key]]
+
+
 def report_rows(placed, unplaced, settings=None):
+    """one row per copy (the CSV / JSON report, the app's hover rows): the CAD-origin translation tx / ty / tz and the
+    matrix of the STEP / 3MF export, the world bounds lo_mm / hi_mm / centre_mm / size_mm (box frame: the floor corner
+    at the origin, X along the box width, Y depth, Z up), the layers (LAYER_MM, layer 1 at the floor), the gap margin
+    (nearest part - requirement), in_lock / relaxed (the orientation lock) and the face-role result face_roles"""
     rows = []
     for p in placed:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             e = Rot.from_matrix(p.R).as_euler("xyz", degrees=True)
         t = p.template
+        if p.lo is not None and p.hi is not None:
+            lo, hi = np.asarray(p.lo, float), np.asarray(p.hi, float)
+        else:
+            V = np.asarray(t.mesh.vertices, float) @ np.asarray(p.R, float).T + np.asarray(p.t, float)
+            lo, hi = V.min(0), V.max(0)
+        lock = bool(in_lock(t, p.orient_index))
         rows.append(dict(part=p.name, source=Path(t.source).name, placed=True,
                          rx_deg=round(e[0], 3), ry_deg=round(e[1], 3), rz_deg=round(e[2], 3),
                          tx=round(p.t[0], 3), ty=round(p.t[1], 3), tz=round(p.t[2], 3),
@@ -4413,8 +4455,14 @@ def report_rows(placed, unplaced, settings=None):
                          hp_terms=_top_terms(t, p.orient_index, settings=settings),
                          classes=" ".join(t.info.get("classes", [])),
                          in_cage=t.info.get("in_cage", ""),
-                         part_settings=json.dumps({k: v for k, v in t.rules.items() if k not in ("orientation",) and v}) or "",
-                         matrix=[[round(float(x), 7) for x in row] for row in _T(p)[:3]]))
+                         part_settings=_rules_text(t.rules),
+                         matrix=[[round(float(x), 7) for x in row] for row in _T(p)[:3]],
+                         lo_mm=[round(float(x), 3) for x in lo], hi_mm=[round(float(x), 3) for x in hi],
+                         centre_mm=[round(float(x), 3) for x in (lo + hi) / 2], size_mm=[round(float(x), 3) for x in hi - lo],
+                         layers=[int(math.floor(lo[2] / LAYER_MM + 1e-6)) + 1, max(int(math.ceil(hi[2] / LAYER_MM - 1e-6)), 1)],
+                         gap_margin_mm=round(min(float(p.gap), 1e6) - float(p.gap_req or 0.0), 2),
+                         in_lock=lock, relaxed=bool(p.turn is not None or not lock),
+                         face_roles=copy_face_roles(t, p.R, settings)))
     for t, c in unplaced:
         rows.append(dict(part=f"{t.name}_{c}", source=Path(t.source).name, placed=False))
     return rows
@@ -4439,7 +4487,7 @@ def write_outputs(placed, unplaced, templates, settings: Settings, out, summary,
     keys = []
     for r in rows:
         for k in r:
-            if k not in keys and k != "matrix":
+            if k not in keys and k not in LIST_KEYS:     # list values (matrix, bounds, face roles) are in the JSON only
                 keys.append(k)
     with open(csvp, "w", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=keys or ["part"], extrasaction="ignore"); wr.writeheader(); [wr.writerow(r) for r in rows]

@@ -2,6 +2,8 @@
 knapsack_report - the PDF report of a packed build (docs/DESIGN_v3.md section 5).
 
     write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> path
+    write_part_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None, parts=None)
+    write_measure_csv(summary, placed, unplaced, templates, settings, path, title=None, parts=None)
 
 A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
   cover            job, printer / box, material, profile, rule book, goal mix, key numbers, unplaced parts
@@ -22,6 +24,14 @@ A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
                    compaction, level merge)
   pre-slice        process advice and a pre-slice checklist built on the HP guide (HP56 pages), auto-filled where
                    knapsack knows the answer
+
+The part reports (knapsack 6, write_part_report_pdf, <stem>_parts.pdf) are a second PDF for the shop floor: a cover
+with the part types and the coordinate frame (the box frame of the STEP / 3MF export), then one section per part type -
+where each copy is (top and front view of the build with this part's copies numbered, a table of centres, ranges and
+layers), the settings used, the faces for special treatment judged per copy (U-FACE), the warnings that concern the
+part per copy (audit rows by their 'copies' list, print-risk terms, relaxed orientation, close gaps, nesting, jumps in
+its height range) and a measurement sheet (designed L / W / H along the build axis, hole diameters, datum distances,
+an empty box per copy). write_measure_csv writes the same rows as <stem>_measure.csv.
 
 Every key the v3 engine adds to the summary is optional: a missing key gives "-" or a note, never an error. The
 report also works for empty jobs, unplaced-only jobs and jobs restored from disk (summary only). A section that
@@ -313,8 +323,9 @@ class _Page:
 
 
 class _Doc:
-    def __init__(self, job_name, footer_left):
+    def __init__(self, job_name, footer_left, label="build report"):
         self.ty = _Type()
+        self.label = label                              # header: 'knapsack  ·  <label>' 
         self.pages = []
         self.job_name = job_name
         self.footer_left = footer_left
@@ -356,7 +367,7 @@ class _Doc:
         n = len(self.pages)
         for i, p in enumerate(self.pages, 1):
             p.hline(MX, PAGE_W - MX, 15.0, LINE, 0.6)
-            p.text(MX, 12.0, "knapsack  ·  build report", 7.0, self.ty.semibold, MUTED)
+            p.text(MX, 12.0, f"knapsack  ·  {self.label}", 7.0, self.ty.semibold, MUTED)
             nm = self.job_name if self.ty.width(self.job_name, 7.0) < 110 else self.ty.wrap(self.job_name, 105, 7.0)[0] + " ..."
             p.text(PAGE_W - MX, 12.0, nm, 7.0, "normal", MUTED, ha="right")
             p.hline(MX, PAGE_W - MX, 284.5, LINE, 0.6)
@@ -830,11 +841,15 @@ def _rasterize(Tx, Ty, D, gid, W, H, zbuf, gbuf, max_cand=1_500_000):
             merge((py * W + px)[ins], dep[ins], g[ins])
 
 
-def render_view(items, box, cam, px, ss=2, walls=None, floor=True):
+def render_view(items, box, cam, px, ss=2, walls=None, floor=True, keep=False, view_box=None):
     """shaded orthographic view of placed parts. items: [(mesh, R, t, rgb)] with rgb one colour or one per face (n, 3),
-    px: scene mm per output pixel; floor: draw the build platform (views from above). Returns dict(img (H, W, 3) float, extent (x0, x1, y0, y1) in screen mm, lines [(xs, ys, visible)])."""
+    px: scene mm per output pixel; floor: draw the build platform (views from above). Returns dict(img (H, W, 3) float, extent (x0, x1, y0, y1) in screen mm, lines [(xs, ys, visible)]).
+    keep: also the supersampled per-pixel item index cid (-1 nothing, -2 floor), shade and the outline / crease masks,
+    so one rendering is recoloured per part type (recolor) instead of rasterised again. view_box: the box whose
+    corners set the image extent (default box; a lower one crops the empty height of a front view)."""
     X, Y, Z = box
-    corners = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], float)
+    VX, VY, VZ = view_box if view_box is not None else box
+    corners = np.array([[x, y, z] for x in (0, VX) for y in (0, VY) for z in (0, VZ)], float)
     sx, sy, _ = cam.project(corners)
     m = 0.03 * max(np.ptp(sx), np.ptp(sy))
     xa, xb, ya, yb = sx.min() - m, sx.max() + m, sy.min() - m, sy.max() + m
@@ -873,6 +888,7 @@ def render_view(items, box, cam, px, ss=2, walls=None, floor=True):
     cid = np.full(Hs * Ws, -1, np.int64)
     hit = np.flatnonzero(gbuf >= 0)
     nrm = np.zeros((Hs * Ws, 3), np.float32)
+    shd = np.ones(Hs * Ws, np.float32) if keep else None
     if len(hit):
         offs_a = np.asarray(offs)
         cp = np.searchsorted(offs_a, gbuf[hit], "right") - 1
@@ -889,6 +905,8 @@ def render_view(items, box, cam, px, ss=2, walls=None, floor=True):
             nrm[hit[idx]] = n
             lam = np.clip(n @ cam.light.astype(np.float32), 0, 1)
             shade = (0.40 + 0.60 * lam)[:, None]
+            if keep:
+                shd[hit[idx]] = shade[:, 0]
             col = np.asarray(rgbs[k], np.float32)
             col = col[face[idx]] if col.ndim == 2 else col[None, :]
             img[hit[idx]] = np.clip(col * shade * 0.94 + 0.06, 0, 1)
@@ -940,7 +958,47 @@ def render_view(items, box, cam, px, ss=2, walls=None, floor=True):
         zz = z2[jj, ii]; cc = cid2[jj, ii]
         vis = (cc < 0) | (ed >= zz - 1.0)
         lines.append((ex, ey, vis, kind))
-    return dict(img=np.clip(im, 0, 1), extent=(xa, xb, ya, yb), lines=lines, px=px)
+    out = dict(img=np.clip(im, 0, 1), extent=(xa, xb, ya, yb), lines=lines, px=px)
+    if keep:
+        out.update(ss=ss, cid=cid2.astype(np.int32), shade=shd.reshape(Hs, Ws), outline=outline, crease=crease)
+    return out
+
+
+def recolor(view, colors, strong=None, floor_rgb=FLOOR_RGB):
+    """the image of a render_view(keep=True) result with other item colours: colors (n items, 3), strong (bool per
+    item: full outlines; the others get faint ones, for the parts in the background of a locator view)"""
+    cid, ss = view["cid"], view["ss"]
+    Hs, Ws = cid.shape
+    col = np.asarray(colors, np.float32).reshape(-1, 3)
+    st = np.ones(len(col), bool) if strong is None else np.asarray(strong, bool)
+    im = np.ones((Hs, Ws, 3), np.float32)
+    part = cid >= 0
+    im[cid == -2] = floor_rgb
+    k = cid[part]
+    im[part] = np.clip(col[k] * view["shade"][part][:, None] * 0.94 + 0.06, 0, 1)
+    ink = np.array(_rgb(INK), np.float32)
+    w_cr = np.where(part, np.where(st[np.maximum(cid, 0)], 0.45, 0.12), 0.0)[..., None]
+    w_ol = np.where(part, np.where(st[np.maximum(cid, 0)], 0.78, 0.30), 0.0)[..., None]
+    cr, ol = view["crease"][..., None], view["outline"][..., None]
+    im = np.where(cr, im * (1 - w_cr) + ink * w_cr, im)
+    im = np.where(ol, im * (1 - w_ol) + ink * w_ol, im)
+    H, W = Hs // ss, Ws // ss
+    return np.clip(im.reshape(H, ss, W, ss, 3).mean(axis=(1, 3)), 0, 1)
+
+
+def item_centres(view, n):
+    """(centre in screen mm (n, 2), visible supersampled pixels (n,)) of each item of a render_view(keep=True) result"""
+    cid, ss = view["cid"], view["ss"]
+    xa, xb, ya, yb = view["extent"]
+    ps = view["px"] / ss
+    jj, ii = np.nonzero(cid >= 0)
+    k = cid[jj, ii]
+    cnt = np.bincount(k, minlength=n)[:n].astype(float)
+    sx = np.bincount(k, ii + 0.5, minlength=n)[:n]
+    sy = np.bincount(k, jj + 0.5, minlength=n)[:n]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        c = np.stack([xa + sx / cnt * ps, yb - sy / cnt * ps], 1)
+    return c, cnt
 
 
 def draw_view(page, x, y, w, h, view, caption=None, used_h=None, box=None, cam=None):
@@ -1845,8 +1903,8 @@ def page_issues(doc, job, issues):
 
 
 def _audit_rows(audit, summary, placed, unplaced, templates, settings):
-    if isinstance(audit, (list, tuple)):
-        return [r for r in audit if isinstance(r, dict)], "given to the report"
+    if isinstance(audit, (list, tuple)):                  # rows of audit_rows keep the text of their origin
+        return [r for r in audit if isinstance(r, dict)], getattr(audit, "how", None) or "given to the report"
     if not placed and not unplaced:
         return None, "the audit needs the packed parts (this report was made from a summary only)"
     try:
@@ -2581,6 +2639,1051 @@ def page_checklist(doc, job, terms):
         p.hline(x, x + CW / 3 - 8.0, p.y + 10.0, INK, 0.5)
         p.text(x, p.y + 13.5, lab, 6.8, "normal", MUTED)
     p.y += 16.0
+
+
+# =========================================================================== per-part report (knapsack 6)
+# One section per part type for the shop floor: where each copy is in the build unit, the settings it was packed with,
+# the faces picked for special treatment and how each copy holds them, everything that could go wrong, and a
+# measurement form (designed values, an empty box per copy). Built from the same toolkit as the build report.
+MEASURE_TOL_MM, MEASURE_TOL_REL = 0.3, 0.003        # knapsack default tolerance: +-max(0.3 mm, 0.3 %), not HP's
+GAP_CLOSE_MM = 0.5                                  # a copy this close to its gap requirement gets a warning
+MEASURE_COPIES = 6                                  # measured columns per table (more copies: a further table)
+BLANK_ROWS = 6                                      # empty rows for the inspector's own features
+GREY_RGB = (0.86, 0.87, 0.89)                       # the other parts in a locator view
+LOC_W = (CW - 6.0) / 2                              # one locator view (top / front), mm
+
+
+class _Rows(list):
+    """audit rows with the text the build report's audit page shows for their origin"""
+    how = "knapsack_audit.audit"
+
+
+def audit_rows(summary, placed, unplaced, templates, settings):
+    """knapsack_audit.audit once for both reports (the app caches it per job): _Rows, or None when the audit cannot
+    run (the reports then say why)"""
+    rows, how = _audit_rows(None, summary, placed, unplaced, templates, settings)
+    if rows is None:
+        return None
+    out = _Rows(rows)
+    out.how = how
+    return out
+
+
+def _axis_name(v, tol_deg=1.0):
+    """the build axis a direction lies along: 'X', 'Z', or 'X 12°' when it is off by more than tol_deg"""
+    v = np.asarray(v, float)
+    n = float(np.linalg.norm(v))
+    if n < 1e-12:
+        return "-"
+    i = int(np.argmax(np.abs(v)))
+    off = math.degrees(math.acos(min(1.0, abs(float(v[i])) / n)))
+    return "XYZ"[i] + ("" if off <= tol_deg else f" {off:.0f}°")
+
+
+def _axes_text(t, R):
+    """which part axis lies along which build axis: 'long axis along X, thin axis up'"""
+    info = t.info or {}
+    try:
+        ax = {k: R @ np.asarray(info[f"_{k}_axis"], float) for k in ("long", "mid", "thin")}
+    except Exception:
+        return "-"
+    up = max(ax, key=lambda k: abs(ax[k][2]))
+    a = math.degrees(math.acos(min(1.0, abs(float(ax[up][2])))))           # the most vertical axis from vertical
+    tilt = "" if a <= 1.0 else (f", tilted {a:.0f}°" if a < 30.0 else f", tilted ({up} axis {a:.0f}° from up)")
+    if up == "long":
+        return "long axis up (standing)" + tilt
+    return f"long axis along {_axis_name(ax['long'])}" + (f", {up} axis up" if a < 30.0 else "") + tilt
+
+
+def _euler(R):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        e = Rot.from_matrix(np.asarray(R, float)).as_euler("xyz", degrees=True)
+    return [0.0 if abs(x) < 0.05 else float(x) for x in e]
+
+
+def _tol(v):
+    return max(MEASURE_TOL_MM, MEASURE_TOL_REL * abs(float(v)))
+
+
+def _lims(job):
+    """(up, down) stair limits of the material and profile (HP56 p24)"""
+    return rb.stair_limits(job.cfg.get("material", "PA12"), job.cfg.get("print_profile", "balanced"))
+
+
+def _face_checks(job, t, R):
+    """U-FACE per role region in orientation R (knapsack_audit.face_checks), cached per part and R"""
+    cache = job.__dict__.setdefault("_fc", {})
+    key = (id(t), np.round(np.asarray(R, float), 4).tobytes())
+    if key not in cache:
+        try:
+            from knapsack_audit import face_checks
+            cache[key] = face_checks(t, R, job.cfg.get("material", "PA12"), _lims(job))
+        except Exception as e:
+            log.debug("face checks of %s: %s", t.name, e)
+            cache[key] = None
+    return cache[key]
+
+
+def _holes(t):
+    """[dict(axis, radius_mm, count)]: the part's holes (info _holes, else measured on the mesh), one row per diameter
+    and axis direction"""
+    info = t.info or {}
+    hs = info.get("_holes")
+    if hs is None:
+        try:
+            faces = []
+            rb._mesh_cylinder_axes(t.mesh, holes=faces)
+            hs = rb.merge_holes(faces)
+        except Exception:
+            hs = []
+    out = []
+    for h in hs:
+        try:
+            ax, r = np.asarray(h["axis"], float), float(h["radius_mm"])
+        except Exception:
+            continue
+        for o in out:
+            if abs(o["axis"] @ ax) > 0.985 and abs(o["radius_mm"] - r) <= max(0.01, 0.002 * r):
+                o["count"] += 1
+                break
+        else:
+            out.append(dict(axis=ax / (np.linalg.norm(ax) + 1e-12), radius_mm=r, count=1))
+    return sorted(out, key=lambda o: (-o["radius_mm"], -o["count"]))[:8]
+
+
+def _datum_pairs(t):
+    """[(i, j, distance mm, normal)]: parallel planar datum regions facing apart (or alike), their distance along the
+    normal - the designed thickness between two datum faces"""
+    try:
+        regs = [(k, f) for k, (role, f) in enumerate(rb.face_role_regions(t)) if role == "datum"]
+    except Exception:
+        return []
+    m = t.mesh
+    pl = []
+    for k, f in regs:
+        inf = rb.region_info(m, f)
+        if not inf["planar"]:
+            continue
+        a = m.area_faces[f]
+        c = (m.triangles_center[f] * a[:, None]).sum(0) / max(a.sum(), 1e-12)
+        pl.append((k, np.asarray(inf["normal"], float), c))
+    out = []
+    for a in range(len(pl)):
+        for b in range(a + 1, len(pl)):
+            (i, ni, ci), (j, nj, cj) = pl[a], pl[b]
+            if abs(ni @ nj) > 0.9995:
+                d = abs(float((cj - ci) @ ni))
+                if d > 0.05:
+                    out.append((i, j, d, ni))
+    return out
+
+
+def part_features(job, t, cps):
+    """the measurement rows of one part type: [dict(feature, key, designed (one value or one per copy), axis (one per
+    copy), tol, note)] - overall L / W / H of the oriented box along the build axis each lies on, the copies' extents
+    along X / Y / Z when the part lies tilted, hole diameters and the distances between parallel datum faces"""
+    info = t.info or {}
+    out = []
+    dims = info.get("dims") or []
+    Rs = [np.asarray(q.R, float) for q in cps]
+    aligned = True
+    for k, (lab, key) in enumerate((("Length L (largest)", "long"), ("Width W", "mid"), ("Height H (smallest)", "thin"))):
+        if k >= len(dims) or _num(dims[k]) is None or f"_{key}_axis" not in info:
+            continue
+        v = np.asarray(info[f"_{key}_axis"], float)
+        ax = [_axis_name(R @ v) for R in Rs]
+        aligned &= all(len(a) == 1 for a in ax)
+        out.append(dict(feature=f"{lab}, overall", key=f"dim_{'LWH'[k]}", designed=float(dims[k]), axis=ax,
+                        tol=_tol(dims[k]), note="oriented bounding box of the CAD part"))
+    if cps and not aligned:
+        for k, a in enumerate("XYZ"):
+            ext = [float(np.asarray(q.hi, float)[k] - np.asarray(q.lo, float)[k]) for q in cps]
+            out.append(dict(feature=f"Extent along {a} (bounding box)", key=f"ext_{a}", designed=ext, axis=[a] * len(cps),
+                            tol=_tol(max(ext)), note="the copy's size along the build axis as placed"))
+    for h in _holes(t):
+        d = 2.0 * h["radius_mm"]
+        out.append(dict(feature=f"Hole diameter" + (f" (x{h['count']})" if h["count"] > 1 else ""),
+                        key=f"hole_{d:.2f}", designed=d, axis=[_axis_name(R @ h["axis"]) for R in Rs], tol=_tol(d),
+                        note="axis along the build axis given" + ("; measure each hole" if h["count"] > 1 else "")))
+    for i, j, dist, n in _datum_pairs(t):
+        out.append(dict(feature=f"Datum faces {i + 1} to {j + 1}, distance", key=f"datum_{i + 1}_{j + 1}", designed=dist,
+                        axis=[_axis_name(R @ n) for R in Rs], tol=_tol(dist), note="between the two parallel datum faces"))
+    return out
+
+
+def _copy_info(job, terms):
+    """per placed copy (not the cage): the numbers every part section shows, by id(placement)"""
+    nest = {}
+    for r in (job.s.get("nesting") if isinstance(job.s.get("nesting"), list) else []):
+        if isinstance(r, dict) and r.get("copy"):
+            nest[str(r["copy"])] = r
+    try:
+        import knapsack_core as pc
+        lock_of = lambda q: bool(pc.in_lock(q.template, int(getattr(q, "orient_index", 0) or 0)))
+    except Exception:
+        lock_of = lambda q: True
+    cage_gap = max(_num(job.cfg.get("cage_gap", 3.0)) or 3.0, 3.0)
+    out = {}
+    for q in job.placed:
+        t = q.template
+        if job.is_cage(t):
+            continue
+        lo, hi = np.asarray(q.lo, float), np.asarray(q.hi, float)
+        R = np.asarray(q.R, float)
+        try:
+            lock = lock_of(q)
+        except Exception:
+            lock = True
+        in_cage = bool((t.info or {}).get("in_cage"))
+        req = cage_gap if in_cage else max(_num(getattr(q, "gap_req", None)) or job.gap_required(), 3.0)
+        gap = _num(getattr(q, "gap", None))
+        out[id(q)] = dict(name=f"{t.name}_{q.copy}", n=int(q.copy), lo=lo, hi=hi, c=(lo + hi) / 2, R=R,
+                          layers=(int(math.floor(lo[2] / LAYER_MM + 1e-6)) + 1, max(int(math.ceil(hi[2] / LAYER_MM - 1e-6)), 1)),
+                          euler=_euler(R), axes=_axes_text(t, R), gap=gap, req=req,
+                          relaxed=bool(getattr(q, "turn", None) is not None or not lock), lock=lock, in_cage=in_cage,
+                          nest=nest.get(f"{t.name}_{q.copy}"), terms=terms.get(id(q), (None, [], True)))
+    return out
+
+
+def _part_views(job):
+    """top and front views of the whole build, rendered once with the per-pixel copy index (recoloured per part type)"""
+    if getattr(job, "_loc_cache", None) is not None:
+        return job._loc_cache
+    X, Y, Z = job.box
+    walls = (float(job.cfg.get("wall_xy", 10.0) or 0), float(job.cfg.get("wall_z", 5.0) or 0),
+             float(job.cfg.get("wall_top", job.cfg.get("wall_z", 10.0)) or 0))
+    items = [(p.template.mesh, p.R, p.t, GREY_RGB) for p in job.placed]
+    zc = min(Z, max((job.height or 0.0) * 1.12 + 8.0, 0.30 * X))          # front view: the used height, not the box
+    out = {}
+    for k, cam, vb in (("top", _Camera(90, -90), (X, Y, Z)), ("front", _Camera(0, -90), (X, Y, zc))):
+        corners = np.array([[x, y, z] for x in (0, vb[0]) for y in (0, vb[1]) for z in (0, vb[2])], float)
+        sx, sy, _ = cam.project(corners)
+        px = np.ptp(sx) * 1.06 / (LOC_W / 25.4 * VIEW_DPI)
+        t0 = time.time()
+        v = render_view(items, job.box, cam, px, ss=2, walls=walls, keep=True, view_box=vb)
+        v["cam"], v["time"] = cam, time.time() - t0
+        v["centres"], v["visible"] = item_centres(v, len(items))
+        out[k] = v
+    job._loc_cache = out
+    return out
+
+
+def _arrow(page, x0, y0, x1, y1, label, ha="center", va="center", dx=0.0, dy=0.0):
+    page.ax.annotate("", xy=(x1, y1), xytext=(x0, y0), arrowprops=dict(arrowstyle="-|>", color=ACCENT, lw=0.8,
+                                                                       mutation_scale=6, shrinkA=0, shrinkB=0))
+    page.text(x1 + dx, y1 + dy, label, 6.8, "bold", ACCENT, ha=ha, va=va)
+
+
+def _draw_locator(page, x, y, w, h, view, colors, strong, labels, kind, caption):
+    """one locator view in the rectangle: the build recoloured (this part's copies in their colour, the rest grey),
+    the copy numbers at each copy, the origin with the X / Y (top) or X / Z (front) arrows. labels: [(item index,
+    text)]. Returns the image rect."""
+    v = dict(view, img=recolor(view, colors, strong))
+    ix, iy, iw, ih = draw_view(page, x, y, w, h, v)
+    # the marks go on a page-sized layer above the image (the page's own layer lies below it)
+    ov = page.fig.add_axes([0, 0, 1, 1])
+    ov.set_xlim(0, PAGE_W); ov.set_ylim(PAGE_H, 0); ov.set_axis_off()
+    main, page.ax = page.ax, ov
+    try:
+        return _locator_marks(page, x, w, view, labels, kind, caption, (ix, iy, iw, ih))
+    finally:
+        page.ax = main
+
+
+def _locator_marks(page, x, w, view, labels, kind, caption, rect):
+    ix, iy, iw, ih = rect
+    xa, xb, ya, yb = view["extent"]
+    sc = iw / (xb - xa)
+    to_page = lambda sx, sy: (ix + (sx - xa) * sc, iy + (yb - sy) * sc)
+    cam = view["cam"]
+    X, Y, Z = page.doc.box
+    # origin and axes, just outside the box edges
+    ox, oy = to_page(*cam.project(np.array([[0.0, 0.0, 0.0]]))[:2])
+    ox, oy = float(ox[0]), float(oy[0])
+    L = min(0.22 * iw, 20.0)
+    page.ax.plot([ox], [oy], "o", ms=2.6, color=ACCENT, zorder=5)
+    if kind == "top":
+        _arrow(page, ox, oy + 2.2, ox + L, oy + 2.2, "X", ha="left", dx=0.8)
+        _arrow(page, ox - 2.2, oy, ox - 2.2, oy - L, "Y", va="bottom", dy=-0.6)
+        page.text(ox - 3.0, oy + 3.0, "0", 6.0, "normal", ACCENT, ha="right", va="top")
+        fx, fy = to_page(X / 2, 0.0)
+        page.text(float(fx), float(fy) + 3.6, "FRONT  (Y = 0)", 6.0, page.ty.semibold, MUTED, ha="center", va="top")
+    else:
+        _arrow(page, ox, oy + 2.2, ox + L, oy + 2.2, "X", ha="left", dx=0.8)
+        _arrow(page, ox - 2.2, oy, ox - 2.2, oy - L, "Z", va="bottom", dy=-0.6)
+        page.text(ox - 3.0, oy + 3.0, "0", 6.0, "normal", ACCENT, ha="right", va="top")
+    # copy numbers: at the centre of the copy's visible pixels, else its projected box centre (hidden copy)
+    placed_boxes = []
+    for k, text in labels:
+        c, cnt = view["centres"][k], view["visible"][k]
+        hidden = not (cnt >= 12 and np.all(np.isfinite(c)))
+        if hidden:
+            q = page.doc.items[k]
+            c = cam.project(((np.asarray(q.lo, float) + np.asarray(q.hi, float)) / 2)[None, :])[:2]
+            c = (float(c[0][0]), float(c[1][0]))
+        px_, py_ = to_page(float(c[0]), float(c[1]))
+        tw = page.ty.width(text, 6.6, "bold") + 2.0
+        bh = 3.4
+        bx, by = px_ - tw / 2, py_ - bh / 2
+        for _ in range(4):                               # nudge a label off the ones already placed
+            hit = next((b for b in placed_boxes if bx < b[0] + b[2] and b[0] < bx + tw and by < b[1] + b[3] and b[1] < by + bh), None)
+            if hit is None:
+                break
+            by = hit[1] + hit[3] + 0.3
+        placed_boxes.append((bx, by, tw, bh))
+        page.rect(bx, by, tw, bh, fc="white", ec=INK if not hidden else MUTED, lw=0.5, r=0.8, z=6)
+        page.text(bx + tw / 2, by + bh / 2 + 0.05, text, 6.6, "bold", INK if not hidden else MUTED, ha="center",
+                  va="center", zorder=7)
+    if caption:
+        page.text(x + w / 2, iy + ih + 4.0 + (3.0 if kind == "top" else 0.0), caption, 6.8, "normal", MUTED, ha="center")
+    return ix, iy, iw, ih
+
+
+def _role_views(job, t, R):
+    """the part in orientation R from above and from below, the face-role regions in their colours (cached)"""
+    cache = job.__dict__.setdefault("_rv", {})
+    key = (id(t), np.round(np.asarray(R, float), 4).tobytes())
+    if key in cache:
+        return cache[key]
+    rgb = np.tile(np.asarray(ISSUE_BASE, float), (len(t.mesh.faces), 1))
+    for role, f in rb.face_role_regions(t):
+        rgb[f] = _rgb(rb.FACE_ROLE_COLORS.get(role, "#d55181"))
+    cache[key] = _issue_views(t.mesh, R, rgb)
+    return cache[key]
+
+
+def _part_rows_of(job, t, names):
+    """the audit rows that concern part t: by their 'copies' list, else by the label (older rows)"""
+    out = []
+    for r in getattr(job, "audit_rows", None) or []:
+        cp = r.get("copies")
+        if isinstance(cp, (list, tuple)) and cp:
+            mine = [c for c in cp if str(c) in names]
+            if mine:
+                out.append((r, mine))
+            continue
+        lab = str(r.get("part", ""))
+        if lab == t.name or lab.startswith(t.name + " (") or lab.startswith(t.name + ":"):
+            out.append((r, list(names)))
+        else:
+            mine = [x for x in re.split(r",\s*", lab) if x in names]
+            if mine:
+                out.append((r, mine))
+    return out
+
+
+def _copies_text(nums, all_n):
+    nums = sorted(set(int(n) for n in nums))
+    if all_n > 1 and len(nums) == all_n:
+        return "all"
+    return ", ".join(f"#{n}" for n in nums) if nums else "-"
+
+
+def _part_warnings(job, t, cps, ci, unpl):
+    """[(status, copy numbers, check, text)] of one part type: audit rows, print-risk terms, relaxed orientation, gaps
+    close to the requirement, nesting, unplaced copies, fused-area jumps in its height range"""
+    names = {ci[id(q)]["name"]: ci[id(q)]["n"] for q in cps}
+    out, said = [], set()                               # said: (rule, copy) the audit rows already report
+    for r, mine in _part_rows_of(job, t, names):
+        st = str(r.get("status", "")).upper()
+        if st not in ("FAIL", "ERROR", "WARN", "AMBIG"):
+            continue
+        said |= {(str(r.get("rule", "")), names[m]) for m in mine}
+        txt = str(r.get("value") or "")
+        if r.get("note"):
+            txt += (" - " if txt else "") + str(r["note"])
+        title = (rb.RULE_BY_ID.get(str(r.get("rule"))) or {}).get("title") or _invariant_title(str(r.get("rule")))
+        if title:
+            txt = f"{title}: {txt}"
+        out.append((st, [names[m] for m in mine], str(r.get("rule", "")), txt[:420]))
+    # print-risk terms (the copy's own orientation; one entry per group of copies with equal terms)
+    groups = {}
+    for q in cps:
+        pen, ex, exact = ci[id(q)]["terms"]
+        for rule, term, c in ex:
+            if c >= PART_TERM_MIN and (rule, ci[id(q)]["n"]) not in said:
+                groups.setdefault((rule, term, round(c, 2)), []).append(ci[id(q)]["n"])
+    for (rule, term, c), ns in sorted(groups.items(), key=lambda kv: -kv[0][2]):
+        title = (rb.RULE_BY_ID.get(rule) or {}).get("title", term)
+        iss = next((d for d in rb.ISSUES if d["rule"] == rule), None)
+        what = f"{title}" + (f" - {iss['what']}" if iss else "")
+        st = "WARN" if term in rb.L1_TERMS or c >= 0.5 else "INFO"
+        out.append((st, ns, rule or term, f"{what}. Weighted penalty {c:.2f} in this orientation"
+                    + (" (one of your explicit requirements, L1)" if term in rb.L1_TERMS else "") + "."))
+    for q in cps:
+        d = ci[id(q)]
+        if d["relaxed"]:
+            out.append(("WARN", [d["n"]], "ORI-lock", "Relaxed orientation: the copy fitted in no orientation within the "
+                        "quality tolerance of the rule-book best at its turn, so it takes a worse one (an L1 unit of J)."))
+        if d["gap"] is not None and np.isfinite(d["gap"]) and d["gap"] < 1e5:
+            m = d["gap"] - d["req"]
+            if m < -0.01:
+                out.append(("FAIL", [d["n"]], "C-GAP", f"Nearest part {d['gap']:.2f} mm, below the required {d['req']:g} mm."))
+            elif m < GAP_CLOSE_MM:
+                out.append(("WARN", [d["n"]], "C-GAP", f"Nearest part {d['gap']:.2f} mm: within {GAP_CLOSE_MM:g} mm of the "
+                            f"required {d['req']:g} mm. Check the powder between them when unpacking."))
+        if d["nest"]:
+            r = d["nest"]
+            out.append(("INFO", [d["n"]], "P-NEST", f"Lies in a cavity of {r.get('host', '?')}: take it out towards "
+                        f"{_dir_text(r.get('direction')) if r.get('direction') is not None else '?'} before you blast or "
+                        f"rinse the host."))
+        if d["in_cage"]:
+            out.append(("INFO", [d["n"]], "B-CAGE", "Printed inside the small-parts cage: open the cage to take it out."))
+    hosted = [r for r in (job.s.get("nesting") if isinstance(job.s.get("nesting"), list) else [])
+              if isinstance(r, dict) and str(r.get("host")) in names]
+    for r in hosted:
+        out.append(("INFO", [names[str(r["host"])]], "P-NEST", f"Holds {r.get('copy', '?')} in a cavity: take that part "
+                    f"out first."))
+    for c in sorted(unpl):
+        out.append(("FAIL", [int(c)], "INV-count", f"Copy #{c} was not placed: it is not in this build."))
+    for v in (job.jumps or {}).get("violations") or []:
+        z = _num(v.get("z_mm"))
+        if z is None:
+            continue
+        ns = [ci[id(q)]["n"] for q in cps if ci[id(q)]["lo"][2] - 0.5 <= z <= ci[id(q)]["hi"][2] + 0.5]
+        if ns:
+            kind = str(v.get("kind", ""))
+            lab = {"1mm": "jump within 1 mm", "5mm": "change over 5 mm", "peak": "peak layer", "onset": "large start",
+                   "finish": "large finish", "gap": "near-zero gap"}.get(kind, kind)
+            out.append(("WARN", ns, "P-JUMPS", f"Fused-area {lab} at z {z:.1f} mm (layer {int(z / LAYER_MM) + 1}), inside "
+                        f"this copy's height range: possible visible line or warpage there."))
+    out.sort(key=lambda w: (-STATUS_RANK.get(w[0], 0), min(w[1]) if w[1] else 0))
+    return out
+
+
+def page_parts_cover(doc, job, entries, views):
+    p = doc.page()
+    p.y = 22.0
+    p.text(MX, p.y + 3.0, "PART REPORTS", 7.4, doc.ty.semibold, ACCENT)
+    y = p.y + 14.0
+    for ln in doc.ty.wrap(job.name, CW, 24, "bold")[:2]:
+        p.text(MX, y, ln, 24, "bold", INK)
+        y += 9.6
+    X, Y, Z = job.box
+    prof = str(job.cfg.get("print_profile", "balanced")).lower()
+    sub = (f"{datetime.now().strftime('%d %B %Y, %H:%M')}  ·  {job.printer()}  ·  "
+           f"{rb.MATERIALS.get(str(job.cfg.get('material', 'PA12')).upper(), job.cfg.get('material', 'PA12'))}  ·  "
+           f"{rb.PRINT_PROFILES.get(prof, prof)} profile")
+    y = p.para(MX, y - 2.0, CW, sub, 8.6, color=MUTED)
+    p.y = y + 3.0
+    tw, th = (CW - 4 * 3.0) / 5, 27.0
+    n_types = len(entries)
+    tiles = [("Box (X × Y × Z)", f"{X:g} × {Y:g} × {Z:g}", "mm, X width, Y depth, Z up"),
+             ("Used height", _f(job.height, 1, "mm") if job.placed else "-",
+              f"layers 1-{int(math.ceil((job.height or 0) / LAYER_MM))} of {LAYER_MM:g} mm" if job.height else ""),
+             ("Packing density", _pct(job.density), "part volume / (floor area × used height)"),
+             ("Copies placed", f"{job.n_placed} / {job.n_req}", "all placed" if job.n_req and job.n_placed >= job.n_req
+              and not job.unplaced else f"{len(job.unplaced)} not placed" if job.unplaced else ""),
+             ("Part types", str(n_types), "one section each")]
+    for i, (lab, val, sub_) in enumerate(tiles):
+        tile(p, MX + i * (tw + 3.0), p.y, tw, th, lab, val, sub_)
+    p.y += th + 6.0
+    # the part types and where their sections start
+    p.h2("Part types", "the page each section and its measurement sheet start on")
+    cols = [_Col("part", "Part", 52), _Col("src", "Source file", 52, color=MUTED), _Col("n", "Copies placed / requested", 34, "right"),
+            _Col("pg", "Section", 18, "right"), _Col("mpg", "Measurements", 22, "right")]
+    rows = []
+    for e in entries:
+        rows.append(dict(part={"text": e["t"].name, "swatch": job.color_of(e["t"]), "weight": doc.ty.semibold},
+                         src=Path(str(getattr(e["t"], "source", "") or "-")).name, n=f"{len(e['cps'])} / {e['req']}",
+                         pg={"text": "{pg:%d}" % e["k"]}, mpg={"text": "{mpg:%d}" % e["k"]}))
+    if rows:
+        table(doc, cols, rows, size=7.0)
+    else:
+        p.note_box("No placed part in this job: there is nothing to report per part.", "INFO")
+    # the coordinate frame, stated once
+    doc.need(70)
+    p = doc.cur
+    p.h2("Coordinate frame", "the frame of every position in this report")
+    tx_w = CW - 70.0 if views else CW
+    y0 = p.y
+    frame = (f"Origin (0, 0, 0) = the floor corner of the box at the front left, as knapsack's views show the build "
+             f"unit: X along the width ({X:g} mm, left to right seen from the front), Y the depth from the front "
+             f"(Y = 0 is the side the front views look at, {Y:g} mm to the back), Z up from the floor ({Z:g} mm). "
+             f"This is the frame of the STEP and 3MF files of this job: each copy there is the CAD part moved by its "
+             f"matrix [R | t], with no offset added, and named like the copies here (e.g. "
+             f"{entries[0]['t'].name + '_1' if entries else 'bracket_1'}). Layer n is z = (n - 1) × {LAYER_MM:g} to "
+             f"n × {LAYER_MM:g} mm. Positions are the copies' bounding boxes (centre, low and high end per axis), not "
+             f"the CAD origin (tx, ty, tz in the report CSV). knapsack does not know how the slicer places this frame "
+             f"in the printer: if it moves the build on import, the positions shift by the same offset.")
+    yy = p.para(MX, y0 + 7.4 * PT, tx_w, frame, 7.4, color=INK)
+    if views:
+        cols_all = [job.color_of(q.template) for q in job.placed]
+        _draw_locator(p, MX + CW - 66.0, y0, 66.0, 50.0, views["top"], cols_all, [True] * len(job.placed), [], "top",
+                      "top view: every part in its colour")
+        yy = max(yy, y0 + 58.0)
+    p.y = yy + 3.0
+    if job.unplaced:
+        doc.need(14)
+        doc.cur.note_box(f"Not placed ({len(job.unplaced)}): {_short_list(job.unplaced, 30)}. They are not in this build.",
+                         "FAIL")
+    p = doc.cur
+    p.closed = True
+    return p
+
+
+def _section_header(doc, job, e):
+    t = e["t"]
+    p = doc.page(t.name, f"Part {e['k'] + 1} of {e['n']}", section=t.name)
+    doc.marks[f"pg:{e['k']}"] = len(doc.pages)
+    info = t.info or {}
+    d = info.get("dims") or []
+    vol = _num(info.get("volume_cm3"))
+    src = Path(str(getattr(t, "source", "") or "-")).name
+    head = (f"{src}  ·  {len(e['cps'])} of {e['req']} copies placed  ·  "
+            + (f"{_f(d[0], 1)} × {_f(d[1], 1)} × {_f(d[2], 1)} mm (L × W × H, oriented box)" if len(d) >= 3 else "size -")
+            + (f"  ·  {vol:.1f} cm³" if vol is not None else "")
+            + (f"  ·  {', '.join(info.get('classes') or [])}" if info.get("classes") else ""))
+    p.swatch(MX, p.y + 2.6, job.color_of(t), 3.4)
+    p.y = p.para(MX + 5.0, p.y + 2.6, CW - 5.0, head, 7.6, color=INK) + 1.0
+    return p
+
+
+def _section_position(doc, job, e, views):
+    t, cps, ci = e["t"], e["cps"], e["ci"]
+    p = doc.cur
+    p.h2("Position in the build", "this part's copies in colour with their numbers, the other parts grey")
+    if not views:
+        p.note_box("The views could not be rendered.", "INFO")
+    else:
+        idx = {id(q): k for k, q in enumerate(job.placed)}
+        col = job.color_of(t)
+        colors = [col if q.template is t else GREY_RGB for q in job.placed]
+        strong = [q.template is t for q in job.placed]
+        labels = [(idx[id(q)], f"#{q.copy}") for q in cps]
+        asp = lambda v: (v["extent"][3] - v["extent"][2]) / (v["extent"][1] - v["extent"][0])
+        h = min(70.0, max(LOC_W * asp(views["top"]), LOC_W * asp(views["front"])))
+        doc.need(h + 12.0)
+        p = doc.cur
+        y0 = p.y + 2.0
+        _draw_locator(p, MX, y0, LOC_W, h, views["top"], colors, strong, labels, "top", "top view (looking down)")
+        _draw_locator(p, MX + CW - LOC_W, y0, LOC_W, h, views["front"], colors, strong, labels, "front",
+                      "front view (looking from Y = 0 towards the back)")
+        p.y = y0 + h + 10.0
+    # where each copy is
+    cols = [_Col("c", "Copy (3MF name)", 34, weight=doc.ty.semibold), _Col("cx", "Centre x", 16, "right"),
+            _Col("cy", "Centre y", 16, "right"), _Col("cz", "Centre z", 16, "right"), _Col("x", "X from - to", 25, "right"),
+            _Col("y", "Y from - to", 25, "right"), _Col("z", "Z from - to", 25, "right"), _Col("l", "Layers", 21, "right")]
+    rows = []
+    for q in cps:
+        d = ci[id(q)]
+        rows.append(dict(c={"text": f"#{d['n']}  {d['name']}", "swatch": job.color_of(t)}, cx=f"{d['c'][0]:.1f}",
+                         cy=f"{d['c'][1]:.1f}", cz=f"{d['c'][2]:.1f}",
+                         **{a: f"{d['lo'][k]:.1f} - {d['hi'][k]:.1f}" for k, a in enumerate("xyz")},
+                         l=f"{d['layers'][0]} - {d['layers'][1]}"))
+    for c in sorted(e["unpl"]):
+        rows.append(dict(c={"text": f"#{c}  {t.name}_{c}", "color": MUTED}, cx={"text": "not placed", "status": "FAIL"},
+                         _span="cx"))
+    doc.need(14)
+    doc.cur.text(MX, doc.cur.y + 2.6, "All values in mm in the box frame (cover page); layers of "
+                 f"{LAYER_MM:g} mm counted from the floor.", 6.6, "normal", MUTED)
+    doc.cur.y += 4.2
+    table(doc, cols, rows, size=6.9)
+    # orientation and clearance
+    cols = [_Col("c", "Copy", 13, weight=doc.ty.semibold), _Col("e", "Rotation x, y, z [°]", 27, "right"),
+            _Col("a", "Part axes in the build", 45), _Col("g", "Nearest part / required", 30, "right"),
+            _Col("o", "Orientation", 22), _Col("n", "Nested in / cage", 41)]
+    rows = []
+    for q in cps:
+        d = ci[id(q)]
+        g = "-" if d["gap"] is None or not np.isfinite(d["gap"]) or d["gap"] >= 1e5 else f"{d['gap']:.1f}"
+        low = g != "-" and d["gap"] - d["req"] < GAP_CLOSE_MM
+        nest = []
+        if d["nest"]:
+            nest.append(f"in {d['nest'].get('host', '?')} (out towards {_dir_text(d['nest'].get('direction'))})")
+        if d["in_cage"]:
+            nest.append("in the small-parts cage")
+        rows.append(dict(c=f"#{d['n']}", e="{:.1f}, {:.1f}, {:.1f}".format(*d["euler"]), a=d["axes"],
+                         g={"text": f"{g} / {d['req']:g}", "color": WARN if low else INK},
+                         o={"text": "relaxed", "color": WARN} if d["relaxed"] else {"text": "locked", "color": MUTED},
+                         n=", ".join(nest) or {"text": "-", "color": MUTED}))
+    doc.need(16)
+    doc.cur.y += 2.0
+    table(doc, cols, rows, size=6.9)
+    doc.cur.intro("Rotation: Euler angles x, y, z of the copy against the CAD file (the matrix R of the STEP / 3MF). "
+                  "Part axes: the long / mid / thin edge of the part's oriented box and the build axis it lies along. "
+                  "Locked: within the quality tolerance of the rule-book best orientation; relaxed: a worse one, "
+                  "because no locked orientation fitted.", size=6.5)
+
+
+def _section_settings(doc, job, e):
+    t, cps, ci = e["t"], e["cps"], e["ci"]
+    r = getattr(t, "rules", None) or {}
+    doc.need(60)
+    p = doc.cur
+    p.h2("Settings used", "the build's settings that matter for this part, and the part's own effective values")
+    prof = str(job.cfg.get("print_profile", "balanced")).lower()
+    up, dn = _lims(job)
+    adv = job.s.get("advice") if isinstance(job.s.get("advice"), list) else []
+    cool = next((re.sub(r"^\s*cooling\s*:\s*", "", re.sub(r"\s*\[[^\]]*\]\s*$", "", str(a)), flags=re.I)
+                 for a in adv if "cool" in str(a).lower()), None)
+    wt = job.cfg.get("wall_top", job.cfg.get("wall_z"))
+    left = [("Printer", f"{job.printer()}, box {job.box[0]:g} × {job.box[1]:g} × {job.box[2]:g} mm"),
+            ("Material", rb.MATERIALS.get(str(job.cfg.get("material", "PA12")).upper(), str(job.cfg.get("material", "PA12")))),
+            ("Print profile", rb.PRINT_PROFILES.get(prof, prof)),
+            ("Quality (build)", _f(job.cfg.get("quality"), 2)),
+            ("Goal (build)", job.s.get("priority_text") or rb.PRIORITY_LABELS.get(job.cfg.get("priority", "balanced"), "-")),
+            ("Gap (build)", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
+            ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
+            ("Floor rule", str(job.cfg.get("floor_mode", "auto"))),
+            ("Cooling", cool or "no cooling advice for this build"),
+            ("Layer", f"{LAYER_MM:g} mm (the layer numbers of this report; the printer's setting decides)")]
+    try:
+        sh = rb.part_shares(t, job.sns)
+        mix = " · ".join(f"{g} {100 * float(sh.get(g, 0)):.0f} %" for g in rb.GOALS)
+    except Exception:
+        mix = "-"
+    own = lambda k: " (own)" if r.get(k) not in (None, "", "build") else " (build)"
+    try:
+        q = rb.part_quality(t, job.sns)
+    except Exception:
+        q = None
+    try:
+        grp = rb.part_grouping(t, job.sns)
+    except Exception:
+        grp = "-"
+    reqs = sorted({round(ci[id(x)]["req"], 2) for x in cps})
+    roles = {}
+    for f in (r.get("faces") or []):
+        if isinstance(f, dict):
+            roles[f.get("role", "cosmetic")] = roles.get(f.get("role", "cosmetic"), 0) + 1
+    right = [("Orientation mode", rb.ORIENT_RULES.get(r.get("orientation", "auto"), str(r.get("orientation", "auto")))),
+             ("Critical", "yes: centred and low in the build (U-CRIT)" if r.get("critical") else "no"),
+             ("Holes critical", "yes: hole axes vertical (U-HOLES, L1)" if r.get("holes_critical") else "no"),
+             ("Quality", (_f(q, 2) if q is not None else "-") + own("quality")),
+             ("Goal mix", mix + own("priority")),
+             ("Gap requirement", ", ".join(f"{g:g}" for g in reqs) + " mm" + (f" (own gap {_f(r.get('gap'), 1)} mm)" if r.get("gap") else "")
+              if reqs else "-"),
+             ("Grouping", f"{grp}{own('grouping')}"),
+             ("Stair limits", f"up {up:g}°, down {dn:g}° (HP56 p24, {job.cfg.get('material', 'PA12')} {prof})"),
+             ("Load axis", _vec(r["load_axis"]) + " (in the XY plane, U-LOAD)" if r.get("load_axis") else "-"),
+             ("Face roles", ", ".join(f"{rb.FACE_ROLE_LABELS.get(k, k)}" + (f" ×{v}" if v > 1 else "") for k, v in roles.items()) or "none")]
+    cw = (CW - 6.0) / 2
+    y0 = p.y
+    p.text(MX, y0 + 2.6, "BUILD", 6.4, doc.ty.semibold, MUTED)
+    p.text(MX + cw + 6.0, y0 + 2.6, "THIS PART (effective)", 6.4, doc.ty.semibold, MUTED)
+    yl = kv_list(p, MX, y0 + 4.0, cw, left, size=7.0, key_w=27.0)
+    yr = kv_list(p, MX + cw + 6.0, y0 + 4.0, cw, right, size=7.0, key_w=27.0)
+    p.y = max(yl, yr) + 2.0
+
+
+def _section_faces(doc, job, e):
+    t, cps, ci = e["t"], e["cps"], e["ci"]
+    r = getattr(t, "rules", None) or {}
+    doc.need(30)
+    p = doc.cur
+    p.h2("Faces for special treatment", "face roles picked on the part (U-FACE), each copy judged in its own orientation")
+    try:
+        regs = rb.face_role_regions(t)
+    except Exception:
+        regs = []
+    hc = bool(r.get("holes_critical")) and any(c.get("holes") for c in (t.info or {}).get("_cyl") or [])
+    lax = r.get("load_axis")
+    if not regs and not hc and not lax:
+        p.para(MX, p.y + 2.6, CW, "No faces marked for special treatment.", 7.6, color=INK)
+        p.y += 6.0
+        return
+    # one group per copy orientation (the judgement depends on the up direction only)
+    groups = {}
+    for q in cps:
+        groups.setdefault(tuple(np.round(ci[id(q)]["R"][2], 3)), []).append(q)
+    groups = list(groups.values())
+    if regs:
+        # small pictures: the part as placed, from above and below, the roles in their colours
+        shown = groups[:3]
+        vw, vh = 30.0, 27.0
+        doc.need(vh + 14.0)
+        p = doc.cur
+        y0 = p.y + 1.0
+        x = MX
+        for g in shown:
+            try:
+                vs = _role_views(job, t, ci[id(g[0])]["R"])
+            except Exception:
+                log.exception("role view of %s", t.name)
+                vs = None
+            if x + 2 * vw + 2.0 > MX + CW:
+                break
+            for k in ("above", "below"):
+                p.rect(x, y0, vw, vh, fc="white", ec=LINE, lw=0.5, r=1.2)
+                if vs:
+                    draw_view(p, x + 0.8, y0 + 0.8, vw - 1.6, vh - 1.6, vs[k])
+                cpt = _copies_text([q.copy for q in g], len(cps))
+                p.text(x + vw / 2, y0 + vh + 3.0, f"{'all copies' if cpt == 'all' else cpt}, from {k}", 6.2,
+                       "normal", MUTED, ha="center")
+                x += vw + 1.5
+            x += 3.0
+        # key of the role colours, right of the pictures
+        if x < MX + CW - 30.0:
+            ky, seen = y0 + 1.5, []
+            for role, _ in regs:
+                if role in seen:
+                    continue
+                seen.append(role)
+                p.swatch(x, ky + 2.4, _rgb(rb.FACE_ROLE_COLORS.get(role, "#d55181")), 2.6)
+                for j, ln in enumerate(doc.ty.wrap(rb.FACE_ROLE_LABELS.get(role, role), MX + CW - x - 4.0, 6.6)[:2]):
+                    p.text(x + 3.6, ky + 2.4 + j * 3.0, ln, 6.6, "normal", INK)
+                ky += 6.4
+        if len(groups) > len(shown):
+            p.text(MX, y0 + vh + 7.0, f"{len(groups) - len(shown)} more orientations in the table only.", 6.4, "normal", MUTED)
+        p.y = y0 + vh + 7.5
+    cols = [_Col("role", "Role", 38), _Col("area", "Faces / area", 22, "right"), _Col("cp", "Copies", 18),
+            _Col("n", "Normal in the build", 30, "right"), _Col("up", "To up", 12, "right"), _Col("res", "Result", 58)]
+    rows = []
+    for i, (role, f) in enumerate(regs):
+        first = True
+        for g in groups:
+            fc = _face_checks(job, t, ci[id(g[0])]["R"])
+            if not fc or i >= len(fc):
+                continue
+            c = fc[i]
+            rows.append(dict(role={"text": f"{i + 1}  {rb.FACE_ROLE_LABELS.get(role, role)}" if first else "",
+                                   "swatch": _rgb(rb.FACE_ROLE_COLORS.get(role, "#d55181")) if first else None},
+                             area=f"{c['faces']} / {c['area_mm2']:.0f} mm²" if first else "",
+                             cp=_copies_text([q.copy for q in g], len(cps)),
+                             n="[" + ", ".join(f"{x:.2f}" for x in c["normal_build"]) + "]", up=f"{c['up_deg']:.0f}°",
+                             res={"text": c["reason"], "status": "PASS" if c["ok"] else "WARN"},
+                             _top=0.8 if first and rows else 0.0))
+            first = False
+    if hc:
+        cyl = [c for c in (t.info or {}).get("_cyl") or [] if c.get("holes")]
+        first = True
+        for g in groups:
+            R = ci[id(g[0])]["R"]
+            for cl in cyl[:3]:
+                v = R @ np.asarray(cl["ax"], float)
+                a = math.degrees(math.acos(min(1.0, abs(float(v[2])) / (np.linalg.norm(v) + 1e-12))))
+                rows.append(dict(role={"text": "Holes (critical)" if first else ""},
+                                 area=f"{cl['holes']} hole(s)", cp=_copies_text([q.copy for q in g], len(cps)),
+                                 n="axis " + _axis_name(v), up=f"{a:.0f}°",
+                                 res={"text": "axis vertical (<= 10°)" if a <= 10.0 else
+                                      f"axis {a:.0f}° from vertical: holes print oval (stand it upright)",
+                                      "status": "PASS" if a <= 10.0 else "WARN"}, _top=0.8 if first and rows else 0.0))
+                first = False
+    if lax:
+        first = True
+        for g in groups:
+            v = ci[id(g[0])]["R"] @ (np.asarray(lax, float) / (np.linalg.norm(lax) + 1e-12))
+            a = math.degrees(math.asin(min(1.0, abs(float(v[2])))))
+            rows.append(dict(role={"text": "Load axis" if first else ""}, area="", cp=_copies_text([q.copy for q in g], len(cps)),
+                             n="[" + ", ".join(f"{x:.2f}" for x in v) + "]", up=f"{90 - a:.0f}°",
+                             res={"text": "in the XY plane (<= 10° out)" if a <= 10.0 else f"{a:.0f}° out of the XY plane "
+                                  "(the layers are weakest across Z)", "status": "PASS" if a <= 10.0 else "WARN"},
+                             _top=0.8 if first and rows else 0.0))
+            first = False
+    table(doc, cols, rows, size=6.8)
+    doc.cur.intro("Normal: the direction the face points in the build (unit vector, box frame); to up: its angle to +Z "
+                  "(0° faces up, 180° faces down). Cosmetic, datum and embossed-text faces face down, debossed text up "
+                  "(HP56 p7, p24), flat or tilted out of the stepping band.", size=6.5)
+
+
+def _section_warnings(doc, job, e):
+    t, cps, ci = e["t"], e["cps"], e["ci"]
+    ws = _part_warnings(job, t, cps, ci, e["unpl"])
+    doc.need(24)
+    p = doc.cur
+    p.h2("Warnings", "what could be a problem for this part, per copy")
+    if getattr(job, "audit_rows", None) is None or job.audit_how_missing:
+        p.para(MX, p.y + 2.4, CW, f"The rule audit is not part of this list: {job.audit_how}.", 6.6, color=MUTED)
+        p.y += 5.0
+    if not ws:
+        p.note_box("No warnings for this part.", "PASS", size=7.2)
+        return
+    cols = [_Col("s", "Severity", 16), _Col("c", "Copies", 22), _Col("r", "Check", 20, weight=doc.ty.semibold),
+            _Col("w", "What", 120)]
+    rows = [dict(s={"text": "", "status": st}, c=_copies_text(ns, len(cps)), r=rule, w=txt) for st, ns, rule, txt in ws]
+    table(doc, cols, rows, size=6.7)
+
+
+def _section_measure(doc, job, e):
+    t, cps, ci = e["t"], e["cps"], e["ci"]
+    p = doc.page(f"{t.name}: measurements", f"Part {e['k'] + 1} of {e['n']}  ·  measurement sheet")
+    doc.marks[f"mpg:{e['k']}"] = len(doc.pages)
+    feats = e["features"]
+    p.intro("Designed values from the CAD part (mm). Measure each copy after depowdering and blasting and write the value "
+            "in its box; the build axis is the axis of the build unit the feature lay along (MJF shrinks differently "
+            "along X, Y and Z). Tolerance: ±max(0.3 mm, 0.3 %), a knapsack default - replace it with the drawing's. "
+            "Max deviation: the largest |measured - designed| of the copies.", size=6.8)
+    if not cps:
+        p.note_box("No copy of this part was placed: nothing to measure.", "INFO")
+        return
+    nums = [ci[id(q)]["n"] for q in cps]
+    chunks = [list(range(i, min(i + MEASURE_COPIES, len(cps)))) for i in range(0, len(cps), MEASURE_COPIES)]
+    for ch in chunks:
+        _measure_table(doc, job, feats, cps, ci, ch, len(chunks) > 1)
+    doc.need(26)
+    p = doc.cur
+    p.y += 4.0
+    for i, lab in enumerate(("Inspector", "Date", "Measuring tool", "Signature")):
+        x = MX + i * (CW / 4)
+        p.hline(x, x + CW / 4 - 6.0, p.y + 10.0, INK, 0.5)
+        p.text(x, p.y + 13.5, lab, 6.8, "normal", MUTED)
+    p.y += 18.0
+    if len(nums) > 1:
+        p.text(MX, p.y, f"Copies {_copies_text(nums, 0)}: the copy number is in the 3MF / STEP name ({t.name}_<n>) "
+               f"and on the position views of this part's section.", 6.4, "normal", MUTED)
+        p.y += 4.0
+
+
+def _measure_table(doc, job, feats, cps, ci, ch, split):
+    """one measurement table: feature | build axis | designed | tol | one empty box per copy | max deviation"""
+    ty = doc.ty
+    n = len(ch)
+    wf, wa, wd, wt, wdev = 44.0, 15.0, 17.0, 13.0, 17.0
+    wc = (CW - wf - wa - wd - wt - wdev) / max(n, 1)
+    wc = min(wc, 24.0)
+    total = wf + wa + wd + wt + n * wc + wdev
+    rh = 8.2                                        # row height: room to write a number by hand
+    doc.need(10 + 3 * rh)
+    p = doc.cur
+    if split:
+        p.text(MX, p.y + 3.0, f"Copies {_copies_text([cps[i].copy for i in ch], 0)}", 7.2, ty.semibold, INK)
+        p.y += 4.6
+
+    def header():
+        p_ = doc.cur
+        x = MX
+        heads = [("Feature", wf, "left"), ("Build axis", wa, "left"), ("Designed", wd, "right"), ("Tol ±", wt, "right")]
+        heads += [(f"#{cps[i].copy}", wc, "center") for i in ch] + [("Max dev.", wdev, "right")]
+        for lab, w, al in heads:
+            tx = x + (w - 1.0 if al == "right" else w / 2 if al == "center" else 1.0)
+            p_.text(tx, p_.y + 3.2, lab, 6.6, ty.semibold, MUTED if lab[0] != "#" else INK, ha=al)
+            x += w
+        p_.text(MX + wf + wa + wd + wt + n * wc / 2, p_.y - 0.6, "Measured [mm]", 6.2, "normal", MUTED, ha="center")
+        p_.y += 4.8
+        p_.hline(MX, MX + total, p_.y, INK, 0.5)
+
+    doc.need(6)
+    doc.cur.y += 3.0
+    header()
+    rows = [(f, False) for f in feats] + [(None, True)] * BLANK_ROWS
+    for f, blank in rows:
+        lines = ty.wrap(f["feature"], wf - 2.0, 7.0) if f else [""]
+        h = max(rh, len(lines) * 7.0 * PT * 1.3 + 3.4)
+        if doc.need(h):
+            header()
+        p = doc.cur
+        y0 = p.y
+        if f:
+            for j, ln in enumerate(lines):
+                p.text(MX + 1.0, y0 + 3.6 + j * 7.0 * PT * 1.3, ln, 7.0, ty.semibold if j == 0 else "normal", INK)
+            axes = [f["axis"][i] for i in ch]
+            same = len(set(f["axis"])) == 1
+            p.text(MX + wf + 1.0, y0 + 3.6, axes[0] if same else "per copy", 7.0, "normal", INK if same else MUTED)
+            des = f["designed"]
+            if isinstance(des, list):
+                vals = [des[i] for i in ch]
+                same_d = max(vals) - min(vals) < 0.05
+                p.text(MX + wf + wa + wd - 1.0, y0 + 3.6, f"{vals[0]:.2f}" if same_d else "per copy", 7.0,
+                       ty.semibold if same_d else "normal", INK if same_d else MUTED, ha="right")
+            else:
+                vals, same_d = None, True
+                p.text(MX + wf + wa + wd - 1.0, y0 + 3.6, f"{des:.2f}", 7.0, ty.semibold, INK, ha="right")
+            p.text(MX + wf + wa + wd + wt - 1.0, y0 + 3.6, f"{f['tol']:.2f}", 7.0, "normal", INK, ha="right")
+        x = MX + wf + wa + wd + wt
+        for j, i in enumerate(ch):
+            p.rect(x + 1.0, y0 + 1.0, wc - 2.0, h - 2.0, fc="white", ec="#9aa1ad", lw=0.5, r=0.6)
+            if f:
+                lab = []
+                if not same:
+                    lab.append(f["axis"][i])
+                if vals is not None and not same_d:
+                    lab.append(f"{vals[j]:.1f}")
+                if lab:
+                    p.text(x + 1.8, y0 + 3.0, " ".join(lab), 5.4, "normal", MUTED)
+            x += wc
+        p.rect(x + 1.0, y0 + 1.0, wdev - 2.0, h - 2.0, fc="#f7f8fa", ec="#c3c8d0", lw=0.5, r=0.6)
+        if blank:
+            p.hline(MX + 1.0, MX + wf + wa + wd + wt - 2.0, y0 + h - 1.6, "#c3c8d0", 0.4)
+        p.y = y0 + h
+        p.hline(MX, MX + total, p.y, LINE, 0.4)
+
+
+def _part_entries(job, parts=None):
+    """the part types of the report in table order (the cage left out; parts = names to include)"""
+    by_t, unpl = {}, {}
+    for q in job.placed:
+        by_t.setdefault(id(q.template), []).append(q)
+    for t, c in job.unplaced_t:
+        unpl.setdefault(id(t), []).append(c)
+    want = None if parts is None else {str(x) for x in parts}
+    out = []
+    for t in job.templates:
+        if job.is_cage(t) or (want is not None and t.name not in want):
+            continue
+        cps = sorted(by_t.get(id(t), []), key=lambda q: q.copy)
+        if not cps and not unpl.get(id(t)):
+            continue
+        out.append(dict(t=t, cps=cps, unpl=unpl.get(id(t), []), req=int(getattr(t, "qty", 0) or 0) or len(cps)))
+    for k, e in enumerate(out):
+        e["k"], e["n"] = k, len(out)
+    return out
+
+
+def _summary_entries(job):
+    """summary-only jobs (restored from disk): the per_part list, nothing per copy"""
+    pp = job.s.get("per_part")
+    return [d for d in pp if isinstance(d, dict)] if isinstance(pp, list) else []
+
+
+def _fill_marks(doc):
+    """replace the {pg:k} / {mpg:k} placeholders of the cover's table with the page numbers"""
+    for p in doc.pages[:2]:
+        for txt in p.ax.texts:
+            s = txt.get_text()
+            m = re.fullmatch(r"\{(m?pg):(\d+)\}", s)
+            if m:
+                txt.set_text(str(doc.marks.get(f"{m.group(1)}:{m.group(2)}", "-")))
+
+
+def _job_for_parts(summary, placed, unplaced, templates, settings, title, path, audit):
+    job = _Job(summary, placed, unplaced, templates, settings, title, path)
+    rows = audit if isinstance(audit, (list, tuple)) else None
+    if rows is None:
+        rows, how = _audit_rows(audit, summary, placed, unplaced, templates, settings)
+    else:
+        rows, how = [r for r in rows if isinstance(r, dict)], getattr(audit, "how", "given to the report")
+    job.audit_rows, job.audit_how, job.audit_how_missing = rows, how, rows is None
+    return job
+
+
+def write_part_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None, parts=None) -> str:
+    """write the per-part report (A4 PDF) of a packed build and return its path: a cover with the part types and the
+    coordinate frame, then one section per part type (position of every copy in the build, the settings used, the
+    faces for special treatment judged per copy, warnings, and a measurement sheet). Same inputs as write_report_pdf;
+    parts = names of the part types to include (default all). A section that fails is replaced by an ERROR note."""
+    t0 = time.time()
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import knapsack_core as pc
+        version = getattr(pc, "__version__", "?")
+    except Exception:
+        version = "?"
+    job = _job_for_parts(summary, placed, unplaced, templates, settings, title, path, audit)
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    doc = _Doc(job.name, f"knapsack {version}  ·  rule book {rb.RULEBOOK_VERSION}  ·  generated {stamp}", label="part reports")
+    doc.marks, doc.box, doc.items = {}, job.box, job.placed
+    rc = {"font.family": doc.ty.family, "pdf.fonttype": doc.ty.fonttype, "axes.unicode_minus": False,
+          "pdf.compression": 9, "font.size": 7.0, "axes.titlesize": 7.0, "legend.fontsize": 6.4}
+    timing = {}
+    with matplotlib.rc_context(rc):
+        views = None
+        if job.placed:
+            try:
+                tv = time.time()
+                views = _part_views(job)
+                timing["views"] = time.time() - tv
+            except Exception:
+                log.exception("locator views failed")
+        try:
+            terms = _copy_terms(job, budget_s=4.0)
+        except Exception:
+            log.exception("part terms failed")
+            terms = {}
+        entries = _part_entries(job, parts)
+        try:
+            ci = _copy_info(job, terms)
+        except Exception:
+            log.exception("copy data failed")
+            ci = {}
+
+        def section(fn, *a, name=""):
+            n0 = len(doc.pages)
+            try:
+                fn(doc, job, *a)
+            except Exception as ex:
+                log.exception("part report section %s failed", name)
+                if len(doc.pages) == n0:
+                    doc.page(name, "Report")
+                doc.need(20)
+                doc.cur.note_box(f"This section could not be completed: {type(ex).__name__}: {ex}", "ERROR")
+
+        section(page_parts_cover, entries, views, name="Cover")
+        if not entries:
+            section(_summary_only, name="Parts")
+        for e in entries:
+            e["ci"] = ci
+            try:
+                e["features"] = part_features(job, e["t"], e["cps"])
+            except Exception:
+                log.exception("features of %s", e["t"].name)
+                e["features"] = []
+            missing = [q for q in e["cps"] if id(q) not in ci]
+            if missing:
+                e["cps"] = [q for q in e["cps"] if id(q) in ci]
+            section(_section_header, e, name=e["t"].name)
+            section(_section_position, e, views, name=f"{e['t'].name}: position")
+            section(_section_settings, e, name=f"{e['t'].name}: settings")
+            section(_section_faces, e, name=f"{e['t'].name}: faces")
+            section(_section_warnings, e, name=f"{e['t'].name}: warnings")
+            section(_section_measure, e, name=f"{e['t'].name}: measurements")
+        _fill_marks(doc)
+        doc.finish()
+        with PdfPages(str(path), metadata={"Title": f"knapsack part reports - {job.name}", "Author": "knapsack",
+                                           "Subject": "HP Multi Jet Fusion per-part report",
+                                           "Creator": f"knapsack {version} (rule book {rb.RULEBOOK_VERSION})"}) as pdf:
+            for p in doc.pages:
+                pdf.savefig(p.fig)
+    timing["total"] = time.time() - t0
+    log.info("part reports %s: %d pages in %.1f s", path, len(doc.pages), timing["total"])
+    write_part_report_pdf.last_info = dict(pages=len(doc.pages), seconds=round(timing["total"], 2),
+                                           views_seconds=round(timing.get("views", 0.0), 2),
+                                           parts=len(entries), copies=sum(len(e["cps"]) for e in entries))
+    return str(path)
+
+
+def _summary_only(doc, job):
+    """no placed parts: the per_part list of a summary-only job, else a note"""
+    pp = _summary_entries(job)
+    p = doc.page("Parts", "Parts")
+    if not pp:
+        p.note_box("This job has no placed parts.", "INFO")
+        return
+    p.intro("This report was made from the summary only (a job restored from disk): the positions, faces and "
+            "measurements need the packed parts. Pack the job again to get them.")
+    cols = [_Col("part", "Part", 80), _Col("n", "Copies placed / requested", 40, "right")]
+    table(doc, cols, [dict(part={"text": str(d.get("name", "?")), "swatch": job.color_by_name.get(str(d.get("name")))},
+                           n=f"{d.get('placed', '?')} / {d.get('requested', '?')}") for d in pp], size=7.2)
+
+
+MEASURE_FIELDS = ("job", "part", "copy", "feature", "build_axis", "designed_mm", "tol_mm", "measured_mm", "deviation_mm", "note")
+
+
+def measure_rows(summary, placed, unplaced, templates, settings, title=None, parts=None):
+    """the rows of the measurement sheet: one per copy and feature (MEASURE_FIELDS), measured / deviation empty"""
+    job = _Job(summary, placed, unplaced, templates, settings, title, "job")
+    out = []
+    for e in _part_entries(job, parts):
+        for f in part_features(job, e["t"], e["cps"]):
+            for i, q in enumerate(e["cps"]):
+                des = f["designed"][i] if isinstance(f["designed"], list) else f["designed"]
+                out.append(dict(job=job.name, part=e["t"].name, copy=f"{e['t'].name}_{q.copy}", feature=f["feature"],
+                                build_axis=f["axis"][i], designed_mm=f"{des:.3f}", tol_mm=f"{f['tol']:.2f}", measured_mm="",
+                                deviation_mm="", note=f.get("note", "")))
+    return out
+
+
+def write_measure_csv(summary, placed, unplaced, templates, settings, path, title=None, parts=None) -> str:
+    """<stem>_measure.csv: the measurement sheet as a table to fill in a spreadsheet (written with the part reports)"""
+    import csv
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = measure_rows(summary, placed, unplaced, templates, settings, title or path.stem.replace("_measure", ""), parts)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(MEASURE_FIELDS))
+        w.writeheader()
+        for r in rows:
+            w.writerow(r)
+    return str(path)
+
+
+def measure_csv_path(pdf_path):
+    """the measurement sheet next to a part report: <stem>_parts.pdf -> <stem>_measure.csv, else <name>_measure.csv"""
+    p = Path(pdf_path)
+    stem = p.stem[:-len("_parts")] if p.stem.endswith("_parts") else p.stem
+    return p.with_name(stem + "_measure.csv")
 
 
 # =========================================================================== entry point
