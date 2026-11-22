@@ -47,7 +47,10 @@ packer - without losing any tool of 4.0.
   does the level merge. The result panel, the layout editor and the PDF report list the nested parts with their host and
   the direction to take them out. Build step ▸ *Parts inside cavities* (on by default).
 * **Edit layout.** After packing and before exporting, move parts by hand in the Result step: click a part, move it
-  with the X / Y / Z arrow buttons or the keys, turn it 90° about Z, undo / redo, reset. Every move is checked on the
+  with the X / Y / Z arrow buttons or the keys, turn it ±90° about X, Y or Z, freely with the rings of a rotate
+  gizmo (snap 15°) or by laying a picked face on the plate, undo / redo, reset. A ghost shows the part's packed pose
+  and its issue bar compares the packed orientation with yours, factor by factor, while you turn it. Every move is
+  checked on the
   server like the final check (box clearances, gaps, detangling - also of parts locked together as a set); a part
   that breaks one turns red, hatched, with the reason, and export waits until the layout is valid and saved. The
   figures of the result panel follow every move, the exports and the PDF report (with its audit) use the edited
@@ -55,7 +58,9 @@ packer - without losing any tool of 4.0.
   an unsaved draft.
 * **Training box.** The same editor opens a logged build of the Learning view (Print feedback ▸ a build ▸ *Open as
   training box*): arrange it by hand, with the view tools of the result (views, Fit, X-ray, Section), and save it as
-  a learning example (your layout counts as better than the packed one).
+  a learning example (your layout counts as better than the packed one; every part you turned beyond a Z spin also
+  becomes an orientation label). In the Label tab of the Learning view either orientation of a pair can be turned
+  the same way to show a better one: *Save: this orientation is better*.
 * **Rate / flag a run.** Next to *Edit layout*, rate the run 1-5, flag what is wrong (bad orientation, bad packing
   density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other) and comment. It is
   stored at once as learning data on your computer. After a saved layout edit the dialog says that you rate the
@@ -201,8 +206,15 @@ that one. Hovering a face lists all its problems with what happens and how to fi
 
 **Edit layout (Result step, the *Review this run* card).** After packing and before you export, *Edit layout* moves
 parts by hand: click a part in the 3D view or in the list, then move it with the X / Y / Z −/+ buttons of the pad or
-the keys (← → X, ↑ ↓ Y, PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it 90° about Z
-(R), undo / redo (Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout; the small-parts cage moves as one part. Every
+the keys (← → X, ↑ ↓ Y, PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it ±90°
+about X, Y or Z (buttons; keys T, Y, R, Shift the other way), freely by dragging a ring of the rotate gizmo (G shows /
+hides it; snap 15° on / off; one drag is one undo step), lay a picked face on the plate (L, then click the face) or
+turn it back to its packed orientation (*initial*), undo / redo (Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout;
+the small-parts cage moves as one part and only turns about Z. While a part's orientation differs from the packed
+one, a translucent ghost shows its packed pose, and the panel's issue bar lists the factors of its rating, largest
+first, packed vs now, with the total and "better / worse by x": live while a ring is dragged (an estimate without the
+slow cross-section term O-XSEC) and exact on release, when the part's faces take their issue colours (I) with the
+legend. Every
 move is checked on the server like the final check - the box clearances, the gap to every neighbour (exact mesh
 distance) and the detangling check (P-NEST: every pair, and parts locked together as a set): a part that breaks one
 turns red, hatched with light stripes, with the reason, and the downloads and *Save layout* wait until every part

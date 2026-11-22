@@ -36,10 +36,22 @@
   * Fixed on the way: the camera sync of the two Label views took the follower's distance after moving it to its
     target (distance 0), which turned the follower into a top view whenever the other view was touched.
   * Browser check (scratchpad `learn6ui/pw_learn.py`, Chromium, deviceScaleFactor 2): packs a small job in the UI,
-    turns the clamp ring +90° about X with the pad button in the Result editor (bar initial vs now, legend, undo),
-    drags the X ring in the training box's side view (an estimate mid-drag, exact on release), saves a block turned
-    about X (an orientation label), turns side A of a Label pair by the button and by a drag, saves "this orientation is
-    better" and lays a face of B on the plate. Screenshots `samples/learn_*.png`.
+    turns the clamp ring +90° about X with the pad button in the Result editor (bar initial vs now, legend, the bar
+    scrolled into the panel's view, undo), drags the X ring in the training box's side view (an estimate mid-drag,
+    exact on release), saves a block turned about X (an orientation label), turns side A of a Label pair by the button
+    and by a drag (mid-drag the question shows the bar's numbers), saves "this orientation is better", lays a face of B
+    on the plate (its card fits without scrolling) and turns A in the light theme. Screenshots `samples/learn_*.png`.
+    28 checks pass. Measured there (software WebGL, no GPU, at deviceScaleFactor 2): a ±90° button to the exact bar
+    250-370 ms in the page (most of it drawing frames); rate requests timed in the browser 5-9 ms median while a ring is
+    dragged (`mask=0&xsec=0`, 10-26 ms at most), 7-16 ms median for a full rating; a validation 17-52 ms median.
+  * Fixed after looking at the screenshots: the turned side's bar card of the Label tab overflowed its 180 px (the
+    key of the two series and "+n smaller factors" now go into the head's second line, four bars when turned, five
+    otherwise: `issueBar(..., {compact})`); the long term names were cut in the narrow panels (`warpage`,
+    `cross-section`, `small features`); the narrow issue legends cut their labels (the Label views hide the rule id,
+    it is in the tooltip; the training view's legend is 270 px); the Result card's issue bar sat below the fold after a
+    turn (the editor scrolls it into the panel's view on a turn and after each check, not while a ring is dragged);
+    while a ring is dragged the Label tab's question showed the exact logged penalty next to the bar's estimate (both
+    are estimates now, marked); the Model tab counts the orientation labels shown by turning.
 
 * **v5.0 final (branch v5, 2026-10-19)** — v5-int with the three review branches merged (engine, UI, learning). The
   four browser flows pass on it (flow_v5 43/43 with the palette check of UI-1, flow_edit 47/47, flow_main5 43/43,
