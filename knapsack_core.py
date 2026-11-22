@@ -353,25 +353,94 @@ def corr_valid(A, K):
     return C[:v[0], :v[1], :v[2]]
 
 
+ZBUCKET = 1.2                       # FreeSpace: z FFT lengths rounded up to steps of about 20 % (kernel spectra recur)
+KSPEC_MB = 512                      # Packer.kspec: memory bound of the kernel spectrum cache (complex64, ~10 MB each)
+MONO_ANCHORS = True                 # Packer.run: score only the lowest free anchors per column where that is exact
+GSPEC_N = 6                         # grid spectra kept per grid owner (FloorCompactor: an undone move restores a grid)
+
+
+def _zfast_table():
+    out, n = [], 4
+    while n < 1 << 14:
+        n = scipy.fft.next_fast_len(n, real=True)
+        out.append(n)
+        n = max(n + 1, int(math.ceil(n * ZBUCKET)))
+    return out
+
+
+ZFAST = _zfast_table()
+
+
+def zfast(n):
+    """the FFT length FreeSpace uses along z for at least n layers: one of a few fast lengths (ZFAST), so that the
+    spectrum of a kernel, which depends on the FFT shape, can be reused while the build grows"""
+    n = int(n)
+    k = int(np.searchsorted(ZFAST, n))
+    return ZFAST[k] if k < len(ZFAST) else scipy.fft.next_fast_len(n, real=True)
+
+
+class SpectrumCache:
+    """bounded LRU of spectra: the kernel spectra of FreeSpace.positions (rfftn of the reversed kernel at an FFT shape,
+    keyed by the kernel array and the shape - the kernels live in Template.kernels, the entry keeps its array alive so
+    that its id stays unique) or the grid spectra of one occupancy owner (keyed by its grid version). Exact: a hit
+    returns the very array the FFT gave the first time."""
+
+    def __init__(self, mb=KSPEC_MB, n=None):
+        from collections import OrderedDict
+        self.max_bytes, self.max_n, self.bytes, self.d = float(mb) * 2 ** 20, n, 0, OrderedDict()
+        self.hits = self.misses = 0
+
+    def get(self, key, make, keep=None):
+        e = self.d.get(key)
+        if e is not None and e[0] is keep:
+            self.d.move_to_end(key)
+            self.hits += 1
+            return e[1]
+        self.misses += 1
+        F = make()
+        if e is not None:
+            self.bytes -= e[1].nbytes
+        self.d[key] = (keep, F)
+        self.d.move_to_end(key)
+        self.bytes += F.nbytes
+        while len(self.d) > 1 and (self.bytes > self.max_bytes or (self.max_n and len(self.d) > self.max_n)):
+            _, (_, old) = self.d.popitem(last=False)
+            self.bytes -= old.nbytes
+        return F
+
+    def kernel(self, K, fshape):
+        """spectrum of the reversed kernel K at fshape"""
+        fs = tuple(int(n) for n in fshape)
+        return self.get((id(K), fs), lambda: _rfftn(K[::-1, ::-1, ::-1].astype(np.float32), fs), keep=K)
+
+
 class FreeSpace:
     """Feasible kernel positions (a, b, c) by FFT correlation against an occupancy grid.
 
     occ:  grid, > 0.5 = blocked (placed parts dilated by their own gap, plus the walls)
     lo, hi: the free interior [lo, hi) of the grid inside the walls; a kernel must lie completely inside it
-    kmax: largest kernel shape that will be asked for (sets the FFT size)
+    kmax: largest kernel shape that will be asked for (sets the FFT size along z)
     raw, r: optional larger-gap check - raw = placed parts (not dilated); positions(K, Kd) then also blocks a
           position where Kd (K padded and dilated by r) touches a placed part
+    kspec: optional SpectrumCache of the kernel spectra (Packer.kspec); gspec, gver: optional SpectrumCache of grid
+          spectra and the version of occ / raw it is valid for (the owner gives a new version whenever it stamps)
 
     Exact, and much cheaper than correlating the whole box: above the highest occupied slice `zcut` nothing can
     collide, so the FFT only spans the grid up to zcut. Of the free region above zcut only the first `n_above`
     slices are returned (every placement score is monotone in c there, so higher positions never rank better);
-    n_above=None returns all of them."""
+    n_above=None returns all of them.
+    No padding in x and y (as corr_valid): an anchor a in [lo, hi - k] reads the grid at a .. a + k - 1 < hi <= N and
+    lands at a + k - 1 < N in the circular correlation, so no index wraps. The larger-gap check reads raw r voxels
+    beyond the kernel on each side: it pads only as far as that reaches past the grid (walls thinner than r). Along z
+    the grid is cut at zcut, and the FFT length (zfast) covers zcut + the kernel's height."""
 
-    def __init__(self, occ, lo, hi, kmax, raw=None, r=0, n_above=2, timing=None, zcut=None):
+    def __init__(self, occ, lo, hi, kmax, raw=None, r=0, n_above=2, timing=None, zcut=None, kspec=None, gspec=None,
+                 gver=None):
         N = self.N = np.array(occ.shape)
         self.lo, self.hi = np.asarray(lo, int), np.asarray(hi, int)
         self.r, self.n_above, self.timing = r, n_above, timing
         self.kmax, self.raw = np.asarray(kmax, int), raw          # positions() is exact for kernels up to kmax
+        self.kspec = kspec
         lo, hi = self.lo, self.hi
         if zcut is None:                                     # else: given by the caller (it tracks the build top)
             zs = np.flatnonzero((occ[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] > 0.5).any(axis=(0, 1)))
@@ -382,38 +451,111 @@ class FreeSpace:
         self.zcut = zcut = min(zcut, int(N[2]))
         self.Focc = self.Fraw = None
         if zcut > 0:
-            km = np.asarray(kmax, int) + (2 * r if raw is not None else 0)
-            self.fshape = [scipy.fft.next_fast_len(int(n + k - 1), real=True) for n, k in zip((N[0], N[1], zcut), km)]
-            self.Focc = _rfftn((occ[:, :, :zcut] > 0.5).astype(np.float32), self.fshape)
+            kz = int(self.kmax[2])
+            self.fshape = [scipy.fft.next_fast_len(int(max(N[0], hi[0])), real=True),
+                           scipy.fft.next_fast_len(int(max(N[1], hi[1])), real=True), zfast(zcut + kz - 1)]
+            self.Focc = self._grid("occ", occ, self.fshape, gspec, gver)
             if raw is not None:
-                self.Fraw = _rfftn((raw[:, :, :zcut] > 0.5).astype(np.float32), self.fshape)
+                self.fshape_raw = [scipy.fft.next_fast_len(int(max(N[j], hi[j] + r, N[j] + r - lo[j])), real=True)
+                                   for j in (0, 1)] + [zfast(zcut + kz + r - 1)]
+                self.Fraw = self._grid("raw", raw, self.fshape_raw, gspec, gver)
+
+    def _grid(self, tag, arr, fshape, gspec, gver):
+        zcut = self.zcut
+
+        def make():
+            tg = time.time()
+            F = _rfftn((arr[:, :, :zcut] > 0.5).astype(np.float32), fshape)
+            if self.timing is not None:
+                self.timing["fft_grid"] = self.timing.get("fft_grid", 0.0) + time.time() - tg
+                self.timing["fft_grid_n"] = self.timing.get("fft_grid_n", 0) + 1
+            return F
+        if gspec is None or gver is None:
+            return make()
+        return gspec.get((gver, tag, zcut, tuple(fshape)), make)
+
+    def fits(self, ks):
+        """True if positions() is exact for a kernel of shape ks (x and y: any kernel; z: the FFT length)"""
+        return int(ks[2]) <= int(self.kmax[2])
+
+    def _kernel(self, K, fshape):
+        if self.kspec is not None:
+            return self.kspec.kernel(K, fshape)
+        return _rfftn(K[::-1, ::-1, ::-1].astype(np.float32), fshape)
 
     def positions(self, K, Kd=None):
+        return self.free(K, Kd).all()
+
+    def free(self, K, Kd=None):
+        """the free anchors of kernel K (FreeSet): positions() lists them all, FreeSet.lowest only the lowest of each
+        (a, b) column"""
         lo, hi, zcut, fshape = self.lo, self.hi, self.zcut, getattr(self, "fshape", None)
         ks = np.array(K.shape)
         pmax = hi - ks                                       # last allowed position per axis (inclusive)
         if np.any(pmax < lo):
-            return np.zeros((0, 3), int)
-        parts = []
+            return FreeSet(lo, pmax)
+        bad = None
         cl = min(zcut, int(pmax[2]) + 1)                     # positions c in [lo_c, cl) need the correlation
         if cl > lo[2]:
             tf = time.time()
-            C = _irfftn(self.Focc * _rfftn(K[::-1, ::-1, ::-1].astype(np.float32), fshape), fshape)
+            C = _irfftn(self.Focc * self._kernel(K, fshape), fshape)
             o = ks - 1
             bad = C[o[0] + lo[0]:o[0] + pmax[0] + 1, o[1] + lo[1]:o[1] + pmax[1] + 1, o[2] + lo[2]:o[2] + cl] > 0.5
             if self.Fraw is not None and Kd is not None:
-                C2 = _irfftn(self.Fraw * _rfftn(Kd[::-1, ::-1, ::-1].astype(np.float32), fshape), fshape)
+                fr = self.fshape_raw
+                C2 = _irfftn(self.Fraw * self._kernel(Kd, fr), fr)
                 o = ks - 1 + self.r
                 bad |= C2[o[0] + lo[0]:o[0] + pmax[0] + 1, o[1] + lo[1]:o[1] + pmax[1] + 1, o[2] + lo[2]:o[2] + cl] > 0.5
             if self.timing is not None:
                 self.timing["fft"] = self.timing.get("fft", 0.0) + time.time() - tf
                 self.timing["fft_n"] = self.timing.get("fft_n", 0) + 1
-            parts.append(np.argwhere(~bad) + lo)
         c0 = max(zcut, int(lo[2]))
         c1 = int(pmax[2]) + 1 if self.n_above is None else min(int(pmax[2]) + 1, c0 + self.n_above)
-        if c1 > c0:                                          # above zcut the whole interior is free
-            parts.append(np.mgrid[lo[0]:pmax[0] + 1, lo[1]:pmax[1] + 1, c0:c1].reshape(3, -1).T)
-        return np.vstack(parts) if len(parts) > 1 else (parts[0] if parts else np.zeros((0, 3), int))
+        return FreeSet(lo, pmax, None if bad is None else ~bad, c0, c1)   # above zcut the whole interior is free
+
+
+class FreeSet:
+    """the free anchors of one kernel in a FreeSpace: the correlated layers as a mask (free), the layers [c0, c1)
+    above zcut, where the whole interior is free, as a range"""
+
+    def __init__(self, lo, pmax, free=None, c0=0, c1=0):
+        self.lo, self.pmax, self.mask, self.c0, self.c1 = lo, pmax, free, int(c0), int(c1)
+        self._all = None
+
+    def _above(self):
+        lo, pmax = self.lo, self.pmax
+        return np.mgrid[lo[0]:pmax[0] + 1, lo[1]:pmax[1] + 1, self.c0:self.c1].reshape(3, -1).T
+
+    def all(self):
+        """every free anchor: the correlated ones in argwhere order, then those above zcut"""
+        if self._all is None:
+            parts = []
+            if self.mask is not None:
+                parts.append(np.argwhere(self.mask) + self.lo)
+            if self.c1 > self.c0:
+                parts.append(self._above())
+            self._all = np.vstack(parts) if len(parts) > 1 else (parts[0] if parts else np.zeros((0, 3), int))
+        return self._all
+
+    def count(self):
+        n = 0 if self.mask is None else int(np.count_nonzero(self.mask))
+        if self.c1 > self.c0 and np.all(self.pmax >= self.lo):
+            n += int((self.pmax[0] - self.lo[0] + 1) * (self.pmax[1] - self.lo[1] + 1)) * (self.c1 - self.c0)
+        return n
+
+    def lowest(self, m):
+        """(anchors, tails): a superset of the m lowest free anchors of every (a, b) column - of the correlated layers
+        the first m per column (in the order of all()), then every anchor above zcut - and the indices in it of the
+        last listed anchor of each column that has more correlated ones (those beyond it are not listed)"""
+        if self.mask is None:
+            return self.all(), np.zeros(0, int)
+        cs = np.cumsum(self.mask, axis=2, dtype=np.int32)
+        parts = [np.argwhere(self.mask & (cs <= m)) + self.lo]
+        tot = cs[:, :, -1].ravel()
+        tails = (np.cumsum(np.minimum(tot, m)) - 1)[tot > m]
+        if self.c1 > self.c0:
+            parts.append(self._above())
+        return (np.vstack(parts) if len(parts) > 1 else parts[0]), tails
 
 
 def make_bvh(mesh):
@@ -1494,6 +1636,7 @@ class Packer:
         m = float(getattr(s, "nest_min_cavity_mm", 0.0) or 0.0)
         self.seal_r = int(math.ceil(m / (2.0 * self.pitch) - 1e-9)) if m > 0 else 0
         self.fail = self.fail_by = None   # why the last _try / check refused a position (box, gap, trap) and the part
+        self.kspec = SpectrumCache()      # FreeSpace kernel spectra of this packer (its kernels and grid size)
 
     def walls(self, arr, v=True):
         """mark the clearances to the side walls, the floor and the ceiling in a grid"""
@@ -1910,6 +2053,9 @@ class Packer:
         H_cap = wz + ctx.H_cap / self.pitch if math.isfinite(ctx.H_cap) else float("inf")
         if not math.isfinite(H_cap):
             W_CAP = 0.0
+        # spectra of occ / raw (and of the coarse grid) while no copy is stamped: a copy that found no place, the
+        # relaxed fallback or a larger kernel correlate the same grids again (grid version = copies placed)
+        gsp = SpectrumCache(n=4)
         for n in range(st.n, len(order)):
             if self.cancel():
                 raise Cancelled()
@@ -2009,28 +2155,31 @@ class Packer:
                         continue
                     out.append(np.argwhere(corr_valid(sub, K) < 0.5) + lo_)
                 f = np.unique(np.vstack(out), axis=0) if out else np.zeros((0, 3), int)
-                old = pos_cache.get(i)
+                old = positions(i) if i in pos_cache else None
                 if len(f) and old is not None and len(old):
                     M = np.zeros(self.N, bool)
                     M[old[:, 0], old[:, 1], old[:, 2]] = True
                     f = f[~M[f[:, 0], f[:, 1], f[:, 2]]]
                 return f
 
-            def positions(i):
-                """feasible voxel positions of orientation i for this copy (the main search and the room look-ahead
-                share them); a kernel larger than the FFT size of space (a Z spin of the first copy's candidate)
-                gets its own FreeSpace"""
+            def free(i):
+                """the free voxel positions of orientation i for this copy (FreeSet; the main search and the room
+                look-ahead share them); a kernel larger than the FFT size of space (a Z spin of the first copy's
+                candidate) gets its own FreeSpace"""
                 if i not in pos_cache:
                     K = self.kernel(t, i)[0]
                     sp = space
                     if np.any(np.array(K.shape) > self.in_hi - self.in_lo):
-                        pos_cache[i] = np.zeros((0, 3), int)
+                        pos_cache[i] = FreeSet(np.zeros(3, int), -np.ones(3, int))
                         return pos_cache[i]
-                    if np.any(np.array(K.shape) > space.kmax):
+                    if not space.fits(K.shape):
                         sp = FreeSpace(occ, self.in_lo, self.in_hi, K.shape, space.raw, r_t, n_above=2,
-                                       timing=self.timing, zcut=space.zcut)
-                    pos_cache[i] = sp.positions(K, self.dilated(t, i, r_t) if sp.Fraw is not None else None)
+                                       timing=self.timing, zcut=space.zcut, kspec=self.kspec, gspec=gsp, gver=len(placed))
+                    pos_cache[i] = sp.free(K, self.dilated(t, i, r_t) if sp.Fraw is not None else None)
                 return pos_cache[i]
+
+            def positions(i):
+                return free(i).all()
 
             def layer_map(i, z):
                 """XY grid of the anchors of orientation i that are feasible on voxel layer z"""
@@ -2082,6 +2231,13 @@ class Packer:
                     sc = sc + self._room_score(t, i, fam, feas, sc, r_t, t.qty - copies[ti], room_w, layer_map)
                 return sc
 
+            # score() is monotone in c without the thermal, group and room terms (and with non-negative weights): only
+            # the lowest free anchors of each (a, b) column can rank best (Packer._lowest_top, exact). mono_c: without
+            # the room look-ahead (score(..., ahead=False): the coarse ranking)
+            mono_c = (MONO_ANCHORS and fam is None and gw > 0 and W_RAISE >= 0
+                      and not (q_t > 0 and T_vox > 0 and q_t * prio["layer"] * TH_PLACE_W * tmul != 0)
+                      and not (q_t > 0 and pc_["low"] and q_t * prio["low"] < 0))
+            mono = mono_c and not (room_w and pc_["grouped"] and t.qty > copies[ti])
             # an earlier copy of this part found no place with the same orientations, and the box only fills up
             # during one run: no search again (keeps the run time bounded when copies do not fit). With a family /
             # gene orientation (primary) one key covers all of the copy's orientations, its relaxed fallback ids
@@ -2098,7 +2254,7 @@ class Packer:
             if s.search == "fast" and primary is None and len(todo) > max(1, s.fine_k) and placed:
                 # (the coarse grid ranks orientations only; the room look-ahead needs the full grid's positions)
                 todo = self._coarse_rank(t, todo, occ, lambda f, i, c: score(f, i, c, ahead=False), max(1, s.fine_k),
-                                         top_occ)
+                                         top_occ, gspec=gsp, gver=len(placed), mono=mono_c)
             if rkey is not None and rkey in failed:
                 lazy = []
 
@@ -2106,7 +2262,8 @@ class Packer:
                 big_gap = g_t > base_gap + 1e-9 and placed          # this part needs a larger gap than its neighbours
                 return FreeSpace(occ, self.in_lo, self.in_hi, np.max([self.kernel(t, i)[0].shape for _, i in ent], axis=0),
                                  raw if big_gap else None, r_t, n_above=2, timing=self.timing,
-                                 zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)))
+                                 zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)), kspec=self.kspec,
+                                 gspec=gsp, gver=len(placed))
             space = free_space(todo) if todo else None
             heap, verified, oi = [], 0, -1
             pages = {}                                        # orientation -> its scored positions beyond the top k
@@ -2124,6 +2281,12 @@ class Packer:
                 pg = pages.get(i)
                 if pg is None or pg["left"] <= 0:
                     return
+                if pg["feas"] is None:                         # listed from the lowest anchors: every one now
+                    feas = positions(i)
+                    pg["sc"] = score(feas, i, pg["cen"])
+                    key = lambda a: (a[:, 0] * int(N[1]) + a[:, 1]) * int(N[2]) + a[:, 2]
+                    pg["used"] = {int(b) for b in np.flatnonzero(np.isin(key(feas), key(np.asarray(pg["used"]))))}
+                    pg["feas"] = feas
                 if pg["order"] is None:
                     pg["order"] = np.argsort(pg["sc"], kind="stable")
                 o_ = pg["order"]
@@ -2227,14 +2390,24 @@ class Packer:
                     lazy = []
                     if fb:
                         todo = todo + fb
-                        if space is None or np.any(np.max([self.kernel(t, i)[0].shape for _, i in fb], axis=0) > space.kmax):
+                        if space is None or not space.fits(np.max([self.kernel(t, i)[0].shape for _, i in fb], axis=0)):
                             space = free_space(todo)
                 if ok or oi == len(todo) or verified >= max_verify:
                     break
                 _, i = todo[oi]
                 K, o, cen, h, prof = self.kernel(t, i)
                 searched.add(i)
-                feas = positions(i)
+                sel = self._lowest_top(free(i), lambda f: score(f, i, cen), topk) if mono else None
+                if mono:
+                    kn = "anchors_low_n" if sel is not None else "anchors_low_miss_n"
+                    self.timing[kn] = self.timing.get(kn, 0) + 1
+                if sel is not None:                          # the same top k as below, from the lowest anchors only
+                    sc_k, pos_k, n_all = sel
+                    for v, b in zip(sc_k, pos_k):
+                        heapq.heappush(heap, (float(v), i, tuple(int(x) for x in b)))
+                    if n_all > len(sc_k):                     # the rest only if a trapped position asks for more
+                        pages[i] = dict(feas=None, sc=None, order=None, ptr=0, used=pos_k, left=NEST_EXTRA, cen=cen)
+                feas = positions(i) if sel is None else ()
                 if len(feas):
                     sc = score(feas, i, cen)
                     k = min(topk, len(sc))
@@ -2396,12 +2569,33 @@ class Packer:
             sc = sc + W["stack"] * stacked * np.clip(1.0 - np.hypot(mx - mj[0], my - mj[1]) / st_off, 0, 1)
         return sc
 
-    def _coarse_rank(self, t, todo, occ, score, k_fine, top_occ=None):
+    @staticmethod
+    def _lowest_top(fs, score, topk):
+        """the k = min(topk, free anchors) best anchors of a FreeSet by a score that is monotone in c - (scores,
+        anchors, number of free anchors) - from the lowest topk of each (a, b) column only; None when that cannot be
+        sure to give the same set as scoring every anchor (np.argpartition): ties at the k-th score, or a column whose
+        unlisted anchors could tie it. Exact: an anchor beyond the topk lowest of its column has topk anchors that
+        score no more below it, so it can only rank behind the k-th or tie with it, and both are checked."""
+        n_all = fs.count()
+        if not n_all:
+            return np.zeros(0), np.zeros((0, 3), int), 0
+        pos, tails = fs.lowest(topk)
+        sc = score(pos)
+        k = min(topk, n_all)
+        vk = np.partition(sc, k - 1)[k - 1]
+        sel = np.flatnonzero(sc <= vk)
+        if len(sel) != k or (len(tails) and float(sc[tails].min()) <= vk):
+            return None
+        return sc[sel], pos[sel], n_all
+
+    def _coarse_rank(self, t, todo, occ, score, k_fine, top_occ=None, gspec=None, gver=None, mono=False):
         """Fast search: correlate every orientation on a 2x coarser grid (8x fewer voxels, conservative),
         keep the k_fine orientations with the best coarse score for the exact full-resolution search; the rest
-        stay as fallback, evaluated only if none of the selected ones can be verified."""
+        stay as fallback, evaluated only if none of the selected ones can be verified. gspec / gver: the caller's grid
+        spectrum cache and occ's version (the pooled grid and its spectrum are made once per version); mono: score is
+        monotone in c, so its minimum is that of the lowest free anchor of each (a, b) column (FreeSet.lowest)."""
         t0 = time.time()
-        occ_c = pool2(occ > 0.5)
+        occ_c = pool2(occ > 0.5) if gspec is None or gver is None else gspec.get((gver, "pool2"), lambda: pool2(occ > 0.5))
         kc = {}
         for _, i in todo:
             key = ("c", i)
@@ -2410,7 +2604,8 @@ class Packer:
             kc[i] = t.kernels[key]
         # a coarse cell is wall-free if both of its fine voxels are inside the interior
         space = FreeSpace(occ_c, -(-self.in_lo // 2), self.in_hi // 2, np.max([kc[i].shape for _, i in todo], axis=0),
-                          zcut=None if top_occ is None else min(occ_c.shape[2], -(-top_occ // 2)))
+                          zcut=None if top_occ is None else min(occ_c.shape[2], -(-top_occ // 2)), kspec=self.kspec,
+                          gspec=gspec, gver=None if gver is None else (gver, "coarse"))
         ranked, best = [], []                              # best: max-heap (negated) of the k_fine best coarse scores
         todo = sorted(todo)
         for n, (lb, i) in enumerate(todo):
@@ -2419,7 +2614,8 @@ class Packer:
             if len(best) == k_fine and lb >= -best[0]:
                 ranked += [(float("inf"), lb_, i_) for lb_, i_ in todo[n:]]
                 break
-            feas = space.positions(kc[i])
+            fs = space.free(kc[i])
+            feas = fs.lowest(1)[0] if mono else fs.all()
             if len(feas) == 0:
                 ranked.append((float("inf"), lb, i)); continue
             Kf, o, cen, h, prof = self.kernel(t, i)
@@ -2828,7 +3024,71 @@ def cs_metrics(A, top):
                 rss_jumps_cm2=round(float(np.sqrt((d * d).sum())) / 100, 2), score=round(cs_cost(A, m), 4))
 
 
-class CrossSectionOptimizer:
+class CountGrids:
+    """occupancy as counts, so that single parts can be removed again (walls = a large constant): the grids of
+    CrossSectionOptimizer and FloorCompactor. Besides occ / raw it keeps per layer how many stamped voxels lie in the
+    interior (occ) or anywhere (raw), so a FreeSpace gets the build top (zcut) without scanning the grids, and the
+    multiset of stamps, which fixes the grids' content: the grid spectra of a content seen before (a move that was
+    undone) are taken from gspec."""
+
+    def _grids(self, pk):
+        N = self.N
+        self.occ = pk.walls(np.zeros(N, np.int16), 1000)
+        self.raw = np.zeros(N, np.int16)
+        self.lay_occ = np.zeros(int(N[2]), np.int64)
+        self.lay_raw = np.zeros(int(N[2]), np.int64)
+        self._stamps = {}
+        self.gspec = SpectrumCache(n=GSPEC_N)
+
+    def kd(self, t, i, r):
+        return self.pk.dilated(t, i, r)
+
+    def _add(self, arr, K, a, v, lay=None, xy=None):
+        lo = np.maximum(a, 0); hi = np.minimum(np.array(a) + K.shape, self.N)
+        if np.any(hi <= lo):
+            return
+        ks = tuple(slice(lo[j] - a[j], hi[j] - a[j]) for j in range(3))
+        sl = tuple(slice(lo[j], hi[j]) for j in range(3))
+        sub = K[ks]
+        arr[sl] += (v * sub).astype(np.int16)
+        if lay is not None:                              # voxels per layer (inside the interior's x / y for occ)
+            if xy is not None:
+                xa, ya = max(int(lo[0]), int(xy[0][0])), max(int(lo[1]), int(xy[0][1]))
+                xb, yb = min(int(hi[0]), int(xy[1][0])), min(int(hi[1]), int(xy[1][1]))
+                if xb <= xa or yb <= ya:
+                    return
+                sub = sub[xa - lo[0]:xb - lo[0], ya - lo[1]:yb - lo[1]]
+            lay[lo[2]:hi[2]] += v * sub.sum(axis=(0, 1), dtype=np.int64)
+
+    def stamp(self, p, v):
+        t, i = p.template, p.orient_index
+        self._add(self.raw, self.pk.kernel(t, i)[0], np.array(p.abc), v, self.lay_raw)
+        self._add(self.occ, self.kd(t, i, p.r), np.array(p.abc) - p.r, v, self.lay_occ, (self.pk.in_lo, self.pk.in_hi))
+        key = (id(t), int(i), tuple(int(x) for x in p.abc), int(p.r))
+        c = self._stamps.get(key, 0) + v
+        if c:
+            self._stamps[key] = c
+        else:
+            self._stamps.pop(key, None)
+
+    def zcut(self, r, big_gap):
+        """the zcut FreeSpace would find by scanning occ (and raw, for the larger-gap check) in the interior"""
+        lo2, hi2 = int(self.pk.in_lo[2]), int(self.pk.in_hi[2])
+        zs = np.flatnonzero(self.lay_occ[lo2:hi2] > 0)
+        z = int(lo2 + zs[-1] + 1) if len(zs) else 0
+        if big_gap:
+            zr = np.flatnonzero(self.lay_raw > 0)
+            z = max(z, int(zr[-1] + 1 + r) if len(zr) else 0)
+        return z
+
+    def free_space(self, kmax, big_gap, r, n_above=2):
+        """FreeSpace of the interior on the current grids (tracked zcut, cached kernel and grid spectra)"""
+        return FreeSpace(self.occ, self.pk.in_lo, self.pk.in_hi, kmax, self.raw if big_gap else None, r, n_above=n_above,
+                         timing=self.pk.timing, zcut=self.zcut(r, big_gap), kspec=self.pk.kspec, gspec=self.gspec,
+                         gver=frozenset(self._stamps.items()))
+
+
+class CrossSectionOptimizer(CountGrids):
     """P-JUMPS (requirement 7): local search after packing whose only objective is the thermal cost of the build's
     fused-area profile (jump_terms: interior jumps, peaks, onset, gaps; HP56 p5, p6) plus 0.1 x the root-sum-square of
     the relative 1 mm jumps as a tie-breaker. No height term: the height is only a limit, H0 + the scarcity allowance.
@@ -2860,9 +3120,7 @@ class CrossSectionOptimizer:
         self.C = np.array([self.contrib(p, float(p.lo[2])) for p in placed])
         self.A = self.C.sum(0)
         self.tops = np.array([float(p.hi[2]) for p in placed])
-        # occupancy as counts so single parts can be removed again (walls = large constant)
-        self.occ = pk.walls(np.zeros(N, np.int16), 1000)
-        self.raw = np.zeros(N, np.int16)
+        self._grids(pk)                                  # occupancy as counts (CountGrids)
         for p in placed:
             self.stamp(p, +1)
 
@@ -2881,23 +3139,6 @@ class CrossSectionOptimizer:
             elo, ehi = orient_ext(t, i)
             self.vext[key] = (float(elo[2] - o[2]), float(ehi[2] - o[2]))
         return self.vext[key]
-
-    def kd(self, t, i, r):
-        return self.pk.dilated(t, i, r)
-
-    def _add(self, arr, K, a, v):
-        lo = np.maximum(a, 0); hi = np.minimum(np.array(a) + K.shape, self.N)
-        if np.any(hi <= lo):
-            return
-        ks = tuple(slice(lo[j] - a[j], hi[j] - a[j]) for j in range(3))
-        sl = tuple(slice(lo[j], hi[j]) for j in range(3))
-        arr[sl] += (v * K[ks]).astype(np.int16)
-
-    def stamp(self, p, v):
-        t, i = p.template, p.orient_index
-        K = self.pk.kernel(t, i)[0]
-        self._add(self.raw, K, np.array(p.abc), v)
-        self._add(self.occ, self.kd(t, i, p.r), np.array(p.abc) - p.r, v)
 
     def cost(self, A):
         """(thermal cost + 0.1 x rss of the relative 1 mm jumps, (largest interior jump violation, largest peak))"""
@@ -3052,8 +3293,7 @@ class CrossSectionOptimizer:
             return False
         big_gap = p.r > self._other_r_min(k)
         lo, hi = self.pk.in_lo, self.pk.in_hi
-        space = FreeSpace(self.occ, lo, hi, np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0),
-                          self.raw if big_gap else None, p.r, n_above=0, timing=self.pk.timing)
+        space = self.free_space(np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0), big_gap, p.r, n_above=0)
         cen0 = (np.array(p.lo) + np.array(p.hi)) / 2 / self.pk.pitch
         cands = []
         for i in ois:
@@ -3130,7 +3370,7 @@ class CrossSectionOptimizer:
                     runtime_s=round(time.time() - t0, 1), passes=pas + 1, stopped_by=stopped)
 
 
-class FloorCompactor:
+class FloorCompactor(CountGrids):
     """Large neighbourhood search after the global optimizer (netfabb-style ruin & recreate), judged by the holistic
     objective J (objective()).
     Moves, each kept only if J goes down by more than 0.05 raw units of the continuous terms (J_tol: 0.05 x the slope
@@ -3157,28 +3397,10 @@ class FloorCompactor:
         self.rng = random.Random(seed)
         s, N = self.s, self.N
         self.lim_lo, self.lim_hi = pk.lim_lo, pk.lim_hi
-        self.occ = pk.walls(np.zeros(N, np.int16), 1000)
-        self.raw = np.zeros(N, np.int16)
+        self._grids(pk)                                  # occupancy as counts (CountGrids)
         for p in self.placed:
             self.stamp(p, +1)
         self.vol = {}
-
-    # ---- grids
-    def kd(self, t, i, r):
-        return self.pk.dilated(t, i, r)
-
-    def _add(self, arr, K, a, v):
-        lo = np.maximum(a, 0); hi = np.minimum(np.array(a) + K.shape, self.N)
-        if np.any(hi <= lo):
-            return
-        ks = tuple(slice(lo[j] - a[j], hi[j] - a[j]) for j in range(3))
-        sl = tuple(slice(lo[j], hi[j]) for j in range(3))
-        arr[sl] += (v * K[ks]).astype(np.int16)
-
-    def stamp(self, p, v):
-        t, i = p.template, p.orient_index
-        self._add(self.raw, self.pk.kernel(t, i)[0], np.array(p.abc), v)
-        self._add(self.occ, self.kd(t, i, p.r), np.array(p.abc) - p.r, v)
 
     # ---- objective
     def _v(self, t):
@@ -3225,8 +3447,7 @@ class FloorCompactor:
             return []
         rmin = min([q.r for q in self.placed] or [r])
         big_gap = r > rmin and bool(self.placed)
-        space = FreeSpace(self.occ, self.pk.in_lo, self.pk.in_hi, np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0),
-                          self.raw if big_gap else None, r, timing=self.pk.timing)
+        space = self.free_space(np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0), big_gap, r)
         out = []
         for i in ois:
             feas = space.positions(self.pk.kernel(t, i)[0], self.kd(t, i, r) if big_gap else None)
@@ -5123,6 +5344,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     files = write_outputs(placed, unplaced, out_templates, settings, out, summary, mesh_in_step, preview, log, formats)
     summary["files"] = files
     pk.timing["outputs"] = time.time() - t_out
+    pk.timing.update(kspec_hits=pk.kspec.hits, kspec_misses=pk.kspec.misses)     # kernel spectra (main process)
     tm = {k: (round(v, 1) if isinstance(v, float) else v) for k, v in pk.timing.items()}
     summary["timing"] = tm
     if files.get("json"):                                 # add the timing to the written report
