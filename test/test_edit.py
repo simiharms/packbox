@@ -20,6 +20,7 @@ from unittest import mock
 
 import numpy as np
 import trimesh
+from scipy.spatial.transform import Rotation as Rot
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -202,6 +203,167 @@ class EditTest(unittest.TestCase):
             self.assertIn("bar", res["summary"]["relaxed_orientation"])
             self.assertGreaterEqual(res["summary"]["objective"]["tiers"]["J1"], base["summary"]["objective"]["tiers"]["J1"] + 200)
 
+    def tilt_axis(self, lay, name):
+        """the axis (x or y) whose 90 deg turn stands the part's long axis up"""
+        e = lay.base[lay.index[name]]
+        la = np.asarray(e["R"]) @ np.asarray(e["t"].info["_long_axis"], float)
+        return "y" if abs(la[0]) >= abs(la[1]) else "x"
+
+    def test_turns_about_x_and_y(self):
+        """knapsack 6: a turn about X / Y pivots on the box centre, keeps the box's XY centre and its bottom; four turns
+        give the start pose again; the rotation is the turn after the packed one"""
+        lay = self.lay()
+        base = lay.validate([])
+        for name in ("block_3", "bar_1", "solid_1"):
+            for ax in ("x", "y"):
+                p0 = self.part(base, name)
+                r = lay.validate([dict(op="rotate", part=name, axis=ax, deg=90)])
+                p1 = self.part(r, name)
+                self.assertAlmostEqual(p1["lo"][2], p0["lo"][2], places=6)                       # the bottom stays
+                c0 = (np.array(p0["lo"][:2]) + p0["hi"][:2]) / 2
+                c1 = (np.array(p1["lo"][:2]) + p1["hi"][:2]) / 2
+                np.testing.assert_allclose(c0, c1, atol=1.5e-3)                                 # XY centre (lo / hi: 0.001)
+                e = lay.base[lay.index[name]]
+                M = np.array(p1["poses"][name]).reshape(4, 4)
+                np.testing.assert_allclose(M[:3, :3], ke.ROT_AX[ax][90] @ e["R"], atol=1e-6)    # poses: 6 decimals
+                self.assertTrue(p1["turned"] and p1["tilted"] and p1["moved"])
+                self.assertEqual(p1["turn_deg"], 0)                                             # Z turns only
+                four = lay.validate([dict(op="rotate", part=name, axis=ax, deg=90)] * 4)
+                np.testing.assert_allclose(self.part(four, name)["poses"][name], p0["poses"][name], atol=1e-6)
+                self.assertFalse(self.part(four, name)["turned"])
+        # 270 = three 90s; the move keeps its axis, a Z turn keeps the form it had before knapsack 6
+        a = lay.validate([dict(op="rotate", part="block_3", axis="x", deg=270)])
+        b = lay.validate([dict(op="rotate", part="block_3", axis="x", deg=90)] * 3)
+        np.testing.assert_allclose(self.part(a, "block_3")["poses"]["block_3"], self.part(b, "block_3")["poses"]["block_3"],
+                                   atol=1e-6)
+        self.assertEqual(ke.clean_moves([dict(op="rotate", part="b", axis="Y", deg=-90)])[0],
+                         dict(op="rotate", part="b", axis="y", deg=270))
+        self.assertEqual(ke.clean_moves([dict(op="rotate", part="b", axis="z", deg=90)])[0],
+                         dict(op="rotate", part="b", deg=90))
+
+    def test_orient_absolute(self):
+        """{op: orient, R}: the part's rotation set to R (rounded 1e-6), pivoting like a turn; the same pose as the turn
+        it stands for"""
+        lay = self.lay()
+        e = lay.base[lay.index["block_2"]]
+        Rt = ke.ROT_AX["y"][90] @ e["R"]
+        a = self.part(lay.validate([dict(op="orient", part="block_2", R=Rt.tolist())]), "block_2")
+        b = self.part(lay.validate([dict(op="rotate", part="block_2", axis="y", deg=90)]), "block_2")
+        np.testing.assert_allclose(a["poses"]["block_2"], b["poses"]["block_2"], atol=1e-5)
+        # a free rotation (37 deg about a skew axis): R as asked, bottom and XY centre kept
+        Rf = Rot.from_rotvec(np.radians(37.0) * np.array([1.0, 2.0, 0.5]) / np.linalg.norm([1.0, 2.0, 0.5])).as_matrix() @ e["R"]
+        p0 = self.part(lay.validate([]), "block_2")
+        r = lay.validate([dict(op="orient", part="block_2", R=Rf.tolist())])
+        p1 = self.part(r, "block_2")
+        np.testing.assert_allclose(np.array(p1["poses"]["block_2"]).reshape(4, 4)[:3, :3], Rf, atol=2e-6)
+        self.assertAlmostEqual(p1["lo"][2], p0["lo"][2], places=6)
+        np.testing.assert_allclose((np.array(p1["lo"][:2]) + p1["hi"][:2]) / 2, (np.array(p0["lo"][:2]) + p0["hi"][:2]) / 2,
+                                   atol=1.5e-3)
+        self.assertEqual(r["moves"][0]["R"], np.round(Rf, 6).tolist())
+        # the orientation row: rated now and as packed with the shared function
+        o = p1["orient"]
+        prio = pc.part_weights(e["t"], self.s)
+        self.assertAlmostEqual(o["pen"], pc.hp_penalty(e["t"], Rf, prio, with_xsec=True)[0], places=3)
+        self.assertAlmostEqual(o["pen_packed"], pc.hp_penalty(e["t"], e["R"], prio, with_xsec=True)[0], places=3)
+        self.assertTrue(o["explain_now"] and all(x["contribution"] > 0.004 for x in o["explain_now"]))
+        self.assertLessEqual(len(o["explain_packed"]), ke.ORIENT_TOP)
+
+    def test_tilt_out_of_the_lock(self):
+        """standing the long bar up leaves its orientation lock: allowed but marked, a relaxed copy (J1 + 200); the
+        orientation row says it"""
+        lay = self.lay()
+        base = lay.validate([])
+        bar = lay.base[lay.index["bar_1"]]
+        self.assertTrue(pc.in_lock(bar["t"], bar["oi"]))
+        r = lay.validate([dict(op="rotate", part="bar_1", axis=self.tilt_axis(lay, "bar_1"), deg=90)])
+        p = self.part(r, "bar_1")
+        self.assertTrue(p["out_of_lock"])
+        self.assertTrue(any("orientation lock" in n for n in p["notes"]))
+        self.assertIn("bar_1", r["summary"]["manual_edits"]["spun_out_of_lock"])
+        self.assertIn("bar", r["summary"]["relaxed_orientation"])
+        self.assertGreaterEqual(r["summary"]["objective"]["tiers"]["J1"], base["summary"]["objective"]["tiers"]["J1"] + 200)
+        self.assertFalse(p["orient"]["in_lock"])
+        self.assertGreater(p["orient"]["pen"], p["orient"]["lock"])
+        self.assertLessEqual(p["orient"]["pen_packed"], p["orient"]["lock"] + 1e-6)
+        self.assertEqual(p["orient"]["explain_now"][0]["term"], "long")             # O-LONG: the reason
+        me = r["summary"]["manual_edits"]["parts"]
+        self.assertTrue(any(x["name"] == "bar_1" and x.get("tilted") and x.get("R") for x in me))
+        self.assertEqual([x[0] for x in lay.reoriented(r["moves"])], ["bar_1"])
+        self.assertEqual(lay.reoriented([dict(op="rotate", part="bar_1", deg=90)]), [])  # a Z turn: no label
+
+    def test_cage_turns_about_z_only(self):
+        lay = self.lay()
+        for bad in ([dict(op="rotate", part="cube_1", axis="x", deg=90)],
+                    [dict(op="rotate", part="small_parts_cage_1", axis="y", deg=180)]):
+            with self.assertRaises(ValueError, msg=repr(bad)) as cm:
+                lay.validate(bad)
+            self.assertIn("only turns about Z", str(cm.exception))
+        e = lay.base[lay.index["small_parts_cage_1"]]
+        with self.assertRaises(ValueError):
+            lay.validate([dict(op="orient", part="cube_2", R=(ke.ROT_AX["x"][90] @ e["R"]).tolist())])
+        r = lay.validate([dict(op="orient", part="cube_2", R=(ke.ROT_Z[180] @ e["R"]).tolist())])   # about Z: fine
+        c = self.part(r, "small_parts_cage_1")
+        self.assertTrue(c["turned"] and not c["tilted"])
+        self.assertIsNone(c["orient"])
+
+    def test_tilt_recomputes_the_cross_section(self):
+        """O-XSEC depends on the z row: a Z turn keeps the packed orientation's, a tilt computes its own - an L-shaped
+        block standing (an abrupt area change) laid on its side has a constant profile"""
+        pts = [(0, 0), (60, 0), (60, 10), (20, 10), (20, 40), (0, 40)]           # the L in XZ, extruded along Y
+        V = [(x, 0.0, z) for x, z in pts] + [(x, 30.0, z) for x, z in pts]
+        F = [(0, k + 1, k) for k in range(1, 5)] + [(6, 6 + k, 6 + k + 1) for k in range(1, 5)]
+        for k in range(6):
+            a, b = k, (k + 1) % 6
+            F += [(a, b, b + 6), (a, b + 6, a + 6)]
+        m = trimesh.Trimesh(np.array(V, float), np.array(F), process=True)
+        trimesh.repair.fix_normals(m)
+        self.assertTrue(m.is_watertight and m.volume > 0)
+        t = pc.Template(name="ell", source="ell.stl", mesh=m, qty=1, uid="ell", rules=dict(orientation="auto"))
+        pc.analyze(t)
+        s = pc.Settings.from_dict(dict(FAST, box=(200, 200, 120)))
+        prio = pc.part_weights(t, s)
+        pen0, tm0 = pc.hp_penalty(t, np.eye(3), prio, with_xsec=True)
+        self.assertGreater(tm0["xsec"], 0.05)
+        t.orients, t.penalty, t.terms, t.n_free, t.pen_lock = [np.eye(3)], np.array([pen0]), [tm0], 1, pen0 + 0.5
+        p = pc.Placement(t, 1, np.eye(3), np.array([50.0, 50.0, 10.0]), 0, None, 0, np.array([50.0, 50.0, 10.0]),
+                         np.array([110.0, 80.0, 50.0]), 5.0)
+        lay = ke.EditLayout([p], [], [t], s, ctx=pc.JobContext.default(s), summary={})
+        lay.validate([dict(op="rotate", part="ell_1", deg=90)], summary=False)            # Z: the packed xsec
+        self.assertEqual(t.terms[-1]["xsec"], tm0["xsec"])
+        r = lay.validate([dict(op="rotate", part="ell_1", axis="x", deg=90)], summary=False)
+        Rn = ke.ROT_AX["x"][90]
+        self.assertAlmostEqual(t.terms[-1]["xsec"], pc.hp_penalty(t, Rn, prio, with_xsec=True)[1]["xsec"], places=3)
+        self.assertLess(t.terms[-1]["xsec"], 0.01)                                         # not the packed 0.x
+        self.assertAlmostEqual(float(t.penalty[-1]), pc.hp_penalty(t, Rn, prio, with_xsec=True)[0], places=6)
+        o = self.part(r, "ell_1")["orient"]
+        self.assertLess(o["pen"], o["pen_packed"])
+
+    def test_rounded_rotations_score_the_same(self):
+        """the rule book's thresholds take a rotation rounded to 6 decimals (a learning record, a move) or float32 as
+        the exact one: the packer's candidates score the same (stair limits, flat faces, O-XSEC)"""
+        e = next(x for x in self.lay().base if x["t"].name == "solid")
+        t = e["t"]
+        prio = pc.part_weights(t, self.s)
+        for R in t.orients[:t.n_free]:
+            p0, tm0 = pc.hp_penalty(t, R, prio, with_xsec=True)
+            for R2 in (np.round(R, 6), R.astype(np.float32)):
+                p1, tm1 = pc.hp_penalty(t, R2, prio, with_xsec=True)
+                self.assertAlmostEqual(p0, p1, places=4)
+        # a face exactly at the stair limit, tilted by 25 deg: on the limit, also 2e-4 deg either side of it
+        import knapsack_rules as pr
+        plate = pc.Template(name="p", source="p.stl", mesh=trimesh.creation.box((80.0, 60.0, 4.0)), qty=1, uid="p")
+        pc.analyze(plate)
+        pw = pc.part_weights(plate, self.s)
+        st = [pc.hp_penalty(plate, Rot.from_euler("x", 25.0 + d, degrees=True).as_matrix(), pw)[1]["stair"]
+              for d in (-2e-4, 0.0, 2e-4)]
+        self.assertEqual(len(set(st)), 1, st)
+        self.assertGreater(pc.hp_penalty(plate, Rot.from_euler("x", 24.9, degrees=True).as_matrix(), pw)[1]["stair"],
+                           st[0])
+        r = pr.rate_orientation(plate, np.round(Rot.from_euler("x", 25.0, degrees=True).as_matrix(), 6), self.s)
+        self.assertEqual(r["terms"]["stair"], st[0])
+        self.assertTrue({"faces", "load", "holes"} <= {x["term"] for x in r["explain"]})
+        self.assertTrue(all(x["weight"] == pr.L1_WEIGHT for x in r["explain"] if x["term"] in pr.L1_TERMS))
+
     def test_cage_moves_as_one(self):
         lay = self.lay()
         base = lay.validate([])
@@ -353,6 +515,17 @@ class EditTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             lay.validate([dict(op="move", part="nope_9", d=[1, 0, 0])])
         self.assertEqual(ke.clean_moves([dict(part="block_1", deg=-90)])[0], dict(op="rotate", part="block_1", deg=270))
+        # knapsack 6: turns about an axis and absolute orientations
+        mirror = [[1, 0, 0], [0, 1, 0], [0, 0, -1]]
+        for bad in ([dict(op="rotate", part="block_1", axis="w", deg=90)], [dict(op="rotate", part="block_1", axis="x", deg=45)],
+                    [dict(op="orient", part="block_1")], [dict(op="orient", part="block_1", R=[[1, 0, 0], [0, 1, 0]])],
+                    [dict(op="orient", part="block_1", R=[[1, 0, 0], [0, 1, 0], [0, 0, float("nan")]])],
+                    [dict(op="orient", part="block_1", R=mirror)], [dict(op="orient", part="block_1", R=[[2, 0, 0], [0, 1, 0], [0, 0, 1]])],
+                    [dict(op="orient", part="block_1", R=[[1, 0.1, 0], [0, 1, 0], [0, 0, 1]])],
+                    [dict(op="orient", part="block_1", R=[["a", 0, 0], [0, 1, 0], [0, 0, 1]])]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                lay.validate(bad)
+        self.assertEqual(ke.clean_moves([dict(part="b", R=np.eye(3).tolist())])[0]["op"], "orient")
 
     def test_speed(self):
         lay = self.lay()
@@ -433,8 +606,30 @@ class TrainingBoxTest(unittest.TestCase):
             if hasattr(kl, "label_layout_edit"):
                 lid = kl.label_layout_edit(st, jid, lay.label_layout([]), lab, m, "test", source="training")
                 self.assertTrue(any(r.get("id") == lid for r in st.labels("layout_edit")))
+            # knapsack 6: the candidates rated again on the stored mesh (never the logged numbers), the same template
+            # as /api/learn/rate and the orientation labels; a tilt in the box is an orientation label
+            import knapsack_rules as pr
+            e = lay.base[lay.index["block_1"]]
+            t = e["t"]
+            prio = pc.part_weights(t, lay.s)
+            for R, p in zip(t.orients[:t.n_free], t.penalty[:t.n_free]):
+                self.assertAlmostEqual(float(p), pc.hp_penalty(t, R, prio, with_xsec=True)[0], places=9)
+            tc, sc, _, part, cp = ke.record_template_cached(st, jid, "block_1")
+            self.assertEqual((part["key"], cp), (t.uid, 1))
+            self.assertAlmostEqual(pr.rate_orientation(tc, e["R"], sc)["penalty"],
+                                   self.part_of(res, "block_1")["orient"]["pen_packed"], places=4)
+            tilt = [dict(op="rotate", part="block_1", axis="x", deg=90)]
+            self.assertEqual([(x[0], x[2]) for x in lay.reoriented(tilt)], [("block_1", 1)])
+            if hasattr(kl, "label_orient_edit"):
+                name, tt, cp, R0, R1 = lay.reoriented(tilt)[0]
+                lab = kl.label_orient_edit(st, jid, tt.uid, R0, R1, "to", cp, "training", full=True)
+                self.assertAlmostEqual(lab["pen_from"], self.part_of(res, "block_1")["orient"]["pen_packed"], places=3)
+                self.assertAlmostEqual(lab["pen_to"], self.part_of(lay.validate(tilt), "block_1")["orient"]["pen"], places=3)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def part_of(self, res, name):
+        return next(p for p in res["parts"] if p["name"] == name)
 
 
 if __name__ == "__main__":

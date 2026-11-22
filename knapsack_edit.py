@@ -130,7 +130,8 @@ def _rot_deg(v):
 
 def _orient_R(v, k):
     """the R of an orient move: a finite 3x3 rotation (|R R^T - I| <= ORTHO_TOL, det > 0), rounded to 1e-6"""
-    if not (isinstance(v, (list, tuple)) and len(v) == 3 and all(isinstance(r, (list, tuple)) and len(r) == 3 for r in v)):
+    rows3 = isinstance(v, (list, tuple)) and len(v) == 3
+    if not (rows3 and all(isinstance(r, (list, tuple)) and len(r) == 3 for r in v)):
         raise ValueError(f"move {k + 1}: orient needs R = [[r11, r12, r13], [r21, r22, r23], [r31, r32, r33]]")
     try:
         M = np.array([[float(x) for x in r] for r in v])
@@ -335,7 +336,8 @@ class EditLayout:
         key = (id(t), tuple(np.round(np.asarray(R, float), 9).ravel().tolist()))
         hit = self.rcache.get(key)
         if hit is None:
-            hit = pr.rate_orientation(t, R, self.s, pc.part_weights(t, self.s), with_xsec=True, mask=False, issues=False)
+            hit = pr.rate_orientation(t, R, self.s, pc.part_weights(t, self.s), with_xsec=True, mask=False,
+                                      issues=False)
             self.rcache[key] = hit
             while len(self.rcache) > 4096:
                 self.rcache.popitem(last=False)
@@ -899,7 +901,8 @@ class EditLayout:
                 holds.setdefault(r["host"], []).append(r["copy"])
             # orientation: a turn out of the lock (about any axis) is allowed but marked
             out_lock = [False] * n
-            turned = [any(float(np.abs(R[j] - self.base[j]["R"]).max()) > 1e-9 for j in u["members"]) for u in self.units]
+            turned = [any(float(np.abs(R[j] - self.base[j]["R"]).max()) > 1e-9 for j in u["members"])
+                      for u in self.units]
             tilted = [any(float(np.abs(R[j][2] - self.base[j]["R"][2]).max()) > 1e-6 for j in u["members"])
                       for u in self.units]
             for i, u in enumerate(self.units):
