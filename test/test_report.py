@@ -6,7 +6,9 @@ knapsack_edit moves the printed coordinates), summary-only / empty / odd inputs 
 report_rows keys and the audit's copies lists, the CLI flag, and the app's export (ok, 409 while the edit draft is
 invalid, dropped by a saved edit). Review cases: an inside fillet or a slot end is no hole (STEP and STL alike), the
 cage's contents get no close-gap warning, a copy turned out of its lock by hand is said to be, the CLI tries the part
-reports when the build report fails, the sheet of placements without bounds, the faces table per copy orientation.
+reports when the build report fails, the sheet of placements without bounds, the faces table per copy orientation, the
+role pictures show a face standing sideways, no words drawn over each other (captions, legends into the footer), no
+page of the measurement sheet without its rows, a part that keeps its imported orientation is not 'locked'.
 
     python -m unittest discover -s test -p "test_report.py"        (about a minute)
 """
@@ -140,7 +142,9 @@ class PartReportTest(unittest.TestCase):
 
     def test_hole_rows_and_measure_csv(self):
         self.assertRegex(self.txt, r"Hole diameter \(x2\).*\b8\.00\b")
-        with open(self.csv, newline="") as f:
+        # UTF-8 with a byte-order mark, so that Excel opens it by double-click with '°' and '±' intact
+        self.assertEqual(Path(self.csv).read_bytes()[:3], b"\xef\xbb\xbf")
+        with open(self.csv, newline="", encoding="utf-8-sig") as f:
             rows = list(csv.DictReader(f))
         self.assertEqual(list(rows[0].keys()), list(kr.MEASURE_FIELDS))
         feats = {}
@@ -277,21 +281,46 @@ class PartReportTest(unittest.TestCase):
                            env=dict(__import__("os").environ, KNAPSACK_LEARN_DIR=str(self.tmp / "learn")))
         self.assertEqual(r.returncode, 0, r.stdout[-800:] + r.stderr[-800:])
         self.assertTrue((out / "c_parts.pdf").exists())
-        with open(out / "c_measure.csv") as f:
+        with open(out / "c_measure.csv", encoding="utf-8-sig") as f:
             rows = list(csv.DictReader(f))
         self.assertEqual({r_["copy"] for r_ in rows}, {"cube_1", "cube_2"})
 
 
 def boxes_job(tmp, parts, box):
-    """a FAST pack of simple parts [(name, mesh, qty)] in box: summary, placed, unplaced, templates (with the cage), s"""
+    """a FAST pack of simple parts [(name, mesh, qty[, rules])] in box: summary, placed, unplaced, templates (with the
+    cage), s"""
     s = pc.Settings.from_dict(dict(FAST, box=box))
     ts = []
-    for name, mesh, qty in parts:
+    for name, mesh, qty, *rules in parts:
         t = pc.Template(name=name, source=name + ".stl", mesh=mesh, qty=qty, uid=name)
+        t.rules = dict(rules[0]) if rules else {}
         pc.analyze(t)
         ts.append(t)
     summ, placed, unplaced = pc.pack(ts, s, Path(tmp) / name / "build", preview=False, formats=(), log=lambda m: None)
     return summ, placed, unplaced, list(ts) + [p.template for p in placed if all(p.template is not t for t in ts)], s
+
+
+def overlapping_words(pdf):
+    """[(page, word, word)]: words of about the same size whose boxes overlap (pdftotext -bbox) - captions or labels
+    drawn over each other"""
+    html = subprocess.run([PDFTOTEXT, "-bbox", str(pdf), "-"], capture_output=True, text=True, check=True).stdout
+    out = []
+    for i, pg in enumerate(html.split("<page ")[1:], 1):
+        ws = [(float(a), float(b), float(c), float(d), w) for a, b, c, d, w in re.findall(
+            r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]*)</word>', pg)]
+        for j, a in enumerate(ws):
+            for b in ws[j + 1:]:
+                ha, hb = a[3] - a[1], b[3] - b[1]
+                if max(ha, hb) > 1.4 * min(ha, hb):              # a heading and the small line above it
+                    continue
+                if min(a[2], b[2]) - max(a[0], b[0]) > 0.8 and min(a[3], b[3]) - max(a[1], b[1]) > 0.5 * min(ha, hb):
+                    out.append((i, a[4], b[4]))
+    return out
+
+
+def page_texts(pdf):
+    """the text of each page (pdftotext ends every page with a form feed)"""
+    return [x for x in text_of(pdf, layout=False).split("\f") if x.strip()]
 
 
 def section_of(txt, part):
@@ -305,7 +334,8 @@ def section_of(txt, part):
 @unittest.skipIf(PDFTOTEXT is None, "pdftotext is not installed")
 class PartReportCasesTest(unittest.TestCase):
     """findings of the review: fillets are no holes, the cage's gap, a copy turned by hand, the CLI with a failing
-    build report, the measurement sheet of placements without bounds, the faces table per orientation"""
+    build report, the measurement sheet of placements without bounds, the faces table per orientation, the role
+    pictures' cameras, the layout of captions, legends and the sheet's pages, the wording of the orientation"""
 
     @classmethod
     def setUpClass(cls):
@@ -467,6 +497,61 @@ class PartReportCasesTest(unittest.TestCase):
         self.assertEqual(len(normals), len(br))
         self.assertIn("turned about Z", txt)                     # the pictures say which copy they show
 
+    def test_role_pictures_show_a_face_standing_sideways(self):
+        # a cosmetic role on the box's -X side: whatever the copy's Z spin, one of the two pictures shows it (the
+        # cameras turn with the part, towards the marked face), and every spin gives the same pictures
+        m = trimesh.creation.box((40.0, 30.0, 20.0))
+        t = pc.Template(name="side", source="side.stl", mesh=m, qty=1, uid="side")
+        t.rules = dict(faces=[dict(role="cosmetic", face_ids=np.flatnonzero(m.face_normals @ [-1, 0, 0] > 0.99).tolist())])
+        pc.analyze(t)
+
+        class Job:
+            pass
+        seen = []
+        for deg in (0, 90, 180, 270):
+            a = np.radians(deg)
+            R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1.0]])
+            vs = kr._role_views(Job(), t, R)
+            px = []
+            for k in ("above", "below"):
+                img = np.asarray(vs[k]["img"], float)
+                img = img / 255.0 if img.max() > 1.5 else img
+                px.append(int((np.abs(img[..., 0] - img[..., 1]) > 0.12).sum()))     # the role colour, not grey
+            self.assertGreater(px[0], 500, (deg, px))             # the side face, in the picture from above
+            seen.append(px)
+        self.assertTrue(all(abs(x[0] - seen[0][0]) <= 0.02 * seen[0][0] for x in seen), seen)
+        # the build report's pictures keep their cameras (both from the front right)
+        self.assertEqual(kr._issue_views.__defaults__, (-55.0, None))
+
+    def test_sheet_pages_captions_and_wording(self):
+        # eight copies (two measurement tables), a cosmetic role (the pictures with their captions), a plate that
+        # keeps its imported orientation, a plate spun about Z
+        m = trimesh.creation.box((22.0, 16.0, 10.0))
+        down = np.flatnonzero(m.face_normals @ [0, 0, -1] > 0.99).tolist()
+        summ, placed, unplaced, tl, s = boxes_job(self.tmp, [
+            ("box8", m, 8, dict(faces=[dict(role="cosmetic", face_ids=down)])),
+            ("plate", trimesh.creation.box((80.0, 60.0, 4.0)), 2, dict(orientation="fixed"))], (220.0, 180.0, 130.0))
+        pdf = kr.write_part_report_pdf(summ, placed, unplaced, tl, s, self.tmp / "sheet_parts.pdf", audit=[])
+        self.assertEqual(overlapping_words(pdf), [])             # no caption or label over another one
+        pages = page_texts(pdf)
+        sheet = [x for x in pages if "box8: measurements" in x]
+        self.assertGreaterEqual(len(sheet), 1)
+        for x in sheet:                                          # no page of the sheet without its feature rows
+            self.assertIn("Length L", x)
+        last = next(x for x in sheet if "Inspector" in x)
+        self.assertIn("#8", last)                                # the sign-off comes with the last table
+        flat = re.sub(r"\s+", " ", text_of(pdf, layout=False))
+        self.assertRegex(flat, r"cop(y|ies) #\d")               # the copies under the pictures
+        sec = re.sub(r"\s+", " ", section_of(text_of(pdf, layout=False), "plate"))
+        self.assertIn("as imported", sec)                        # its own mode, not the rule book's lock
+        self.assertNotIn("locked", sec)
+        # a flat part spun about Z: the angle reads 'from X' as in every other case
+        t = next(x for x in tl if x.name == "plate")
+        a = np.radians(17.0)
+        Rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1.0]])
+        self.assertEqual(kr._axes_text(t, Rz), "long axis 17° from X, thin axis up")
+        self.assertEqual(kr._copies_text([1, 2, 3, 4, 7, 8], 10), "#1-#4, #7, #8")
+
 
 SETTINGS = dict(run_time="quick", optimize=False, compact=False, cross_section=False, attempts=1, workers=1,
                 orient_level="fast", box=list(BOX), seed=0)
@@ -545,7 +630,7 @@ class PartReportApiTest(unittest.TestCase):
             self.assertIn(nm, txt)
         m, _ = self.call("POST", f"/api/job/{self.job}/export/measure", None)
         self.assertEqual(m["seconds"], 0)                       # written with the part reports
-        sheet = self.call("GET", m["url"], raw=True)[0].decode()
+        sheet = self.call("GET", m["url"], raw=True)[0].decode("utf-8-sig")
         self.assertTrue(sheet.startswith(",".join(kr.MEASURE_FIELDS)))
         self.assertIn("block_3", sheet)
         # both PDFs share one audit of the job
