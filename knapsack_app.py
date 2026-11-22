@@ -8,7 +8,10 @@ knapsack app - local browser interface for knapsack.
 
 Layout editor (knapsack_edit, web/editor.js): the Result step's "Edit layout" moves parts by hand after packing; every
 move is checked like the final check, the summary follows, export waits while a part is invalid, "Save layout" writes
-the edited outputs. The same editor opens a logged job of the Learning view as a training box.
+the edited outputs. The same editor opens a logged job of the Learning view as a training box. knapsack 6: parts turn
+about X / Y / Z or to any orientation; GET /api/part/<uid>/rate, /api/job/<id>/rate and /api/learn/rate rate any
+rotation (knapsack_rules.rate_orientation: the issue bar while a part is turned), and a part turned beyond a Z spin
+becomes an orientation label (orient_edit) when the edit is saved.
 
 Step flow: drop STEP / STL / 3MF files (each part opens its settings popup), set up the build, press Execute. While the
 engine packs, the build room shows the parts moving (live frames); the result has the downloads incl. the PDF report.
@@ -390,7 +393,7 @@ def cached_orientation(t, settings, ckey, orient="best"):
 # ---------- issue map (knapsack_rules.issue_map): a bit per problem and face. The face order is the one of the part's
 # mesh, i.e. of /api/part/<uid>/mesh.glb; the mask travels as base64 of uint16 (LE). v4: the map is shown in the Parts
 # step only (popup and part preview) - the packer is meant to fix what it shows, so build room and result go without.
-FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")   # terms the map colours
+FACE_TERMS = pr.FACE_TERMS       # terms the map colours (knapsack_rules)
 
 
 def mask_b64(mask):
@@ -411,9 +414,134 @@ def part_problems(explain):
 
 
 def issue_json(t, R, settings):
-    d = pr.issue_map(t, R, settings)
-    return dict(faces=int(len(d["mask"])), mask=mask_b64(d["mask"]), issues=clean(d["issues"]), precedence=d["precedence"],
-                R=np.round(np.asarray(R, float), 6).tolist())
+    """the face map of part t in rotation R from the shared rating (rate_orientation, the map without O-XSEC - it has
+    no face): ISSUES rows with their share, the mask, R"""
+    r = pr.rate_orientation(t, R, settings, with_xsec=False, mask=True)
+    rows = [dict(pr.ISSUES[pr.ISSUE_BIT[d["key"]]], share=d["share"], faces=d["faces"]) for d in r["issues"]]
+    return dict(faces=int(len(r["mask"])), mask=mask_b64(r["mask"]), issues=clean(rows),
+                precedence=list(pr.ISSUE_PRECEDENCE), R=np.round(np.asarray(R, float), 6).tolist())
+
+
+# ---------- the rating of any orientation (knapsack_rules.rate_orientation): GET /api/part/<uid>/rate (a part of the
+# Parts step), /api/job/<id>/rate (a packed copy), /api/learn/rate (a logged part) - side-effect free, so the browser
+# can ask while a part is turned (one request in flight, the newest rotation wins: web/rater.js)
+RATE_LOCK = threading.Lock()     # the rating templates of the Parts step (RATE_PARTS)
+RATE_PARTS: dict = {}            # (uid, preview query key) -> a clone of the part with the query's rules (a few)
+
+
+def whole_part(rows):
+    """the problems of the whole part from explain rows (dicts): part_problems for the IssueLegend's 'Whole part'"""
+    return [dict(term=e["term"], rule=e["rule"], title=e["title"], what=pr.RULE_BY_ID.get(e["rule"], {}).get("rule", ""),
+                 value=round(e["value"], 3), weight=round(e["weight"], 3), contribution=round(e["contribution"], 3))
+            for e in rows if not e["face"] and e["contribution"] > 0.004]
+
+
+def rot_query(qs, key="R"):
+    """the rotation of a query: 9 numbers, row-major (commas, spaces or a JSON 3x3), projected to the nearest rotation;
+    None when the query has none; 400 for anything else, a non-finite matrix or a mirror image (det < 0)"""
+    v = qs.get(key, [""])[0].strip()
+    if not v:
+        return None
+    try:
+        nums = [float(x) for x in re.split(r"[\s,;\[\]]+", v) if x]
+    except ValueError:
+        raise Refused(400, f"{key}: 9 numbers expected (a 3x3 rotation, row by row)")
+    if len(nums) != 9:
+        raise Refused(400, f"{key}: 9 numbers expected (a 3x3 rotation, row by row), got {len(nums)}")
+    try:
+        return pr.nearest_rotation(np.array(nums).reshape(3, 3))
+    except ValueError as ex:
+        raise Refused(400, f"{key}: {ex}")
+
+
+def rate_json(t, R, settings, qs, lock=None, t0=None):
+    """the rating of template t in rotation R (rate_orientation with the settings' weights): penalty, terms, explain
+    rows (largest first, the L1 terms with weight 3), top, the area share of every face problem, with mask=1 the face
+    mask (base64 uint16 per face of the part's mesh.glb), xsec=0 leaves out O-XSEC (estimate: true); allowed by the
+    part's orientation rule; in_lock against lock (the packer's limit) when O-XSEC is in"""
+    mask = bool(_qint(qs, "mask", 1, lo=0, hi=1))
+    xsec = bool(_qint(qs, "xsec", 1, lo=0, hi=1))
+    t0 = time.perf_counter() if t0 is None else t0
+    try:
+        r = pr.rate_orientation(t, R, settings, pc.part_weights(t, settings), with_xsec=xsec, mask=mask)
+    except ValueError as ex:
+        raise Refused(400, f"R: {ex}")
+    out = dict(r, estimate=not r["xsec"], precedence=list(pr.ISSUE_PRECEDENCE), faces=int(len(t.mesh.faces)),
+               penalty=round(r["penalty"], 4), R=np.round(np.asarray(r["R"]), 9).tolist(),
+               allowed=bool(pc.allowed_orientation(np.asarray(r["R"]), t.rules or {})),
+               lock=round(float(lock), 4) if lock is not None and math.isfinite(lock) else None)
+    out["in_lock"] = bool(r["penalty"] <= lock + 1e-6) if out["lock"] is not None and r["xsec"] else None
+    out["part"] = whole_part(r["explain"])
+    if mask:
+        out["mask"] = mask_b64(r["mask"])
+    out["learned"] = (getattr(settings, "learned_weights", None) or {}).get("version")
+    out["ms"] = round(1000 * (time.perf_counter() - t0), 1)
+    return out
+
+
+def rate_part(t, settings, rules, ckey):
+    """the rating template of a part of the Parts step for a preview query: a clone with the query's rules and its own
+    analysis copy (reclassify), sharing the mesh caches - the part itself is never changed and a preview that holds
+    preview_lock does not stall a rating"""
+    key = (t.uid, ckey)
+    with RATE_LOCK:
+        c = RATE_PARTS.get(key)
+    if c is None:
+        c = pc.clone_template(t, share=True)
+        c.rules, c.info = dict(rules), dict(t.info)
+        for k in ("_cyl_patches", "_role_cache"):          # geometry caches (the role cache is keyed by its rules)
+            if getattr(t, k, None) is not None:
+                setattr(c, k, getattr(t, k))
+        pc.reclassify(c, settings)
+        with RATE_LOCK:
+            RATE_PARTS[key] = c
+            while len(RATE_PARTS) > 16:
+                RATE_PARTS.pop(next(iter(RATE_PARTS)))
+    return c
+
+
+def orient_edit_labels(pl, st, jid, lay, moves, source, note="", store=True):
+    """the orientation labels of a saved edit (knapsack_learn.label_orient_edit, winner 'to'): one per part the moves
+    turned beyond a Z spin, its packed orientation against the edited one. The label rates both from the stored mesh;
+    it is given the L1 terms the user was shown (the layout's own template - in the Result step the job's) and is
+    not learnable when they differ. store=False (the user unticked 'turned parts print better'): none is stored.
+    Returns ([{id, part, pen_from, pen_to, learnable, why}], a line for the message or None)."""
+    if not hasattr(pl, "label_orient_edit"):
+        return [], None
+    turned = lay.reoriented(moves)
+    if not store:
+        return [], (f"{len(turned)} turned part{'' if len(turned) == 1 else 's'} not stored as orientation labels "
+                    "(unticked)") if turned else None
+    out, bad = [], []
+    for name, t, cp, R0, R1 in turned:
+        key = t.uid or t.name
+        try:
+            prio = pc.part_weights(t, lay.s)
+            seen = [pr.rate_orientation(t, R, lay.s, prio, with_xsec=False, mask=False, issues=False)["terms"]
+                    for R in (R0, R1)]
+            _edit().record_template_cached(st, jid, key)        # the slow part (analysis) outside the lock
+            with LEARN_LOCK:
+                lab = pl.label_orient_edit(st, jid, key, R0, R1, "to", cp, source, note, full=True, seen=seen)
+        except (LookupError, ValueError) as ex:
+            bad.append(f"{name}: {ex}")
+            continue
+        out.append(dict(id=lab["id"], part=name, pen_from=lab["pen_from"], pen_to=lab["pen_to"],
+                        learnable=lab["learnable"], why=lab.get("why") or ""))
+    if not out and not bad:
+        return out, None
+    n = len(out)
+    msg = f"{n} orientation label{'' if n == 1 else 's'} stored ({', '.join(x['part'] for x in out[:6])})" if n else \
+        "no orientation label stored"
+    flat = [x for x in out if not x["learnable"] and not x["why"]]
+    off = [x for x in out if x["why"]]
+    if flat:
+        msg += f"; {len(flat)} of them change{'s' if len(flat) == 1 else ''} no learnable rule term"
+    if off:
+        msg += f"; not used for training: {off[0]['part']} - {off[0]['why']}" + (
+            f" (+{len(off) - 1})" if len(off) > 1 else "")
+    if bad:
+        msg += "; not stored: " + "; ".join(bad[:3])
+    return out, msg
 
 
 # ---------- learning (knapsack_learn): labelling, print feedback, training - the Learning view of the menu, apart from
@@ -431,6 +559,14 @@ def _learn():
         return importlib.import_module("knapsack_learn")
     except Exception as ex:
         raise Refused(501, f"learning not available: knapsack_learn could not be loaded ({type(ex).__name__}: {ex})")
+
+
+def _module(name):
+    """an optional module of knapsack, or None when it cannot be loaded (GET /api/config says what is there)"""
+    try:
+        return importlib.import_module(name)
+    except Exception:
+        return None
 
 
 def learn_store():
@@ -491,7 +627,8 @@ def learn_status(st):
     d = st.stats()
     lab = st.labels()
     d.update(pairs_other=sum(1 for r in lab if r.get("kind") == "orient_pair") - d["pairs_decisive"],
-             prints=sum(1 for r in lab if r.get("kind") == "print"), orient_terms=list(pl.ORIENT_TERMS),
+             prints=sum(1 for r in lab if r.get("kind") == "print"),
+             orient_edits=sum(1 for r in lab if r.get("kind") == "orient_edit"), orient_terms=list(pl.ORIENT_TERMS),
              build_terms=list(pl.BUILD_TERMS), app_dir=bool(LEARN_DIR))
     try:
         sh = _share().status(st.root)
@@ -733,13 +870,14 @@ def edit_close(job):
     return dict(ok=True)
 
 
-def edit_save(job, moves, note=""):
+def edit_save(job, moves, note="", orient_labels=True):
     """write the layout after the moves as the job's result: the viewer GLB, the CSV / JSON report with
     summary.manual_edits now; STEP / 3MF / PNG / PDF are made again from it when their download is pressed. No moves:
     the packed layout and its summary again. Refused (409) while a part is invalid. A layout_edit label (edited >
     packed, knapsack_learn.label_layout_edit, source 'result') is stored when the learning module has it and the job
     is logged; a reset after a saved edit stores one without moves, which withdraws the earlier (only the newest edit
-    of a run counts). Returns (http code, response)."""
+    of a run counts). Each part turned beyond a Z spin also gives an orientation label (orient_edit_labels: 'the
+    edited orientation prints better') unless orient_labels is false. Returns (http code, response)."""
     lay = job_layout(job)
     had_edit = bool(job["summary"].get("manual_edits"))
     with job["export_lock"]:
@@ -783,7 +921,7 @@ def edit_save(job, moves, note=""):
         job["edit_block"] = None
         job["log"].append(f"knapsack: layout edited by hand - {len(moves)} moves, J {S['objective']['J']}, "
                           f"height {S['used_height_mm']:.1f} mm" if moves else "knapsack: the packed layout restored")
-    label, label_note = None, None
+    label, label_note, olab, onote = None, None, [], None
     if moves or had_edit:
         try:
             pl = _learn()
@@ -796,13 +934,19 @@ def edit_save(job, moves, note=""):
                 with LEARN_LOCK:
                     label = pl.label_layout_edit(st, jid, orig, lay.label_layout(moves, S) if moves else orig, moves,
                                                  str(note or "")[:NOTE_CAP], source="result")
+                # the parts turned beyond a Z spin: an orientation label each (the edited orientation is better)
+                olab, onote = orient_edit_labels(pl, st, jid, lay, moves, "result", str(note or "")[:NOTE_CAP],
+                                                 store=orient_labels)
+                if onote:
+                    job["log"].append(f"knapsack: {onote}")
             else:
                 label_note = "not stored as a learning example: the job is not in the learning data"
         except Refused as ex:
             label_note = str(ex)
         except Exception as ex:                                   # the saved layout stands; the label is optional
             label_note = f"learning example not stored ({type(ex).__name__}: {ex})"
-    return 200, dict(ok=True, summary=job["summary"], label=label, label_note=label_note)
+    return 200, dict(ok=True, summary=job["summary"], label=label, label_note=label_note, orient_labels=olab,
+                     orient_note=onote)
 
 
 def training_box(jid):
@@ -981,7 +1125,11 @@ class Handler(BaseHTTPRequestHandler):
                                    parts_report=importlib.util.find_spec("knapsack_report") is not None,
                                    learn=importlib.util.find_spec("knapsack_learn") is not None,
                                    edit=importlib.util.find_spec("knapsack_edit") is not None,
-                                   nesting_check=hasattr(pc, "detangle_ok")))
+                                   nesting_check=hasattr(pc, "detangle_ok"),
+                                   rate=hasattr(pr, "rate_orientation"),       # the rate endpoints (knapsack 6)
+                                   edit_ops=["move", "rotate", "orient"] if hasattr(_module("knapsack_edit"), "ROT_AX")
+                                   else ["move", "rotate"],
+                                   orient_edit=hasattr(_module("knapsack_learn"), "label_orient_edit")))
         if p == "/api/parts":
             return self._json([STATE.part_json(STATE.parts[u_]) for u_ in STATE.order])
         m = re.match(r"^/api/part/([\w-]+)/mesh\.glb$", p)
@@ -999,6 +1147,12 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/part/([\w-]+)/issues$", p)
         if m:
             return self._part_issues(m.group(1), qs)
+        m = re.match(r"^/api/part/([\w-]+)/rate$", p)
+        if m:
+            return self._part_rate(m.group(1), qs)
+        m = re.match(r"^/api/job/([\w-]+)/rate$", p)
+        if m:
+            return self._job_rate(m.group(1), qs)
         if p == "/api/jobs/latest":
             done = [(k, j) for k, j in STATE.jobs.items() if j.get("status") == "done" and j.get("summary")]
             if not done:
@@ -1061,11 +1215,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- learning view (menu > Learning)
     def _learn_get(self, p, qs):
-        """GET /api/learn/status | next?n=&job= | view.glb?job=&part=&i= | jobs | job/<id> | export.zip"""
+        """GET /api/learn/status | next?n=&job= | view.glb?job=&part=&i= | rate?job=&part=&R=|i= | part.glb?job=&part=
+        | jobs | job/<id> | export.zip"""
         pl, st = _learn(), learn_store()
         q = lambda k, d="": qs.get(k, [d])[0]
         if p == "status":
             return self._json(learn_status(st))
+        if p in ("rate", "part.glb"):
+            return self._learn_rate(st, qs, glb=p == "part.glb")
         if p == "next":
             n = _qint(qs, "n", 8, lo=1, hi=50)
             cache = {}
@@ -1121,8 +1278,44 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(path, f"knapsack_learning_{time.strftime('%Y%m%d_%H%M')}.zip")
         return self._json({"error": "not found"}, 404)
 
+    def _learn_rate(self, st, qs, glb=False):
+        """GET /api/learn/rate?job=&part=&R=<9 numbers>|i=<candidate>&mask=&xsec= -> the rating of a logged part (part:
+        its key, or a copy name of the training box) in rotation R, else candidate i's, else the copy's, else the
+        first candidate's - on the template of the training box and of the orientation labels (the stored mesh, the
+        record's rules and settings, the rule book; knapsack_edit.record_template_cached). logged: the record's own
+        penalty of candidate i (the packer's on the original file - shown as such, never mixed with the rating).
+        GET /api/learn/part.glb?job=&part= -> that template's mesh in part coordinates (the face order of the mask)."""
+        t0 = time.perf_counter()
+        jid, name = _job_id(qs.get("job", [""])[0]), qs.get("part", [""])[0]
+        if not jid:
+            return self._json({"error": "unknown job"}, 404)
+        try:
+            t, s, rec, part, cp = _edit().record_template_cached(st, jid, name)
+        except LookupError as ex:
+            return self._json({"error": str(ex)}, 404)
+        if glb:
+            data = glb_bytes(t.mesh)
+            return self._send(data, "model/gltf-binary", 200, {"X-Faces": str(len(t.mesh.faces))})
+        R, logged, i = rot_query(qs), None, None
+        cands = {int(c["i"]): c for c in part.get("candidates") or [] if isinstance(c, dict) and c.get("R") is not None}
+        if qs.get("i", [""])[0] != "":
+            i = _qint(qs, "i", 0)
+            if i not in cands:
+                return self._json({"error": f"no candidate {i} of {part.get('name')}"}, 404)
+            logged = dict(pen=cands[i].get("pen"), terms=cands[i].get("terms"))
+            R = pr.nearest_rotation(cands[i]["R"]) if R is None else R
+        if R is None and cp is not None:
+            c = next((x for x in part.get("copies") or [] if int(x.get("copy", -1)) == cp), {})
+            R = pr.nearest_rotation(c["R"]) if c.get("R") is not None else None
+        if R is None:
+            R = t.orients[0] if t.orients else np.eye(3)
+        d = rate_json(t, R, s, qs, lock=t.pen_lock, t0=t0)
+        d.update(job=jid, part=part["key"], name=part.get("name"), copy=cp, i=i, logged=logged)
+        return self._json(d)
+
     def _learn_post(self, p):
-        """POST /api/learn/label | log-parts | print | build | train | activate (JSON bodies, see web/learn.js)"""
+        """POST /api/learn/label | orient-edit | log-parts | print | build | train | activate (JSON bodies, see
+        web/learn.js)"""
         pl, st = _learn(), learn_store()
         d = self._jbody()
         note = str(d.get("note") or "")[:NOTE_CAP]
@@ -1140,6 +1333,26 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, KeyError) as ex:
                 return self._json({"error": f"label not stored: {ex}"}, 400)
             return self._json(dict(ok=True, id=lid, status=learn_status(st)))
+        if p == "orient-edit":                          # "this orientation is better": the Label tab's turned part
+            jid = _job_id(d.get("job"))
+            if not jid or st.job(jid) is None:
+                return self._json({"error": "unknown job"}, 404)
+            if not hasattr(pl, "label_orient_edit"):
+                return self._json({"error": "not stored: this knapsack_learn has no label_orient_edit"}, 501)
+            part = d.get("part") if isinstance(d.get("part"), str) else ""
+            try:
+                _edit().record_template_cached(st, jid, part)  # the analysis outside the lock
+                with LEARN_LOCK:                                # terms in the body are never read: both rated here
+                    lab = pl.label_orient_edit(st, jid, part, d.get("R_from"), d.get("R_to"),
+                                               str(d.get("winner") or "to"), d.get("copy"), "label", note,
+                                               _tags(d.get("defects"), pl.DEFECTS), full=True)
+            except LookupError as ex:
+                return self._json({"error": str(ex)}, 404)
+            except ValueError as ex:
+                return self._json({"error": f"label not stored: {ex}"}, 400)
+            return self._json(dict(ok=True, id=lab["id"], label={k: lab[k] for k in (
+                "part", "copy", "winner", "source", "pen_from", "pen_to", "d", "learnable", "R_from", "R_to")},
+                                   status=learn_status(st)))
         if p == "log-parts":
             settings = request_settings(d.get("settings"))
             uids = d.get("uids") if isinstance(d.get("uids"), list) else list(STATE.order)
@@ -1217,7 +1430,10 @@ class Handler(BaseHTTPRequestHandler):
                                                moves, note, source="training")
                 except ValueError as ex:
                     return self._json({"error": f"label not stored: {ex}"}, 400)
-            return self._json(dict(ok=True, id=lid, summary=res["summary"], status=learn_status(st)))
+            olab, onote = orient_edit_labels(pl, st, jid, lay, moves, "training", note,
+                                             store=d.get("orient_labels") is not False)
+            return self._json(dict(ok=True, id=lid, summary=res["summary"], status=learn_status(st), orient_labels=olab,
+                                   orient_note=onote))
         return self._json({"error": "not found"}, 404)
 
     def _part_preview(self, uid, qs):
@@ -1302,8 +1518,48 @@ class Handler(BaseHTTPRequestHandler):
                 d = issue_json(t, R, s)
             finally:
                 t.rules = saved
+        ex = pr.explain_rows(explain)
         d.update(orient=orient, penalty=round(float(pen), 4), part=part_problems(explain),
-                 learned=(s.learned_weights or {}).get("version"))
+                 learned=(s.learned_weights or {}).get("version"), explain=ex,
+                 top=ex[0] if ex and ex[0]["contribution"] > 0 else None)
+        return self._json(d)
+
+    def _part_rate(self, uid, qs):
+        """GET /api/part/<uid>/rate?R=<9 numbers>&mask=0|1&xsec=0|1&settings=<json>&rules=<json> -> the rating of the
+        part in rotation R (rate_json; R omitted: as imported), with the settings and rules of the query as the
+        preview and the issue map take them. Custom rotations never enter the preview's orientation cache."""
+        t0 = time.perf_counter()
+        t = STATE.parts.get(uid)
+        if t is None:
+            return self._json({"error": "unknown part"}, 404)
+        R = rot_query(qs)
+        s, rules, ckey = self._preview_args(t, qs)
+        c = rate_part(t, s, rules, ckey)
+        d = rate_json(c, np.eye(3) if R is None else R, s, qs, t0=t0)
+        d.update(uid=uid, name=t.name)
+        return self._json(d)
+
+    def _job_rate(self, job_id, qs):
+        """GET /api/job/<id>/rate?part=<copy name>&R=<9 numbers>&mask=&xsec= -> the rating of a packed copy's part in
+        rotation R (R omitted: as packed) with the job's template and settings (the learned multipliers it was packed
+        with), its lock and the packed rotation (R_packed: the editor's moves start there)"""
+        t0 = time.perf_counter()
+        job = STATE.jobs.get(job_id)
+        if job is None or not job.get("summary"):
+            return self._json({"error": "no result"}, 404)
+        name = qs.get("part", [""])[0]
+        base = (job.get("edit_base") or {}).get("placed") or job.get("placed")
+        if base is None:
+            return self._json({"error": "this result is no longer in memory - pack again"}, 410)
+        p = next((x for x in base if x.name == name), None)
+        if p is None:
+            return self._json({"error": f"unknown part copy {name!r}"}, 404)
+        t = p.template
+        if t.source == pc.CAGE_SRC:
+            return self._json({"error": "the small-parts cage has no orientation rating"}, 400)
+        R = rot_query(qs)
+        d = rate_json(t, np.asarray(p.R, float) if R is None else R, job["settings"], qs, lock=t.pen_lock, t0=t0)
+        d.update(part=name, template=t.name, R_packed=np.round(np.asarray(p.R, float), 9).tolist())
         return self._json(d)
 
     def _frames(self, job_id, qs):
@@ -1378,7 +1634,7 @@ class Handler(BaseHTTPRequestHandler):
             moves = _moves(d)
             if m.group(2) == "validate":
                 return self._json(edit_validate(job, moves))
-            code, res = edit_save(job, moves, d.get("note"))
+            code, res = edit_save(job, moves, d.get("note"), orient_labels=d.get("orient_labels") is not False)
             return self._json(res, code)
         m = re.match(r"^/api/part/([\w-]+)/rules$", p)
         if m and m.group(1) in STATE.parts:                     # {rule keys..., qty?}: the part's settings

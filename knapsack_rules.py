@@ -36,7 +36,9 @@ from scipy.spatial.transform import Rotation as Rot
 
 from knapsack_geom import surface_samples, voxelize_solid, area_profile
 
-RULEBOOK_VERSION = "5.0"
+RULEBOOK_VERSION = "6.0"         # 6.0: one angle tolerance (ANGLE_EPS) for every limit and O-XSEC off the round
+#                                  heights (XSEC_OFFSET) - the same orientation scores slightly apart from 5.0; learning
+#                                  records and models keep the version that scored them
 SOURCES = {
     "HP56": "HP Jet Fusion 5600 Series - Process recommendations for part quality (Technical Newsletter, Ed. 3, Aug 2026)",
     "HP17": "HP Multi Jet Fusion printing tips and tricks (2017), hosted by Cimquest / Endeavor 3D (excerpts)",
@@ -523,6 +525,81 @@ def tall_in_z(ext) -> bool:
     """'tall in Z (Balanced)' of UNDEFINED_TERMS for the (x, y, z) extent of a part in its orientation: higher than
     TALL_MM and higher than its XY size. The engine's centre pull and process_advice use this one test."""
     return bool(ext[2] > TALL_MM and ext[2] > max(ext[0], ext[1]))
+
+
+# Angle limits of the rule book (stair band 25 / 15 or 20 / 10 deg, 0.05 / 1 / 2 / 5 / 15 / 60 deg) are knife edges:
+# candidate_orientations tilts big faces exactly onto them, and a rotation rounded to 6 decimals (learning records,
+# the editor's moves) or sent as float32 moves such a face by up to ~1e-4 deg. Every comparison of hp_penalty and
+# issue_map goes through _below / _above with the one tolerance ANGLE_EPS: a face at a limit, give or take rounding,
+# counts as on the limit - i.e. the side the rule allows - so a rounded rotation scores like the exact one.
+ANGLE_EPS = 1e-3                 # deg, 10x the rounding of a 6-decimal rotation
+XSEC_OFFSET = 2e-3               # mm: O-XSEC slices this far off the round heights (10x the shift of a 6-decimal R)
+ORTHO_TOL = 1e-3                 # largest |R R^T - I| of a rotation sent by a client (rounded to 6 decimals: ~1e-6)
+
+
+def _below(ang, limit):
+    """angle(s) below a limit by more than ANGLE_EPS (deg)"""
+    return ang < limit - ANGLE_EPS
+
+
+def _above(ang, limit):
+    """angle(s) above a limit by more than ANGLE_EPS (deg)"""
+    return ang > limit + ANGLE_EPS
+
+
+def _sin_below(deg):
+    """|n_z| below this: a face normal within deg of horizontal by more than ANGLE_EPS"""
+    return math.sin(math.radians(deg - ANGLE_EPS))
+
+
+def _sin_above(deg):
+    """|n_z| above this: a face normal more than deg above / below horizontal by more than ANGLE_EPS"""
+    return math.sin(math.radians(deg + ANGLE_EPS))
+
+
+def nearest_rotation(R):
+    """the rotation nearest to R (SVD: U V^T), for rotations rounded or sent by a client. ValueError for anything that
+    is not a finite 3x3 matrix, a reflection (det < 0) or a degenerate matrix."""
+    try:
+        M = np.asarray(R, float)
+    except (TypeError, ValueError):
+        raise ValueError("a 3x3 rotation matrix expected")
+    if M.shape != (3, 3):
+        raise ValueError("a 3x3 rotation matrix expected")
+    if not np.isfinite(M).all():
+        raise ValueError("the rotation has non-finite entries")
+    if np.abs(M @ M.T - np.eye(3)).max() < 1e-12:
+        if np.linalg.det(M) <= 0:
+            raise ValueError("a mirror image (det < 0) is no rotation")
+        return M
+    U, S, Vt = np.linalg.svd(M)
+    if not np.linalg.det(M) > 0:
+        raise ValueError("a mirror image or degenerate matrix (det <= 0) is no rotation")
+    if S.min() <= 1e-6 * max(S.max(), 1e-300):
+        raise ValueError("degenerate matrix: no rotation")
+    return U @ Vt
+
+
+def is_rotation(R, tol=ORTHO_TOL):
+    """R is a finite 3x3 matrix with |R R^T - I| <= tol and det > 0"""
+    try:
+        M = np.asarray(R, float)
+    except (TypeError, ValueError):
+        return False
+    return M.shape == (3, 3) and bool(np.isfinite(M).all()) and float(np.abs(M @ M.T - np.eye(3)).max()) <= tol \
+        and float(np.linalg.det(M)) > 0
+
+
+def _rotation(R):
+    """R as a rotation for the scoring functions: an exact one as it is, a rounded one projected (a 6-decimal row
+    has a norm of 1 +- 1e-6, which alone turns an exactly flat face 0.1 deg away from flat)"""
+    M = np.asarray(R, float)
+    if np.abs(M @ M.T - np.eye(3)).max() <= 1e-12:
+        return M
+    try:
+        return nearest_rotation(M)
+    except ValueError:
+        return M
 
 
 UNDEFINED_TERMS = {
@@ -1264,7 +1341,7 @@ def issue_map(t, R=None, settings=None, prio=None):
     """face-level printing problems of part t in orientation R (default: as imported). Returns dict(mask = uint16 per
     face, bit i = ISSUES[i]; issues = ISSUES rows with the problem's area share and face count; precedence)."""
     m = t.mesh
-    R = np.eye(3) if R is None else np.asarray(R, float)
+    R = np.eye(3) if R is None else _rotation(R)
     if not getattr(t, "info", None):
         analyze(t, settings)
     info = t.info
@@ -1280,10 +1357,10 @@ def issue_map(t, R=None, settings=None, prio=None):
     zf = z[m.faces]
     zmin, zmax = float(z.min()), float(z.max())
     band = end_band(max(zmax - zmin, 1e-9))
-    tilted, flat = ang >= 0.05, ang < 2.0
-    sin15 = math.sin(math.radians(15.0))
+    tilted, flat = _above(ang, 0.05), _below(ang, 2.0)           # the thresholds of hp_penalty (ANGLE_EPS)
+    sin15, sin15_up = _sin_below(15.0), _sin_above(15.0)
     hit = {}
-    hit["stair"] = tilted & ((up & (ang < th_up)) | (down & (ang < th_dn)))
+    hit["stair"] = tilted & ((up & _below(ang, th_up)) | (down & _below(ang, th_dn)))
     # the first / overhang split by planar face, as hp_penalty does: a ~1 deg tilt must not split a flat bottom
     order, starts, grp = _planar_groups(t)
     gmin = np.minimum.reduceat(zf.min(1)[order], starts)[grp]
@@ -1297,12 +1374,12 @@ def issue_map(t, R=None, settings=None, prio=None):
         thin &= np.abs(n @ np.asarray(info["_thin_axis"], float)) < 0.9
     hit["thinwall"] = thin & (np.abs(nz) < sin15)
     zc = m.triangles_center @ R[2]
-    hit["smallup"] = thin & (nz > sin15) & (zc > float((zc * a).sum() / A))   # high and facing up, as in hp_penalty
+    hit["smallup"] = thin & (nz > sin15_up) & (zc > float((zc * a).sum() / A))   # high and facing up, as in hp_penalty
     hole = np.zeros(len(a), bool)
     for ax, f, concave in cylinder_patches(t):
         if info.get("long_thin") and not concave:             # thin & long: O-LONG decides the body's axis
             continue
-        if _tilt_from((R @ np.asarray(ax, float))[2]) > 15.0:
+        if _above(_tilt_from((R @ np.asarray(ax, float))[2]), 15.0):
             hole[f] = True
     hit["hole"] = hole
     face = np.zeros(len(a), bool)
@@ -1310,14 +1387,14 @@ def issue_map(t, R=None, settings=None, prio=None):
         want_up = role == "text_debossed"
         nzf, angf = nz[f], ang[f]
         if want_up:
-            bad = (nzf < -sin15) | ((nzf > 0) & (angf >= 0.05) & (angf < th_up))
+            bad = (nzf < -sin15_up) | ((nzf > 0) & _above(angf, 0.05) & _below(angf, th_up))
         else:
-            bad = (nzf > sin15) | ((nzf < 0) & (angf >= 0.05) & (angf < th_dn))
+            bad = (nzf > sin15_up) | ((nzf < 0) & _above(angf, 0.05) & _below(angf, th_dn))
         face[f[bad]] = True
     hit["face"] = face
     tiger = np.zeros(len(a), bool)
     if prio.get("_material", "PA12") in ("PA12S", "PA12W"):
-        tiger = (np.abs(n @ R[1]) > 0.9) & (ang > 60.0)
+        tiger = (np.abs(n @ R[1]) > 0.9) & _above(ang, 60.0)
     hit["tiger"] = tiger
     mask = np.zeros(len(a), np.uint16)
     rows = []
@@ -1382,7 +1459,10 @@ def candidate_orientations(t, level: str) -> list[np.ndarray]:
                 for s in (-1, 1):                          # big face down and up
                     base = _align(s * np.asarray(nrm), [0, 0, -1])
                     rs += zspin(base, 8, 45)
-                    for tilt in (20, 25, 30, 45, 60):      # HP56 > 20 deg (25 deg in Balanced), HP56 p28 abraded tops 45 deg
+                    # HP56 > 20 deg (25 deg in Balanced), HP56 p28 abraded tops 45 deg. These tilts put the face exactly
+                    # on a limit of hp_penalty (stair 20 / 25, tiger 60 deg): it counts as on it, also after rounding
+                    # (ANGLE_EPS), so the candidate keeps its score in a learning record or the editor
+                    for tilt in (20, 25, 30, 45, 60):
                         for k in range(4):
                             rs.append(Rot.from_euler("z", 90 * k, degrees=True) * Rot.from_euler("x", tilt, degrees=True) * base)
         except Exception:
@@ -1516,7 +1596,12 @@ def xsec_term(t, R, prio=None):
     H = float(z.max() - z.min())
     step = max(1.0, H / 100.0)
     try:
-        A = area_profile(m, R, step)
+        # rounding-proof (a rotation rounded to 6 decimals must give the same term): the planes lie XSEC_OFFSET off
+        # the round heights, where a flat step of a CAD part would count on one side or the other, and their number is
+        # fixed when H / step is a whole number (always for H >= 100 mm), where the noise of R added an empty plane
+        # above the part half of the time - which then took the place of a top plane in the interior (jumps of ~0.4)
+        n = max(1, int(math.ceil(H / step - 1e-7)))
+        A = area_profile(m, R, step, XSEC_OFFSET)[:n]
     except Exception:
         return 0.0
     edge = max(1, int(round(2.0 / step)))
@@ -1568,6 +1653,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     The cross-section term (O-XSEC) is slow and only added with with_xsec=True (or via orientation_penalties)."""
     m = t.mesh
     info = t.info
+    R = _rotation(R)                                                 # a rounded rotation: projected (ANGLE_EPS)
     a = m.area_faces
     A = float(a.sum())
     nz = m.face_normals @ R[2]                                       # only heights matter: the z row of R
@@ -1575,10 +1661,11 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     up, down = nz > 1e-9, nz < -1e-9
     th_up, th_dn = prio.get("_stair", (25.0, 15.0))
     # O-STAIR: shallow up-facing x1, shallow down-facing x0.3, plus x2 for any face tilted 0-1 deg - such a face is
-    # also shallow, so it counts x3 facing up and x2.3 facing down (HP56 p24)
-    tilted = ang >= 0.05
-    near0 = tilted & (ang < 1.0)
-    stair = (a[up & tilted & (ang < th_up)].sum() + 0.3 * a[down & tilted & (ang < th_dn)].sum() + 2.0 * a[near0].sum()) / A
+    # also shallow, so it counts x3 facing up and x2.3 facing down (HP56 p24). Limits with ANGLE_EPS (issue_map too).
+    tilted = _above(ang, 0.05)
+    near0 = tilted & _below(ang, 1.0)
+    stair = (a[up & tilted & _below(ang, th_up)].sum() + 0.3 * a[down & tilted & _below(ang, th_dn)].sum()
+             + 2.0 * a[near0].sum()) / A
     # near-horizontal faces count as "flat" with a weight that fades out between 2 deg and the stair limit
     wflat = np.clip((th_up - ang) / max(th_up - 2.0, 1e-6), 0.0, 1.0)
     top = float((a * wflat)[up].sum() / A)                            # O-CAPIL
@@ -1653,14 +1740,14 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
         s = float((at * np.clip((zc - zcom) / (H / 2.0), -1, 1)).sum() / at.sum())
         terms["smallup"] = (s + 1.0) / 2.0 * min(1.0, 5.0 * info.get("thin_share", 0.0))
         nzt = np.abs(nz[tfi])
-        terms["thinwall"] = float(at[nzt < math.sin(math.radians(15.0))].sum() / at.sum())
+        terms["thinwall"] = float(at[nzt < _sin_below(15.0)].sum() / at.sum())
         terms["thinwall"] *= min(1.0, 5.0 * info.get("thin_share", 0.0))
     # O-RIBS
     if info.get("_rib_up") is not None:
         terms["ribs"] = (1.0 - float((R @ np.array(info["_rib_up"]))[2])) / 2.0
     # O-HOLLOW: hot spots on horizontal faces of hollow enclosed parts
     if info.get("hollow"):
-        terms["hollow"] = float(a[ang < 5.0].sum() / A)
+        terms["hollow"] = float(a[_below(ang, 5.0)].sum() / A)
     # O-DENSE: not with a box axis vertical
     if info.get("dense") and info.get("_obb_axes"):
         cz = np.abs(np.array(info["_obb_axes"]) @ R[2])
@@ -1669,11 +1756,11 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     mat = prio.get("_material", "PA12")
     if mat in ("PA12S", "PA12W"):
         ny = np.abs(m.face_normals @ R[1])
-        terms["tiger"] = float(a[(ny > 0.9) & (ang > 60)].sum() / A)
+        terms["tiger"] = float(a[(ny > 0.9) & _above(ang, 60.0)].sum() / A)
     if mat == "PA12W":
-        terms["matsurf"] = float(a[down & (ang < 5.0)].sum() / A)
+        terms["matsurf"] = float(a[down & _below(ang, 5.0)].sum() / A)
     elif mat == "TPU":                                                 # FAM-TPU: no large horizontal cross-sections
-        terms["matsurf"] = float(a[ang < 5.0].sum() / A)
+        terms["matsurf"] = float(a[_below(ang, 5.0)].sum() / A)
     # L1: face roles and load axis
     regs = face_role_regions(t)
     if regs:
@@ -1682,10 +1769,10 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
             af = a[f]; nzf = nz[f]; angf = ang[f]
             if role == "text_debossed":
                 wrong = (1.0 - nzf) / 2.0
-                band_ = (nzf > 0) & (angf >= 0.05) & (angf < th_up)
+                band_ = (nzf > 0) & _above(angf, 0.05) & _below(angf, th_up)
             else:
                 wrong = (1.0 + nzf) / 2.0
-                band_ = (nzf < 0) & (angf >= 0.05) & (angf < th_dn)
+                band_ = (nzf < 0) & _above(angf, 0.05) & _below(angf, th_dn)
             pens.append(float((af * wrong).sum() / af.sum() + 0.5 * af[band_].sum() / af.sum()))
         terms["faces"] = float(np.mean(pens))
     lax = (t.rules or {}).get("load_axis")
@@ -1713,6 +1800,44 @@ def explain_terms(terms, prio):
         w = L1_WEIGHT if k in L1_TERMS else float(prio.get(k, 0.0))
         out.append((k, TERM_RULE.get(k, ""), float(v), w, float(v) * w))
     return sorted(out, key=lambda x: -x[4])
+
+
+# hp_penalty terms whose problem sits on faces (issue_map colours them); the others concern the whole part
+FACE_TERMS = ("stair", "top", "first", "bleed", "thinwall", "smallup", "cyl", "faces", "tiger")
+
+
+def explain_rows(explain):
+    """explain_terms rows as dicts for the browser: {term, rule, title, value, weight, contribution, face (the issue
+    map colours its faces)}, the order kept"""
+    return [dict(term=k, rule=rid, title=RULE_BY_ID.get(rid, {}).get("title", k), value=round(float(v), 4),
+                 weight=round(float(w), 4), contribution=round(float(c), 4), face=k in FACE_TERMS)
+            for k, rid, v, w, c in explain]
+
+
+def rate_orientation(t, R, settings=None, prio=None, with_xsec=True, mask=True, issues=True):
+    """the rating of part t in orientation R: one function for the app's issue views, the layout editor and the
+    learning views, built on hp_penalty, explain_terms and issue_map - the numbers the packer computes for the same R.
+    R is projected to the nearest rotation (ValueError for a non-finite matrix or a mirror image). with_xsec=False
+    leaves out the slow O-XSEC term (an estimate, e.g. while a part is dragged); mask=False leaves out the face mask,
+    issues=False the issue map. Returns dict(penalty, terms, explain: [{term, rule, title, value, weight,
+    contribution, face}] largest contribution first, L1 terms with their weight L1_WEIGHT; top: the first explain row
+    when it costs anything, else None; xsec: O-XSEC included; issues: [{key, label, rule, share, faces}] (the area
+    share of each face problem); mask: uint16 per face, bit i = ISSUES[i] (as issue_map); R: the rotation rated)."""
+    R = nearest_rotation(R)
+    if not getattr(t, "info", None):
+        analyze(t, settings)
+    prio = prio or part_weights(t, settings)
+    pen, terms = hp_penalty(t, R, prio, with_xsec=with_xsec)
+    ex = explain_rows(explain_terms(terms, prio))
+    out = dict(penalty=float(pen), terms=terms, explain=ex, top=ex[0] if ex and ex[0]["contribution"] > 0 else None,
+               xsec=bool(with_xsec and prio.get("xsec", 0.0) > 0), R=R.tolist())
+    if issues or mask:
+        im = issue_map(t, R, settings, prio)
+        out["issues"] = [dict(key=d["key"], label=d["label"], rule=d["rule"], share=d["share"], faces=d["faces"])
+                         for d in im["issues"]]
+        if mask:
+            out["mask"] = im["mask"]
+    return out
 
 
 # =========================================================================== process advice

@@ -49,7 +49,10 @@ packer - without losing any tool of 4.0.
   does the level merge. The result panel, the layout editor and the PDF report list the nested parts with their host and
   the direction to take them out. Build step ▸ *Parts inside cavities* (on by default).
 * **Edit layout.** After packing and before exporting, move parts by hand in the Result step: click a part, move it
-  with the X / Y / Z arrow buttons or the keys, turn it 90° about Z, undo / redo, reset. Every move is checked on the
+  with the X / Y / Z arrow buttons or the keys, turn it ±90° about X, Y or Z, freely with the rings of a rotate
+  gizmo (snap 15°) or by laying a picked face on the plate, undo / redo, reset. A ghost shows the part's packed pose
+  and its issue bar compares the packed orientation with yours, factor by factor, while you turn it. Every move is
+  checked on the
   server like the final check (box clearances, gaps, detangling - also of parts locked together as a set); a part
   that breaks one turns red, hatched, with the reason, and export waits until the layout is valid and saved. The
   figures of the result panel follow every move, the exports and the PDF report (with its audit) use the edited
@@ -57,7 +60,9 @@ packer - without losing any tool of 4.0.
   an unsaved draft.
 * **Training box.** The same editor opens a logged build of the Learning view (Print feedback ▸ a build ▸ *Open as
   training box*): arrange it by hand, with the view tools of the result (views, Fit, X-ray, Section), and save it as
-  a learning example (your layout counts as better than the packed one).
+  a learning example (your layout counts as better than the packed one; every part you turned beyond a Z spin also
+  becomes an orientation label). In the Label tab of the Learning view either orientation of a pair can be turned
+  the same way to show a better one: *Save: this orientation is better*.
 * **Rate / flag a run.** Next to *Edit layout*, rate the run 1-5, flag what is wrong (bad orientation, bad packing
   density, parts too close, thermal / fused-area problem, grouping wrong, run too slow, other) and comment. It is
   stored at once as learning data on your computer. After a saved layout edit the dialog says that you rate the
@@ -175,7 +180,7 @@ The interface walks through six steps; the bar at the top shows where you are.
 | step | what you do |
 |---|---|
 | **1 Parts** | Drag STEP / STL / 3MF files onto the window. A multi-solid STEP or a 3MF build is split into its parts. Each part gets a card with thumbnail, quantity, the classes knapsack recognised (plate, long & thin, dense, hollow, thin walls, ...) and a summary of its settings. |
-| **2 Part popup** | Opens after every upload (one after the other for several files). The 3D view shows the part as imported and in the orientation the rule book chooses, with the penalty explained term by term and the **print-risk colours** (**I**). Set the goal mix, quality, gap, orientation mode, grouped / scattered, critical, holes critical, the load axis, and pick **face roles** on the part (cosmetic, datum / sealing, embossed or debossed text). The orientation shown
+| **2 Part popup** | Opens after every upload (one after the other for several files). The 3D view shows the part as imported and in the orientation the rule book chooses, with the penalty explained term by term and the **print-risk colours** (**I**). *Try* turns the part in the rule-book view (±90° about X / Y / Z, keys T Y R, the rings of the rotate gizmo with G) to see how another orientation rates: the bars compare the rule book's orientation with yours, factor by factor, and the faces show their issues - a try only, nothing is stored. Set the goal mix, quality, gap, orientation mode, grouped / scattered, critical, holes critical, the load axis, and pick **face roles** on the part (cosmetic, datum / sealing, embossed or debossed text). The orientation shown
 here is the one the packer uses. **Confirm** closes the popup; *Defaults for the other N* confirms this part and keeps the defaults for the rest. |
 | **3 Build** | Box preset, material, print profile, distances, the build's goal mix, floor mode and quality, the small-parts cage and **parts inside cavities** (on by default, with the smallest opening a cavity needs). Grouping is set per part (popup). The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
 | **4 Run** | The advanced settings in one block before execution: run time (Normal / Quick), relaxed orientation only when a part does not fit, the fused-area limits, orientation search, search mode, optimizer chains and time, compaction, cross-section pass and its extra height, workers, how meshes go into the STEP. The big **Execute** button is at the bottom right. |
@@ -203,8 +208,15 @@ that one. Hovering a face lists all its problems with what happens and how to fi
 
 **Edit layout (Result step, the *Review this run* card).** After packing and before you export, *Edit layout* moves
 parts by hand: click a part in the 3D view or in the list, then move it with the X / Y / Z −/+ buttons of the pad or
-the keys (← → X, ↑ ↓ Y, PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it 90° about Z
-(R), undo / redo (Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout; the small-parts cage moves as one part. Every
+the keys (← → X, ↑ ↓ Y, PageUp / PageDown Z; step 1 / 5 / 10 mm or your own, Shift = 5x the step), turn it ±90°
+about X, Y or Z (buttons; keys T, Y, R, Shift the other way), freely by dragging a ring of the rotate gizmo (G shows /
+hides it; snap 15° on / off; one drag is one undo step), lay a picked face on the plate (L, then click the face) or
+turn it back to its packed orientation (*initial*), undo / redo (Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout;
+the small-parts cage moves as one part and only turns about Z. While a part's orientation differs from the packed
+one, a translucent ghost shows its packed pose, and the panel's issue bar lists the factors of its rating, largest
+first, packed vs now, with the total and "better / worse by x": live while a ring is dragged (an estimate without the
+slow cross-section term O-XSEC) and exact on release, when the part's faces take their issue colours (I) with the
+legend. Every
 move is checked on the server like the final check - the box clearances, the gap to every neighbour (exact mesh
 distance) and the detangling check (P-NEST: every pair, and parts locked together as a set): a part that breaks one
 turns red, hatched with light stripes, with the reason, and the downloads and *Save layout* wait until every part
@@ -218,7 +230,11 @@ packer's own report stays as `<name>_packed_report.json`, and *Save* with no mov
 same editor opens a logged build of the Learning view as a **training box** (Learning ▸ Print feedback ▸ a build ▸
 *Open as training box*): arrange it by hand - with the view tools of the result (views, Fit, X-ray to see a part
 inside another, Section; keys 1-4, F, O, E, X, S) - and save it as a learning example (your layout counts as better
-than the packed one; it stays on your computer). A saved edit of a logged run is stored as such an example too.
+than the packed one; it stays on your computer). A saved edit of a logged run is stored as such an example too; a
+part turned beyond a Z spin in it also becomes an orientation label ("this orientation prints better") - in the Result
+step the box *store the turned part as an orientation label* under the buttons says so before you save (and whether
+the rule book rates the turn worse); untick it when you turned a part only to make it fit. Saving again replaces the
+run's labels, saving the packed layout again withdraws them.
 Unsaved moves are never dropped without a word: *Close editor* waits for Save or Discard, *Execute* asks for them
 first, the training box's close (or Esc) says how many moves are unsaved and closes on the second press, and the
 browser asks before the page is left. Closing the editor (or leaving the page) drops an unsaved draft, so an invalid

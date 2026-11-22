@@ -2,6 +2,7 @@
 import { Viewer, THREE, VIEWS, Thumbnailer, partColor } from './viewer.js';
 import { Motion, Replay } from './motion.js';
 import { LayoutEditor } from './editor.js';
+import { rateQuery } from './rater.js';
 import { fusedAreaChart, densityGauge, sparkline, barRows, violText } from './charts.js';
 import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued } from './popup.js';
 import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
@@ -61,6 +62,9 @@ let editJob = null;
 const editor = new LayoutEditor({
   view, pad: $('edit-pad'), panel: $('edit-panel'), blockText: 'export and save blocked', kind: 'result',
   validate: (moves) => api(`/api/job/${editJob}/edit/validate`, { body: { moves } }),
+  // v6: the live issue bar of the selected copy (the job's template and settings, knapsack_rules.rate_orientation)
+  rateUrl: (part, R, full) => `/api/job/${editJob}/rate?part=${encodeURIComponent(part)}&${rateQuery(R, full)}`,
+  legend: $('edit-legend'), openRule: (rid) => openRules('catalogue', rid),
   onResult: (res) => { if (lastResult && lastResult.id === editJob) { lastResult.view = res.summary; renderPanels(res.summary); } },
   onChange: () => syncEdit(),
   keys: () => step === 'result' && !document.querySelector('dialog[open]'),
@@ -208,7 +212,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('input, select, textarea')) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if ($('part-dlg').open) { if (popupKey(k)) e.preventDefault(); return; }
+  if ($('part-dlg').open) { if (popupKey(k, e.shiftKey)) e.preventDefault(); return; }
   if (document.querySelector('dialog[open]')) return;
   if (['1', '2', '3', '4'].includes(k)) view.setView(VIEWS[+k - 1]);
   else if (k === 'f') view.fit();
@@ -242,6 +246,8 @@ function setStep(s) {
   document.querySelectorAll('[data-panel]').forEach((el) => el.classList.toggle('hidden', el.dataset.panel !== s));
   $('room-hud').classList.toggle('hidden', s !== 'room');
   $('edit-pad').classList.toggle('hidden', !(s === 'result' && editor.active));     // the editor's pad: Result only
+  if (s !== 'result') $('edit-legend').classList.add('hidden');                     // its issue legend too (back: re-rated)
+  else if (prev !== s && editor.active) editor.rateNow();
   // issue colours belong to the Parts step: the other steps show the parts in their own colours
   $('colormode-group').classList.toggle('hidden', s !== 'parts'); $('hint-i').classList.toggle('hidden', s !== 'parts');
   if (s !== 'parts') { legend.hide(); hideTip(); }
@@ -923,6 +929,16 @@ function syncEdit() {
   $('edit-discard').disabled = !d;
   $('edit-close').disabled = d;
   $('edit-close').title = d ? 'save or discard the changes first' : 'close the editor';
+  // the parts turned beyond a Z spin become orientation labels on save ('this orientation prints better'): the user
+  // sees how many and where the rating disagrees, and can untick it (a part turned only to make it fit)
+  const tilted = on ? (editor.res?.parts || []).filter((p) => p.tilted && !p.cage) : [];
+  const worse = tilted.filter((p) => p.orient && p.orient.pen > p.orient.pen_packed + 0.005).length;
+  $('edit-olab-row').classList.toggle('hidden', !tilted.length);
+  if (tilted.length) {
+    const n = tilted.length;
+    $('edit-olab-txt').innerHTML = `store the ${n > 1 ? `${n} turned parts as orientation labels` : 'turned part as an orientation label'}: “this orientation prints better”`
+      + (worse ? ` <span class="warn-t">· the rule book rates ${n === 1 ? 'it' : `${worse} of them`} worse than packed</span>` : '');
+  }
   $('edit-pad').classList.toggle('hidden', !(on && step === 'result'));
   $('edit-card').classList.toggle('editing', on);
   $('replay-btn').disabled = on || !replayFrames;
@@ -968,7 +984,8 @@ async function saveEdit() {
   const id = editJob, moves = editor.payload(), btn = $('edit-save');
   btn.disabled = true; $('edit-msg').className = 'small muted'; $('edit-msg').textContent = 'saving …';
   try {
-    const d = await api(`/api/job/${id}/edit/save`, { body: { moves } });
+    const olab = !$('edit-olab-row').classList.contains('hidden') ? $('edit-olab').checked : true;
+    const d = await api(`/api/job/${id}/edit/save`, { body: { moves, orient_labels: olab } });
     if (lastResult?.id !== id) return;
     lastResult.s = d.summary; lastResult.view = null;
     setFlagJob(id, d.summary);                                     // the rating now refers to the saved layout
@@ -976,7 +993,8 @@ async function saveEdit() {
     renderPanels(d.summary); renderDownloads(id, d.summary);
     $('edit-msg').className = 'small ok-t';
     $('edit-msg').textContent = moves.length ? `✓ saved: ${moves.length} move${moves.length > 1 ? 's' : ''} from the packed layout. The 3D view file and the CSV / JSON reports are written; `
-      + `STEP, 3MF, preview and PDF are made from this layout when you download them${d.label ? ' · also stored as a learning example (edited better than packed)' : ''}.`
+      + `STEP, 3MF, preview and PDF are made from this layout when you download them${d.label ? ' · also stored as a learning example (edited better than packed)' : ''}`
+      + `${d.orient_note ? ` · ${d.orient_note}` : ''}.`
       : '✓ the packed layout is restored (no moves).';
   } catch (e) { $('edit-msg').className = 'small bad'; $('edit-msg').textContent = `⚠ not saved: ${e.message}`; }
   syncEdit();

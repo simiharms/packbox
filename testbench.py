@@ -899,6 +899,25 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
             rows.append(row("api", "edit export blocked", "API", "PASS" if code == 409 else "FAIL", f"export while invalid: {code}",
                             "409", data[:120].decode("utf-8", "replace")))
             check("edit valid again", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]), ok=lambda d, h: (js(d)["ok"], ""))
+        # v6: the rating of any rotation (knapsack_rules.rate_orientation) - a part of the Parts step while it is turned,
+        # a packed copy as packed (the editor's own number), a turn about X in the editor with its orientation row
+        R45 = "0.7071067811865476,0,0.7071067811865476,0,1,0,-0.7071067811865476,0,0.7071067811865476"
+        check("part rate", "GET", f"/api/part/{uid}/rate?R={R45}&mask=0&xsec=0", ok=lambda d, h: (
+            "penalty" in js(d) and {"faces", "load", "holes"} <= {e["term"] for e in js(d)["explain"]},
+            f"penalty {js(d).get('penalty')}, top {(js(d).get('top') or {}).get('term')}, {js(d).get('ms')} ms"))
+        if ev:
+            p0 = next((p for p in js(ev)["parts"] if not p["cage"]), None)
+            if p0 is not None:
+                check("job rate", "GET", f"/api/job/{jid}/rate?part={p0['name']}", ok=lambda d, h: (
+                    abs(js(d)["penalty"] - p0["orient"]["pen_packed"]) < 1e-3,
+                    f"{p0['name']}: {js(d)['penalty']} (editor {p0['orient']['pen_packed']})"))
+                check("edit tilt", "POST", f"/api/job/{jid}/edit/validate",
+                      dict(moves=[dict(op="rotate", part=p0["name"], axis="x", deg=90)]), ok=lambda d, h: (
+                          next(p for p in js(d)["parts"] if p["name"] == p0["name"])["tilted"],
+                          "orientation now / packed: {pen} / {pen_packed}".format(
+                              **next(p for p in js(d)["parts"] if p["name"] == p0["name"])["orient"])))
+                check("edit valid after tilt", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]),
+                      ok=lambda d, h: (js(d)["ok"], ""))
         check("export pdf", "POST", f"/api/job/{jid}/export/pdf",
               ok=lambda d, h: ("url" in js(d), js(d).get("url", "")))
         # the part reports (knapsack 6) and their measurement sheet, written together; the CSV has one row per copy

@@ -1,7 +1,7 @@
 # knapsack testbench 5
 
 The testbench packs test jobs with the real engine and audits every finished layout against the rule book
-(`knapsack_rules`, rule book 5.0: HP documents and HP partners only, and the owner's requirements), one or more result
+(`knapsack_rules`, rule book 6.0: HP documents and HP partners only, and the owner's requirements), one or more result
 rows per rule id - every rule 1:1, **isolated** (one part per job, and scenarios that exercise one rule) and
 **holistic** (many parts per job). It answers two questions of the owner (requirement 2, 2026-10-17): **where does the
 code break** (FAIL / ERROR) and **where are the guides ambiguous** (AMBIG, with the conflict id K* of
@@ -30,14 +30,18 @@ python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 
   (hand-made layouts: the audit and `knapsack_core.detangle_ok` must find the trapped cup and the way out of a tilted
   tube).
 * **api**: the layout editor (validate the packed layout, a collision that blocks the exports with 409, valid again),
-  rate / flag the run (`run_flag` label) and the sharing status - 17 endpoint checks.
-* **Unit tests** in `test/` (not part of `testbench.py`; 88 in all): `test_edit.py` (17) and `test_edit_api.py` (5) - the layout
-  editor: the unedited layout reproduces the engine's figures, moves, turns, the cage as one part, collisions, a part
-  inside a solid, the engine's detangling test and the nested parts as the engine lists them, the writers and the
-  audit on an edited layout, the app endpoints (closing the editor lifts the export block of an invalid draft) and the
-  training box; `test_nest.py` (5) - three frames linked as a set (every pair comes apart, the three never do) fail the
+  the rating of any rotation (v6: a part while it is turned, a packed copy as the editor rates it, a turn about X in
+  the editor), rate / flag the run (`run_flag` label) and the sharing status - 21 endpoint checks.
+* **Unit tests** in `test/` (not part of `testbench.py`; 100 in all): `test_edit.py` (23) and `test_edit_api.py` (7) - the
+  layout editor: the unedited layout reproduces the engine's figures, moves, turns (v6: about X / Y, absolute
+  orientations, the cage about Z only, a tilt out of the lock, its own O-XSEC, rounded rotations scoring as exact ones),
+  the cage as one part, collisions, a part inside a solid, the engine's detangling test and the nested parts as the
+  engine lists them, the writers and the audit on an edited layout, the app endpoints (closing the editor lifts the
+  export block of an invalid draft; v6: the rate endpoints - shape, 400 on a bad R, warm timings - and the orientation
+  labels of the Label tab, a training-box save and a Result-step save) and the training box; `test_nest.py` (5) - three frames linked as a set (every pair comes apart, the three never do) fail the
   engine's final check, the audit and the editor's validation, with and without the engine's take-apart order;
-  `test_learn.py` (26; its Parquet test needs pyarrow) - flags, layout-edit labels,
+  `test_learn.py` (30; its Parquet test needs pyarrow) - flags, layout-edit labels, orientation edits (v6: rated on
+  the server, MIN_DIFF, the model moving towards the preferred orientation, collector and tables),
   the dataset tables, exports, merging, model plugins, evaluation and model cards, hostile labels; `test_share_collect.py` (31) -
   the share client (consent, outbox, retries) and the collection server (token, size and time limits, zip-slip,
   schema and value checks, merging, provenance), the app's flag and share endpoints; `test_learn_e2e.py` (4) - two
@@ -151,6 +155,9 @@ judges every rule id at least once.
   implemented: skipped" for a partial app. The config check FAILs without the `rulebook` key.
   The layout editor (v5): the packed layout validates with the engine's J, the first copy moved onto the second is
   invalid and blocks the exports (409), the packed layout validates again (`test/test_edit*.py` test the editor fully).
+  v6: `GET /api/part/<uid>/rate` (a rotation of 45 deg about Y, without mask and O-XSEC) lists the L1 terms among its
+  explain rows, `GET /api/job/<id>/rate` of the first copy as packed equals the editor's `orient.pen_packed`, and a
+  turn about X in the editor marks the copy tilted with its orientation row.
 
 ## Checks
 

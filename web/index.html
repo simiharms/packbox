@@ -232,6 +232,7 @@
             <button id="edit-close" class="ghost hidden" type="button">Close editor</button>
             <button id="flag-btn" type="button" class="linkbtn" hidden>Rate / flag this run</button>
           </div>
+          <label id="edit-olab-row" class="small edit-olab hidden" title="On save, every part you turned beyond a turn about Z is stored as an orientation label: &quot;the edited orientation prints better than the packed one&quot; (learning data, knapsack_learn orient_edit). Untick it when you turned a part only to make it fit."><input type="checkbox" id="edit-olab" checked> <span id="edit-olab-txt"></span></label>
           <p id="edit-msg" class="small" role="status"></p>
         </section>
         <section class="card">
@@ -319,7 +320,8 @@
       <span class="seg-mini" id="rp-speed"><button data-v="1">1×</button><button data-v="4">4×</button><button data-v="16">16×</button><button data-v="0">fit</button></span>
       <button id="rp-close" class="icon light" title="close the replay">×</button>
     </div>
-    <div id="edit-pad" class="edit-pad hidden" role="toolbar" aria-label="move the selected part"></div>
+    <div id="edit-pad" class="edit-pad hidden" role="toolbar" aria-label="move and turn the selected part"></div>
+    <div id="edit-legend" class="issue-legend hidden" aria-label="issue map legend of the selected part"></div>
     <div id="nav">
       <button id="nav-back" class="stage-btn">◂ Back</button>
       <button id="nav-next" class="primary next">Next ▸</button>
@@ -413,22 +415,36 @@
         <span class="seg small" id="lb-views" aria-label="view of both orientations"><button data-view="iso" class="on">Iso</button><button data-view="top">Top</button><button data-view="front">Front</button><button data-view="side">Side</button><button id="lb-fit" title="fit (F)">⤢</button></span></div>
       <div class="lsides">
         <div class="lside" data-side="a">
-          <div class="lview"><div class="lviewer" id="lv-a"></div><span class="lletter">A</span><span class="ltag hidden" id="lb-rej-a">rejected by the quality filter</span><div class="busy hidden" id="lb-busy-a"><i></i>loading …</div></div>
+          <div class="lview"><div class="lviewer" id="lv-a"></div><div class="lbadges"><span class="lletter">A</span><span class="ltag lturned hidden" id="lb-turned-a">turned by you</span><span class="ltag hidden" id="lb-rej-a">rejected by the quality filter</span></div><div class="busy hidden" id="lb-busy-a"><i></i>loading …</div>
+            <div id="lb-leg-a" class="issue-legend lleg hidden" aria-label="issue map legend of A"></div></div>
           <div class="lexplain" id="lb-ex-a"></div>
         </div>
         <div class="lside" data-side="b">
-          <div class="lview"><div class="lviewer" id="lv-b"></div><span class="lletter">B</span><span class="ltag hidden" id="lb-rej-b">rejected by the quality filter</span><div class="busy hidden" id="lb-busy-b"><i></i>loading …</div></div>
+          <div class="lview"><div class="lviewer" id="lv-b"></div><div class="lbadges"><span class="lletter">B</span><span class="ltag lturned hidden" id="lb-turned-b">turned by you</span><span class="ltag hidden" id="lb-rej-b">rejected by the quality filter</span></div><div class="busy hidden" id="lb-busy-b"><i></i>loading …</div>
+            <div id="lb-leg-b" class="issue-legend lleg hidden" aria-label="issue map legend of B"></div></div>
           <div class="lexplain" id="lb-ex-b"></div>
         </div>
       </div>
+      <div class="lturn" id="lb-turn" role="toolbar" aria-label="turn a part to show a better orientation"></div>
       <div class="lask">
-        <div class="lq">Which orientation prints this part better? <span class="muted">Z is the build direction, the grid is the floor</span></div>
+        <div id="lb-ask-pair" class="lask-q">
+        <div class="lq">Which orientation prints this part better? <span class="muted">Z is the build direction, the grid is the floor · or turn one to show a better one</span></div>
         <div class="lbtns">
           <button class="primary" data-win="a" title="key A or ←">◂ A is better <kbd>A</kbd></button>
           <button class="ghost big" data-win="tie" title="key E">Equal <kbd>E</kbd></button>
           <button class="ghost big" data-win="both_bad" title="key X">Both bad <kbd>X</kbd></button>
           <button class="primary" data-win="b" title="key B or →">B is better ▸ <kbd>B</kbd></button>
           <button class="ghost" id="lb-skip" title="key S: another pair">skip <kbd>S</kbd></button>
+        </div>
+        </div>
+        <div id="lb-orient" class="lask-q hidden">
+          <div class="lq" id="lb-oe-q"></div>
+          <div class="lbtns">
+            <button class="primary" data-oe="to" title="store an orientation label: your orientation prints this part better">✓ Save: this orientation is better</button>
+            <button class="ghost big" data-oe="tie" title="store: both print equally well">Equal</button>
+            <button class="ghost big" data-oe="from" id="lb-oe-from"></button>
+            <button class="ghost" id="lb-oe-back" title="drop the turn"></button>
+          </div>
         </div>
         <details class="lmore" id="lb-more"><summary>defects of the worse orientation, note (optional)</summary>
           <div class="chips" id="lb-defects"></div>
@@ -467,7 +483,8 @@
         <div id="train-label" class="vlabel"></div>
       </div>
       <div id="train-busy" class="busy hidden"><i></i>loading the layout …</div>
-      <div id="train-pad" class="edit-pad hidden" role="toolbar" aria-label="move the selected part"></div>
+      <div id="train-pad" class="edit-pad hidden" role="toolbar" aria-label="move and turn the selected part"></div>
+      <div id="train-legend" class="issue-legend hidden" aria-label="issue map legend of the selected part"></div>
     </div>
     <aside class="tside">
       <p class="hint small">Arrange the logged build by hand until it is better than the packer's layout, then save it as a learning example: the edited layout counts as better than the packed one (a layout-edit label; it stays on this computer).</p>

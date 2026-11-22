@@ -270,6 +270,170 @@ class EditApiTest(unittest.TestCase):
             self.assertTrue(any(x.get("id") == out["id"] for x in labs))
         self.call("GET", "/api/learn/job/nope-1/layout", expect=404)
 
+    # ------------------------------------------------------------------ knapsack 6: ratings of any orientation
+    @staticmethod
+    def q(R):
+        return ",".join(repr(float(x)) for x in np.asarray(R, float).ravel())
+
+    def check_rating(self, d):
+        """the JSON of a rate endpoint: the rule book's penalty with its rows (L1 terms with weight 3), the face shares
+        and (mask=1) the face mask"""
+        import base64
+        for k in ("penalty", "terms", "explain", "top", "issues", "R", "xsec", "estimate", "allowed", "faces", "ms"):
+            self.assertIn(k, d)
+        ex = {x["term"]: x for x in d["explain"]}
+        self.assertTrue({"faces", "load", "holes", "stair", "xsec"} <= set(ex))
+        self.assertEqual(ex["faces"]["weight"], 3.0)
+        self.assertEqual([x["contribution"] for x in d["explain"]], sorted((x["contribution"] for x in d["explain"]), reverse=True))
+        self.assertAlmostEqual(sum(x["contribution"] for x in d["explain"]), d["penalty"], delta=0.05)
+        self.assertEqual({x["key"] for x in d["issues"]}, {i["key"] for i in ka.pr.ISSUES})
+        if "mask" in d:
+            self.assertEqual(len(base64.b64decode(d["mask"])), 2 * d["faces"])
+        return ex
+
+    def test_5_rate_endpoints(self):
+        from scipy.spatial.transform import Rotation as Rot
+        R = Rot.from_euler("xyz", [30.0, 50.0, 10.0], degrees=True).as_matrix()
+        # a part of the Parts step: F_upper.stl, the drag (no mask, no O-XSEC) and the full rating
+        data = (Path(__file__).parent / "F_upper.stl").read_bytes()
+        uid = self.call("POST", "/api/upload?name=F_upper.stl", data, ctype="application/octet-stream")[0][0]["uid"]
+        full = self.call("GET", f"/api/part/{uid}/rate?R={self.q(R)}")[0]
+        self.check_rating(full)
+        drag = self.call("GET", f"/api/part/{uid}/rate?R={self.q(R)}&mask=0&xsec=0")[0]
+        self.assertNotIn("mask", drag)
+        self.assertTrue(drag["estimate"] and not drag["xsec"] and full["xsec"] and not full["estimate"])
+        t = ka.STATE.parts[uid]
+        prio = ka.pc.part_weights(t, ka.request_settings({}))
+        self.assertAlmostEqual(full["penalty"], ka.pc.hp_penalty(t, R, prio, with_xsec=True)[0], places=3)
+        np.testing.assert_allclose(full["R"], R, atol=1e-9)
+        # R as JSON, rounded: projected, the same rating
+        js = json.dumps(np.round(R, 6).tolist()).replace(" ", "")
+        self.assertAlmostEqual(self.call("GET", f"/api/part/{uid}/rate?R={js}")[0]["penalty"], full["penalty"], places=4)
+        # bad rotations: 400; the preview's orientation cache never sees a custom rotation
+        n0 = len(ka.STATE.orient_cache)
+        for bad in ("1,2,3", "a,b,c,d,e,f,g,h,i", "nan,0,0,0,1,0,0,0,1", "1,0,0,0,1,0,0,0,-1", "0,0,0,0,0,0,0,0,0",
+                    "inf,0,0,0,1,0,0,0,1"):
+            e, _ = self.call("GET", f"/api/part/{uid}/rate?R={bad}", expect=400)
+            self.assertIn("R", e["error"])
+        self.assertEqual(len(ka.STATE.orient_cache), n0)
+        self.call("GET", f"/api/part/nope/rate?R={self.q(R)}", expect=404)
+        # warm timings (the target: < 100 ms while dragging, < 400 ms in full)
+        rs = [Rot.random(random_state=k).as_matrix() for k in range(8)]
+        for extra, lim in (("&mask=0&xsec=0", 100.0), ("", 400.0)):
+            t0 = time.perf_counter()
+            for Rk in rs:
+                self.call("GET", f"/api/part/{uid}/rate?R={self.q(Rk)}{extra}")
+            self.assertLess(1000 * (time.perf_counter() - t0) / len(rs), lim, extra)
+        # a packed copy: the job's template and settings; no R = as packed, the editor's own numbers
+        r0 = self.V([])
+        p = self.part(r0, "block_1")
+        d = self.call("GET", f"/api/job/{self.job}/rate?part=block_1")[0]
+        self.check_rating(d)
+        self.assertAlmostEqual(d["penalty"], p["orient"]["pen_packed"], places=3)
+        np.testing.assert_allclose(np.array(d["R_packed"]), np.array(p["poses"]["block_1"]).reshape(4, 4)[:3, :3], atol=1e-6)
+        self.assertTrue(d["in_lock"])
+        tilt = ka._edit().ROT_AX["x"][90] @ np.array(d["R_packed"])
+        dt = self.call("GET", f"/api/job/{self.job}/rate?part=block_1&R={self.q(tilt)}&mask=0")[0]
+        rv = self.V([dict(op="rotate", part="block_1", axis="x", deg=90)])
+        self.assertAlmostEqual(dt["penalty"], self.part(rv, "block_1")["orient"]["pen"], places=3)
+        self.call("GET", f"/api/job/{self.job}/rate?part=nope_1", expect=404)
+        self.call("GET", f"/api/job/{self.job}/rate?part=small_parts_cage_1", expect=400)
+        self.call("GET", f"/api/job/{self.job}/rate?part=block_1&R=1,0,0", expect=400)
+        self.call("GET", "/api/job/nope/rate?part=block_1", expect=404)
+        # a logged part (the learning record of this job): a candidate, a copy name, a rotation; its mesh
+        jid = self.summary.get("learning_job")
+        rec = kl.Store(ka.LEARN_DIR).job(jid)
+        part = next(x for x in rec["parts"] if x["name"] == "block")
+        ci = part["candidates"][0]["i"]
+        d = self.call("GET", f"/api/learn/rate?job={jid}&part={part['key']}&i={ci}")[0]
+        self.check_rating(d)
+        self.assertEqual((d["part"], d["i"]), (part["key"], ci))
+        self.assertAlmostEqual(d["logged"]["pen"], part["candidates"][0]["pen"])
+        tb = self.call("GET", f"/api/learn/job/{jid}/layout")[0]
+        dc = self.call("GET", f"/api/learn/rate?job={jid}&part=block_1&mask=0")[0]
+        self.assertEqual(dc["copy"], 1)
+        self.assertAlmostEqual(dc["penalty"], self.part(tb, "block_1")["orient"]["pen_packed"], places=3)
+        dr = self.call("GET", f"/api/learn/rate?job={jid}&part=block_1&R={self.q(R)}&xsec=0")[0]
+        self.assertTrue(dr["estimate"])
+        glb, _ = self.call("GET", f"/api/learn/part.glb?job={jid}&part={part['key']}", raw=True)
+        self.assertEqual(glb[:4], b"glTF")
+        for bad in (f"job={jid}&part=nope", "job=nope-1&part=block", f"job={jid}&part=block_1&i=999",
+                    "job=../x&part=block"):
+            self.call("GET", f"/api/learn/rate?{bad}", expect=404)
+        self.call("GET", f"/api/learn/rate?job={jid}&part=block_1&R=1,0,0,0,1,0,0,0,-1", expect=400)
+        cfg = self.call("GET", "/api/config")[0]
+        self.assertTrue(cfg["rate"] and cfg["orient_edit"])
+        self.assertIn("orient", cfg["edit_ops"])
+
+    def test_6_orientation_labels(self):
+        """'this orientation is better' (the Label tab), the training box save and the Result step's save store
+        orient_edit labels; the server rates both sides itself - terms in the request are never read"""
+        from scipy.spatial.transform import Rotation as Rot
+        jid = self.summary.get("learning_job")
+        st = kl.Store(ka.LEARN_DIR)
+        part = next(x for x in st.job(jid)["parts"] if x["name"] == "bar")
+        R0 = np.asarray(part["candidates"][0]["R"], float)
+        R1 = Rot.from_euler("x", 70.0, degrees=True).as_matrix() @ R0
+        fake = {k: 9.0 for k in kl.ORIENT_TERMS}
+        out, _ = self.call("POST", "/api/learn/orient-edit", dict(job=jid, part=part["key"], R_from=R0.tolist(), R_to=R1.tolist(),
+                                                                   winner="to", note="better", terms_from=fake, terms_to=fake,
+                                                                   pen_from=0.0, pen_to=0.0))
+        a = self.call("GET", f"/api/learn/rate?job={jid}&part={part['key']}&R={self.q(R0)}&mask=0")[0]
+        b = self.call("GET", f"/api/learn/rate?job={jid}&part={part['key']}&R={self.q(R1)}&mask=0")[0]
+        self.assertAlmostEqual(out["label"]["pen_from"], a["penalty"], places=3)
+        self.assertAlmostEqual(out["label"]["pen_to"], b["penalty"], places=3)
+        lab = [r for r in st.labels("orient_edit") if r["id"] == out["id"]][0]
+        self.assertEqual(lab["source"], "label")
+        self.assertIsNone(lab["copy"])
+        self.assertNotEqual(lab["terms_to"], {k: 9.0 for k in lab["terms_to"]})
+        self.assertAlmostEqual(lab["terms_to"]["long"], b["terms"]["long"], places=3)
+        self.assertIn("orient_edits", out["status"])
+        for body, code in ((dict(job=jid, part=part["key"], R_from=R0.tolist(), R_to=[[1, 0, 0], [0, 1, 0], [0, 0, -1]]), 400),
+                           (dict(job=jid, part=part["key"], R_from=R0.tolist(), R_to=R1.tolist(), winner="b"), 400),
+                           (dict(job=jid, part="nope", R_from=R0.tolist(), R_to=R1.tolist()), 404),
+                           (dict(job="nope-1", part=part["key"], R_from=R0.tolist(), R_to=R1.tolist()), 404)):
+            self.call("POST", "/api/learn/orient-edit", body, expect=code)
+        # the training box: a turn about X of a copy that stays valid -> an orientation label with the layout label
+        tb = self.call("GET", f"/api/learn/job/{jid}/layout")[0]
+        mv = None
+        for p in tb["parts"]:
+            for ax in ("x", "y"):
+                m = [dict(op="rotate", part=p["name"], axis=ax, deg=90)]
+                if self.call("POST", f"/api/learn/job/{jid}/edit/validate", dict(moves=m))[0]["ok"]:
+                    mv = m
+                    break
+            if mv:
+                break
+        if mv is None:
+            self.skipTest("no copy can be turned about X / Y in place")
+        res, _ = self.call("POST", f"/api/learn/job/{jid}/edit", dict(moves=mv + [dict(op="rotate", part=mv[0]["part"], deg=90)],
+                                                                       note="tilted"))
+        self.assertEqual([x["part"] for x in res["orient_labels"]], [mv[0]["part"]])
+        self.assertIn("1 orientation label stored", res["orient_note"])
+        lab = [r for r in st.labels("orient_edit") if r["id"] == res["orient_labels"][0]["id"]][0]
+        self.assertEqual((lab["source"], lab["winner"], lab["copy"]), ("training", "to", int(mv[0]["part"].rsplit("_", 1)[1])))
+        # the Result step: a turn saved -> an orientation label (source result); a Z turn alone gives none
+        r0 = self.V([])
+        mv = next(([dict(op="rotate", part=p["name"], axis=ax, deg=90)] for p in r0["parts"] if not p["cage"]
+                   for ax in ("x", "y") if self.V([dict(op="rotate", part=p["name"], axis=ax, deg=90)])["ok"]), None)
+        self.assertIsNotNone(mv, "no copy of the packed job can be turned about X / Y in place")
+        if mv:
+            d, _ = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=mv, orient_labels=False))
+            self.assertEqual(d["orient_labels"], [])                                  # unticked: none stored
+            self.assertIn("unticked", d["orient_note"])
+            self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=[]))
+            d, _ = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=mv))
+            self.assertEqual([x["part"] for x in d["orient_labels"]], [mv[0]["part"]])
+            self.assertTrue(any(x["source"] == "result" and x["id"] == d["orient_labels"][0]["id"] for x in st.labels("orient_edit")))
+            counted = lambda: {r["id"] for r in kl._orient_edits(st.labels()) if r["source"] == "result" and r["job"] == jid}
+            self.assertEqual(counted(), {d["orient_labels"][0]["id"]})
+            spin = [dict(op="rotate", part=mv[0]["part"], deg=180)]                  # a half turn keeps the box
+            if self.V(spin)["ok"]:
+                d, _ = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=spin))
+                self.assertEqual(d["orient_labels"], [])
+            self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=[]))      # back to the packed layout
+            self.assertEqual(counted(), set())                                         # ... withdraws the turn's label
+
 
 if __name__ == "__main__":
     unittest.main()

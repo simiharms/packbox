@@ -9,8 +9,14 @@ the client's list operations and every request is self-contained:
     {"op": "move",   "part": "<copy name>", "d": [dx, dy, dz]}      translation in mm
     {"op": "rotate", "part": "<copy name>", "deg": 90}               a turn about Z (90, 180, 270 or -90) about the
                                                                     centre of the part's bounding box (its bottom stays)
+    {"op": "rotate", "part": "<copy name>", "axis": "x", "deg": 90}  a turn about X, Y or Z (knapsack 6)
+    {"op": "orient", "part": "<copy name>", "R": [[..], [..], [..]]} the part's rotation set to R (part -> box
+                                                                    coordinates; orthonormal, det +1, rounded to 1e-6)
+A turn about X / Y and an orient pivot on the centre of the part's bounding box; then the part is shifted so its box
+keeps its XY centre and its bottom (a Z turn keeps both by itself).
 
-The small-parts cage and its contents move as one part (any of their names selects the cage).
+The small-parts cage and its contents move as one part (any of their names selects the cage); the cage only turns
+about Z.
 
 validate_layout(job, moves) (EditLayout.validate) applies the moves and checks the result with the checks of the
 final check, exactly:
@@ -51,6 +57,7 @@ import fcl
 from scipy.spatial.transform import Rotation as Rot
 
 import knapsack_core as pc
+import knapsack_rules as pr
 
 MAX_MOVES = 5000                    # moves per request
 MAX_SHIFT_MM = 5000.0               # largest translation of one move
@@ -64,6 +71,16 @@ TOL = 1e-6
 ROT_Z = {90: np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
          180: np.array([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]),
          270: np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])}
+ROT_AX = {ax: {d: np.round(Rot.from_euler(ax, d, degrees=True).as_matrix()) for d in (90, 180, 270)} for ax in "xy"}
+ROT_AX["z"] = ROT_Z
+ORIENT_TOP = 6                      # explain rows per side in validate's orientation rows ...
+ORIENT_MIN = 0.004                  # ... that cost at least this (as the part popup's bars)
+EDIT_ORIENTS = 32                   # orientations the editor adds to a template beyond the engine's list: the least
+#                                     recently used one is reused (its index stays, its caches go) - free turns and
+#                                     drags do not grow the job's lists without bound
+# the kernel caches of an orientation index (knapsack_core: kernel, column map, line maps, area, dilated, coarse,
+# pair, room) - dropped when the editor reuses the index for another rotation
+_KERNEL_KEYS = ("col", "lm", "area", "d", "c", "pair")
 
 
 def _inside_fn():
@@ -117,8 +134,30 @@ def _rot_deg(v):
     return d
 
 
+def _orient_R(v, k):
+    """the R of an orient move: a finite 3x3 rotation (|R R^T - I| <= ORTHO_TOL, det > 0), rounded to 1e-6"""
+    rows3 = isinstance(v, (list, tuple)) and len(v) == 3
+    if not (rows3 and all(isinstance(r, (list, tuple)) and len(r) == 3 for r in v)):
+        raise ValueError(f"move {k + 1}: orient needs R = [[r11, r12, r13], [r21, r22, r23], [r31, r32, r33]]")
+    try:
+        M = np.array([[float(x) for x in r] for r in v])
+    except (TypeError, ValueError):
+        raise ValueError(f"move {k + 1}: orient: R must hold 9 numbers")
+    if not np.isfinite(M).all():
+        raise ValueError(f"move {k + 1}: orient: R must be finite")
+    if not pr.is_rotation(M):
+        raise ValueError(f"move {k + 1}: orient: R must be a rotation (orthonormal, det +1)")
+    return np.round(M, 6).tolist()
+
+
+def _about_z(Rr, tol=1e-6):
+    """a rotation about the vertical only (the z row stays)"""
+    return abs(float(Rr[2][2]) - 1.0) < tol
+
+
 def clean_moves(moves):
-    """the moves of a request, checked: [{op: move, part, d: [dx, dy, dz]} | {op: rotate, part, deg}] (ValueError)"""
+    """the moves of a request, checked: [{op: move, part, d: [dx, dy, dz]} | {op: rotate, part, deg, axis x|y|z} |
+    {op: orient, part, R}] (ValueError). A Z turn is given without its axis, as before knapsack 6."""
     if moves is None:
         return []
     if not isinstance(moves, (list, tuple)):
@@ -129,7 +168,7 @@ def clean_moves(moves):
     for k, m in enumerate(moves):
         if not isinstance(m, dict) or not isinstance(m.get("part"), str) or not m["part"]:
             raise ValueError(f"move {k + 1}: {{op, part, ...}} expected")
-        op = m.get("op") or ("rotate" if "deg" in m else "move")
+        op = m.get("op") or ("rotate" if "deg" in m else "orient" if "R" in m else "move")
         if op == "move":
             try:
                 d = [float(x) for x in m.get("d")]
@@ -139,9 +178,16 @@ def clean_moves(moves):
                 raise ValueError(f"move {k + 1}: d = [dx, dy, dz], each finite and at most {MAX_SHIFT_MM:g} mm")
             out.append(dict(op="move", part=m["part"][:300], d=[round(x, 4) for x in d]))
         elif op == "rotate":
-            out.append(dict(op="rotate", part=m["part"][:300], deg=_rot_deg(m.get("deg", 90))))
+            ax = str(m.get("axis") or "z").lower()
+            if ax not in ROT_AX:
+                raise ValueError(f"move {k + 1}: rotate: axis must be x, y or z")
+            d = _rot_deg(m.get("deg", 90))
+            out.append(dict(op="rotate", part=m["part"][:300], deg=d) if ax == "z" else
+                       dict(op="rotate", part=m["part"][:300], axis=ax, deg=d))
+        elif op == "orient":
+            out.append(dict(op="orient", part=m["part"][:300], R=_orient_R(m.get("R"), k)))
         else:
-            raise ValueError(f"move {k + 1}: op must be 'move' or 'rotate'")
+            raise ValueError(f"move {k + 1}: op must be 'move', 'rotate' or 'orient'")
     return out
 
 
@@ -197,6 +243,7 @@ class EditLayout:
         self.lock = threading.RLock()
         self.pk = None                                   # a Packer for kernels of new orientations (lazy)
         self.dcache, self.ncache, self.scache = OrderedDict(), OrderedDict(), OrderedDict()
+        self.rcache = OrderedDict()                      # (template, rotation) -> its rating (orientation rows)
         self._ext_cache = {}
         self.nest_on = nesting_available() is not None
         b = []
@@ -241,26 +288,48 @@ class EditLayout:
         self.trust_base = kind == "result" and self.nest_on and isinstance(self.summary0.get("nesting"), list)
 
     # ------------------------------------------------------------------ poses
-    def _orient_index(self, t, R, oi0):
-        """the index of rotation R in t.orients (the packed copy's own first); a new one (a Z turn the packer did not
-        list) is appended with its penalty and terms - O-XSEC only depends on the z row, so it is the turned
-        orientation's (as Packer._add_spins); the engine's lists keep their indices"""
+    def _orient_index(self, t, R, oi0, keep=()):
+        """the index of rotation R in t.orients (the packed copy's own first); a new one (a turn the packer did not
+        list) gets its penalty and terms - O-XSEC only depends on the z row, so a Z turn keeps the packed
+        orientation's (as Packer._add_spins), a turn about X / Y or an orient computes its own. The engine's lists keep
+        their indices; the editor's own (beyond them) are at most EDIT_ORIENTS per template: past that the least
+        recently used one that no pose in use holds (keep: the indices of t this pose took already; the last
+        validation's; a saved layout's: _pin) takes the new rotation (_reuse)"""
         if t.orients is not None and oi0 < len(t.orients) and np.abs(np.asarray(t.orients[oi0]) - R).max() < 1e-6:
             return oi0
+        slots = getattr(t, "_edit_slots", None)
+        if slots is None:                                # first sight: the engine's list ends here
+            slots = t._edit_slots = OrderedDict()
+            t._edit_n0, t._edit_pins = len(t.orients or []), set()
         if t.orients:
             d = np.abs(np.asarray(t.orients, float) - R).max(axis=(1, 2))
             j = int(np.argmin(d))
             if d[j] < 1e-6:
+                if j in slots:
+                    slots.move_to_end(j)
                 return j
         mode = (t.rules or {}).get("orientation", "auto")
         base_terms = (t.terms[oi0] if t.terms and oi0 < len(t.terms) else None) or {}
         if mode == "auto" and t.source != pc.CAGE_SRC and t.penalty is not None:
             prio = pc.part_weights(t, self.s)
-            p, tm = pc.hp_penalty(t, R, prio)
-            xs = float(base_terms.get("xsec", 0.0))
-            pen, tm = p + float(prio.get("xsec", 0.0)) * xs, dict(tm, xsec=xs)
+            R0 = np.asarray(t.orients[oi0], float) if t.orients and oi0 < len(t.orients) else None
+            if R0 is not None and float(np.abs(R0[2] - np.asarray(R, float)[2]).max()) < 1e-6:
+                p, tm = pc.hp_penalty(t, R, prio)
+                xs = float(base_terms.get("xsec", 0.0))
+                pen, tm = p + float(prio.get("xsec", 0.0)) * xs, dict(tm, xsec=xs)
+            else:                                        # the z row changed: its own cross-section term
+                pen, tm = pc.hp_penalty(t, R, prio, with_xsec=True)
         else:
             pen, tm = 0.0, None
+        if len(slots) >= EDIT_ORIENTS:
+            last = zip(self.base, self._last[3]) if self._last is not None else ()
+            busy = set(keep) | t._edit_pins | {int(i) for b, i in last if b["t"] is t}
+            j = next((i for i in slots if i not in busy), None)
+            if j is not None:
+                del slots[j]
+                self._reuse(t, j, R, pen, tm)
+                slots[j] = None
+                return j
         if t.orients is None:
             t.orients, t.penalty, t.terms = [], np.zeros(0), []
         t.orients.append(np.asarray(R, float).copy())
@@ -268,7 +337,29 @@ class EditLayout:
         if t.terms is None:
             t.terms = [None] * (len(t.orients) - 1)
         t.terms.append(tm)
+        slots[len(t.orients) - 1] = None
         return len(t.orients) - 1
+
+    @staticmethod
+    def _reuse(t, j, R, pen, tm):
+        """editor orientation j of t to rotation R: its penalty and terms, and none of its caches of the old one
+        (extents, profile, kernels; a profile keyed by the z row stays - it is the row's)"""
+        t.orients[j] = np.asarray(R, float).copy()
+        t.penalty[j] = pen
+        t.terms[j] = tm
+        t.ext.pop(j, None)
+        t.profiles.pop(j, None)
+        for k in list(t.kernels):
+            if (not isinstance(k, tuple) and k == j) or (isinstance(k, tuple) and len(k) > 1 and (
+                    (k[0] in _KERNEL_KEYS and k[1] == j) or (k[0] == "room" and k[-1] == j))):
+                del t.kernels[k]
+
+    def _pin(self, placed):
+        """the orientations of saved placements (the job's result, its exports) are never reused"""
+        for p in placed:
+            t = p.template
+            if getattr(t, "_edit_slots", None) is not None and p.orient_index >= t._edit_n0:
+                t._edit_pins.add(int(p.orient_index))
 
     def _ext(self, t, oi):
         return pc.orient_ext(t, oi)
@@ -283,6 +374,53 @@ class EditLayout:
             self.pk.kernel(t, oi)
         except Exception:
             pass
+
+    def rating(self, t, R):
+        """knapsack_rules.rate_orientation of template t in rotation R with the layout's settings (O-XSEC included, no
+        face map), cached by rotation - a move does not change it"""
+        key = (id(t), tuple(np.round(np.asarray(R, float), 9).ravel().tolist()))
+        hit = self.rcache.get(key)
+        if hit is None:
+            hit = pr.rate_orientation(t, R, self.s, pc.part_weights(t, self.s), with_xsec=True, mask=False,
+                                      issues=False)
+            self.rcache[key] = hit
+            while len(self.rcache) > 4096:
+                self.rcache.popitem(last=False)
+        return hit
+
+    def _orient_row(self, u, R, OI):
+        """the orientation of a unit for the editor's issue bar: the rating now and as packed (rate_orientation, the
+        same numbers as the app's rate endpoints), the lock and whether the part's orientation rule allows it; None
+        for the small-parts cage"""
+        if u["cage"]:
+            return None
+        j = u["members"][0]
+        e = self.base[j]
+        t = e["t"]
+        now, packed = self.rating(t, R[j]), self.rating(t, e["R"])
+        top = lambda r: [{k: x[k] for k in ("term", "rule", "title", "value", "weight", "contribution")}
+                         for x in r["explain"] if x["contribution"] > ORIENT_MIN][:ORIENT_TOP]
+        lock = float(t.pen_lock) if t.pen_lock is not None and math.isfinite(t.pen_lock) else None
+        return dict(pen=round(now["penalty"], 4), pen_packed=round(packed["penalty"], 4),
+                    in_lock=bool(pc.in_lock(t, OI[j])), lock=lock,
+                    allowed=bool(pc.allowed_orientation(R[j], t.rules or {})),
+                    R=np.round(R[j], 6).tolist(), R_packed=np.round(e["R"], 6).tolist(),
+                    explain_now=top(now), explain_packed=top(packed))
+
+    def reoriented(self, moves):
+        """[(unit name, template, copy, packed R, R now)] of the parts the moves turned beyond a Z spin (their z row
+        changed) - the orientation labels of a saved edit (knapsack_learn.label_orient_edit); not the cage"""
+        moves = clean_moves(moves)
+        with self.lock:
+            R = self.poses(moves)[0]
+            out = []
+            for u in self.units:
+                j = u["members"][0]
+                e = self.base[j]
+                if u["cage"] or float(np.abs(R[j][2] - e["R"][2]).max()) <= 1e-6:
+                    continue
+                out.append((u["name"], e["t"], int(e["copy"]), e["R"].copy(), np.asarray(R[j], float).copy()))
+            return out
 
     def poses(self, moves):
         """the layout after the moves: per base placement (R, t, orientation index) and per unit (shift, turn)"""
@@ -300,7 +438,7 @@ class EditLayout:
                 for j in u["members"]:
                     T[j] = T[j] + d
                 shift[ui] = shift[ui] + d
-            else:
+            elif m["op"] == "rotate" and m.get("axis", "z") == "z":
                 Rz = ROT_Z[m["deg"]]
                 lo, hi = self._unit_box(u, R, T)
                 c = np.array([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, 0.0])
@@ -308,6 +446,23 @@ class EditLayout:
                     R[j] = Rz @ R[j]
                     T[j] = Rz @ (T[j] - c) + c
                 turn[ui] = (turn[ui] + m["deg"]) % 360
+            else:                                        # a turn about X / Y, or an absolute orientation
+                if m["op"] == "rotate":
+                    Rr = ROT_AX[m["axis"]][m["deg"]]
+                else:
+                    j0 = u["members"][0]
+                    Rr = pr.nearest_rotation(m["R"]) @ R[j0].T
+                if u["cage"] and not _about_z(Rr):
+                    raise ValueError(f"move {k + 1}: the small-parts cage only turns about Z")
+                lo, hi = self._unit_box(u, R, T)
+                c = (lo + hi) / 2.0
+                for j in u["members"]:
+                    R[j] = Rr @ R[j]
+                    T[j] = Rr @ (T[j] - c) + c
+                lo2, hi2 = self._unit_box(u, R, T)
+                d = np.array([c[0] - (lo2[0] + hi2[0]) / 2.0, c[1] - (lo2[1] + hi2[1]) / 2.0, lo[2] - lo2[2]])
+                for j in u["members"]:                   # the box keeps its XY centre and its bottom
+                    T[j] = T[j] + d
         OI = []
         for j, e in enumerate(self.base):
             # unchanged, or a member of the cage (its orientation index is the cage packing's, not of its world R:
@@ -315,7 +470,8 @@ class EditLayout:
             if np.abs(R[j] - e["R"]).max() < 1e-9 or self.units[self.unit_of[e["name"]]]["cage"]:
                 OI.append(e["oi"])
             else:
-                oi = self._orient_index(e["t"], R[j], e["oi"])
+                keep = [OI[i] for i in range(j) if self.base[i]["t"] is e["t"]]   # its copies' indices so far
+                oi = self._orient_index(e["t"], R[j], e["oi"], keep=keep)
                 self._ensure_kernel(e["t"], oi)
                 OI.append(oi)
         return R, T, OI, shift, turn
@@ -789,10 +945,14 @@ class EditLayout:
             holds = {}
             for r in nest_rows:                           # the selected part's panel says where it lies / what it holds
                 holds.setdefault(r["host"], []).append(r["copy"])
-            # orientation: a Z turn out of the lock is allowed but marked
+            # orientation: a turn out of the lock (about any axis) is allowed but marked
             out_lock = [False] * n
+            turned = [any(float(np.abs(R[j] - self.base[j]["R"]).max()) > 1e-9 for j in u["members"])
+                      for u in self.units]
+            tilted = [any(float(np.abs(R[j][2] - self.base[j]["R"][2]).max()) > 1e-6 for j in u["members"])
+                      for u in self.units]
             for i, u in enumerate(self.units):
-                if not turn[i]:
+                if not turned[i]:
                     continue
                 for j in u["members"]:
                     e = self.base[j]
@@ -817,11 +977,13 @@ class EditLayout:
                 parts.append(dict(name=u["name"], ok=not reasons[i], reasons=reasons[i], notes=notes[i],
                                   min_gap_mm=round(near[i], 3) if math.isfinite(near[i]) and near[i] < 1e5 else None,
                                   nearest=nearest[i] if math.isfinite(near[i]) else None,
-                                  moved=bool(np.abs(shift[i]).max() > 1e-9 or turn[i]),
+                                  moved=bool(np.abs(shift[i]).max() > 1e-9 or turn[i] or turned[i]),
                                   shift_mm=[round(float(x), 4) for x in shift[i]], turn_deg=int(turn[i]),
+                                  turned=turned[i], tilted=tilted[i],
                                   out_of_lock=out_lock[i], cage=u["cage"], members=members, poses=poses,
                                   nested_in=nested_in.get(u["name"]), holds=holds.get(u["name"], []),
-                                  lo=[round(float(x), 3) for x in boxes[i][0]], hi=[round(float(x), 3) for x in boxes[i][1]]))
+                                  lo=[round(float(x), 3) for x in boxes[i][0]], hi=[round(float(x), 3) for x in boxes[i][1]],
+                                  orient=self._orient_row(u, R, OI)))
             invalid = [p["name"] for p in parts if not p["ok"]]
             res = dict(ok=not invalid, invalid=invalid, parts=parts, moves=moves, n_moves=len(moves),
                        checks=dict(box=True, gaps=True, nesting=self.nest_on,
@@ -1021,6 +1183,8 @@ class EditLayout:
                 except Exception as ex:                       # never break a save; the validation above judged it
                     out["nesting_error"] = f"{type(ex).__name__}: {ex}"
             out["manual_edits"] = self.edits_record(mv, shift, turn, vres)
+            if final:                                         # the job's result from now on: its orientations stay
+                self._pin(placed + view)
             return out, placed, view
 
     def edits_record(self, moves, shift, turn, vres):
@@ -1033,12 +1197,17 @@ class EditLayout:
             J=o0.get("J"), tiers=o0.get("tiers"), used_height_mm=S0.get("used_height_mm"),
             density_used=(S0.get("density") or {}).get("used"), min_gap_mm=S0.get("min_gap_mm"))
         parts = []
+        vp = vres.get("parts") or []
         for i, u in enumerate(self.units):
-            if np.abs(shift[i]).max() > 1e-9 or turn[i]:
+            pi = vp[i] if i < len(vp) else {}
+            if np.abs(shift[i]).max() > 1e-9 or turn[i] or pi.get("turned"):
                 e = self.base[u["members"][0]]
-                parts.append(dict(name=u["name"], members=[self.base[j]["name"] for j in u["members"]],
-                                  shift_mm=[round(float(x), 4) for x in shift[i]], turn_deg=int(turn[i]),
-                                  from_t=[round(float(x), 4) for x in e["tr"]]))
+                row = dict(name=u["name"], members=[self.base[j]["name"] for j in u["members"]],
+                           shift_mm=[round(float(x), 4) for x in shift[i]], turn_deg=int(turn[i]),
+                           from_t=[round(float(x), 4) for x in e["tr"]])
+                if pi.get("tilted"):                     # turned about X / Y: the new rotation of the part
+                    row.update(tilted=True, R=(pi.get("orient") or {}).get("R"))
+                parts.append(row)
         return dict(moves=list(moves), n_moves=len(moves), parts=parts,
                     spun_out_of_lock=[p["name"] for p in vres["parts"] if p.get("out_of_lock")],
                     original=orig, source=self.kind, time=time.strftime("%Y-%m-%dT%H:%M:%S"))
@@ -1097,50 +1266,170 @@ def _info_of(t, settings, key):
     return t
 
 
+RESERVE_I = 1000                    # candidate index of an orientation the quality filter rejected (knapsack_learn)
+
+
+def record_settings(rec):
+    """the Settings of a logged job (knapsack_learn record): its settings, no learning (the rule book's weights - the
+    record's weights and penalties are the rule book's too)"""
+    sd = dict((rec or {}).get("settings") or {})
+    s = pc.Settings.from_dict({k: v for k, v in sd.items() if v is not None})
+    s.learn_log, s.use_learned, s.learned_weights = False, "off", None
+    return s
+
+
+def record_part(rec, name):
+    """(part, copy number or None) of a logged job by the part key, else by a copy name '<part name>_<copy>' (the
+    training box's names); (None, None) when it has neither"""
+    parts = [p for p in (rec or {}).get("parts") or [] if isinstance(p, dict)]
+    for p in parts:
+        if p.get("key") == name:
+            return p, None
+    for p in parts:
+        for c in p.get("copies") or []:
+            if f"{p.get('name')}_{c.get('copy')}" == name:
+                return p, int(c["copy"])
+    return None, None
+
+
+def record_rules(rules, n_faces):
+    """the rules of a logged part as its Template takes them: the record's (schema 4: with the face roles), a face
+    role kept only when it is one of the rule book's with a finite point and normal, its region limits clipped as the
+    app clips them and its face ids inside the mesh - a record merged from elsewhere cannot break a rating"""
+    rules = rules if isinstance(rules, dict) else {}
+    r = {k: v for k, v in rules.items() if k != "faces"}
+    faces = []
+    for f in rules["faces"] if isinstance(rules.get("faces"), list) else []:
+        if not isinstance(f, dict) or f.get("role") not in pr.FACE_ROLES:
+            continue
+        try:
+            pt = np.asarray(f.get("point"), float).ravel()
+            nv = np.asarray(f.get("normal") if f.get("normal") is not None else [0.0, 0.0, -1.0], float).ravel()
+            cr = float(np.clip(float(f.get("crease_deg") or 25.0), 1.0, 89.0))
+            dr = float(np.clip(float(f.get("drift_deg") or 70.0), 5.0, 180.0))
+        except (TypeError, ValueError):
+            continue
+        if pt.shape != (3,) or nv.shape != (3,) or not (np.isfinite(pt).all() and np.isfinite(nv).all()):
+            continue
+        e = dict(role=f["role"], point=pt.tolist(), normal=nv.tolist(), crease_deg=cr, drift_deg=dr)
+        ids = f.get("face_ids")
+        if isinstance(ids, list) and ids:
+            ids = [i for i in ids[:n_faces] if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < n_faces]
+            if ids:
+                e["face_ids"] = ids
+        faces.append(e)
+        if len(faces) >= 12:                              # as many as the part popup gives
+            break
+    if faces:
+        r["faces"] = faces
+    return r
+
+
+def record_template(store, part, settings, k=0):
+    """the Template of a logged part, the one shared by the training box, /api/learn/rate and the orientation labels
+    (knapsack_learn.label_orient_edit): the stored mesh (its face order is the one of /api/learn/part.glb and of the
+    issue mask, and of the face ids of the face roles), the record's rules (record_rules; schema 4 keeps the face
+    roles, older records lost them - knapsack_learn.faces_lost), the analysis (once per mesh in this process), the
+    candidates as its orientation list - rescored here with the rule book (O-XSEC included): the logged penalties are
+    the packer's on the original file (a STEP part's holes come from its B-rep, a stored mesh's from its facets), so
+    a rating of the stored mesh never mixes with them - and the lock (the best candidate the quality filter kept +
+    its tolerance). LookupError when the mesh is not stored."""
+    import trimesh
+    f = store.mesh_path(part.get("mesh"))
+    if f is None:
+        raise LookupError(f"the mesh of {part.get('name')} is not stored")
+    mesh = trimesh.load(str(f), file_type="stl", force="mesh")
+    cands = [c for c in part.get("candidates") or [] if isinstance(c, dict) and c.get("R") is not None]
+    t = pc.Template(name=str(part.get("name") or f"part{k}"), source=str(part.get("name") or ""), mesh=mesh,
+                    qty=int(part.get("qty") or len(part.get("copies") or []) or 1),
+                    rules=record_rules(part.get("rules"), len(mesh.faces)),
+                    uid=str(part.get("key") or part.get("name")))
+    _info_of(t, settings, part.get("mesh"))
+    t.info["color"] = pc.PALETTE[k % len(pc.PALETTE)]
+    t.orients = [pr.nearest_rotation(c["R"]) for c in cands]
+    mode = (t.rules or {}).get("orientation", "auto")
+    if mode == "auto":
+        prio = pc.part_weights(t, settings)
+        scored = [pc.hp_penalty(t, R, prio, with_xsec=True) for R in t.orients]
+        t.penalty = np.asarray([p for p, _ in scored], float)
+        t.terms = [tm for _, tm in scored]
+    else:                                                # upright / fixed: no orientation cost (as the packer)
+        t.penalty = np.zeros(len(cands))
+        t.terms = [dict(c.get("terms") or {}) for c in cands]
+    locked = [float(p) for p, c in zip(t.penalty, cands) if int(c.get("i", 0)) < RESERVE_I]
+    q = float(part.get("quality") if part.get("quality") is not None else pc.part_quality(t, settings))
+    t.pen_lock = (min(locked) + pc.orient_delta(q)) if (locked and mode == "auto") else float("inf")
+    t.n_free = len(cands)
+    t.cand_i = [int(c.get("i", n)) for n, c in enumerate(cands)]   # orientation index -> the record's candidate
+    return t
+
+
+_REC_T = OrderedDict()              # (learning folder, job, part key) -> (template, settings) of record_template
+_REC_NAMES = OrderedDict()          # (learning folder, job, part key or copy name) -> (record, part, copy)
+_REC_LOCK = threading.Lock()
+
+
+def record_template_cached(store, job_id, name):
+    """(template, settings, record, part, copy) of a logged part by its key or a copy name (record_part), the template
+    kept for the last 8 (rating requests while a part is turned: a record is written once, so a hit reads no file);
+    LookupError for an unknown job or part, or a mesh that is not stored. The template is only read - the training
+    box builds its own."""
+    nkey = (str(store.root), str(job_id), str(name))
+    with _REC_LOCK:
+        hitn = _REC_NAMES.get(nkey)
+    if hitn is None:
+        rec = store.job(job_id)
+        if rec is None:
+            raise LookupError("unknown job")
+        part, cp = record_part(rec, name)
+        if part is None:
+            raise LookupError("unknown part")
+        hitn = (rec, part, cp)
+        with _REC_LOCK:
+            _REC_NAMES[nkey] = hitn
+            while len(_REC_NAMES) > 64:
+                _REC_NAMES.popitem(last=False)
+    rec, part, cp = hitn
+    key = (str(store.root), str(rec["id"]), str(part.get("key")))
+    with _REC_LOCK:
+        hit = _REC_T.get(key)
+        if hit is not None:
+            _REC_T.move_to_end(key)
+        else:
+            s = record_settings(rec)
+            k = next((n for n, p in enumerate(rec.get("parts") or []) if p is part), 0)
+            hit = _REC_T[key] = (record_template(store, part, s, k), s)
+            while len(_REC_T) > 8:
+                _REC_T.popitem(last=False)
+    return hit[0], hit[1], rec, part, cp
+
+
 def training_layout(store, job_id):
     """an EditLayout of a logged learning job (knapsack_learn.Store record) for the training box: the stored part
     meshes in the logged orientations and positions (schema 3: R and t of every copy; older records: the candidate's
-    R and the bounding box's corner), the job's settings (the clearances a record does not keep: the defaults, lowered
-    to what the logged layout keeps), the candidates' rule-book penalties and the lock (best + the quality filter's
-    tolerance), and a context from the record (reference area of its fused-area figures, scarcity from its height
-    term). Parts in the small-parts cage are not logged, so the box shows the other parts."""
-    import trimesh
+    R and the bounding box's corner), the job's settings (schema 4 keeps the clearances; older records: the defaults;
+    either lowered to what the logged layout keeps), the candidates rescored with the rule book on the stored mesh and
+    the lock (best + the quality filter's tolerance; record_template), and a context from the record (reference area
+    of its fused-area figures, scarcity from its height term). Parts in the small-parts cage are not logged, so the
+    box shows the other parts."""
     rec = store.job(job_id)
     if rec is None:
         raise LookupError("unknown job")
-    sd = dict(rec.get("settings") or {})
-    s = pc.Settings.from_dict({k: v for k, v in sd.items() if v is not None})
-    s.learn_log, s.use_learned, s.learned_weights = False, "off", None
+    s = record_settings(rec)
     templates, placed, unplaced = [], [], []
-    reserve_i = 1000
     for k, part in enumerate(rec.get("parts") or []):
-        cands = part.get("candidates") or []
+        cands = [c for c in part.get("candidates") or [] if isinstance(c, dict) and c.get("R") is not None]
         if not cands or not part.get("copies"):
             continue
-        f = store.mesh_path(part.get("mesh"))
-        if f is None:
-            raise LookupError(f"the mesh of {part.get('name')} is not stored")
-        mesh = trimesh.load(str(f), file_type="stl", force="mesh")
-        t = pc.Template(name=str(part.get("name") or f"part{k}"), source=str(part.get("name") or ""), mesh=mesh,
-                        qty=int(part.get("qty") or len(part["copies"])), rules=dict(part.get("rules") or {}),
-                        uid=str(part.get("key") or part.get("name")))
-        _info_of(t, s, part.get("mesh"))
-        t.info["color"] = pc.PALETTE[k % len(pc.PALETTE)]
-        t.orients = [np.asarray(c["R"], float) for c in cands]
-        t.penalty = np.asarray([float(c.get("pen") or 0.0) for c in cands], float)
-        t.terms = [dict(c.get("terms") or {}) for c in cands]
-        locked = [float(c.get("pen") or 0.0) for c in cands if int(c.get("i", 0)) < reserve_i]
-        mode = (t.rules or {}).get("orientation", "auto")
-        q = float(part.get("quality") if part.get("quality") is not None else pc.part_quality(t, s))
-        t.pen_lock = (min(locked) + pc.orient_delta(q)) if (locked and mode == "auto") else float("inf")
-        t.n_free = len(cands)
+        t = record_template(store, part, s, k)
+        mesh = t.mesh
         t.bvh = pc.make_bvh(mesh)
         by_i = {int(c["i"]): n for n, c in enumerate(cands)}
         V = np.asarray(mesh.vertices, float)
         done = set()
         for c in part["copies"]:
             i = by_i.get(int(c.get("i", -1)))
-            R = np.asarray(c["R"], float) if c.get("R") is not None else (t.orients[i] if i is not None else None)
+            R = pr.nearest_rotation(c["R"]) if c.get("R") is not None else (t.orients[i] if i is not None else None)
             if R is None:
                 continue
             if c.get("t") is not None:
@@ -1165,7 +1454,7 @@ def training_layout(store, job_id):
         templates.append(t)
     if not placed:
         raise LookupError("this job has no placed copies to arrange (a parts-only record)")
-    # clearances a record does not keep: the defaults, lowered to what the logged layout keeps
+    # the clearances (schema 4: the job's; older records: the defaults), lowered to what the logged layout keeps
     lo = np.min([p.lo for p in placed], axis=0); hi = np.max([p.hi for p in placed], axis=0)
     box = np.asarray(s.box, float)
     s.wall_xy = float(max(0.0, min(s.wall_xy, lo[0] - pc.TESS_TOL, lo[1] - pc.TESS_TOL, box[0] - hi[0] - pc.TESS_TOL,

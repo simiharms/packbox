@@ -541,6 +541,7 @@ dialog::backdrop { background: var(--backdrop); }
 .pd-explain .pen > b { font-size: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .pd-explain .pen > b.good { color: var(--ok); } .pd-explain .pen > b.bad { color: var(--bad); }
 .pd-explain .pen button { margin-left: auto; }
+.pd-explain .pd-turn { justify-content: flex-start; margin-bottom: 12px; }   /* try another orientation (v6) */
 .pd-form { overflow-y: auto; padding: 16px 28px 20px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin;
   /* a soft shade at the bottom edge while more of the form is below (the 'local' cover hides it at the end) */
   background: linear-gradient(var(--sheet), var(--sheet)) center bottom / 100% 16px no-repeat local,
@@ -820,7 +821,7 @@ a.lbtn:hover { color: var(--ink); }
 }
 
 /* ---- layout editor (web/editor.js): the pad over the viewer, the panel in the Result card / training box */
-.edit-pad { position: absolute; left: 50%; transform: translateX(-50%); bottom: 96px; width: min(760px, calc(100% - 40px)); z-index: 3;
+.edit-pad { position: absolute; left: 50%; transform: translateX(-50%); bottom: 96px; width: min(860px, calc(100% - 40px)); z-index: 3;
   display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 7px; background: var(--glass); border: 1px solid var(--glass-line);
   border-radius: 14px; color: var(--ink); font-size: 12.5px; box-shadow: var(--shadow-sm); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 .edit-pad .ep-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; row-gap: 6px; }
@@ -840,6 +841,8 @@ a.lbtn:hover { color: var(--ink); }
 .edit-panel:empty { display: none; }
 .edit-acts { gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
 .edit-acts .linkbtn { margin: 0 0 0 auto; }             /* Rate / flag: the quiet end of the review card's actions */
+.edit-olab { display: flex; gap: 6px; align-items: baseline; margin-top: 8px; cursor: pointer; }   /* turned parts -> orientation labels */
+.edit-olab input { margin: 0; flex: none; }
 #edit-msg:empty { display: none; }
 #edit-msg { margin: 10px 0 0; }
 .ok-t { color: var(--ok); }
@@ -890,6 +893,66 @@ a.lbtn:hover { color: var(--ink); }
   .edit-pad { bottom: 150px; }
   .tbox { grid-template-columns: 1fr; grid-template-rows: minmax(320px, 1fr) auto; }
 }
+
+/* ---- v6: turning a part (the editor's pad, the Label tab's turn bar; web/rater.js) */
+.edit-pad .ep-turn button { width: 40px; font-size: 12px; }
+.edit-pad .ep-lbl { font-size: 12px; min-width: 30px; }
+.edit-pad .ep-btn.on, .lturn .lt-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.warn-t { color: var(--warn); }
+.picking canvas { cursor: crosshair; }
+.tview .issue-legend { width: 270px; max-height: calc(100% - var(--tools-b, 52px) - 230px); }
+#edit-legend { max-height: calc(100% - var(--tools-b, 52px) - 260px); }
+.lturn { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; row-gap: 6px; font-size: 12.5px; }
+.lturn .lt-lbl { font-weight: 600; color: var(--ink); font-size: 13px; }
+.lturn .lt-ax { display: inline-flex; align-items: center; gap: 2px; }
+.lturn .lt-ax b { width: 16px; text-align: center; font-weight: 600; }
+.lturn .lt-ax button, .lturn .lt-btn { height: 30px; padding: 0 10px; border: 1px solid var(--line-2); background: var(--sheet); color: var(--ink);
+  border-radius: 8px; font-size: 12px; cursor: pointer; }
+.lturn .lt-btn { border-radius: 999px; }
+.lturn button:hover:not(:disabled) { border-color: var(--ink); }
+.lturn button:disabled { opacity: .45; cursor: default; }
+.lturn .lt-hint { font-size: 11.5px; }
+.lside.active { border-color: var(--input-line); }
+.lside.turned .lletter { color: var(--accent-text); }
+.lbadges { position: absolute; top: 12px; left: 12px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
+.lbadges .lletter, .lbadges .ltag { position: static; }
+.ltag.lturned { color: var(--accent-text); }
+#learn-dlg:focus-visible, #train-dlg:focus-visible { outline: none; }   /* the dialog itself is no control */
+.lask-q { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.lleg { top: 12px; right: 12px; width: 230px; max-height: calc(100% - 24px); padding: 8px; font-size: 12px; }
+.lleg .irow .ir { display: none; }               /* a narrow legend: the rule id is in the row's tooltip */
+.lleg .ih { margin-bottom: 4px; }
+.lleg .ihint { display: none; }
+
+/* ---- the issue bar (web/rater.js): the factors of a rating, largest first; initial vs now in one hue, two steps
+   (initial: the thin light bar, now: the full bar), the values in text colours */
+.ibhead { display: flex; align-items: center; gap: 12px; font-size: 12.5px; line-height: 1.4; }
+.ibpen { font-size: 26px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; min-width: 56px; }
+.ibpen.good { color: var(--ok); } .ibpen.bad { color: var(--bad); }
+.ibw { font-weight: 600; white-space: nowrap; }
+.ibw.better { color: var(--ok); } .ibw.worse { color: var(--bad); } .ibw.same { color: var(--muted); font-weight: 400; }
+.ibtag { margin-left: 8px; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px dashed var(--input-line); color: var(--muted); white-space: nowrap; }
+.ibnote { font-size: 12px; margin-top: 4px; }
+.ibars { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.ibrow { display: grid; grid-template-columns: minmax(96px, 42%) minmax(40px, 1fr) 82px; gap: 10px; align-items: center; font-size: 12.5px; }
+.ibrow .bl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ibt { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 13px; }
+.ibt i { display: block; border-radius: 0 4px 4px 0; }
+.ibt i.i1 { height: 7px; background: var(--series-main); }
+.ibt i.i0 { height: 4px; background: var(--series-base); }
+.ibar.est .ibt i.i1 { opacity: .7; }
+.ibrow .bv { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ibd { color: var(--muted); font-size: 11px; margin-left: 5px; }
+.iblegend { display: flex; gap: 16px; font-size: 11.5px; margin-top: 6px; }
+.iblegend.inl { display: inline-flex; gap: 12px; margin: 0; vertical-align: middle; }
+.ibar.compact .ibars { margin-top: 6px; gap: 4px; }
+.ibar.compact .ibnote { margin-top: 2px; }
+.iblegend i { display: inline-block; width: 16px; vertical-align: middle; margin-right: 6px; border-radius: 0 3px 3px 0; }
+.iblegend i.i1 { height: 7px; background: var(--series-main); } .iblegend i.i0 { height: 4px; background: var(--series-base); }
+.ed-ibar { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ed-ih { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
+.ed-ih .muted { font-weight: 400; }
+.tjbars { margin-top: 4px; }
 
 /* ---- reduced motion: no looping or sliding motion (the spinners turn slowly as the busy cue) */
 @media (prefers-reduced-motion: reduce) {

@@ -2,18 +2,29 @@
    apart from the step flow (knapsack_learn, /api/learn/...). Three tabs:
    - Label orientations: two candidate orientations of one logged part side by side; A / B better, equal, both bad,
      optional defect tags and a note. Keys A B E X S, arrows, 1-4 views, F fit. "Label the current parts" records the
-     parts of step 1 without packing.
+     parts of step 1 without packing. Knapsack 6: either side can be turned (buttons, keys T Y R, the rings of the
+     rotate gizmo, "lay a face on the plate" L, undo Ctrl+Z) to show a better orientation than the logged one: its
+     issue bar compares the logged orientation with yours live, the faces show their issues, and "Save: this
+     orientation is better" stores an orientation label (orient_edit; the server rates both orientations).
    - Print feedback: the logged builds, newest first; per copy OK / defects and a note, per build a 1-5 rating.
    - Model: data counts, Train (log, agreement of the rule book vs the learned model), the learned multipliers
      (bounded 0.5-2x the rule-book weights), the switch "Use learned weights in packing" and the data export. */
-import { Viewer, THREE } from './viewer.js';
-import { $, store, esc, api, fmt, penaltyWord } from './util.js';
+import { Viewer, THREE, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
+import { $, store, esc, api, fmt } from './util.js';
 import { openTraining } from './training.js';
+import { IssueLegend, issueGeometry, paint as paintIssues, decodeMask } from './issues.js';
+import { TERM_SHORT, Rater, Turner, issueBar, rateQuery, axisR, mul3, tr3, sameR, rowsOf, m4, boxOf, turnObjects, outOfView, fitAround, SNAP_DEG } from './rater.js';
 
 let CFG = null, ctx = null, tab = store.get('learnTab', 'label'), ST = null;
 let views = null, curView = 'iso', queue = [], cur = null, focusJob = null, labelling = false, fetching = null;
 const skipped = new Set(), picked = new Set();
 let jobs = [], jobSel = null, job = null, edits = {}, buildEdit = null, lastTrain = null, actMsg = '';
+/* v6: turning a side of the pair. side[s]: {i, R0 (the logged candidate, as rated), R (now), init / now (ratings), est0
+   (the estimate of R0, for a drag), hist / fut (undo / redo of R), mesh, prep, mask}; turnSide: the side the turn
+   controls act on */
+const side = { a: null, b: null }, turners = {}, raters = {}, legends = {}, geoCache = new Map();
+let turnSide = store.get('learnTurnSide', 'a'), lIssues = store.get('learnIssues', true), lRing = store.get('learnRing', true);
+let lSnap = store.get('learnSnap', true), orientBusy = false;
 
 export const DEFECT_LABEL = { stair: 'stair-stepping', rough_top: 'rough top surface', first_layer: 'first layers / down-skin',
   bleed: 'thermal bleed', warpage: 'warpage', sinks: 'sink marks', porosity: 'porosity', small_features: 'small features lost',
@@ -21,17 +32,11 @@ export const DEFECT_LABEL = { stair: 'stair-stepping', rough_top: 'rough top sur
   elephant_skin: 'elephant skin', other: 'other' };
 const BUILD_DEFECT_LABEL = { warpage: 'warpage', thermal_lines: 'thermal lines', rough_tops: 'rough tops', elephant_skin: 'elephant skin',
   colour: 'colour variation', porosity: 'porosity', other: 'other' };
-const TERM_SHORT = { stair: 'stair-stepping', top: 'small top areas', last: 'small last layer', first: 'small first layer',
-  xsec: 'cross-section changes', bleed: 'thermal bleed', height: 'height', warp: 'flat & thin (warpage)', long: 'thin & long',
-  longy: 'long along Y', cyl: 'holes vertical', smallup: 'small features down', thinwall: 'thin walls', ribs: 'ribs face down',
-  hollow: 'hollow parts', dense: 'dense parts', tiger: 'tiger stripes', matsurf: 'material faces',
-  quality: 'orientation quality', jumps: 'fused-area jumps', homog: 'homogeneous fill', center: 'centre', low: 'low position', group: 'grouping' };
 const BUILD_TERM_LABEL = { height: 'build height', quality: 'orientation quality', jumps: 'fused-area jumps', homog: 'homogeneous fill',
   center: 'sensitive parts centred', low: 'sensitive parts low', group: 'grouped copies' };
 const WIN_TXT = { a: 'A is better', b: 'B is better', tie: 'equal', both_bad: 'both bad' };
 const label = (map, k) => map[k] || String(k).replace(/_/g, ' ');
 const ruleOf = (k) => CFG.rulebook.term_rule?.[k] || '';
-const ruleTitle = (rid) => (CFG.rulebook.rules.find((r) => r.id === rid) || {}).title || '';
 const pairKey = (p) => `${p.job}|${p.part}|${Math.min(p.ia, p.ib)}|${Math.max(p.ia, p.ib)}`;
 const when = (t) => (t ? String(t).replace('T', ' ').slice(0, 16) : '');
 const pct = (v) => (v === null || v === undefined ? '–' : `${Math.round(100 * v)} %`);
@@ -92,11 +97,11 @@ async function refreshStatus() {
 /* ================================================================== a) orientation pairs */
 function renderCount() {
   if (!ST) return;
-  const n = ST.pairs_train, need = ST.min_pairs, all = ST.labels.orient_pair || 0;
+  const n = ST.pairs_train, need = ST.min_pairs, all = ST.labels.orient_pair || 0, oe = ST.orient_edits ?? ST.labels.orient_edit ?? 0;
   const left = Math.max(0, need - n);
-  $('lb-count').innerHTML = `<div><b>${all}</b> orientation label${all === 1 ? '' : 's'} · <b>${n}</b> of ${need} decisive pairs for training`
+  $('lb-count').innerHTML = `<div><b>${all}</b> orientation label${all === 1 ? '' : 's'}${oe ? ` · <b>${oe}</b> shown by turning` : ''} · <b>${n}</b> of ${need} decisive pairs for training`
     + `${left ? ` · <b>${left}</b> still needed` : ' · <span class="ok">enough to train (Model)</span>'}`
-    + `<span class="muted"> (${ST.pairs_decisive} A / B labels${ST.pairs_print ? `, ${ST.pairs_print} from print feedback` : ''}; equal and both bad are kept but do not train)</span></div>`
+    + `<span class="muted"> (${ST.pairs_decisive} A / B labels${ST.pairs_orient_edit ? `, ${ST.pairs_orient_edit} turned by you` : ''}${ST.pairs_print ? `, ${ST.pairs_print} from print feedback` : ''}; equal and both bad are kept but do not train)</span></div>`
     + `<div class="meter" role="meter" aria-label="pairs for training" aria-valuemin="0" aria-valuemax="${need}" aria-valuenow="${Math.min(n, need)}"><i style="width:${Math.min(100, (100 * n) / need).toFixed(1)}%"></i></div>`;
 }
 
@@ -109,7 +114,16 @@ function renderPartsHint() {
 function ensureViews() {
   if (views) return;
   const o = { ortho: store.get('ortho', true), edges: store.get('edges', true), ao: store.get('ao', true), axesSize: 64, topPad: 14, botPad: 10, hoverHighlight: false };
-  views = { a: new Viewer($('lv-a'), { ...o }), b: new Viewer($('lv-b'), { ...o }) };
+  views = {};
+  for (const s of ['a', 'b']) {
+    views[s] = new Viewer($(`lv-${s}`), { ...o, onClick: (hit) => clickSide(s, hit) });
+    turners[s] = new Turner(views[s], { onDrag: (R) => dragged(s, R), onRelease: (R) => released(s, R), onPick: (R) => laid(s, R),
+      shown: () => tab === 'label' && !!side[s]?.mesh, size: 1.4 });
+    turners[s].setSnap(lSnap); turners[s].setOn(lRing);
+    raters[s] = new Rater((R, full, p) => `/api/learn/rate?job=${encodeURIComponent(p.job)}&part=${encodeURIComponent(p.part)}&${rateQuery(R, full)}`,
+      (d, q) => rated(s, d, q), (e, q) => { if (q.ctx === cur) $(`lb-ex-${s}`).insertAdjacentHTML('afterbegin', `<p class="bad small">⚠ ${esc(e.message)}</p>`); });
+    legends[s] = new IssueLegend($(`lb-leg-${s}`), () => repaint(s));
+  }
   /* the views turn together: a drag in one turns the other the same way (each keeps its own zoom) */
   const follow = { side: null, until: 0 };
   for (const [s, v] of Object.entries(views)) {
@@ -119,11 +133,17 @@ function ensureViews() {
       if (follow.side !== s || performance.now() > follow.until) return;
       const o2 = views[s === 'a' ? 'b' : 'a'];
       const dir = v.camera.position.clone().sub(v.controls.target).normalize();
+      // the other camera keeps its distance (taken before it moves: a zero distance turned it into a top view)
+      const dist = o2.camera.position.distanceTo(o2.controls.target);
+      if (dir.lengthSq() < 0.5 || !(dist > 1e-6)) return;
       o2.anim = null;
-      o2.camera.position.copy(o2.controls.target).addScaledVector(dir, o2.camera.position.distanceTo(o2.controls.target));
+      o2.camera.position.copy(o2.controls.target).addScaledVector(dir, dist);
       o2.camera.lookAt(o2.controls.target); o2.moved();
     });
   }
+  $('lb-turn').addEventListener('click', onTurnBar);
+  document.querySelectorAll('#lb-orient [data-oe]').forEach((b) => (b.onclick = () => saveOrient(b.dataset.oe)));
+  $('lb-oe-back').onclick = () => { const t = turnedSide(); if (t) setR(t, side[t].R0); };
 }
 
 function setViews(v) {
@@ -175,48 +195,269 @@ function showPair(p) {
   picked.clear(); $('lb-note').value = '';
   renderDefectChips();
   $('lb-name').textContent = p.name;
+  Object.assign($('lb-pair').dataset, { job: p.job, part: p.part });
   const cls = (p.classes || []).map((c) => `<span class="badge ${esc(c)}">${esc(ctx.classLabel(c))}</span>`).join('');
   $('lb-meta').innerHTML = `${p.dims?.length ? `${p.dims.map((x) => fmt(x, 0)).join(' × ')} mm · ` : ''}from <b>${esc(p.job_name || 'job')}</b> ${esc(when(p.job_time))}`
     + `${cls ? ` <span class="badges inl">${cls}</span>` : ''}`;
   for (const s of ['a', 'b']) {
+    side[s] = { i: p[s === 'a' ? 'ia' : 'ib'], R0: null, R: null, init: null, now: null, est0: null, hist: [], fut: [], mesh: null };
+    raters[s].reset(); turners[s].dispose(); legends[s].hide();
     $(`lb-rej-${s}`).classList.toggle('hidden', !p[`rejected_${s}`]);
-    renderExplain(s, null);
+    $(`lb-ex-${s}`).innerHTML = '<p class="muted">rating …</p>';
     loadSide(p, s);
   }
+  renderTurnBar(); syncAsk();
 }
 
+/* the stored mesh of a logged part in part coordinates (the face order of the rating's mask), once per part */
+function partGeo(p) {
+  const k = `${p.job}|${p.part}`;
+  if (!geoCache.has(k)) {
+    const pr = fetchGLB(`/api/learn/part.glb?job=${encodeURIComponent(p.job)}&part=${encodeURIComponent(p.part)}`)
+      .then(({ gltf }) => prepGeometry(firstGeometry(gltf)));
+    pr.catch(() => geoCache.delete(k));
+    geoCache.set(k, pr);
+    while (geoCache.size > 4) geoCache.delete(geoCache.keys().next().value);
+  }
+  return geoCache.get(k);
+}
+
+/* a side: the logged candidate rated on the server (the same function as every turn after it: no jump between
+   logged and recomputed numbers - the record's own penalty is shown as 'logged'), the part turned to it */
 async function loadSide(p, s) {
-  const v = views[s], i = p[s === 'a' ? 'ia' : 'ib'];
+  const v = views[s], st = side[s];
   $(`lb-busy-${s}`).classList.remove('hidden');
   try {
-    const url = `/api/learn/view.glb?job=${encodeURIComponent(p.job)}&part=${encodeURIComponent(p.part)}&i=${i}`;
-    const res = await v.loadModel(url, { kind: 'pair', isCurrent: () => cur === p });
-    if (!res) return;
-    let ext = null;
-    try { ext = JSON.parse(res.r.headers.get('X-Extents') || 'null'); } catch { /* no header */ }
-    v.content.updateMatrixWorld(true);
-    v.drawPlate(new THREE.Box3().setFromObject(v.content));
+    const [prep, d] = await Promise.all([partGeo(p),
+      api(`/api/learn/rate?job=${encodeURIComponent(p.job)}&part=${encodeURIComponent(p.part)}&i=${st.i}&mask=1&xsec=1`)]);
+    if (cur !== p || side[s] !== st) return;
+    Object.assign(st, { R0: d.R, R: d.R, init: d, now: d, prep, mask: d.mask && prep.g.attributes.position.count === 3 * d.faces ? decodeMask(d.mask) : null });
+    st.mesh = new THREE.Mesh(); st.mesh.name = p.name;
+    dressSide(s);
+    st.mesh.quaternion.setFromRotationMatrix(m4(st.R)); st.mesh.updateMatrixWorld(true);
+    v.setContent(st.mesh, 'pair');
+    seat(s);
+    st.box0 = boxOf([st.mesh]);                      // the logged pose's box (the ghost's while turned)
     v.setView(curView, true);
-    renderExplain(s, ext);
+    showIssues(s, d);
+    syncTurn(s); renderSide(s);
   } catch (e) {
     if (cur === p) $(`lb-ex-${s}`).innerHTML = `<p class="warn">⚠ ${esc(e.message)}</p>`;
   } finally {
     if (cur === p) $(`lb-busy-${s}`).classList.add('hidden');
   }
 }
+/* the mesh's look: issue colours of its own (the mask of its exact rating) or the plain part */
+function dressSide(s) {
+  const st = side[s], v = views[s], old = st.mesh.geometry;
+  const prep = lIssues && st.mask ? issueGeometry(st.prep, st.mask, legends[s].hidden) : st.prep;
+  st.mesh.clear();                                 // the old feature edges
+  st.mesh.material?.dispose?.();
+  v.dress(st.mesh, prep, 0x8fa3bf);
+  if (old && old !== st.prep.g && old !== prep.g && old.userData.mask) old.dispose();
+  v.invalidate();
+}
+/* the part stands on the plate, centred: its box keeps the XY centre 0 and the bottom 0 */
+function seat(s) {
+  const st = side[s], v = views[s], b = boxOf([st.mesh]), c = b.getCenter(new THREE.Vector3());
+  st.mesh.position.x -= c.x; st.mesh.position.y -= c.y; st.mesh.position.z -= b.min.z; st.mesh.updateMatrixWorld(true);
+  v.drawPlate(boxOf([st.mesh]));
+}
+/* the legend of the face colours (the bars below list every factor): only while a face has a problem */
+function showIssues(s, d) {
+  const st = side[s];
+  if (!lIssues || !st.mask || !(d.issues || []).some((r) => r.share > 0)) { legends[s].hide(); return; }
+  legends[s].render(Object.fromEntries((d.issues || []).map((r) => [r.key, r.share])), [], { title: 'Printing issues' });
+}
+function repaint(s) {
+  const st = side[s], g = st?.mesh?.geometry;
+  if (g?.userData.mask) { paintIssues(g.attributes.color, g.userData.mask, legends[s].hidden); views[s].invalidate(); }
+}
+const turned = (s) => !!side[s]?.R0 && !sameR(side[s].R, side[s].R0, 1e-6);
+/* the side whose turn the question is about: the active one when it is turned, else the other turned one */
+function turnedSide() { return turned(turnSide) ? turnSide : ['a', 'b'].find(turned) || null; }
 
-function renderExplain(s, ext) {
-  const p = cur, pen = p[`pen_${s}`], rows = (p[`contrib_${s}`] || []).slice(0, 5);
-  const max = Math.max(0.05, ...(p.contrib_a || []).concat(p.contrib_b || []).map((r) => r[1]));
-  $(`lb-ex-${s}`).innerHTML = `<div class="pen"><b class="${pen < 0.3 ? 'good' : pen < 1 ? '' : 'bad'}">${fmt(pen, 2)}</b>
-      <span>rule-book penalty · ${penaltyWord(pen)}<br><span class="muted">${ext ? `${ext.map((x) => fmt(x, 0)).join(' × ')} mm (X × Y × Z)` : '&nbsp;'}</span></span></div>
-    ${rows.length ? `<div class="bars">${rows.map(([k, c, v, w]) => {
-      const rid = ruleOf(k);
-      return `<div class="brow" title="${esc(ruleTitle(rid) || k)}: term ${fmt(v, 3)} × weight ${fmt(w, 2)}">
-        <span class="bl"><a href="#" data-rule="${esc(rid)}">${esc(rid || k)}</a> <span class="muted">${esc(label(TERM_SHORT, k))}</span></span>
-        <span class="bt"><i style="width:${((100 * c) / max).toFixed(1)}%"></i></span><span class="bv">${c.toFixed(2)}</span></div>`;
-    }).join('')}</div>` : '<p class="muted">no orientation term costs anything here</p>'}`;
-  $(`lb-ex-${s}`).querySelectorAll('[data-rule]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); if (a.dataset.rule) ctx.openRules('catalogue', a.dataset.rule); }));
+/* ---- turning a side */
+function clickSide(s, hit) {
+  if (turners[s].armed) {
+    if (!turners[s].pick(hit)) { turners[s].arm(false); renderTurnBar(); }
+    return;
+  }
+  if (turnSide !== s) setTurnSide(s);
+}
+function setTurnSide(s) {
+  for (const x of ['a', 'b']) turners[x].arm(false);
+  turnSide = s; store.set('learnTurnSide', s);
+  syncTurn('a'); syncTurn('b'); renderTurnBar(); syncAsk();
+}
+/* the gizmo on the active side's part, the ghost of the logged orientation on every turned side */
+function syncTurn(s) {
+  const st = side[s];
+  if (!st?.mesh) { turners[s].attach([]); turners[s].clearGhost(); return; }
+  turners[s].attach(s === turnSide ? [st.mesh] : []);
+  if (turned(s)) { if (!turners[s].dragging || !turners[s].ghostG.children.length) turners[s].ghost([st.R0]); } else turners[s].clearGhost();
+  $(`lv-${s}`).closest('.lside').classList.toggle('active', s === turnSide);
+  $(`lv-${s}`).closest('.lside').classList.toggle('turned', turned(s));
+}
+/* the part of side s to rotation R (part -> build): turned about its box centre, back on the plate; rated exactly */
+function setR(s, R, push = true) {
+  const st = side[s];
+  if (!st?.mesh || !R) return;
+  if (push) { st.hist.push(st.R); st.fut = []; }
+  turnObjects([st.mesh], mul3(R, tr3(rowsOf(st.mesh.matrixWorld))));
+  st.R = R;
+  changed(s);
+}
+function changed(s) {
+  seat(s); syncTurn(s); renderSide(s); renderTurnBar(); syncAsk();
+  keepInView(s);
+  raters[s].rate(side[s].R, true, cur);
+}
+/* a turn that takes the part (or the rings at its centre) out of its view - a long bar stood up - fits that view
+   again: centred on the part (where the gizmo sits) and wide enough for the part and the ghost of its logged pose.
+   A part that still fits keeps the view as it is (F fits each view to its own part) */
+function keepInView(s) {
+  const st = side[s];
+  if (!st?.mesh || !views) return;
+  const b = boxOf([st.mesh]);
+  if (outOfView(views[s], b)) fitAround(views[s], b, turned(s) ? st.box0 : null);
+}
+function turnAx(ax, sg) { const st = side[turnSide]; if (st?.R) setR(turnSide, mul3(axisR(ax, sg > 0 ? 90 : -90), st.R)); }
+function undoTurn() { const st = side[turnSide]; if (!st?.hist.length) return; st.fut.push(st.R); setR(turnSide, st.hist.pop(), false); }
+function redoTurn() { const st = side[turnSide]; if (!st?.fut.length) return; st.hist.push(st.R); setR(turnSide, st.fut.pop(), false); }
+function dragged(s, R) {
+  const st = side[s];
+  if (!st) return;
+  if (!st.dragFrom) st.dragFrom = st.R;
+  st.R = R;
+  if (!st.est0 && !st.est0Asked) {                  // the logged orientation as an estimate too: the bars compare alike
+    st.est0Asked = true;
+    api(`/api/learn/rate?job=${encodeURIComponent(cur.job)}&part=${encodeURIComponent(cur.part)}&${rateQuery(st.R0, false)}`)
+      .then((d) => { if (side[s] === st) { st.est0 = d; renderSide(s); } }).catch(() => { st.est0Asked = false; });
+  }
+  syncTurn(s); syncAsk();
+  raters[s].rate(R, false, cur);
+}
+function released(s, R) {
+  const st = side[s];
+  if (!st) return;
+  st.hist.push(st.dragFrom || st.R0); st.fut = []; st.dragFrom = null;     // one undo step per drag
+  st.R = R;
+  changed(s);
+}
+function laid(s, R) {
+  renderTurnBar();
+  if (!R) { $('lb-saved').textContent = 'this face lies on the plate already'; return; }
+  setR(s, R);
+}
+function rated(s, d, q) {
+  const st = side[s];
+  if (q.ctx !== cur || !st) return;
+  st.now = d; st.est = !q.full;
+  if (q.full && q.latest && d.mask) {
+    st.mask = decodeMask(d.mask);
+    if (lIssues && st.mesh.geometry.userData.mask) { st.mesh.geometry.userData.mask = st.mask; repaint(s); } else dressSide(s);
+    showIssues(s, d);
+  }
+  renderSide(s); syncAsk();
+}
+
+/* the issue bar of a side: the factors of its rating, largest first; turned: the logged orientation vs yours */
+function renderSide(s) {
+  const st = side[s], el = $(`lb-ex-${s}`);
+  if (!st?.now) return;
+  const L = s.toUpperCase(), t = turned(s), est = !!st.est;          // now: an estimate until the exact rating is in
+  const b = st.mesh ? boxOf([st.mesh]).getSize(new THREE.Vector3()) : null;
+  const dims = b ? `${fmt(b.x, 0)} × ${fmt(b.y, 0)} × ${fmt(b.z, 0)} mm (X × Y × Z)` : '';
+  const init = est && st.est0 ? st.est0 : st.init, now = st.now;
+  const notes = [now.allowed === false ? '<span class="warn-t">⚠ not allowed by the part\'s orientation rule (fixed / upright)</span>' : '',
+    t && !est && now.in_lock === false ? `<span class="warn-t">⚠ outside the packer's orientation lock (penalty above ${fmt(now.lock, 2)})</span>` : ''];
+  // a short card under the view: the key and the count of the smaller factors in the head, four bars when turned
+  el.innerHTML = issueBar(t ? init : null, now, { estimate: est, link: true, max: t ? 4 : 5, names: [`${L} as logged`, 'yours'],
+    logged: t ? null : st.init?.logged?.pen, sub: dims, notes, what: 'rule-book penalty', compact: true });
+  // what the side shows, on its element (for the flows and tests): the candidate, the penalty, estimate or exact
+  Object.assign(el.dataset, { i: String(st.i), pen: String(now.penalty), estimate: est ? '1' : '0', turned: t ? '1' : '0' });
+  el.dataset.top = now.explain?.[0]?.term || '';
+  el.querySelectorAll('[data-rule]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); if (a.dataset.rule) ctx.openRules('catalogue', a.dataset.rule); }));
+  $(`lb-turned-${s}`).classList.toggle('hidden', !t);
+}
+
+function renderTurnBar() {
+  const st = side[turnSide], ok = !!st?.mesh, dis = ok ? '' : 'disabled';
+  const tb = (ax, key) => `<span class="lt-ax" role="group" aria-label="turn about ${ax}"><b>${ax}</b>`
+    + `<button ${dis} data-turn="${ax.toLowerCase()}" data-s="-1" title="turn −90° about ${ax} (Shift+${key})">−90</button>`
+    + `<button ${dis} data-turn="${ax.toLowerCase()}" data-s="1" title="turn +90° about ${ax} (${key})">+90</button></span>`;
+  const armed = turners[turnSide]?.armed;
+  $('lb-turn').innerHTML = `<span class="lt-lbl">Turn</span>
+    <span class="seg small lt-side" role="group" aria-label="the side to turn">${['a', 'b'].map((x) => `<button data-side="${x}" class="${x === turnSide ? 'on' : ''}" aria-pressed="${x === turnSide}" title="turn ${x.toUpperCase()} (or click its view)">${x.toUpperCase()}${turned(x) ? ' ⟳' : ''}</button>`).join('')}</span>
+    ${tb('X', 'T')}${tb('Y', 'Y')}${tb('Z', 'R')}
+    <button class="lt-btn ${lRing ? 'on' : ''}" data-act="ring" aria-pressed="${lRing}" title="free rotation: drag a ring of the gizmo (G)">◎ drag rings</button>
+    <button class="lt-btn ${lSnap ? 'on' : ''}" data-act="snap" aria-pressed="${lSnap}" title="the rings turn in steps of ${SNAP_DEG}°">snap ${SNAP_DEG}°</button>
+    <button class="lt-btn ${armed ? 'on' : ''}" ${dis} data-act="lay" aria-pressed="${!!armed}" title="lay a face on the plate: then click the face (L)">⤓ lay a face down</button>
+    <button class="lt-btn" ${turned(turnSide) ? '' : 'disabled'} data-act="initial" title="back to the logged orientation">↺ logged</button>
+    <button class="lt-btn" ${st?.hist.length ? '' : 'disabled'} data-act="undo" title="undo the last turn (Ctrl+Z)">↶</button>
+    <button class="lt-btn" ${st?.fut.length ? '' : 'disabled'} data-act="redo" title="redo (Ctrl+Shift+Z)">↷</button>
+    <button class="lt-btn ${lIssues ? 'on' : ''}" data-act="issues" aria-pressed="${lIssues}" title="issue colours on the parts (I)">issues</button>
+    <span class="lt-hint muted">${armed ? 'click the face that should lie on the plate · Esc cancels' : 'T Y R turn · L lay down · G rings · Ctrl+Z undo'}</span>`;
+}
+function onTurnBar(e) {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  if (b.dataset.side) setTurnSide(b.dataset.side);
+  else if (b.dataset.turn) turnAx(b.dataset.turn, +b.dataset.s);
+  else if (b.dataset.act === 'ring') setRing(!lRing);
+  else if (b.dataset.act === 'snap') { lSnap = !lSnap; store.set('learnSnap', lSnap); Object.values(turners).forEach((t) => t.setSnap(lSnap)); renderTurnBar(); }
+  else if (b.dataset.act === 'lay') layFace();
+  else if (b.dataset.act === 'initial') setR(turnSide, side[turnSide].R0);
+  else if (b.dataset.act === 'undo') undoTurn();
+  else if (b.dataset.act === 'redo') redoTurn();
+  else if (b.dataset.act === 'issues') setIssues(!lIssues);
+}
+function setRing(on) { lRing = on; store.set('learnRing', on); for (const s of ['a', 'b']) { turners[s].setOn(on); syncTurn(s); } renderTurnBar(); }
+function setIssues(on) {
+  lIssues = on; store.set('learnIssues', on);
+  for (const s of ['a', 'b']) if (side[s]?.mesh) { dressSide(s); if (on && side[s].now?.mask) showIssues(s, side[s].now); else if (on && side[s].init) showIssues(s, side[s].init); else legends[s].hide(); }
+  renderTurnBar();
+}
+function layFace() {
+  if (!side[turnSide]?.mesh) return;
+  turners[turnSide].arm();
+  renderTurnBar();
+}
+
+/* the question below the views: A / B for the logged pair, or - a side turned - "is your orientation better?" */
+function syncAsk() {
+  const t = turnedSide();
+  $('lb-ask-pair').classList.toggle('hidden', !!t);
+  $('lb-orient').classList.toggle('hidden', !t);
+  if (!t) return;
+  // the numbers of the side's issue bar: while a ring is dragged both without O-XSEC (estimates), else exact
+  const st = side[t], L = t.toUpperCase(), est = !!st.est && !!st.est0, init = est ? st.est0 : st.init;
+  const d = st.now?.penalty - init?.penalty;
+  $('lb-oe-q').innerHTML = `Is your orientation better than <b>${L}</b> as logged?`
+    + ` <span class="muted">${fmt(init?.penalty, 2)} → ${fmt(st.now?.penalty, 2)} rule-book penalty${isFinite(d) ? ` (${d <= 0 ? '' : '+'}${fmt(d, 2)})` : ''}${est ? ' · estimate' : ''}</span>`;
+  $('lb-oe-from').innerHTML = `No – ${L} was better`;
+  $('lb-oe-back').innerHTML = `↺ back to ${L}`;
+  document.querySelectorAll('#lb-orient [data-oe]').forEach((b) => (b.disabled = orientBusy || !!turners[t].dragging));
+}
+/* "Save: this orientation is better" (winner 'to'), "no - the logged one was better" ('from'), "equal" ('tie'): an
+   orientation label; the server rates both orientations (the terms of the request are never used) */
+async function saveOrient(winner) {
+  const t = turnedSide();
+  if (!t || !cur || orientBusy) return;
+  const st = side[t], p = cur, L = t.toUpperCase();
+  orientBusy = true; syncAsk();
+  try {
+    const d = await api('/api/learn/orient-edit', { body: { job: p.job, part: p.part, R_from: st.R0, R_to: st.R, winner,
+      note: $('lb-note').value.trim(), defects: [...picked] } });
+    ST = d.status; renderCount(); ctx.onStatus?.(ST);
+    const lab = d.label, what = { to: `your orientation is better than ${L}`, from: `${L} is better than your orientation`, tie: `your orientation and ${L} are equal` }[winner];
+    $('lb-saved').innerHTML = `saved for ${esc(p.name)}: <b>${what}</b> (penalty ${fmt(lab.pen_from, 2)} → ${fmt(lab.pen_to, 2)})`
+      + (lab.learnable ? '' : ' · <span class="warn-t">this turn changes no learnable rule term: kept, but it does not train</span>');
+    st.hist = []; st.fut = [];
+    setR(t, st.R0, false);
+  } catch (e) {
+    $('lb-saved').innerHTML = `<span class="bad">⚠ ${esc(e.message)}</span>`;
+  } finally { orientBusy = false; syncAsk(); }
 }
 
 function renderDefectChips() {
@@ -229,7 +470,7 @@ function renderDefectChips() {
 }
 
 async function labelPair(winner) {
-  if (!cur || labelling) return;
+  if (!cur || labelling || turnedSide()) return;
   labelling = true;
   const p = cur, btn = document.querySelector(`#lb-pair [data-win="${winner}"]`);
   btn?.classList.add('pressed');
@@ -272,13 +513,24 @@ async function logParts() {
 
 function onKey(e) {
   if (!$('learn-dlg').open || $('rules-dlg').open || tab !== 'label') return;
-  if (e.target.closest?.('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
-  const k = e.key.toLowerCase();
-  const act = { a: () => labelPair('a'), arrowleft: () => labelPair('a'), b: () => labelPair('b'), arrowright: () => labelPair('b'),
-    e: () => labelPair('tie'), '=': () => labelPair('tie'), x: () => labelPair('both_bad'), s: skip,
-    1: () => setViews('iso'), 2: () => setViews('top'), 3: () => setViews('front'), 4: () => setViews('side'),
+  if (e.target.closest?.('input, select, textarea') || e.altKey) return;
+  if ($('lb-pair').classList.contains('hidden')) return;
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod) {                                         // undo / redo of the turns of the active side
+    const act = k === 'z' ? (e.shiftKey ? redoTurn : undoTurn) : k === 'y' ? redoTurn : null;
+    if (act) { e.preventDefault(); act(); }
+    return;
+  }
+  if (k === 'escape' && turners[turnSide]?.armed) { e.preventDefault(); turners[turnSide].arm(false); renderTurnBar(); return; }
+  const turn = { t: 'x', y: 'y', r: 'z' }[k];
+  if (turn) { e.preventDefault(); turnAx(turn, e.shiftKey ? -1 : 1); return; }
+  const tool = { g: () => setRing(!lRing), l: layFace, i: () => setIssues(!lIssues) }[k];
+  if (tool) { e.preventDefault(); tool(); return; }
+  const pair = turnedSide() ? null : { a: () => labelPair('a'), arrowleft: () => labelPair('a'), b: () => labelPair('b'), arrowright: () => labelPair('b'),
+    e: () => labelPair('tie'), '=': () => labelPair('tie'), x: () => labelPair('both_bad') }[k];
+  const act = pair || { s: skip, 1: () => setViews('iso'), 2: () => setViews('top'), 3: () => setViews('front'), 4: () => setViews('side'),
     f: () => views && Object.values(views).forEach((v) => v.fit()) }[k];
-  if (act && !$('lb-pair').classList.contains('hidden')) { e.preventDefault(); act(); }
+  if (act) { e.preventDefault(); act(); }
 }
 
 /* ================================================================== b) print feedback */
@@ -520,7 +772,7 @@ async function renderModel() {
   body.innerHTML = `
     <div class="lstats">
       ${tile(s.jobs, 'jobs logged', 'packed builds and parts-only records')}
-      ${tile(lb.orient_pair || 0, 'orientation labels', `${s.pairs_decisive} A / B · ${s.pairs_other} equal or both bad`)}
+      ${tile(lb.orient_pair || 0, 'orientation labels', `${s.pairs_decisive} A / B · ${s.pairs_other} equal or both bad${s.orient_edits ? ` · ${s.orient_edits} shown by turning, ${s.pairs_orient_edit ?? 0} of them training pairs` : ''}`)}
       ${tile(s.prints, 'copies with print feedback', `${s.pairs_print} training pairs`)}
       ${tile(s.rated_builds, `rated build${s.rated_builds === 1 ? '' : 's'}`, `${s.min_builds} needed for build weights`)}
     </div>

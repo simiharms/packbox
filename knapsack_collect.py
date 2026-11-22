@@ -52,9 +52,11 @@ from pathlib import Path
 
 FORMAT = "knapsack-submission"   # manifest.json 'format' of a submission zip (knapsack_share)
 FORMAT_VERSION = 1
-LABEL_KINDS = ("orient_pair", "print", "build", "run_flag", "layout_edit")
+LABEL_KINDS = ("orient_pair", "print", "build", "run_flag", "layout_edit", "orient_edit")
 WINNERS = ("a", "b", "tie", "both_bad")
 EDIT_SOURCES = ("result", "training")
+ORIENT_WINNERS = ("to", "from", "tie")              # orient_edit: the turned orientation (to) or its start is better
+ORIENT_SOURCES = ("label", "training", "result")
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")          # job ids (file names inside a store, never paths)
 LABEL_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MESH_RE = re.compile(r"[0-9a-f]{16}")               # parts/<first 16 hex digits of the SHA-1 of the STL>.stl
@@ -291,7 +293,8 @@ def check_job(rec, file_id=None):
 
 
 def check_label(r):
-    """one label line of labels.jsonl (knapsack_learn: orient_pair, print, build, run_flag, layout_edit)"""
+    """one label line of labels.jsonl (knapsack_learn: orient_pair, print, build, run_flag, layout_edit,
+    orient_edit)"""
     _need(isinstance(r, dict), "label: object expected")
     _need(r.get("kind") in LABEL_KINDS, "label: unknown kind")
     _need(isinstance(r.get("id"), str) and LABEL_ID_RE.fullmatch(r["id"]), "label: bad id")
@@ -334,6 +337,18 @@ def check_label(r):
                                  and _opt(ob, "tiers", _tiers)), f"label: bad {side} objective")
         _need(isinstance(r.get("moves", []), list) and len(r.get("moves", [])) <= LIMITS["moves"], "label: bad moves")
         _need(_opt(r, "n_moves", _int), "label: bad move count")
+    elif k == "orient_edit":
+        _need(_str(r.get("part")) and r.get("winner") in ORIENT_WINNERS and r.get("source") in ORIENT_SOURCES
+              and (r.get("copy") is None or _int(r["copy"])), "label: bad orientation edit")
+        _need(isinstance(r.get("mesh"), str) and MESH_RE.fullmatch(r["mesh"]), "label: bad mesh")
+        _need(_mat3(r.get("R_from")) and _mat3(r.get("R_to")), "label: bad orientation")
+        _need(r.get("weights") is None or _ranged(r["weights"], ORIENT_TERMS, "weight"), "label: bad weights")
+        _need(all(isinstance(r.get(x), dict) and _ranged(r[x], ORIENT_TERMS + L1_TERMS, "term")
+                  for x in ("terms_from", "terms_to")), "label: bad terms")
+        _need(all(r.get(x) is None or (_num(r[x]) and RANGES["pen"][0] <= r[x] <= RANGES["pen"][1])
+                  for x in ("pen_from", "pen_to", "d")), "label: bad penalty")
+        _need(r.get("learnable") is None or isinstance(r["learnable"], bool), "label: bad learnable flag")
+        _need(_str(r.get("why"), 300, opt=True), "label: bad reason")
     return r
 
 
@@ -680,6 +695,16 @@ def _candidates_of(f):
         return {}
 
 
+def _parts_of(f):
+    """{part key: (mesh hash, the copy numbers)} of a stored job record"""
+    try:
+        rec = json.loads(f.read_text())
+        return {p["key"]: (p.get("mesh"), {c.get("copy") for c in p.get("copies") or [] if isinstance(c, dict)})
+                for p in rec.get("parts") or [] if isinstance(p, dict) and isinstance(p.get("key"), str)}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
 def merge_loaded(root, src, install=None, submission=False):
     """merge a checked source (load_source) into the store at root. Returns counts of new and duplicate records.
     submission (the server, and merge() for a source with a manifest): every record is recorded with the install id
@@ -724,7 +749,7 @@ def merge_loaded(root, src, install=None, submission=False):
             _write_atomic(f, json.dumps(rec, separators=(",", ":")).encode())
             rep["jobs_new"] += 1
         have = label_ids(root)
-        new, owner, cands = [], {}, {}
+        new, owner, cands, parts = [], {}, {}, {}
         for r in src["labels"]:
             if r["id"] in have:
                 rep["labels_dup"] += 1
@@ -747,6 +772,13 @@ def merge_loaded(root, src, install=None, submission=False):
                     cands[r["job"]] = _candidates_of(jf)
                 c = cands[r["job"]].get(r["part"]) or ()
                 if r["ia"] == r["ib"] or r["ia"] not in c or r["ib"] not in c:
+                    rep["labels_bad_part"] += 1
+                    continue
+            elif r["kind"] == "orient_edit":                 # a part of its job record, with the record's mesh and
+                if r["job"] not in parts:                    # (when it names one) one of its copies
+                    parts[r["job"]] = _parts_of(jf)
+                pm = parts[r["job"]].get(r["part"])
+                if pm is None or pm[0] != r.get("mesh") or (r.get("copy") is not None and r["copy"] not in pm[1]):
                     rep["labels_bad_part"] += 1
                     continue
             r = dict(r)
