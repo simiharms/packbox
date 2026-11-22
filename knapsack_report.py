@@ -2830,8 +2830,11 @@ def _copy_info(job, terms):
         t = q.template
         if job.is_cage(t):
             continue
-        lo, hi = np.asarray(q.lo, float), np.asarray(q.hi, float)
         R = np.asarray(q.R, float)
+        if getattr(q, "lo", None) is None or getattr(q, "hi", None) is None:   # bounds from the placement itself
+            V = np.asarray(t.mesh.vertices, float) @ R.T + np.asarray(q.t, float)
+            q.lo, q.hi = V.min(0), V.max(0)
+        lo, hi = np.asarray(q.lo, float), np.asarray(q.hi, float)
         try:
             lock = lock_of(q)
         except Exception:
