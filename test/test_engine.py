@@ -2,7 +2,10 @@
 padding, with the kernel and grid spectrum caches and the bucketed z length must give exactly the anchors of the
 padded correlation (knapsack 5) on random grids; scoring only the lowest free anchors of each column must give the
 same best anchors as scoring every one; the tracked build top of the counted grids (CountGrids) must equal the scan;
-and an evaluation budget must give the same layout for one and two worker processes.
+the refill of left-over copies must give the same layout when it skips the repeated searches; an evaluation budget
+must give the same layout for one and two worker processes; and in time mode a decode stops at its deadline, the
+optimizer's workers cannot hold it past its start-up time, the stage budgets shrink to what the run-time target leaves
+and cancel() still stops the job.
 
     python -m unittest discover -s test -p "test_engine.py"        (about a minute)
 """
@@ -243,6 +246,43 @@ class TrackedTopTest(unittest.TestCase):
         self.assertEqual(int(np.abs(g.raw).sum()), 0)
 
 
+class RefillTest(unittest.TestCase):
+    def test_skip_gives_the_same_refill(self):
+        """FloorCompactor.refill skips a copy whose part found no place while nothing was placed since: the same
+        layout as searching every copy, with fewer searches"""
+        R = REPO / "test" / "rules"
+        s = pc.Settings.from_dict(dict(box=(160.0, 160.0, 80.0), learn_log=False, use_learned="off", seed=0, workers=1,
+                                       orient_level="fast"))
+        tpl = pc.load_file(R / "block_60.stl", 7, "solid", {}, None) + pc.load_file(R / "bracket_holes.stl", 3, "solid", {}, None)
+        pk = pc.Packer(s, log=None)
+        for t in tpl:
+            pk.prepare(t)
+        ctx, _ = pc.scarcity(tpl, s)
+        pk.ctx = ctx
+        placed, unplaced = pk.run(tpl, pc.make_orders(tpl, s, 1)[0], seed=0)
+        self.assertGreaterEqual(sum(1 for t, _ in unplaced if t is tpl[0]), 2)
+        out, calls = [], []
+        place0 = pc.FloorCompactor._place
+        try:
+            def place(self_, *a, **k):
+                calls[-1] += 1
+                return place0(self_, *a, **k)
+            pc.FloorCompactor._place = place
+            for skip in (False, True):
+                pc.REFILL_SKIP = skip
+                calls.append(0)
+                fc = pc.FloorCompactor(pk, tpl, list(placed), list(unplaced), lambda m: None, None, lambda: False,
+                                       seed=0, ctx=ctx)
+                fc.refill()
+                out.append(([(p.name, np.asarray(p.R).tobytes(), np.asarray(p.t).tobytes()) for p in fc.placed],
+                            sorted(f"{t.name}_{c}" for t, c in fc.unplaced)))
+        finally:
+            pc.FloorCompactor._place = place0
+            pc.REFILL_SKIP = True
+        self.assertEqual(out[0], out[1])
+        self.assertLess(calls[1], calls[0])
+
+
 class DeterminismTest(unittest.TestCase):
     def test_workers_one_and_two(self):
         """an evaluation budget gives the same layout in one process and in two (ENGINE-6), with the spectrum caches"""
@@ -262,6 +302,134 @@ class DeterminismTest(unittest.TestCase):
         self.assertGreater(len(res[0][0]), 0)
         self.assertEqual(res[0], res[1])
 
+
+class BudgetTest(unittest.TestCase):
+    """time mode: a decode stops at its deadline (OutOfTime), the optimizer keeps the best layout it has when its
+    finish runs out of time, the stage budgets shrink to what the run-time target leaves, and cancel() still stops
+    everything"""
+
+    def out(self, name):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return str(Path(tmp.name) / name)
+
+    def job(self, **kw):
+        R = REPO / "test" / "rules"
+        tpl = pc.load_file(R / "bracket_holes.stl", 3, "solid", {}, None) + pc.load_file(R / "block_60.stl", 2, "solid", {}, None)
+        s = pc.Settings.from_dict(dict(dict(box=(200.0, 160.0, 150.0), learn_log=False, use_learned="off", seed=0, workers=1,
+                                            attempts=2, orient_level="fast", optimizer_time=3.0, compact=False,
+                                            cross_section=False), **kw))
+        return tpl, s
+
+    def test_deadline_stops_a_decode(self):
+        tpl, s = self.job()
+        pk = pc.Packer(s, log=None)
+        for t in tpl:
+            pk.prepare(t)
+        order = [0, 0, 0, 1, 1]
+        with self.assertRaises(pc.OutOfTime):
+            pk.run(tpl, order, deadline=pc.time.time() - 1.0)
+        placed, unplaced = pk.run(tpl, order, deadline=pc.time.time() + 600.0)
+        self.assertEqual(len(placed) + len(unplaced), 5)
+        pk.cancel = lambda: True
+        with self.assertRaises(pc.Cancelled):                    # cancel comes first, with or without a deadline
+            pk.run(tpl, order, deadline=pc.time.time() - 1.0)
+
+    def test_finish_out_of_time_keeps_the_best_layout(self):
+        """every full-resolution decode of the finish runs past its deadline: optimize() keeps the layout it started
+        from and names the candidate that stopped; the first candidate's deadline is the budget + the reserve"""
+        import knapsack_optimizer as po
+        tpl, s = self.job(attempts=4)
+        pk = pc.Packer(s, log=None)
+        for t in tpl:
+            pk.prepare(t)
+        ctx, _ = pc.scarcity(tpl, s)
+        pk.ctx = ctx
+        order = pc.make_orders(tpl, s, 1)[0]
+        placed, unplaced = pk.run(tpl, order, seed=0)
+        run0, seen = pk.run, []
+
+        def slow(*a, **k):                                     # the finish's decodes (the chains decode in a Host)
+            if k.get("deadline") is not None:
+                seen.append(k["deadline"])
+                raise pc.OutOfTime()
+            return run0(*a, **k)
+        pk.run = slow
+        t_a = pc.time.time()
+        pl, un, info = po.optimize(pk, tpl, ctx, order, placed, unplaced, 60.0, log=None, workers=1, max_rounds=2)
+        t_b = pc.time.time()
+        self.assertEqual(len(seen), 1)                          # candidate 1 stopped, the others skipped
+        self.assertGreaterEqual(seen[0], t_a + 60.0 + 12.0)     # reserve 0.2 x budget without t_full
+        self.assertLessEqual(seen[0], t_b + 60.0 + 12.0)
+        self.assertIs(pl, placed)
+        self.assertFalse(info["improved"])
+        self.assertEqual(info["finish_stopped"], "candidate 1 (budget)")
+        self.assertEqual(info["J_optimizer"], info["J_greedy"])
+        # an evaluation budget never stops a decode (reproducible): no deadline at all
+        seen.clear()
+        po.optimize(pk, tpl, ctx, order, placed, unplaced, 60.0, log=None, workers=1, evals=8)
+        self.assertEqual(seen, [])
+
+    def test_workers_late_for_the_start_up(self):
+        """worker processes that cannot be ready by the end of the search time (their payload goes through the pipe,
+        start() does not wait for them): the optimizer ends at once with the layout it started from, no child left"""
+        import multiprocessing as mp
+        import knapsack_optimizer as po
+        tpl, s = self.job(attempts=2, workers=2)
+        pk = pc.Packer(s, log=None)
+        for t in tpl:
+            pk.prepare(t)
+        ctx, _ = pc.scarcity(tpl, s)
+        pk.ctx = ctx
+        order = pc.make_orders(tpl, s, 1)[0]
+        placed, unplaced = pk.run(tpl, order, seed=0)
+        t_a = pc.time.time()
+        pl, un, info = po.optimize(pk, tpl, ctx, order, placed, unplaced, 0.05, log=None, workers=2)
+        self.assertLess(pc.time.time() - t_a, 8.0)
+        self.assertEqual(info["processes"], 2)
+        self.assertEqual(info["evaluations"], 0)
+        self.assertIs(pl, placed)
+        self.assertEqual(mp.active_children(), [])
+
+    def test_stage_budgets_fit_the_run_time_target(self):
+        """time mode: with the run-time target already used up every stage gets a quarter of its automatic budget
+        (the first optimizer search, compaction, cross-section); an explicit time budget is not cut"""
+        import re
+        tpl, s = self.job(optimizer_time=0.0, compact=True, cross_section=True, run_time="quick")
+        logs = []
+        tgt = pc.RUN_TARGET
+        pc.RUN_TARGET = dict(quick=1.0, normal=1.0)
+        try:
+            summ, placed, unplaced = pc.pack(tpl, s, self.out("t"), "tessellated", False, log=logs.append, formats=())
+        finally:
+            pc.RUN_TARGET = tgt
+        self.assertEqual(summ["placed"], 5)
+        opt = summ["optimizer"]
+        self.assertAlmostEqual(opt["budget_s"], 5.0, places=1)        # 0.25 x clip(t, 20, 180)
+        comp = [float(m) for l in logs for m in re.findall(r"compaction \(large neighbourhood search, budget ([0-9.]+) s", l)]
+        cs = [float(m) for l in logs for m in re.findall(r"cross-section optimizer \(budget ([0-9.]+) s", l)]
+        self.assertEqual(comp, [round(0.25 * 10.0)])                  # 0.25 x clip(0.3 t, 10, 60), printed as %.0f
+        self.assertEqual(cs, [round(0.25 * 15.0)])                    # 0.25 x clip(0.5 t, 15, 120)
+        self.assertLessEqual(summ["compaction"]["runtime_s"], 2.5 + 5.0)
+        # an explicit optimizer budget is the user's: not cut
+        tpl, s = self.job(optimizer_time=6.0, run_time="quick")
+        pc.RUN_TARGET = dict(quick=1.0, normal=1.0)
+        try:
+            summ, _, _ = pc.pack(tpl, s, self.out("u"), "tessellated", False, log=lambda m: None, formats=())
+        finally:
+            pc.RUN_TARGET = tgt
+        self.assertAlmostEqual(summ["optimizer"]["budget_s"], 6.0, places=1)
+
+    def test_cancel_stops_pack(self):
+        tpl, s = self.job()
+        n = dict(k=0)
+
+        def cancel():
+            n["k"] += 1
+            return n["k"] > 40
+        with self.assertRaises(pc.Cancelled):
+            pc.pack(tpl, s, self.out("c"), "tessellated", False, log=lambda m: None, formats=(),
+                    cancel=cancel)
 
 
 if __name__ == "__main__":

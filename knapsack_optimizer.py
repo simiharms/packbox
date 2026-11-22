@@ -30,7 +30,7 @@ how many rounds run; info['evaluations'] of such a run replays it as an evaluati
 """
 from __future__ import annotations
 
-import math, os, random, time
+import math, os, random, threading, time
 
 import numpy as np
 
@@ -369,6 +369,8 @@ class Host:
 
 def _worker_main(conn, payload, chain_ids):
     try:
+        if payload is None:                                  # sent through the pipe (optimize: start() stays short)
+            payload = conn.recv()[1]
         host = Host(payload, chain_ids)
         conn.send(("ready", host.first_report()))
         while True:
@@ -385,6 +387,14 @@ def _worker_main(conn, payload, chain_ids):
             conn.send(("error", f"{type(ex).__name__}: {ex}\n{traceback.format_exc()}"))
         except Exception:
             pass
+
+
+def _send_quiet(conn, msg):
+    """send from a helper thread: a child that never reads (killed at its deadline) only ends the thread"""
+    try:
+        conn.send(msg)
+    except (EOFError, OSError):
+        pass
 
 
 def _coarse_payload(pk, templates, ctx, inits, seed, fft_workers):
@@ -461,7 +471,10 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     """Parallel tempering from the greedy layout (placed, unplaced; decoded from order0). Returns (placed, unplaced,
     info) at full resolution - the greedy layout itself if nothing better was found.
     budget   s for the whole stage; the search stops early enough to leave t_full (the expected time of one
-             full-resolution decode, default 0.2 x budget, at most half the budget) for the finish
+             full-resolution decode, default 0.2 x budget, at most half the budget) for the finish. In time mode a
+             worker round still running at the end of the budget stops the search, and a decode of the finish stops
+             there (pc.OutOfTime; the first candidate gets the reserve once more): the best layout so far is kept,
+             info['finish_stopped'] names the candidate
     init     (seq, genes, strategy, policy): the solution that placed / unplaced were decoded from, instead of the
              greedy run - chain 0 starts from it (knapsack_core.pack: a relaxed step continues from the previous
              search's best). info['best_solution'] is the solution of the returned layout, its genes as rotation
@@ -510,6 +523,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         + (f"{evals} evaluations (time cap {t_cap:.0f} s)" if evals else f"budget {budget:.0f} s (search {t_search:.0f} s)")
         + f", {steps} moves per chain and round, coarse voxel {2 * pk.pitch:.2f} mm, seed {seed}")
     procs, conns, host = [], [], None
+    ready = set()                                       # workers that have their payload (sent their first report)
     owner = {c: c % nproc for c in range(C)}
     dead = set()                                        # workers that failed: their chains are dropped
     last = {}                                           # the latest report of every chain
@@ -551,7 +565,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 fail(w, "process died")
                 return None
             if deadline is not None and time.time() > deadline:
-                fail(w, f"not ready after {deadline - t0:.0f} s")
+                fail(w, f"no answer after {deadline - t0:.0f} s")
                 procs[w].terminate()
                 return None
         try:
@@ -574,11 +588,20 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             mctx = mp.get_context("spawn")
             for w in range(nproc):
                 a, b = mctx.Pipe()
-                pr = mctx.Process(target=_worker_main, args=(b, payload, [c for c in range(C) if owner[c] == w]), daemon=True)
+                # the payload (MBs) goes through the pipe: as a process argument start() writes it to the child and
+                # blocks until the child has imported its main module - the children would start one after another,
+                # and a slow start-up (a loaded machine, a main module without its __main__ guard that re-runs a
+                # whole job) would hold the optimizer far past its budget, before any deadline is checked
+                pr = mctx.Process(target=_worker_main, args=(b, None, [c for c in range(C) if owner[c] == w]), daemon=True)
                 pr.start(); procs.append(pr); conns.append(a)
+            for cn in conns:
+                threading.Thread(target=_send_quiet, args=(cn, ("payload", payload)), daemon=True).start()
             reports = {}
             for w in range(nproc):                       # start-up: bounded by the search time (cap in evaluation mode)
-                reports.update(receive(w, t0 + (t_cap if evals else t_search)) or {})
+                got = receive(w, t0 + (t_cap if evals else t_search))
+                if got is not None:
+                    ready.add(w)
+                reports.update(got or {})
         else:
             host = Host(payload, list(range(C)), cancel=cancel)
             reports = host.first_report()
@@ -634,10 +657,13 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                         except (BrokenPipeError, OSError) as ex:
                             fail(w, type(ex).__name__)
                 reports = {}
-                for w in range(nproc):
+                for w in range(nproc):                   # time mode: a round that runs past the budget ends the search
                     if w not in dead:
-                        reports.update(receive(w) or {})
+                        reports.update(receive(w, None if evals else t0 + budget) or {})
                 if not reports:
+                    if not evals and time.time() > t0 + budget:
+                        info["stopped_by"] = "time"
+                        break
                     raise RuntimeError("every optimizer worker failed")
             else:
                 reports = host.run(temps, n_steps)
@@ -673,7 +699,10 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         info["stopped_by"] = "error"
         log(f"  optimizer: search stopped by an error ({info['error']}) - finishing with the best layouts found so far")
     finally:
-        for cn in conns:
+        for w, cn in enumerate(conns):
+            if w not in ready:                          # its payload may still be on the way: no message after it
+                procs[w].terminate()
+                continue
             try:
                 cn.send(("stop",))
             except Exception:
@@ -712,7 +741,18 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         td = time.time()
         sol = Solution(b[1], b[2], b[3], b[7])
         order, forced, policy = sol.order(prob)
-        pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat], policy=policy)
+        try:
+            # time mode: the decode itself ends with the budget - the first candidate, the search's result, with its
+            # reserve once more (a decode that leaves many copies out searches every orientation, the cavities and the
+            # relaxed fallback for each of them: many times the expected decode)
+            pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat], policy=policy,
+                            deadline=None if evals else t0 + budget + (reserve if k == 0 else 0.0))
+        except pc.OutOfTime:
+            info["finish_stopped"] = f"candidate {k + 1} (budget)"
+            log(f"    candidate {k + 1}: stopped at the end of the budget after {time.time() - td:.1f} s - "
+                f"candidates {k + 1}-{len(cands)} skipped")
+            t_dec_max = max(t_dec_max or 0.0, time.time() - td)
+            break
         J = objective(pl, un, ctx)[0]
         t_dec = time.time() - td
         t_dec_max = max(t_dec_max or 0.0, t_dec)

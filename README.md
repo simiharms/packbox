@@ -495,7 +495,13 @@ With the default run time Normal the automatic budgets give the optimizer twice 
 to 60-240 s, and the compaction half of it (20-90 s); Quick gives 1x (20-180 s, v3's budget) and 0.3x (10-60 s).
 Relaxed orientation searches run only while the job stays below ~300 s (Normal) or ~150 s (Quick); each gets at least
 0.4x the optimizer budget, and with the automatic budgets (no `--optimizer-time`) together they use the time up to
-that target less the later stages' budgets, so a job with copies left over takes about 5 minutes (2.5 in Quick). For
+that target less the later stages' budgets, so a job with copies left over takes about 5 minutes (2.5 in Quick).
+A stage also stops at the end of its budget inside a full-resolution decode, where the time goes when many copies find
+no place (each of them searches every orientation): the optimizer's finish (its first candidate gets the decode
+reserve once more), a relaxed step's start and the refill of left-over copies; the best layout found so far is kept
+(fitting first). With the automatic budgets the optimizer, compaction, leftover refill and cross-section pass of a big
+job share what the run-time target leaves after the greedy run (each at least a quarter of its own budget). With an
+evaluation budget (`--optimizer-evals`) none of these cuts applies, so the optimizer's result stays reproducible. For
 crowded or awkward builds give the optimizer more time (`--optimizer-time 120`, or the Run step in the app). Analysis
 takes 0.2-3 s per part type (a solid 60 mm block is the slowest case, because of the wall-thickness measurement).
 

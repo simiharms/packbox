@@ -357,6 +357,7 @@ ZBUCKET = 1.2                       # FreeSpace: z FFT lengths rounded up to ste
 KSPEC_MB = 512                      # Packer.kspec: memory bound of the kernel spectrum cache (complex64, ~10 MB each)
 MONO_ANCHORS = True                 # Packer.run: score only the lowest free anchors per column where that is exact
 GSPEC_N = 6                         # grid spectra kept per grid owner (FloorCompactor: an undone move restores a grid)
+REFILL_SKIP = True                  # FloorCompactor.refill: no second search for a part while nothing was placed (exact)
 
 
 def _zfast_table():
@@ -572,6 +573,10 @@ def dist(a, b):
 
 class Cancelled(Exception):
     pass
+
+
+class OutOfTime(Exception):
+    """a decode ran past its deadline (Packer.run deadline): the caller keeps the best layout it has (time mode)"""
 
 
 # =========================================================================== P-NEST: cavities and detangling
@@ -1979,7 +1984,7 @@ class Packer:
 
     # ---- main loop
     def run(self, templates, order, seed=0, max_verify=300, topk=12, forced=None, state=None, snapshots=None,
-            exact=True, strategy=None, policy=None, on_place=None):
+            exact=True, strategy=None, policy=None, on_place=None, deadline=None):
         """Greedy placement of the copies in `order` (template indices), floor first; returns (placed, unplaced).
         The global optimizer uses it as its decoder:
           forced     orientation index per position (an optimizer gene) instead of the search over all candidates;
@@ -1991,7 +1996,10 @@ class Packer:
                      of the seed's (strategy_fields; room scales the look-ahead of grouped copies, ROOM_W; 1 without a
                      strategy)
           policy     index into PLACE_POLICIES per position (an optimizer gene); None = the full pull, no anchor
-          on_place   callback(placement) after each placed copy (live frames)"""
+          on_place   callback(placement) after each placed copy (live frames)
+          deadline   time.time() after which the run stops with OutOfTime (checked per copy, orientation and
+                     verified position: a full-resolution decode can take far longer than the greedy run when many
+                     copies find no place); None = no limit"""
         s, N, q, ctx = self.s, self.N, self.q, self.ctx
         rnd = random.Random(seed)
         if strategy is None:
@@ -2056,9 +2064,14 @@ class Packer:
         # spectra of occ / raw (and of the coarse grid) while no copy is stamped: a copy that found no place, the
         # relaxed fallback or a larger kernel correlate the same grids again (grid version = copies placed)
         gsp = SpectrumCache(n=4)
-        for n in range(st.n, len(order)):
+
+        def tick():
             if self.cancel():
                 raise Cancelled()
+            if deadline is not None and time.time() > deadline:
+                raise OutOfTime()
+        for n in range(st.n, len(order)):
+            tick()
             ti = order[n]
             t = templates[ti]
             copies[ti] = copies.get(ti, 0) + 1
@@ -2302,10 +2315,11 @@ class Packer:
                     return
             while True:                                      # over todo, which the relaxed fallback may extend
                 oi += 1
-                if self.cancel():
-                    raise Cancelled()
+                tick()
                 lb_next = todo[oi][0] if oi < len(todo) else float("inf")
                 while heap and heap[0][0] <= lb_next and verified < max_verify:
+                    if deadline is not None:
+                        tick()
                     sc_, i, abc = heapq.heappop(heap)
                     if i in bans and banned(i, abc):
                         more(i)
@@ -3599,12 +3613,19 @@ class FloorCompactor(CountGrids):
             self._restore(self.placed[j], saved[j]); self.stamp(self.placed[j], +1)
         return saved, ok
 
-    def refill(self):
-        """try the parts that did not fit again"""
+    def refill(self, deadline=None):
+        """try the parts that did not fit again (until the deadline, time.time(): each copy that finds no place has
+        searched all its orientations, seconds on a big job). A copy whose part had a copy find no place since the
+        last one placed is skipped: the same grids, orientations and scores give the same search (exact)"""
         added = 0
+        failed = {}                                          # part -> copies added when one of its copies found none
         for t, c in list(self.unplaced):
             if self.cancel():
                 raise Cancelled()
+            if deadline is not None and time.time() > deadline:
+                break
+            if REFILL_SKIP and failed.get(id(t)) == added:
+                continue
             self.pk.prepare(t)
             g = self.pk.part_gap(t); r = self.pk.dil_of(g)
             ois = self._insert_orients(t)
@@ -3621,6 +3642,7 @@ class FloorCompactor(CountGrids):
                     res = self._place(t, tier, r, g, self.placed, self._score_insert(t, self.height() / self.pk.pitch))
                     searched |= set(tier)
             if res is None:
+                failed[id(t)] = added
                 continue
             (R, tr, d, obj, vlo, vhi, K), i, abc = res
             pl = Placement(t, c, R, tr, d, obj, i, vlo, vhi, g, tuple(abc), r)
@@ -3631,13 +3653,15 @@ class FloorCompactor(CountGrids):
             self.log(f"    compaction: {pl.name} now fits (bottom {vlo[2]:.1f} mm)")
         return added
 
-    def run(self, budget):
+    def run(self, budget, refill_budget=True):
+        """the search for budget s; refill_budget: the refills of left-over copies end with it too"""
         t0 = time.time()
         J0, H0, n0 = self.J(), self.height(), len(self.placed)
+        rdl = t0 + budget if refill_budget else None
         moves = dict(drop=0, shake=0, rr=0, refill=0)
         tried = fails = 0
         if self.unplaced:
-            moves["refill"] += self.refill()
+            moves["refill"] += self.refill(rdl)
         movable = lambda q: not q.template.rules.get("critical")
         limit = max(8, 2 * len(self.placed))
         while self.placed and time.time() - t0 < budget and fails < limit:
@@ -3664,7 +3688,7 @@ class FloorCompactor(CountGrids):
                     self.log(f"    compaction: ruin & recreate around {self.placed[k].name:20s}  {len(saved)} parts"
                              f"   build height {H:.1f} -> {self.height():.1f} mm")
                     if self.unplaced:
-                        moves["refill"] += self.refill()
+                        moves["refill"] += self.refill(rdl)
                     if self.on_move is not None:
                         self.on_move(self.placed)
                 else:
@@ -3696,7 +3720,7 @@ class FloorCompactor(CountGrids):
                 self.log(f"    compaction: {kind:5s} {self.placed[k].name:28s} -> bottom {self.placed[k].lo[2]:6.1f} mm"
                          f"   build height {H:.1f} -> {self.height():.1f} mm")
                 if self.unplaced:
-                    moves["refill"] += self.refill()
+                    moves["refill"] += self.refill(rdl)
                 if self.on_move is not None:
                     self.on_move(self.placed)
             else:
@@ -4852,6 +4876,21 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             f"gap {pk.part_gap(t):g} mm  {part_grouping(t, settings)}")
     t0 = time.time()
     fr = FrameEmitter(frames, log) if frames else None
+    timed = settings.optimizer_time <= 0 and not settings.optimizer_evals     # auto budgets, time mode
+
+    def tail_s(t):
+        """time mode: what the stages after the searches get (compaction, cross-section, level merge) + RUN_SLACK"""
+        tl = auto_budget("compaction", t, settings) + float(np.clip(0.5 * t, 15, 120)) + RUN_SLACK
+        if any(ctx.part(u)["grouped"] for u in work):
+            tl += float(np.clip(0.5 * t, 3.0, 15.0))
+        return tl
+
+    def fit_target(b, after):
+        """time mode: a stage's automatic budget b within what the run-time target leaves it (after: the budgets of
+        the stages that follow it), at least a quarter of b - a big job ends near RUN_TARGET instead of far past it"""
+        if not timed:
+            return b
+        return float(min(b, max(0.25 * b, t0 + RUN_TARGET[settings.run_time] - after - time.time())))
     # ---- small parts into a printed cage (they must not get lost in the powder)
     work, cage = list(templates), None
     if settings.cage_small:
@@ -4941,13 +4980,15 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                 progress(dict(stage="placing", index=0, total=len(orders[0]), done=0, total_all=len(orders[0]),
                               estimate_s=pk.estimate_s, part=""))
             pk.total_all = len(orders[0])
+            # a relaxed step in time mode decodes by its deadline (OutOfTime: the step is given up, the layout kept)
             if init is not None:
                 import knapsack_optimizer as po
                 o0, forced0, st0, pol0 = init[:4]
                 results = [pk.run(work, o0, forced=forced0, exact=True, strategy=po.STRATEGIES[st0], policy=pol0,
-                                  on_place=on_place if fr else None)]
+                                  on_place=on_place if fr else None, deadline=deadline)]
             else:
-                results = [pk.run(work, orders[0], seed=0, on_place=on_place if fr else None)]
+                results = [pk.run(work, orders[0], seed=0, on_place=on_place if fr else None,
+                                  deadline=deadline if tag else None)]
         else:
             results = run_attempts(pk, work, settings, orders, log, progress, cancel)
         pk.timing["placement_wall"] = time.time() - t_run
@@ -4976,6 +5017,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             if deadline is not None:                              # time mode: what the run-time target leaves
                 left_s = deadline - time.time()
                 budget = max(10.0, min(left_s, max(budget, left_s / share)))
+            elif init is None and not tag:                        # the first search: the later stages keep theirs
+                budget = fit_target(budget, tail_s(t_pack))
             # the finish: a full-resolution decode with forced orientations - about the greedy run without its
             # orientation ranking; a relaxed step measured one (its decode above, and the previous search's longest)
             t_full = max(t_pack, init[5] or 0.0) if init is not None else max(0.0, t_pack - pk.timing.get("coarse", 0.0))
@@ -5041,11 +5084,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         # run-time target: the later stages keep their budgets (compaction, cross-section, level merge: tail); the
         # step's start is one full-resolution decode (the previous search's longest), a relaxed greedy run instead
         # takes up to ~2.5x the first one
-        tail = auto_budget("compaction", t_pack, settings) + float(np.clip(0.5 * t_pack, 15, 120)) + RUN_SLACK
-        if any(ctx.part(t)["grouped"] for t in work):           # + the level merge (merge_levels)
-            tail += float(np.clip(0.5 * t_pack, 3.0, 15.0))
+        tail = tail_s(t_pack)
         left = RUN_TARGET[settings.run_time] - (time.time() - t0) - tail
-        timed = settings.optimizer_time <= 0 and not settings.optimizer_evals     # auto budget, time mode
         bs = (opt_res or {}).get("best_solution")
         if timed and left < ((bs.get("t_decode") or t_full0) if bs else 2.5 * t_pack) + 10:
             log(f"  {len(unplaced)} copies did not fit - no time left for a relaxed search (run time {settings.run_time})")
@@ -5067,8 +5107,21 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
                          parts=[t.name for t in tight])
         init = map_solution(bs) if bs else None
         seed = settings.seed + 1000 * (step + 1)
-        res_b = search(0.4, f" (relaxed {delta:g})", init=init, t_ref=t_pack if init is not None else None, seed=seed,
-                       deadline=t0 + RUN_TARGET[settings.run_time] - tail if timed else None, share=len(RELAX_STEPS) - step)
+        try:
+            res_b = search(0.4, f" (relaxed {delta:g})", init=init, t_ref=t_pack if init is not None else None, seed=seed,
+                           deadline=t0 + RUN_TARGET[settings.run_time] - tail if timed else None,
+                           share=len(RELAX_STEPS) - step)
+        except OutOfTime:
+            relax_now.clear()
+            for t in tight:
+                orient_state(t, prev[id(t)])
+            relax_steps.append(dict(step=step + 1, delta=delta, parts=[t.name for t in tight], kept=False,
+                                    start="previous best" if init is not None else "greedy", seed=None,
+                                    unplaced_before=len(unplaced), unplaced_after=len(unplaced), relaxed_copies={},
+                                    stopped_by="time"))
+            log(f"  relaxed search {step + 1}: its decode did not end by the run-time target ({settings.run_time}) - "
+                f"layout kept")
+            break
         relax_now.clear()
         J_b = objective(res_b[0], res_b[1], ctx)[0]
         n_un = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
@@ -5095,11 +5148,13 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     comp_res = None
     if settings.compact and placed and (len(placed) > 1 or unplaced):
         tcm = time.time()
-        budget = settings.compact_time if settings.compact_time and settings.compact_time > 0 else auto_budget("compaction", t_pack, settings)
+        budget = settings.compact_time if settings.compact_time and settings.compact_time > 0 else \
+            fit_target(auto_budget("compaction", t_pack, settings), tail_s(t_pack) - auto_budget("compaction", t_pack, settings))
         log(f"  compaction (large neighbourhood search, budget {budget:.0f} s) ...")
         on_move = (lambda pl: fr.layout("compaction", pl, best_info(pl, fc.unplaced, ctx))) if fr else None
         fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel, seed=settings.seed, ctx=ctx, on_move=on_move)
-        comp_res = fc.run(budget)
+        # the refill of left-over copies ends with the budget too, except with an evaluation budget (reproducible)
+        comp_res = fc.run(budget, refill_budget=not settings.optimizer_evals)
         placed, unplaced = fc.placed, fc.unplaced
         log(f"  compaction: build height {comp_res['height_before_mm']:.1f} -> {comp_res['height_after_mm']:.1f} mm, "
             f"{comp_res['placed_before']} -> {comp_res['placed_after']} placed, J {comp_res['score_before']} -> {comp_res['score_after']}, "
@@ -5141,7 +5196,13 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
             fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel, seed=settings.seed, ctx=ctx)
             fc.extra = {k: v[1] for k, v in extra.items()}
             n0 = len(fc.placed)
-            fc.refill()
+            # one compaction budget at most (each copy that finds no place searches every orientation), except with an
+            # evaluation budget (reproducible)
+            b_l = settings.compact_time if settings.compact_time and settings.compact_time > 0 else \
+                fit_target(auto_budget("compaction", t_pack, settings), float(np.clip(0.5 * t_pack, 15, 120)) + RUN_SLACK)
+            tl = time.time()
+            fc.refill(None if settings.optimizer_evals else tl + b_l)
+            pk.timing["leftover"] = time.time() - tl
             if len(fc.placed) > n0:
                 placed, unplaced = fc.placed, fc.unplaced
                 log(f"  leftover copies: {len(placed) - n0} more placed in a rejected orientation")
@@ -5156,7 +5217,8 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         cs = dict(enabled=bool(settings.cross_section), dz_mm=CS_DZ, before=None, metrics_before=None)
         t_cs = time.time()
         if settings.cross_section:
-            budget = settings.cs_time if settings.cs_time and settings.cs_time > 0 else float(np.clip(0.5 * t_pack, 15, 120))
+            budget = settings.cs_time if settings.cs_time and settings.cs_time > 0 else \
+                fit_target(float(np.clip(0.5 * t_pack, 15, 120)), RUN_SLACK)
             log(f"  cross-section optimizer (budget {budget:.0f} s, height limit {opt.Hlim:.1f} mm) ...")
             on_move = (lambda pl: fr.layout("cross-section", pl, best_info(pl, unplaced, ctx))) if fr else None
             res = opt.run(budget, on_move=on_move)
@@ -5344,7 +5406,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     files = write_outputs(placed, unplaced, out_templates, settings, out, summary, mesh_in_step, preview, log, formats)
     summary["files"] = files
     pk.timing["outputs"] = time.time() - t_out
-    pk.timing.update(kspec_hits=pk.kspec.hits, kspec_misses=pk.kspec.misses)     # kernel spectra (main process)
+    pk.timing.update(kspec_hit_n=pk.kspec.hits, kspec_miss_n=pk.kspec.misses)    # kernel spectra (main process)
     tm = {k: (round(v, 1) if isinstance(v, float) else v) for k, v in pk.timing.items()}
     summary["timing"] = tm
     if files.get("json"):                                 # add the timing to the written report
