@@ -356,9 +356,10 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 5. **Global optimizer** (`knapsack_optimizer.py`). Parallel tempering: several chains change the order of the copies,
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
    gene (floor weight, corner bias, thermal strength, room look-ahead), decode each candidate with the greedy
-   placer on a coarse grid, accept fitting first - never a move that leaves more copies out, always one that places
-   more - and otherwise by the build score J at their temperature (set from the soft block of the greedy layout:
-   even the hottest chain takes a move that costs a requirement unit with a probability below 1e-11), and exchange
+   placer on a coarse grid (2x the voxel, at v5's spacing: what the exact packer keeps in a full box), accept
+   fitting first - never a move that leaves more copies out, always one that places more - and otherwise by the
+   build score J at their temperature (set from the soft block of the greedy layout: even the hottest chain takes
+   a move that costs a requirement unit with a probability below 1e-11), and exchange
    states between rounds. The room gene switches the look-ahead of grouped copies off for some decodes:
    where it costs a copy in a full box, a decode without it that fits every part wins. The best layouts are decoded
    again at full resolution with the exact check - the best 8, shared between the worker processes and the main
@@ -446,6 +447,17 @@ testbench contains trap jobs built so that greedy placement fails: two critical 
 12 of 12). Time-budget runs end on the wall clock; `--optimizer-evals` makes a run reproducible.
 
 ### Performance
+
+**v6 engine** (2026-11-22, shared 4-core machine). Five jobs in the 380 × 284 × 380 box - the example parts (16
+copies; 40 with brackets and clamp rings) and the `test/rules` parts (70 small ones, 36 long ones, 110 for an
+over-full box) - with 300 optimizer evaluations (reproducible), seeds 0 / 1 / 2, 2 workers, v5.0 -> v6: 646 -> 680 of
+816 copies placed, mean build height 295.8 -> 278.9 mm, mean density 9.74 -> 10.87 % (16-part example job: 14.7 ->
+15.0 placed, 360.8 -> 315.7 mm; 70 small parts: 265.0 -> 240.7 mm; the 40-part job: 31.3 -> 33.7 placed); nearest
+gaps 5.1-5.9 mm for the 5 mm gap (v5.0: 5.7-9.5 mm); v6's speed-ups alone give v5.0's layouts with this budget. Run
+time Quick, seed 0, back to back against the speed-ups alone: example job 363.3 -> 335.6 mm and 70 small parts 260.9
+-> 238.1 mm at the same copies placed, 3-12 % longer runs (the 40-part job stays at the 150 s target). Testbench
+`--profile quick --random 4 --api`: 3606 checks, 0 FAIL, 0 ERROR; on its 25 single, holistic and trap jobs the mean
+height 92.8 -> 90.8 mm, density 7.87 -> 8.07 %, no job places fewer copies.
 
 Measured for v5.0 (branch v5: the integrated packages with the fixes of the three reviews) on a shared 4-core
 machine, 2026-10-19, one worker, so the times are upper bounds:
