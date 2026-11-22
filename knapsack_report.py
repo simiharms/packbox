@@ -3090,6 +3090,12 @@ def _copies_text(nums, all_n):
     return ", ".join(out) if out else "-"
 
 
+def _kv_h(ty, w, items, size, key_w):
+    """the height (mm) of kv_list(page, x, y, w, items, size, key_w)"""
+    lh = size * PT * 1.38
+    return sum(max(1, len(ty.wrap(str(v), w - key_w, size))) * lh + 1.6 for _, v in items)
+
+
 def _legend_h(doc, s, size, gap=2.5):
     """the height (mm) of a paragraph across the content width (_Page.intro)"""
     return size * PT + len(doc.ty.wrap(s, CW, size)) * size * PT * 1.38 + gap
@@ -3381,9 +3387,6 @@ def _section_position(doc, job, e, views):
 def _section_settings(doc, job, e):
     t, cps, ci = e["t"], e["cps"], e["ci"]
     r = getattr(t, "rules", None) or {}
-    doc.need(60)
-    p = doc.cur
-    p.h2("Settings used", "the build's settings that matter for this part, and the part's own effective values")
     prof = str(job.cfg.get("print_profile", "balanced")).lower()
     up, dn = _lims(job)
     adv = job.s.get("advice") if isinstance(job.s.get("advice"), list) else []
@@ -3431,6 +3434,10 @@ def _section_settings(doc, job, e):
              ("Load axis", _vec(r["load_axis"]) + " (in the XY plane, U-LOAD)" if r.get("load_axis") else "-"),
              ("Face roles", ", ".join(f"{rb.FACE_ROLE_LABELS.get(k, k)}" + (f" ×{v}" if v > 1 else "") for k, v in roles.items()) or "none")]
     cw = (CW - 6.0) / 2
+    # the heading, the column titles and the longer of the two lists on one page (never into the footer)
+    doc.need(9.0 + 4.0 + max(_kv_h(doc.ty, cw, left, 7.0, 27.0), _kv_h(doc.ty, cw, right, 7.0, 27.0)) + 2.0)
+    p = doc.cur
+    p.h2("Settings used", "the build's settings that matter for this part, and the part's own effective values")
     y0 = p.y
     p.text(MX, y0 + 2.6, "BUILD", 6.4, doc.ty.semibold, MUTED)
     p.text(MX + cw + 6.0, y0 + 2.6, "THIS PART (effective)", 6.4, doc.ty.semibold, MUTED)

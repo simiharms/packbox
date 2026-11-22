@@ -132,7 +132,8 @@ part types to include. `write_part_report_pdf.last_info = {pages, seconds, views
   of copies starts on a new page when it does not fit on the current one but fits on one, and the sign-off lines take
   at least the last MEASURE_KEEP = 2 rows with them (no page with the sign-off alone). The legends under the tables
   (position, faces, the penalty note under the warnings) stay on the page of the table's last row, never in the
-  footer (`table(..., tail=)`). Copy lists read "#1-#4, #7, #8".
+  footer (`table(..., tail=)`); the "Settings used" lists reserve their real height (`_kv_h`). Copy lists read
+  "#1-#4, #7, #8".
 * Features (`part_features`): L / W / H of the oriented box (info dims, axes `_long/_mid/_thin_axis`) on the build
   axis of each copy; every copy's X / Y / Z extents (its bounding box as placed, from R, t and the mesh when the
   placement carries no bounds; for a copy square to the axes they are L / W / H unrounded); hole diameters from

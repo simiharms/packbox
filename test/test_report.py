@@ -551,6 +551,13 @@ class PartReportCasesTest(unittest.TestCase):
         Rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1.0]])
         self.assertEqual(kr._axes_text(t, Rz), "long axis 17° from X, thin axis up")
         self.assertEqual(kr._copies_text([1, 2, 3, 4, 7, 8], 10), "#1-#4, #7, #8")
+        # the settings lists reserve their real height (a long cooling advice ran into the footer)
+        doc = kr._Doc("job", "footer", label="part reports")
+        pg = doc.page("t")
+        items = [("Cooling", "natural cooling +50 % extra time for warpage-prone parts (a, b, c); no fast cooling. " * 2),
+                 ("Layer", "0.08 mm (the layer numbers of this report; the printer's setting decides)")]
+        y = kr.kv_list(pg, kr.MX, 50.0, 86.0, items, size=7.0, key_w=27.0)
+        self.assertAlmostEqual(y - 50.0, kr._kv_h(doc.ty, 86.0, items, 7.0, 27.0), places=6)
 
 
 SETTINGS = dict(run_time="quick", optimize=False, compact=False, cross_section=False, attempts=1, workers=1,
