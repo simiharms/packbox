@@ -2690,10 +2690,11 @@ def _axes_text(t, R):
         return "-"
     up = max(ax, key=lambda k: abs(ax[k][2]))
     a = math.degrees(math.acos(min(1.0, abs(float(ax[up][2])))))           # the most vertical axis from vertical
-    tilt = "" if a <= 1.0 else (f", tilted {a:.0f}°" if a < 30.0 else f", tilted ({up} axis {a:.0f}° from up)")
-    if up == "long":
-        return "long axis up (standing)" + tilt
-    return f"long axis along {_axis_name(ax['long'])}" + (f", {up} axis up" if a < 30.0 else "") + tilt
+    nm = _axis_name(ax["long"])
+    along = f"along {nm}" if len(nm) == 1 else f"{nm.split()[1]} from {nm.split()[0]}"     # 'along X' / '22° from X'
+    if a <= 1.0:
+        return "long axis up (standing)" if up == "long" else f"long axis along {nm}, {up} axis up"
+    return f"long axis {along}" + ("" if up == "long" else f", {up} axis {a:.0f}° from up")
 
 
 def _euler(R):
@@ -3011,13 +3012,14 @@ def _part_warnings(job, t, cps, ci, unpl):
     for q in cps:
         pen, ex, exact = ci[id(q)]["terms"]
         for rule, term, c in ex:
-            if c >= PART_TERM_MIN and (rule, ci[id(q)]["n"]) not in said:
+            # faces: the face section and the U-FACE rows judge the roles (the graded term would contradict a PASS)
+            if c >= PART_TERM_MIN and term != "faces" and (rule, ci[id(q)]["n"]) not in said:
                 groups.setdefault((rule, term, round(c, 2)), []).append(ci[id(q)]["n"])
     for (rule, term, c), ns in sorted(groups.items(), key=lambda kv: -kv[0][2]):
         title = (rb.RULE_BY_ID.get(rule) or {}).get("title", term)
         iss = next((d for d in rb.ISSUES if d["rule"] == rule), None)
         what = f"{title}" + (f" - {iss['what']}" if iss else "")
-        st = "WARN" if term in rb.L1_TERMS or c >= 0.5 else "INFO"
+        st = "WARN" if c >= 0.5 else "INFO"
         out.append((st, ns, rule or term, f"{what}. Weighted penalty {c:.2f} in this orientation"
                     + (" (one of your explicit requirements, L1)" if term in rb.L1_TERMS else "") + "."))
     for q in cps:
@@ -3127,6 +3129,15 @@ def page_parts_cover(doc, job, entries, views):
                       "top view: every part in its colour")
         yy = max(yy, y0 + 58.0)
     p.y = yy + 3.0
+    doc.need(30)
+    p = doc.cur
+    p.h2("Using this report")
+    p.intro("Find a copy: every part section starts with the top and front view of the build, this part's copies in "
+            "colour and numbered #1, #2, ... (the number ends the copy's name in the 3MF / STEP file: "
+            f"{entries[0]['t'].name + '_3' if entries else 'bracket_3'} is #3), and a table of where each copy sits. "
+            "Then the settings it was packed with, the faces picked for special treatment and how each copy holds "
+            "them, the warnings for this part, and a measurement sheet to fill in after depowdering (the same rows as "
+            "the measurement CSV).", size=7.4, color=INK)
     if job.unplaced:
         doc.need(14)
         doc.cur.note_box(f"Not placed ({len(job.unplaced)}): {_short_list(job.unplaced, 30)}. They are not in this build.",
@@ -3311,11 +3322,12 @@ def _section_faces(doc, job, e):
     if regs:
         # small pictures: the part as placed, from above and below, the roles in their colours
         shown = groups[:3]
-        vw, vh = 30.0, 27.0
-        doc.need(vh + 14.0)
+        vw = 30.0 if len(shown) <= 2 else 26.0             # three orientations side by side still fit
+        vh = 0.9 * vw
+        doc.need(vh + 16.0)
         p = doc.cur
         y0 = p.y + 1.0
-        x = MX
+        x, drawn = MX, 0
         for g in shown:
             try:
                 vs = _role_views(job, t, ci[id(g[0])]["R"])
@@ -3333,6 +3345,7 @@ def _section_faces(doc, job, e):
                        "normal", MUTED, ha="center")
                 x += vw + 1.5
             x += 3.0
+            drawn += 1
         # key of the role colours, right of the pictures
         if x < MX + CW - 30.0:
             ky, seen = y0 + 1.5, []
@@ -3344,9 +3357,12 @@ def _section_faces(doc, job, e):
                 for j, ln in enumerate(doc.ty.wrap(rb.FACE_ROLE_LABELS.get(role, role), MX + CW - x - 4.0, 6.6)[:2]):
                     p.text(x + 3.6, ky + 2.4 + j * 3.0, ln, 6.6, "normal", INK)
                 ky += 6.4
-        if len(groups) > len(shown):
-            p.text(MX, y0 + vh + 7.0, f"{len(groups) - len(shown)} more orientations in the table only.", 6.4, "normal", MUTED)
         p.y = y0 + vh + 7.5
+        if len(groups) > drawn:
+            k = len(groups) - drawn
+            p.text(MX, p.y + 1.0, f"{k} more orientation{'s' if k > 1 else ''} of the copies: in the table only.", 6.4,
+                   "normal", MUTED)
+            p.y += 4.5
     cols = [_Col("role", "Role", 38), _Col("area", "Faces / area", 22, "right"), _Col("cp", "Copies", 18),
             _Col("n", "Normal in the build", 30, "right"), _Col("up", "To up", 12, "right"), _Col("res", "Result", 58)]
     rows = []
