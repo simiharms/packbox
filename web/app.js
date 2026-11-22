@@ -2,6 +2,7 @@
 import { Viewer, THREE, VIEWS, Thumbnailer, partColor } from './viewer.js';
 import { Motion, Replay } from './motion.js';
 import { LayoutEditor } from './editor.js';
+import { rateQuery } from './rater.js';
 import { fusedAreaChart, densityGauge, sparkline, barRows, violText } from './charts.js';
 import { initPopup, editPart, partGeometry, forgetGeometry, popupKey, setQueued } from './popup.js';
 import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
@@ -61,6 +62,9 @@ let editJob = null;
 const editor = new LayoutEditor({
   view, pad: $('edit-pad'), panel: $('edit-panel'), blockText: 'export and save blocked', kind: 'result',
   validate: (moves) => api(`/api/job/${editJob}/edit/validate`, { body: { moves } }),
+  // v6: the live issue bar of the selected copy (the job's template and settings, knapsack_rules.rate_orientation)
+  rateUrl: (part, R, full) => `/api/job/${editJob}/rate?part=${encodeURIComponent(part)}&${rateQuery(R, full)}`,
+  legend: $('edit-legend'), openRule: (rid) => openRules('catalogue', rid),
   onResult: (res) => { if (lastResult && lastResult.id === editJob) { lastResult.view = res.summary; renderPanels(res.summary); } },
   onChange: () => syncEdit(),
   keys: () => step === 'result' && !document.querySelector('dialog[open]'),
@@ -242,6 +246,8 @@ function setStep(s) {
   document.querySelectorAll('[data-panel]').forEach((el) => el.classList.toggle('hidden', el.dataset.panel !== s));
   $('room-hud').classList.toggle('hidden', s !== 'room');
   $('edit-pad').classList.toggle('hidden', !(s === 'result' && editor.active));     // the editor's pad: Result only
+  if (s !== 'result') $('edit-legend').classList.add('hidden');                     // its issue legend too (back: re-rated)
+  else if (prev !== s && editor.active) editor.rateNow();
   // issue colours belong to the Parts step: the other steps show the parts in their own colours
   $('colormode-group').classList.toggle('hidden', s !== 'parts'); $('hint-i').classList.toggle('hidden', s !== 'parts');
   if (s !== 'parts') { legend.hide(); hideTip(); }
@@ -968,7 +974,8 @@ async function saveEdit() {
     renderPanels(d.summary); renderDownloads(id, d.summary);
     $('edit-msg').className = 'small ok-t';
     $('edit-msg').textContent = moves.length ? `✓ saved: ${moves.length} move${moves.length > 1 ? 's' : ''} from the packed layout. The 3D view file and the CSV / JSON reports are written; `
-      + `STEP, 3MF, preview and PDF are made from this layout when you download them${d.label ? ' · also stored as a learning example (edited better than packed)' : ''}.`
+      + `STEP, 3MF, preview and PDF are made from this layout when you download them${d.label ? ' · also stored as a learning example (edited better than packed)' : ''}`
+      + `${d.orient_note ? ` · ${d.orient_note}` : ''}.`
       : '✓ the packed layout is restored (no moves).';
   } catch (e) { $('edit-msg').className = 'small bad'; $('edit-msg').textContent = `⚠ not saved: ${e.message}`; }
   syncEdit();

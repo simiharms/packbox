@@ -820,7 +820,7 @@ a.lbtn:hover { color: var(--ink); }
 }
 
 /* ---- layout editor (web/editor.js): the pad over the viewer, the panel in the Result card / training box */
-.edit-pad { position: absolute; left: 50%; transform: translateX(-50%); bottom: 96px; width: min(760px, calc(100% - 40px)); z-index: 3;
+.edit-pad { position: absolute; left: 50%; transform: translateX(-50%); bottom: 96px; width: min(860px, calc(100% - 40px)); z-index: 3;
   display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 7px; background: var(--glass); border: 1px solid var(--glass-line);
   border-radius: 14px; color: var(--ink); font-size: 12.5px; box-shadow: var(--shadow-sm); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 .edit-pad .ep-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; row-gap: 6px; }
@@ -890,6 +890,41 @@ a.lbtn:hover { color: var(--ink); }
   .edit-pad { bottom: 150px; }
   .tbox { grid-template-columns: 1fr; grid-template-rows: minmax(320px, 1fr) auto; }
 }
+
+/* ---- v6: turning a part (the editor's pad, the Label tab's turn bar; web/rater.js) */
+.edit-pad .ep-turn button { width: 40px; font-size: 12px; }
+.edit-pad .ep-lbl { font-size: 12px; min-width: 30px; }
+.edit-pad .ep-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.warn-t { color: var(--warn); }
+.picking canvas { cursor: crosshair; }
+.tview .issue-legend { width: 250px; max-height: calc(100% - var(--tools-b, 52px) - 230px); }
+#edit-legend { max-height: calc(100% - var(--tools-b, 52px) - 260px); }
+/* ---- the issue bar (web/rater.js): the factors of a rating, largest first; initial vs now in one hue, two steps
+   (initial: the thin light bar, now: the full bar), the values in text colours */
+.ibhead { display: flex; align-items: center; gap: 12px; font-size: 12.5px; line-height: 1.4; }
+.ibpen { font-size: 26px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; min-width: 56px; }
+.ibpen.good { color: var(--ok); } .ibpen.bad { color: var(--bad); }
+.ibw { font-weight: 600; white-space: nowrap; }
+.ibw.better { color: var(--ok); } .ibw.worse { color: var(--bad); } .ibw.same { color: var(--muted); font-weight: 400; }
+.ibtag { margin-left: 8px; font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px dashed var(--input-line); color: var(--muted); white-space: nowrap; }
+.ibnote { font-size: 12px; margin-top: 4px; }
+.ibars { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.ibrow { display: grid; grid-template-columns: minmax(96px, 42%) minmax(40px, 1fr) 82px; gap: 10px; align-items: center; font-size: 12.5px; }
+.ibrow .bl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ibt { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 13px; }
+.ibt i { display: block; border-radius: 0 4px 4px 0; }
+.ibt i.i1 { height: 7px; background: var(--series-main); }
+.ibt i.i0 { height: 4px; background: var(--series-base); }
+.ibar.est .ibt i.i1 { opacity: .7; }
+.ibrow .bv { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ibd { color: var(--muted); font-size: 11px; margin-left: 5px; }
+.iblegend { display: flex; gap: 16px; font-size: 11.5px; margin-top: 6px; }
+.iblegend i { display: inline-block; width: 16px; vertical-align: middle; margin-right: 6px; border-radius: 0 3px 3px 0; }
+.iblegend i.i1 { height: 7px; background: var(--series-main); } .iblegend i.i0 { height: 4px; background: var(--series-base); }
+.ed-ibar { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ed-ih { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
+.ed-ih .muted { font-weight: 400; }
+.tjbars { margin-top: 4px; }
 
 /* ---- reduced motion: no looping or sliding motion (the spinners turn slowly as the busy cue) */
 @media (prefers-reduced-motion: reduce) {

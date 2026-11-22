@@ -6,6 +6,11 @@
 import { Viewer, VIEWS } from './viewer.js';
 import { LayoutEditor } from './editor.js';
 import { $, esc, fmt, api } from './util.js';
+import { rateQuery, pairBars, termShort } from './rater.js';
+import { openRules } from './rulesview.js';
+
+const BUILD_TERM = { height: 'build height', quality: 'orientation quality', jumps: 'fused-area jumps', homog: 'homogeneous fill',
+  center: 'sensitive parts centred', low: 'sensitive parts low', group: 'grouped copies', unplaced: 'unplaced copies' };
 
 let view = null, editor = null, cur = null, base = null, onSaved = null, leaveArmed = null;
 
@@ -37,6 +42,9 @@ function ensure() {
   editor = new LayoutEditor({
     view, pad: $('train-pad'), panel: $('train-panel'), blockText: 'saving blocked', kind: 'training',
     validate: (moves) => api(`/api/learn/job/${encodeURIComponent(cur)}/edit/validate`, { body: { moves } }),
+    // v6: the live issue bar of the selected copy, on the template of the logged part (the stored mesh, the record)
+    rateUrl: (part, R, full) => `/api/learn/rate?job=${encodeURIComponent(cur)}&part=${encodeURIComponent(part)}&${rateQuery(R, full)}`,
+    legend: $('train-legend'), openRule: (rid) => openRules('catalogue', rid),
     onResult: (res) => figures(res.summary),
     onChange: () => sync(),
     keys: () => $('train-dlg').open,
@@ -101,7 +109,7 @@ export async function openTraining(jid, saved) {
   sync();
 }
 
-/* packed -> edited: the figures a learning label compares */
+/* packed -> edited: the figures a learning label compares, and the build score J by term (largest first) */
 function figures(s) {
   if (!s || !base) return;
   const row = (k, a, b, dec, unit = '', lowerBetter = true) => {
@@ -112,7 +120,17 @@ function figures(s) {
   $('train-figs').innerHTML = `<table class="tbl tfig"><tr><th></th><th>packed</th><th>edited</th><th>change</th></tr>
     ${row('objective J', o0.J, o1.J, 1)}${row('J soft (Js)', o0.tiers?.Js, o1.tiers?.Js, 1)}
     ${row('build height', base.used_height_mm, s.used_height_mm, 0, ' mm')}${row('density', 100 * (base.density?.used || 0), 100 * (s.density?.used || 0), 1, ' %', false)}
-    ${row('fused-area jumps', base.jumps?.cost, s.jumps?.cost, 2)}</table>`;
+    ${row('fused-area jumps', base.jumps?.cost, s.jumps?.cost, 2)}</table>${jBars(o0.terms || {}, o1.terms || {})}`;
+}
+/* the terms of J (contributions) as bars: packed vs edited */
+function jBars(t0, t1) {
+  const keys = [...new Set([...Object.keys(t0), ...Object.keys(t1)])].filter((k) => Math.max(+t0[k] || 0, +t1[k] || 0) > 0.05)
+    .sort((a, b) => (+t1[b] || 0) - (+t1[a] || 0) || (+t0[b] || 0) - (+t0[a] || 0));
+  if (!keys.length) return '';
+  const rows = keys.map((k) => ({ label: `<span class="rid">${esc(BUILD_TERM[k] || termShort(k))}</span>`,
+    title: `${BUILD_TERM[k] || k}: packed ${fmt(+t0[k] || 0, 2)} → edited ${fmt(+t1[k] || 0, 2)} (contribution to J)`, a: +t0[k] || 0, b: +t1[k] || 0 }));
+  return `<div class="tjbars" id="train-jbars"><div class="ed-ih">Build score J by term <span class="muted">largest first · lower is better</span></div>
+    ${pairBars(rows, { names: ['packed', 'edited'], dec: 1 })}</div>`;
 }
 
 function sync() {
@@ -133,7 +151,8 @@ async function save() {
     const d = await api(`/api/learn/job/${encodeURIComponent(cur)}/edit`, { body: { moves, note: $('train-note').value } });
     editor.markSaved(moves);
     $('train-msg').className = 'small ok-t';
-    $('train-msg').textContent = `✓ saved as a learning example (label ${d.id}): ${moves.length} move${moves.length > 1 ? 's' : ''}, J ${fmt(base.objective?.J, 1)} → ${fmt(d.summary?.objective?.J, 1)}.`;
+    $('train-msg').textContent = `✓ saved as a learning example (label ${d.id}): ${moves.length} move${moves.length > 1 ? 's' : ''}, J ${fmt(base.objective?.J, 1)} → ${fmt(d.summary?.objective?.J, 1)}.`
+      + (d.orient_note ? ` Orientation: ${d.orient_note}.` : '');
     onSaved?.(d);
   } catch (e) { $('train-msg').className = 'small bad'; $('train-msg').textContent = `⚠ not saved: ${e.message}`; }
   sync();
