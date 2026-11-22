@@ -455,7 +455,9 @@ function renderJobSummary() {
 /* ================================================================== parts */
 const CLASS_LABEL = { long_thin: 'thin & long', plate: 'flat & thin', flat_panel: 'flat panel', cylindrical: 'cylindrical', dense: 'dense',
   hollow: 'hollow', ribbed: 'ribbed', thin_walls: 'thin walls' };
+// face-role labels: the rule book's (GET /api/config face_role_labels); these only for an older server
 const ROLE_LABEL = { cosmetic: 'Cosmetic face (down)', datum: 'Datum / sealing face (down)', text_embossed: 'Embossed text (down)', text_debossed: 'Debossed text (up)' };
+const roleLabel = (k) => CFG.face_role_labels?.[k] || ROLE_LABEL[k] || k;
 const badges = (p) => {
   const i = p.info || {};
   return [...(i.classes || []).map((c) => `<span class="badge ${c}">${CLASS_LABEL[c] || c}</span>`),
@@ -785,18 +787,22 @@ function renderRoom(d) {
 }
 
 /* ================================================================== result */
+const REPORTS = { pdf: 'PDF report', parts: 'part reports', measure: 'measurement sheet' };
 async function exportFile(id, kind, btn) {
   const label = btn.textContent;
   $('dl-err').textContent = '';
   if (editBlock()) { $('dl-err').textContent = `⚠ ${editBlock()}`; return; }
-  if (kind === 'pdf' && !CFG.pdf) {             // the server answers 501 here: say it without the failing request
-    $('dl-err').textContent = '⚠ PDF report not available: the report module (knapsack_report.py) is not installed next to knapsack.';
+  if (REPORTS[kind] && !(kind === 'pdf' ? CFG.pdf : CFG.parts_report)) {   // the server answers 501: say it without the request
+    $('dl-err').textContent = `⚠ ${REPORTS[kind]} not available: the report module (knapsack_report.py) is not installed next to knapsack.`;
     return;
   }
-  btn.disabled = true; btn.textContent = `generating ${kind.toUpperCase()} …`;
+  btn.disabled = true; btn.textContent = `generating ${REPORTS[kind] || kind.toUpperCase()} …`;
   try {
     const d = await api(`/api/job/${id}/export/${kind}`, { method: 'POST' });
     if (lastResult?.s?.files) lastResult.s.files[kind] = d.url;
+    if (lastResult?.s?.files && (kind === 'parts' || kind === 'measure')) {     // written together
+      lastResult.s.files.parts = `/api/job/${id}/file/parts`; lastResult.s.files.measure = `/api/job/${id}/file/measure`;
+    }
     const a = document.createElement('a'); a.href = d.url; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
     btn.textContent = label.replace(' ⇣', '') + (d.seconds ? ` ✓ ${d.seconds}s` : ' ✓');
   } catch (e) { btn.textContent = label; $('dl-err').textContent = `⚠ ${e.message}`; }
@@ -873,7 +879,9 @@ const resultLabel = (s, draft = false) => `<b>Result${draft ? ' — layout edito
 /* downloads: STEP / 3MF / PNG / PDF are generated when pressed (from the saved layout); the reports are ready */
 function renderDownloads(id, s) {
   const f = s.files || {};
-  const links = [['step', 'STEP assembly', true, 1], ['3mf', '3MF', false, 1], ['pdf', 'PDF report', true, 1], ['png', 'preview PNG', false, 1], ['csv', 'report CSV'], ['json', 'report JSON']];
+  const links = [['step', 'STEP assembly', true, 1], ['3mf', '3MF', false, 1], ['pdf', 'PDF report', true, 1],
+    ['parts', 'Part reports (PDF)', false, 1], ['measure', 'Measurement sheet (CSV)', false, 1],
+    ['png', 'preview PNG', false, 1], ['csv', 'report CSV'], ['json', 'report JSON']];
   $('downloads').innerHTML = `<div class="dls">${links.map(([k, t, main, lazy]) => (lazy
     ? `<button class="dl ${main ? 'main' : ''}" data-k="${k}" title="${f[k] ? 'download' : 'generated when pressed'}">${t}${f[k] ? '' : ' ⇣'}</button>`
     : (f[k] ? `<a class="dl" href="/api/job/${id}/file/${k}">${t}</a>` : ''))).join('')}</div><div id="dl-block" class="small hidden" role="status"></div><div id="dl-err" class="bad small"></div>`;
@@ -1184,7 +1192,7 @@ async function init() {
   [...SETTINGS_IDS, ...CHECK_IDS].forEach((id) => $(id).addEventListener('input', changed));
   initRules(rb, { shares: () => goalShares($('priority').value, emphasis(), CFG.emphasis_presets) });
   initIssues(rb);
-  initPopup(CFG, { buildSettings: gatherSettings, badges, roleLabel: (k) => ROLE_LABEL[k] || k, openRules });
+  initPopup(CFG, { buildSettings: gatherSettings, badges, roleLabel, openRules });
   if (CFG.learn === false) $('learn-btn').classList.add('hidden');
   else initLearn(CFG, { buildSettings: gatherSettings, partsCount: () => parts.filter((p) => !p.loading).length,
     classLabel: (c) => CLASS_LABEL[c] || c, openRules, onStatus: learnBadge });

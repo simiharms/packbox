@@ -9,6 +9,8 @@ HP-partner documents, packs the build with a global optimizer, shows where each 
 
 * a **packed assembly STEP**, a 3MF of the same layout and a GLB for the 3D view,
 * a **PDF report** of the print with every part, the rule audit and an HP-based pre-print checklist,
+* **part reports** for the shop floor: per part type where each copy is in the build unit, the settings used, the faces
+  for special treatment judged per copy, the warnings, and a measurement sheet (also as CSV) to fill in after printing,
 * a CSV / JSON report and process advice (print profile, cooling, density).
 
 Three guarantees hold for every output, also for a layout you edited by hand:
@@ -178,7 +180,7 @@ here is the one the packer uses. **Confirm** closes the popup; *Defaults for the
 | **3 Build** | Box preset, material, print profile, distances, the build's goal mix, floor mode and quality, the small-parts cage and **parts inside cavities** (on by default, with the smallest opening a cavity needs). Grouping is set per part (popup). The **Rules** view shows the hierarchy, the weights per goal and the conflicts. |
 | **4 Run** | The advanced settings in one block before execution: run time (Normal / Quick), relaxed orientation only when a part does not fit, the fused-area limits, orientation search, search mode, optimizer chains and time, compaction, cross-section pass and its extra height, workers, how meshes go into the STEP. The big **Execute** button is at the bottom right. |
 | **5 Build room** | The parts glide to their places while the engine packs (*show part motion* switches it off), with the stage list and the remaining time. |
-| **6 Result** | Build height, parts placed, density against the HP targets, the fused area per mm of height against the limits with peaks, start and finish (hover a point to see that section), grouped families with their levels, the **parts inside cavities** with their host and the direction to take them out, relaxed orientations, the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**) and a replay of the packing. The **Review this run** card under the figures holds **Edit layout** (move parts by hand before you export) and **Rate / flag this run** (below). |
+| **6 Result** | Build height, parts placed, density against the HP targets, the fused area per mm of height against the limits with peaks, start and finish (hover a point to see that section), grouped families with their levels, the **parts inside cavities** with their host and the direction to take them out, relaxed orientations, the conflicts that were applied, process advice, downloads (STEP, 3MF, GLB, PNG, **PDF report**, **part reports** and their **measurement sheet**) and a replay of the packing. The **Review this run** card under the figures holds **Edit layout** (move parts by hand before you export) and **Rate / flag this run** (below). |
 
 Screenshots of 5.0 (navy, 1440 × 900): [Parts](docs/ui_v5_1_parts.png) ·
 [part popup with a face role](docs/ui_v5_2_popup_face.png) · [Build](docs/ui_v5_3_build.png) ·
@@ -296,6 +298,7 @@ app once first.
 | `--cage on/off` | on | small parts (< `--cage-volume` cm³) go into a printed cage |
 | `--nest on/off`, `--nest-min-cavity MM` | on, 15 | smaller parts in the open cavities of larger ones, only where each can be taken out after unpacking (P-NEST); a cavity behind an opening narrower than MM counts as closed; off = nothing in another part's cavity or recess |
 | `--report-pdf PATH` | — | write the PDF report |
+| `--report-parts PATH` | — | write the part reports (one section per part type) and the measurement sheet `<stem>_measure.csv` next to them |
 | `--formats` | step,3mf,png | files to write besides GLB / CSV / JSON |
 
 Part rules in a job file (`items[].rules`): `orientation` (`auto`, `free`, `upright`, `fixed`), `grouping`
@@ -304,8 +307,9 @@ Part rules in a job file (`items[].rules`): `orientation` (`auto`, `free`, `upri
 `text_embossed`, `text_debossed`). Build keys of v5: `nest_cavities` (true / false, default true) and
 `nest_min_cavity_mm` (default 15).
 
-Exit codes: `0` every part fits, `2` some parts did not fit (the console and the report list them), `3` the PDF
-report was requested but could not be written.
+Exit codes: `0` every part fits, `2` some parts did not fit (the console and the report list them), `3` a PDF
+report (`--report-pdf`, `--report-parts`) was requested but could not be written (each requested report is still
+tried; 3 wins over 2).
 
 ## Outputs
 
@@ -315,10 +319,12 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 |---|---|
 | `build.step` | packed assembly: one named, colour-coded instance per part copy, in box coordinates (0…X, 0…Y, 0…Z) |
 | `build.3mf` | the same layout as meshes, ready for the print software. Each part is stored once, and every copy is a build item with its transform, so the file stays small. Written as zip64, so large builds work |
-| `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, HP penalty, part classes. The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective` (J, its tiers J0 / J1 / Js, the terms as contributions to J and uncompressed), `optimizer`, `relaxed_search`, `merge` (level merge), `groups`, `nesting` (every copy that lies in a cavity or recess of a larger part: its host, the direction it comes out, the distance kept on the way), `nest_check` (the final detangling check: pairs tested, pairs that could not come apart, settings), `conflicts_applied` and `templates`; the CSV and JSON rows carry `nested_in`. A layout edited by hand adds `manual_edits` (the moves from the packed layout, the moved parts, the copies turned out of their orientation lock and the packed layout's J, tiers, height, density and smallest gap); the packer's own report is kept as `build_packed_report.json` |
+| `build_report.csv` / `.json` | per part: placed or not, rotation (xyz Euler, deg), translation, required gap, distance to the nearest part, gap margin, in the orientation lock or relaxed, HP penalty, part classes (the JSON rows also the world bounds `lo_mm` / `hi_mm` / `centre_mm` / `size_mm`, `layers` and the face-role result `face_roles` per copy). The JSON summary also has min gap, used height, fill ratio, mean HP penalty, goal mix, process advice, `cross_section` (the fused-area profile before and after the cross-section pass), `jumps`, `scarcity`, `objective` (J, its tiers J0 / J1 / Js, the terms as contributions to J and uncompressed), `optimizer`, `relaxed_search`, `merge` (level merge), `groups`, `nesting` (every copy that lies in a cavity or recess of a larger part: its host, the direction it comes out, the distance kept on the way), `nest_check` (the final detangling check: pairs tested, pairs that could not come apart, settings), `conflicts_applied` and `templates`; the CSV and JSON rows carry `nested_in`. A layout edited by hand adds `manual_edits` (the moves from the packed layout, the moved parts, the copies turned out of their orientation lock and the packed layout's J, tiers, height, density and smallest gap); the packer's own report is kept as `build_packed_report.json` |
 | `build_preview.png` | isometric, top and front view, plus the fused-area chart |
 | `build_view.glb` | the layout for the app's 3D viewer |
 | `build.pdf` (`--report-pdf`, or the PDF button in the app) | the print report: cover with the key numbers, build views, fused area per mm of height against the limits, parts table, print-risk views per part type, rule audit, hierarchy and the conflicts applied, build score and optimizer convergence, scarcity, process advice and the HP-based pre-print checklist. Example: [docs/sample_report.pdf](docs/sample_report.pdf) |
+| `build_parts.pdf` (`--report-parts`, or "Part reports (PDF)" in the app) | the part reports for the shop floor: a cover with the part types and the coordinate frame (the box frame of the STEP / 3MF: origin at the box corner, X width, Y depth, Z up; Y = 0 is the side knapsack's views call the front; the positions hold if the 3MF / STEP is placed unmoved in the print software), then one section per part type: the top and front view of the build with this part's copies numbered and the others grey, every copy's centre, X / Y / Z range and layers (0.08 mm), its rotation and which part axis lies along which build axis, nearest part and gap requirement, locked / relaxed / turned by hand (or the part's own orientation mode, e.g. "as imported"), nesting and cage; the settings used (the build's and the part's effective values); the faces for special treatment, pictured from above and from below (from opposite sides, turned towards the marked faces) and each copy judged in its own orientation (normal in the build, angle to up, PASS / WARN with the reason); the warnings that concern the part, per copy; and a measurement sheet (overall L / W / H along the build axis each lies on, every copy's X / Y / Z extents as placed, hole diameters (holes that go round; no fillets or slot ends), datum-face distances, each with the source of its designed value: the exact B-rep of a STEP, knapsack's tessellation of it (±0.05 mm), or the mesh of an STL / 3MF, where hole diameters are fitted and approximate; an empty box per copy, blank rows, inspector / date / tool / signature) |
+| `build_measure.csv` (written with the part reports) | the measurement sheet as a table: job, part, copy (the 3MF / STEP name), feature, build axis, designed and tolerance (mm), empty measured and deviation columns, and a note that starts with the source of the designed value (`source: B-rep, exact`, `source: B-rep mesh ±0.05 mm`, `source: STL mesh fit, approx.`, ...). UTF-8 with a byte-order mark: Excel opens it by double-click with ° and ± intact |
 
 **STEP inputs**
 

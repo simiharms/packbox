@@ -901,6 +901,15 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
             check("edit valid again", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]), ok=lambda d, h: (js(d)["ok"], ""))
         check("export pdf", "POST", f"/api/job/{jid}/export/pdf",
               ok=lambda d, h: ("url" in js(d), js(d).get("url", "")))
+        # the part reports (knapsack 6) and their measurement sheet, written together; the CSV has one row per copy
+        # and feature
+        check("export parts", "POST", f"/api/job/{jid}/export/parts",
+              ok=lambda d, h: ("url" in js(d), js(d).get("url", "")))
+        # (UTF-8 with a byte-order mark, for Excel)
+        sheet = lambda d: d.decode("utf-8-sig", "replace")
+        check("measurement sheet", "GET", f"/api/job/{jid}/file/measure", ok=lambda d, h: (
+            sheet(d).startswith("job,part,copy,feature,build_axis,designed_mm") and sheet(d).count("\n") > 1,
+            f"{sheet(d).count(chr(10)) - 1} rows"))
         # Rate / flag this run (v5): a label in the app's learning folder (inside the output; the job, packed with
         # learning off, is logged first) - never sent: share is not asked for
         check("flag run", "POST", f"/api/job/{jid}/flag", dict(rating=3, reasons=["density"], comment="testbench"),
