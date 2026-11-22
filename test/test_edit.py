@@ -699,6 +699,8 @@ class TrainingBoxTest(unittest.TestCase):
                 self.assertEqual(rec["settings"][k], v, k)
             pb = next(p for p in rec["parts"] if p["name"] == "bar")
             self.assertEqual(pb["rules"]["faces"][0]["face_ids"], top.tolist())
+            import knapsack_collect as kc
+            kc.check_job(json.loads(json.dumps(rec)))                     # the collection server takes it
             self.assertEqual(pb["rules"]["faces"][0]["role"], "cosmetic")
             # the Result step: the job's template (what the bar showed) against the label (the stored mesh)
             tl = list({id(p.template): p.template for p in placed}.values())
