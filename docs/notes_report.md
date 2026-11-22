@@ -80,6 +80,47 @@
 * A section that fails anyway is replaced by a short ERROR note on its page (logged with the traceback); the rest of
   the report is still written.
 
+## Part reports (knapsack 6, owner's request: "reports based on the packed parts")
+`write_part_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None, parts=None) -> str`
+(`<stem>_parts.pdf`) and `write_measure_csv(...same, path, title=None, parts=None) -> str` (`<stem>_measure.csv`,
+`measure_csv_path(pdf)` names it). Same inputs and robustness rules as `write_report_pdf`; `parts` = names of the
+part types to include. `write_part_report_pdf.last_info = {pages, seconds, views_seconds, parts, copies}`.
+`audit_rows(...)` runs `knapsack_audit.audit` once for both reports (the CLI with both flags, the app per job:
+`job["audit_rows"]`, dropped by `edit_save`).
+* Cover: job, date, printer / material / profile, box, used height (layers), density, copies placed, the part types
+  with the page of their section and of their measurement sheet, the coordinate frame stated once (checked against
+  the code: STEP / 3MF place each copy with `[R | t]` in the box frame, no offset; the views call Y = 0 the front;
+  where the slicer puts this frame on the printer is not known to knapsack and the page says so), a top view of the
+  build in the part colours.
+* Per part type (new page): header (source, swatch, copies, L x W x H, volume, classes); "Position in the build":
+  top and front view rendered ONCE per report with `render_view(keep=True)` (per-pixel copy index, shade and
+  outline masks) and recoloured per part with `recolor` (this part in its colour, the rest grey, faint outlines); the
+  front view is cropped to the used height; copy numbers at the centre of each copy's visible pixels (`item_centres`;
+  a hidden copy at its box centre in grey), moved off each other inside the picture with a leader line; the origin
+  with X / Y (top) or X / Z (front) arrows and "FRONT (Y = 0)". Tables: copy (3MF name), centre x / y / z, X / Y / Z
+  from - to, layers (layer 1 = z 0-0.08 mm); rotation (Euler xyz), part axes ("long axis along X, thin axis up"),
+  nearest part / required, locked / relaxed, nested in / cage. "Settings used": build and the part's effective
+  values (part_quality, part_shares, part_grouping, gap_req per copy, stair_limits, load axis, roles). "Faces for
+  special treatment": per distinct up direction of the copies a picture from above and below with the role colours
+  (`knapsack_rules.FACE_ROLE_COLORS` / `FACE_ROLE_LABELS`, shared with the app and the browser) and a row per role and
+  group of copies (`knapsack_audit.face_checks`: the U-FACE logic, normal in the build, angle to up, PASS / WARN and
+  the reason in words); holes-critical axes and the load axis per copy when set. "Warnings": audit rows of the part by
+  their `copies` list (labels only for rows without one), print-risk terms >= PART_TERM_MIN not already reported by
+  the audit, relaxed copies, gaps within 0.5 mm of the requirement (below: FAIL), nesting (in a host / holds a copy),
+  the cage, unplaced copies, fused-area jumps in a copy's height range (one row per set of copies). Measurement sheet
+  (new page): feature | build axis | designed | tol (knapsack default +-max(0.3 mm, 0.3 %), the page says to replace
+  it) | one box per copy (6 per table, more copies in a further table; the axis or the designed value in the box
+  when copies differ) | max deviation; 6 blank rows; inspector / date / measuring tool / signature.
+* Features (`part_features`): L / W / H of the oriented box (info dims, axes `_long/_mid/_thin_axis`) on the build
+  axis of each copy; the copies' X / Y / Z extents when a copy lies tilted (> 1 deg off an axis; for a square part
+  they equal L / W / H); hole diameters from `info["_holes"]` (analyze keeps the radii of `_brep_cylinder_axes` /
+  `_mesh_cylinder_axes`, merged per axis line by `merge_holes`; the mesh radius is measured at the patch vertices),
+  one row per diameter and axis direction; distances between parallel planar datum regions.
+* `knapsack_audit` rows of per-copy checks carry `copies` (box, gaps, nesting, every orientation row of a group of
+  copies, the lock, centre / low / edge, families); `face_checks` is the shared U-FACE judgement.
+* `knapsack_core.report_rows` adds `lo_mm, hi_mm, centre_mm, size_mm, layers, gap_margin_mm, in_lock, relaxed,
+  face_roles` (lists in the JSON only, `LIST_KEYS`), and `part_settings` without the face ids.
+
 ## Measured (4 shared cores, 2026-10-17, v4 engine 7d2a8e3; the sample report again on 2026-10-18)
 | job | pages | time |
 |---|---|---|
@@ -91,6 +132,7 @@
 | summary only (the same job as JSON) | 8 | 1.7 s |
 | empty job | 5 | 0.8 s |
 | two malformed summaries (wrong types in every v4 key) | 5-6 | 1-1.6 s, no failed section |
+| part reports, 40 copies / 5 part types in 380 x 284 x 380 (2026-11-22, knapsack 6) | 19 | 6.6 s with the audit given, 7.4 s with it (audit 0.8 s); views 1.1 s |
 
 ## Print-risk areas (owner's request 2026-10-17)
 * One block per placed part type with problems: views from above and from below in the orientation of the first copy,
