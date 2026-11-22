@@ -2,12 +2,14 @@
 knapsack_audit - rule audit of a finished packing job (rule book 5: HP / HP-partner documents, the owner's requirements).
 
     rows = knapsack_audit.audit(summary, placed, unplaced, templates, settings)
-    # [dict(rule, part, status, value, expected, note, source)]
+    # [dict(rule, part, status, value, expected, note, source[, copies])]
 
 One or more rows for every rule id of the rule book (knapsack_rules.RULES; an INFO 'not applicable' row with the reason
 when no part of the job falls under it), plus the invariants INV-count, INV-box, INV-gap, INV-spin, INV-summary,
 ORI-optimal, ORI-lock, AMB, JUMPS, GROUP, FLOOR and ISSUES (face-level problems of knapsack_rules.issue_map per placed
-part and their consistency with hp_penalty). Every row carries the sources of its rule.
+part and their consistency with hp_penalty). Every row carries the sources of its rule. A row of a check that judges
+copies (the box, gaps, nesting, the orientation rows of a part, its lock, centre / low / edge) also carries 'copies':
+the copy names it concerns (Placement.name, as in the 3MF), so the per-part report needs no parsing of the labels.
 
 The audit measures the finished layout itself and does not trust the engine's bookkeeping: bounds, gaps (FCL on its
 own BVH models), the fused-area profile, the base levels of grouped families and the XY volume distribution are
@@ -252,6 +254,46 @@ def issue_consistency(t, R, prio, im=None, terms=None):
     return out
 
 
+def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
+    """U-FACE for part t in orientation R: one dict per face-role region (knapsack_rules.face_role_regions) with role,
+    faces, area_mm2, normal (part frame), normal_build (R @ normal), target ('down', 'up' for debossed text), tilt_deg
+    from the target, up_deg (angle to +Z), wrong (area share facing away), ok and reason (words). stair = (up, down)
+    limits of the stepping band (knapsack_rules.stair_limits); PA12W: a down-facing face must be tilted >= the limit
+    (K23). The audit's U-FACE rows, the report rows (knapsack_core.report_rows) and the per-part report use it."""
+    out = []
+    m = t.mesh
+    R = np.asarray(R, float)
+    material = str(material).upper()
+    for role, f in pr.face_role_regions(t):
+        inf = pr.region_info(m, f)
+        nb = R @ np.array(inf["normal"], float)
+        up = role == "text_debossed"                         # K4: embossed text faces down (HP56 p7-8 Fig 4)
+        tilt = _ang(nb, [0, 0, 1] if up else [0, 0, -1])
+        th = float(stair[0] if up else stair[1])
+        a = m.area_faces[f]
+        nz = m.face_normals[f] @ R[2]
+        wrong = float((a * ((1 - nz) / 2 if up else (1 + nz) / 2)).sum() / a.sum())
+        facing = tilt < 60.0
+        band = 0.05 <= tilt < th
+        ok = facing and not band
+        want = "up" if up else "down"
+        if not facing:
+            how = ("points " + ("down" if up else "up")) if tilt >= 120.0 else "stands sideways"
+            reason = f"{how} ({tilt:.0f} deg from {want}): it should face {want}"
+        elif band:
+            reason = (f"faces {want} but is tilted {tilt:.1f} deg, inside the stepping band (0.05-{th:g} deg): visible "
+                      f"layer steps; lay it flat or tilt it >= {th:g} deg")
+        else:
+            reason = f"faces {want}" + (" (flat)" if tilt < 0.05 else f", tilted {tilt:.1f} deg (outside the stepping band)")
+        if material == "PA12W" and not up and tilt < th:
+            ok, reason = False, f"PA12W: a down-facing face must be tilted >= {th:g} deg (K23), it is {tilt:.1f} deg"
+        out.append(dict(role=role, faces=inf["faces"], area_mm2=inf["area_mm2"], normal=inf["normal"],
+                        normal_build=[round(float(x), 4) for x in nb], target=want, tilt_deg=round(float(tilt), 2),
+                        up_deg=round(_ang(nb, [0, 0, 1]), 2), wrong=round(wrong, 3), ok=bool(ok), band=bool(band),
+                        facing=bool(facing), limit_deg=th, reason=reason))
+    return out
+
+
 def sources_of(rule_id):
     r = RULE_BY_ID.get(rule_id)
     if r is not None:
@@ -404,6 +446,7 @@ class _Audit:
         self._bvh, self._prof, self._pts, self._cand, self._fit = {}, {}, {}, {}, {}
         self._jpts, self._jworld, self._jslab = {}, {}, {}
         self.extra_levels = None         # U-GROUP: base levels beyond the audit's needed count, over every family
+        self.ctx_copies = None           # copy names a check is judging (rows get them as 'copies' unless given)
         self.geo = [self._geom(p) for p in self.placed]
         self.is_cage = [p.template.source == CAGE_SOURCE for p in self.placed]
         cages = [g for g, c in zip(self.geo, self.is_cage) if c]
@@ -420,14 +463,21 @@ class _Audit:
         self.edited = me if isinstance(me, dict) and int(me.get("n_moves") or 0) > 0 else None
 
     # ---- rows
-    def add(self, rule, part, status, value="", expected="", note=""):
+    def add(self, rule, part, status, value="", expected="", note="", copies=None):
         assert status in STATUSES, status
         if status == "FAIL" and self.edited and rule in EDIT_SOFT:
             status = "WARN"
             note = (f"layout edited by hand ({self.edited.get('n_moves')} moves, summary.manual_edits): judged as the "
                     f"user's choice, not the engine's - " + str(note))
-        self.rows.append(dict(rule=rule, part=str(part), status=status, value=str(value), expected=str(expected),
-                              note=str(note), source="; ".join(sources_of(rule))))
+        row = dict(rule=rule, part=str(part), status=status, value=str(value), expected=str(expected),
+                   note=str(note), source="; ".join(sources_of(rule)))
+        cp = copies if copies is not None else self.ctx_copies
+        if cp:
+            row["copies"] = [str(x) for x in cp]
+        self.rows.append(row)
+
+    def names(self, ks):
+        return [self.geo[k]["name"] for k in ks]
 
     def na(self, rule, reason, part="-"):
         self.add(rule, part, "INFO", "not applicable", "", reason)
@@ -437,6 +487,7 @@ class _Audit:
         every other owned rule it had not judged yet an ERROR row too: a crashed check must not read as 'not
         applicable' (run() fills the ids without rows)."""
         n0 = len(self.rows)
+        ctx = self.ctx_copies
         try:
             fn(*args)
         except Exception as ex:
@@ -447,6 +498,8 @@ class _Audit:
                 if rid not in done:
                     self.add(rid, part, "ERROR", f"not judged: {fn.__name__} raised", "check runs",
                              f"see the ERROR row of {rids[0]}")
+        finally:
+            self.ctx_copies = ctx
 
     def run(self):
         checks = [(("INV-count",), self.c_count), (("INV-box", "C-BOX"), self.c_box),
@@ -558,10 +611,12 @@ class _Audit:
             if out:
                 bad.append(f"{g['name']} ({', '.join(out)})")
                 self.add("INV-box", g["name"], "FAIL", f"bounds {np.round(lo, 2).tolist()} .. {np.round(hi, 2).tolist()}",
-                         f"inside {self.lim_lo.tolist()} .. {self.lim_hi.tolist()}", "violates " + ", ".join(out))
+                         f"inside {self.lim_lo.tolist()} .. {self.lim_hi.tolist()}", "violates " + ", ".join(out),
+                         copies=[g["name"]])
             R = g["R"]
             if abs(np.linalg.det(R) - 1.0) > 1e-6 or np.abs(R @ R.T - np.eye(3)).max() > 1e-6:
-                self.add("INV-box", g["name"], "FAIL", f"det(R) = {np.linalg.det(R):.6f}", "proper rotation", "bug: not a rotation")
+                self.add("INV-box", g["name"], "FAIL", f"det(R) = {np.linalg.det(R):.6f}", "proper rotation", "bug: not a rotation",
+                         copies=[g["name"]])
             if getattr(p, "lo", None) is not None and getattr(p, "hi", None) is not None:
                 if np.abs(np.asarray(p.lo) - lo).max() > 1e-3 or np.abs(np.asarray(p.hi) - hi).max() > 1e-3:
                     stale.append(g["name"])
@@ -593,6 +648,7 @@ class _Audit:
             return
         near = np.full(n, np.inf)
         worst, viol, inside, unsure = np.inf, [], [], []
+        viol_k, base_k = set(), set()                      # copies in a pair closer than its requirement
         objs = [self.obj(k) for k in range(n)]
         base_worst, base_viol = np.inf, []
         for i in range(n):
@@ -613,10 +669,13 @@ class _Audit:
                     base_worst = min(base_worst, d - base_need)
                     if d < base_need - TOL:
                         base_viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{base_need:g}")
+                        base_k |= {i, j}
                 if d < need - TOL:
                     viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{need:g}")
+                    viol_k |= {i, j}
         self.add("INV-gap", "-", "FAIL" if viol else "PASS", f"min margin {_f(worst)} mm over {n * (n - 1) // 2} pairs",
-                 ">= 0 (pair requirement max(gap_i, gap_j))", ("; ".join(viol[:6])) + (" - parts inside another: " + ", ".join(inside) if inside else ""))
+                 ">= 0 (pair requirement max(gap_i, gap_j))", ("; ".join(viol[:6])) + (" - parts inside another: " + ", ".join(inside) if inside else ""),
+                 copies=self.names(sorted(viol_k)))
         if unsure:
             self.add("INV-gap", "-", "WARN", f"{len(unsure)} pairs not tested for a part inside the other",
                      "point-in-solid test runs", "surface distance only for: " + "; ".join(unsure[:4]))
@@ -642,18 +701,18 @@ class _Audit:
             note += "; gap below HP56's 5 mm, allowed by the settings (HPDG allows 3 mm)"
         self.add("C-GAP", "-", st, f"min pair distance margin {_f(base_worst)} mm; build gap {float(s.gap):g} mm"
                  + (f", part gaps {', '.join(small[:4])} mm" if small else ""),
-                 ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)", note)
+                 ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)", note, copies=self.names(sorted(base_k)))
         dense = [k for k in self.parts if P[k].template.info.get("dense") and not self.in_cage[k]]
         if not dense:
             self.na("C-DENSEGAP", "no dense part in this job")
         for k in dense:
             if not s.dense_gap:
                 self.add("C-DENSEGAP", G[k]["name"], "WARN", f"nearest part {_f(near[k], 1)} mm", ">= 10 mm (HP56 p5)",
-                         "dense gap switched off in the settings")
+                         "dense gap switched off in the settings", copies=[G[k]["name"]])
                 continue
             st = "PASS" if near[k] >= float(s.dense_gap) - TOL else "FAIL"
             self.add("C-DENSEGAP", G[k]["name"], st, f"nearest part {_f(near[k], 1)} mm" if np.isfinite(near[k]) else "alone",
-                     f">= {float(s.dense_gap):g} mm", "K30 (HP56 p16: 10-15 mm)")
+                     f">= {float(s.dense_gap):g} mm", "K30 (HP56 p16: 10-15 mm)", copies=[G[k]["name"]])
         self._parallel_rows(near)
 
     # =========================================================================== L0: nested parts come out (P-NEST)
@@ -714,7 +773,8 @@ class _Audit:
         for g, h in trapped:
             self.add("P-NEST", G[g]["name"], "FAIL", f"cannot be taken out of {G[h]['name']}",
                      f"a straight path keeping {self.pair_need(g, h):g} mm", "no direction of the 26 lattice directions "
-                     "or of the two parts' own axes frees it: closed in, behind a lip, or interlocked")
+                     "or of the two parts' own axes frees it: closed in, behind a lip, or interlocked",
+                     copies=[G[g]["name"], G[h]["name"]])
         # the whole layout part by part: a set locked together cannot be taken apart, although each pair of it can
         remaining = {k for k in idx if nb[k]}
         while remaining:
@@ -731,7 +791,8 @@ class _Audit:
                      f"{len(remaining)} parts cannot be taken apart part by part", "the layout comes apart part by part, "
                      "one straight move each keeping the gap", "locked together as a set: no part of it comes away from "
                      "the others along a straight path (26 lattice directions, the parts' own axes), although "
-                     + ("each pair of them does" if not trapped else "not every one of them is trapped in a pair"))
+                     + ("each pair of them does" if not trapped else "not every one of them is trapped in a pair"),
+                     copies=self.names(sorted(remaining)))
         # nested copies: the audit's own list
         share = {}
         for g in idx:
@@ -825,7 +886,7 @@ class _Audit:
             d = min((near[k] for k in ks if k in range(len(near))), default=np.inf) if len(near) else np.inf
             st = "PASS" if d >= float(self.s.dense_gap or 0) - TOL else "FAIL"
             self.add("C-PARALLEL", t.name, st, f"{len(ks)} copies, nearest neighbour {_f(d, 1)} mm",
-                     f">= dense gap {float(self.s.dense_gap):g} mm", "HP56 p19: treated as dense")
+                     f">= dense gap {float(self.s.dense_gap):g} mm", "HP56 p19: treated as dense", copies=self.names(ks))
 
     # =========================================================================== orientation (per template)
     def candidates(self, t, prio):
@@ -882,7 +943,9 @@ class _Audit:
             for k in ks:                                          # copies with the same up direction: one evaluation
                 groups.setdefault((tuple(np.round(self.geo[k]["R"][2], 3)), self.leftover(k)), []).append(k)
             for gk in groups.values():
+                self.ctx_copies = self.names(gk)                  # every row of the group judges these copies
                 self.guarded(("ORI-optimal", "INV-spin", "ISSUES") + ORIENT_IDS, t.name, self._orient_part, t, gk)
+            self.ctx_copies = None
 
     def _orient_part(self, t, ks):
         s, info = self.s, t.info
@@ -957,10 +1020,13 @@ class _Audit:
         spins = {}
         for k in ks:
             spins.setdefault(tuple(np.round(self.geo[k]["R"], 3).ravel()), []).append(k)
+        group = self.ctx_copies
         for sk in spins.values():
             Rk = self.geo[sk[0]]["R"]
+            self.ctx_copies = self.names(sk)
             self._issues(t, Rk, label if len(spins) == 1 else self.geo[sk[0]]["name"] + ("" if len(sk) == 1 else f" (+{len(sk) - 1})"),
                          prio, terms if np.abs(Rk - R).max() < 1e-9 else self.full_terms(t, Rk, prio)[1])
+        self.ctx_copies = group
         # ---- rule rows
         ctx = SimpleNamespace(t=t, R=R, ks=ks, label=label, prio=prio, q=q, sh=sh, terms=terms, best=bterms, Rb=Rs[ib],
                               mode=mode, info=info, th_up=prio["_stair"][0], th_dn=prio["_stair"][1])
@@ -1257,25 +1323,15 @@ class _Audit:
                      f"rule book {pr.RULEBOOK_VERSION} has no such role; the region is not judged")
         if not regs:
             return self.na("U-FACE", "no face roles set", c.label)
-        m = c.t.mesh
-        for role, f in regs:
-            inf = pr.region_info(m, f)
-            nb = c.R @ np.array(inf["normal"], float)
-            up = role == "text_debossed"                         # K4: embossed text faces down (HP56 p7-8 Fig 4)
-            tilt = _ang(nb, [0, 0, 1] if up else [0, 0, -1])
-            th = c.th_up if up else c.th_dn
-            a = m.area_faces[f]
-            nz = m.face_normals[f] @ c.R[2]
-            wrong = float((a * ((1 - nz) / 2 if up else (1 + nz) / 2)).sum() / a.sum())
-            facing = tilt < 60.0
-            band = 0.05 <= tilt < th
-            ok = facing and not band
-            note = ("in the stepping band (tilt 0.05-%g deg)" % th) if facing and band else ("" if facing else "not facing %s" % ("up" if up else "down"))
+        for fc in face_checks(c.t, c.R, self.material, (c.th_up, c.th_dn)):     # the shared U-FACE judgement
+            role, up, th, tilt = fc["role"], fc["target"] == "up", fc["limit_deg"], fc["tilt_deg"]
+            note = ("in the stepping band (tilt 0.05-%g deg)" % th) if fc["facing"] and fc["band"] else (
+                "" if fc["facing"] else "not facing %s" % ("up" if up else "down"))
             if self.material == "PA12W" and not up and tilt < th:
-                ok, note = False, "K23: PA12W - a down-facing face must be tilted >= 10-15 deg"
-            self.add("U-FACE", c.label, "PASS" if ok else "WARN",
-                     f"{role} region ({inf['faces']} faces, {inf['area_mm2']:.0f} mm2): {tilt:.1f} deg from {'up' if up else 'down'}, "
-                     f"wrong-facing share {wrong:.2f}", f"facing {'up' if up else 'down'}, flat or tilted >= {th:g} deg",
+                note = "K23: PA12W - a down-facing face must be tilted >= 10-15 deg"
+            self.add("U-FACE", c.label, "PASS" if fc["ok"] else "WARN",
+                     f"{role} region ({fc['faces']} faces, {fc['area_mm2']:.0f} mm2): {tilt:.1f} deg from {'up' if up else 'down'}, "
+                     f"wrong-facing share {fc['wrong']:.2f}", f"facing {'up' if up else 'down'}, flat or tilted >= {th:g} deg",
                      (note + "; " if note else "") + ("K8" if role in ("cosmetic", "datum") else ""))
             if role == "text_embossed":
                 self.add("U-FACE", c.label, "INFO", f"embossed text {tilt:.0f} deg from down", "HP56 p7-8 Fig 4 down (p11: up)",
@@ -1332,6 +1388,7 @@ class _Audit:
         n_all = a_chosen = a_best = 0.0
         for ks in by_t.values():
             t = self.placed[ks[0]].template
+            self.ctx_copies = self.names(ks)
             mode = (t.rules or {}).get("orientation", "auto")
             if mode != "auto":
                 self.add("ORI-lock", t.name, "INFO", f"orientation '{mode}'", "-", "the part's setting: the rule book does not choose")
@@ -1340,6 +1397,7 @@ class _Audit:
                 self.add("ORI-lock", t.name, "INFO", f"{len(ks)} copies in the small-parts cage", "-", "oriented by the cage packing")
                 continue
             ks = [k for k in ks if not self.in_cage[k]]
+            self.ctx_copies = self.names(ks)
             label = t.name + (f" ({len(ks)} copies)" if len(ks) > 1 else "")
             q = pr.part_quality(t, self.s)
             tol = orient_tol(q)
@@ -1444,6 +1502,7 @@ class _Audit:
             self.add("ORI-lock", label + ": stair", "PASS" if ok else "WARN",
                      f"stair-stepping {100 * float(np.mean(sc)):.1f} % of the surface (worst copy {100 * max(sc):.1f} %)",
                      f"<= the best orientation's {100 * sb:.1f} % (+{100 * STAIR_SLACK:g} % slack)", note)
+        self.ctx_copies = None
         if n_all > 0:
             ch, be = a_chosen / n_all, a_best / n_all
             self.add("ORI-lock", "build: stair", "PASS" if ch <= be + STAIR_SLACK else "WARN",
@@ -1501,7 +1560,8 @@ class _Audit:
                      f"centre distance {d:.2f}" + (f" (others {mo:.2f})" if mo is not None else "")
                      + f", bottom at {100 * z:.0f} % of the build" + (f" (others {100 * zo:.0f} %)" if zo is not None else ""),
                      "centred and low (<= 0.35 or better than the others; lowest quarter, within 5 mm of the floor "
-                     "clearance or lower than the others)", "" if others else "no other part to compare with: absolute limits")
+                     "clearance or lower than the others)", "" if others else "no other part to compare with: absolute limits",
+                     copies=[self.geo[k]["name"]])
 
     def _wants_center(self, k):
         t = self.placed[k].template
@@ -1534,11 +1594,12 @@ class _Audit:
             ok = d <= 0.35 or (mo is not None and d <= mo + 0.05)
             self.add("P-CENTER", self.geo[k]["name"], "PASS" if ok else ("WARN" if self.s.quality > 0 else "INFO"),
                      f"centre distance {d:.2f}" + (f" (others {mo:.2f})" if mo is not None else ""),
-                     "<= 0.35 or not further out than the other parts", ", ".join(want[k]) + ("; K16" if len(cen) > 3 else ""))
+                     "<= 0.35 or not further out than the other parts", ", ".join(want[k]) + ("; K16" if len(cen) > 3 else ""),
+                     copies=[self.geo[k]["name"]])
         fr = [k for k in self.parts if self.placed[k].template.info.get("dense") and self.material == "PA12FR"]
         if fr:
             self.add("P-CENTER", ", ".join(self.geo[k]["name"] for k in fr[:4]), "INFO",
-                     f"{len(fr)} dense part(s), PA12FR", "no centre pull", "K11: HP56 p31 (PA12FR) - no massive parts in the centre")
+                     f"{len(fr)} dense part(s), PA12FR", "no centre pull", "K11: HP56 p31 (PA12FR) - no massive parts in the centre", copies=self.names(fr))
 
     def c_edge(self):
         if not self.parts:
@@ -1552,6 +1613,7 @@ class _Audit:
                 inb.append((k, d))
         sens = [(k, d) for k, d in inb if (self.placed[k].template.rules or {}).get("critical") or self.placed[k].template.info.get("dense")]
         names = ", ".join(f"{self.geo[k]['name']} {d:.1f}" for k, d in inb[:6])
+        self.ctx_copies = self.names([k for k, _ in inb])
         if not inb:
             self.add("P-EDGE", "-", "PASS", f"no part within {band:g} mm of a side wall", f">= {band:g} mm (soft band, K15)", "")
         elif sens or self.material == "PA12S":
@@ -1560,6 +1622,7 @@ class _Audit:
         else:
             self.add("P-EDGE", "-", "INFO", f"{len(inb)} part(s) in the {self.s.wall_xy:g}-{band:g} mm band: {names}",
                      f">= {band:g} mm (soft cost)", "K15: 10 mm hard, the band to 15 mm is a soft cost")
+        self.ctx_copies = None
 
     def c_low(self):
         low = []
@@ -1580,12 +1643,14 @@ class _Audit:
             ok = z <= target or self.geo[k]["lo"][2] <= self.lim_lo[2] + 5.0 or (zo is not None and z <= zo - 0.05)
             self.add("P-LOW", self.geo[k]["name"], "PASS" if ok else "WARN", f"bottom at {100 * z:.0f} % of the build height"
                      + (f" (others {100 * zo:.0f} %)" if zo is not None else ""),
-                     f"lowest {'quarter' if target == 0.25 else 'half'} or lower than the others", ", ".join(why))
+                     f"lowest {'quarter' if target == 0.25 else 'half'} or lower than the others", ", ".join(why),
+                     copies=[self.geo[k]["name"]])
         dn = [k for k in self.parts if self.placed[k].template.info.get("dense") and k not in dict(low)]
         if dn:
             self.add("P-LOW", ", ".join(self.geo[k]["name"] for k in dn[:4]), "INFO",
                      f"{len(dn)} dense part(s) at " + ", ".join(f"{100 * self._zfrac(k):.0f} %" for k in dn[:4]),
-                     "no height preference", "K10: HP56 p33 top quarter (sinks) vs. p11 / p14 low; resolved: no preference")
+                     "no height preference", "K10: HP56 p33 top quarter (sinks) vs. p11 / p14 low; resolved: no preference",
+                     copies=self.names(dn))
 
     def solid_pts(self, t):
         if id(t) not in self._pts:
@@ -1809,6 +1874,7 @@ class _Audit:
         any_grouped = False
         for ks in fam.values():
             t = self.placed[ks[0]].template
+            self.ctx_copies = self.names(ks)
             mode = pr.part_grouping(t, self.s)
             G = [self.geo[k] for k in ks]
             n = len(ks)
@@ -1918,6 +1984,7 @@ class _Audit:
                      f"{len(aligned)} pair(s) with centres within {ALIGN_MM:g} mm in X or Y, {len(stack_bad)} copy pair(s) "
                      f"straight above each other", "0 (shuffled XY, HP56 p17; Z spins allowed, p9)",
                      "K6; a soft cost of J (group term)" if aligned or stack_bad else "K6")
+        self.ctx_copies = None
         if not any_grouped:
             self.add("GROUP", "-", "INFO", "not applicable", "", "no grouped family (all scattered)")
 
