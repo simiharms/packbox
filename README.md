@@ -517,7 +517,9 @@ whole process tree (v5.0 about 1.7 GB: since v6 the workers decode the finish at
 time Quick, seed 0, back to back against the speed-ups alone: example job 363.3 -> 335.6 mm and 70 small parts 260.9
 -> 238.1 mm at the same copies placed, 3-12 % longer runs (the 40-part job stays at the 150 s target). Testbench
 `--profile quick --random 4 --api`: 3579 checks, 0 FAIL, 0 ERROR; on its 25 single, holistic and trap jobs the mean
-height 92.8 -> 91.6 mm, density 7.87 -> 8.02 %, no job places fewer copies.
+height 92.8 -> 91.6 mm, density 7.87 -> 8.02 %, no job places fewer copies. The merged 6.0 (engine, part reports,
+learning controls, the final review's fixes; 2026-11-23): testbench 3687 checks, 0 FAIL, 0 ERROR (WARN 239, AMBIG 1)
+in 328 s; unit tests 156 OK (the Parquet test skipped without pyarrow) in 385 s.
 
 Measured for v5.0 (branch v5: the integrated packages with the fixes of the three reviews) on a shared 4-core
 machine, 2026-10-19, one worker, so the times are upper bounds:
