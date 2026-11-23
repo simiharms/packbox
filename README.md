@@ -392,15 +392,23 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    room there for the next one), and a thermal term against peaks, a heavy start and jumps of the fused area. The
    thermal term is capped (below 2.5 points), so it never outweighs the fixed step (9 points) a grouped copy pays
    for a position off a level that still has room. Every position is confirmed with an exact distance check (FCL).
+   The voxel spacing between parts is about the gap (`packer_spacing`: ceil(gap / voxel - 0.5) voxels, 5-6 mm for a
+   5 mm gap; v5 kept 1.7-2.3 x the gap); the exact check refuses the poses that come too close, and an orientation
+   whose positions fail it twice also gets the positions at v5's spacing, where the voxels alone keep the gap.
 5. **Global optimizer** (`knapsack_optimizer.py`). Parallel tempering: several chains change the order of the copies,
    their orientation genes, their placement-policy genes (centre pull, border band, corner anchor) and a strategy
    gene (floor weight, corner bias, thermal strength, room look-ahead), decode each candidate with the greedy
-   placer on a coarse grid, accept fitting first - never a move that leaves more copies out, always one that places
-   more - and otherwise by the build score J at their temperature (set from the soft block of the greedy layout:
-   even the hottest chain takes a move that costs a requirement unit with a probability below 1e-11), and exchange
+   placer on a coarse grid (2x the voxel, at v5's spacing: what the exact packer keeps in a full box), accept
+   fitting first - never a move that leaves more copies out, always one that places more - and otherwise by the
+   build score J at their temperature (set from the soft block of the greedy layout: even the hottest chain takes
+   a move that costs a requirement unit with a probability below 1e-11), and exchange
    states between rounds. The room gene switches the look-ahead of grouped copies off for some decodes:
    where it costs a copy in a full box, a decode without it that fits every part wins. The best layouts are decoded
-   again at full resolution with the exact check; the one with the fewest copies left over, then the lowest J, wins.
+   again at full resolution with the exact check - the best 8, shared between the worker processes and the main
+   process - and the one with the fewest copies left over, then the lowest J, then the first in the list wins (the
+   same choice for any number of processes). About one move in eleven takes one of the three highest copies (or a
+   left-over one) earlier in the order or into another orientation; in time mode the search stops when its best has
+   not improved for 12 rounds and half of the rounds so far (evaluation mode never stops early).
    (The coarse decoder tries a copy's gene and the best few locked orientations; a full-resolution decode tries
    every locked one before it leaves the copy out.) If copies are left over, the relaxed steps (orientation
    tolerance 0.35, then 0.9) continue from the best solution: it is decoded again with the wider orientation lists,
@@ -412,11 +420,16 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    together on one layer when there is room (a plate or long thin part no higher than the higher of the two levels
    unless it stays in the lowest quarter of the build). Its budget is half the packing time, 3-15 s (at least 10 s for a
    family of 3 or more copies).
-7. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
+7. **Slide** (every floor mode). Each free part (not grouped, not critical) is lowered as far as the exact gaps
+   allow, or slid towards the nearer side walls and lowered from there; a move is kept only when J does not rise
+   and the end pose passes the exact gap, box and way-out checks. Bottom parts first, up to three passes; time mode
+   caps it at 10 % of the greedy run (2-10 s).
+8. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
    never accepts a move that raises the largest jump or peak, and stays within the current height plus the
-   scarcity allowance.
-8. With floor mode *always* a final **settle** pass.
-9. **Final check** of every distance and limit and the **detangling check** (P-NEST): every pair of parts whose
+   scarcity allowance. Each move is kept only when J does not rise as well (the pass's own cost has no height
+   term), and a part whose best spots fail the exact gap check is searched again at v5's spacing.
+9. With floor mode *always* a final **settle** pass.
+10. **Final check** of every distance and limit and the **detangling check** (P-NEST): every pair of parts whose
    bounding boxes overlap must come apart along a straight path that keeps the pair's gap (exact FCL sweep along the
    26 lattice directions and the parts' own axes), and the whole layout must come apart part by part, one straight
    move each (three parts can be locked together as a set although every pair of them comes apart); then the outputs
@@ -426,10 +439,11 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 larger one (a bowl, a box, a tube, a frame) only where it can be taken out after unpacking: a straight path along
 which it leaves the host's bounding box without touching it, with the part gap as clearance. The voxel model keeps
 open cavities free, fills closed voids and closes a cavity behind an opening narrower than `nest_min_cavity_mm`
-(default 15 mm). The packer's voxel spacing is conservative (about 1.5-2 x the gap), which closed every cavity with
-less room than that in v4; so a copy that fits nowhere at that spacing also searches the cavities of the placed parts
-at a tight spacing (the voxel dilation about one voxel smaller), each position confirmed by the exact gap check (two solid pins D16 in a
-tube D50 / 42: 13 mm around them, 10 mm needed - placed inside, where v4 left the tube out). A copy of a grouped family
+(default 15 mm). Up to v5 the packer's voxel spacing was conservative (about 1.5-2 x the gap), which closed every
+cavity with less room than that; so a copy that fits nowhere at the packer's spacing also searches the cavities of the
+placed parts at a tight spacing (one voxel less than the packer's, `packer_spacing`), each position confirmed by the
+exact gap check (two solid pins D16 in a tube D50 / 42: 13 mm around them, 10 mm needed - placed inside, where v4 left
+the tube out; since v6 the packer's own spacing finds that room). A copy of a grouped family
 always weighs those positions against its others, and the level merge tries them too (four grouped cups 46 mm wide fit
 side by side in a box 120 mm wide, 6 mm apart: one level, where 5.0 made two). Every placement and move
 tests the way out on the voxel grid (26 directions; with a margin of 4 voxels no further test, otherwise an exact FCL
@@ -476,6 +490,22 @@ testbench contains trap jobs built so that greedy placement fails: two critical 
 12 of 12). Time-budget runs end on the wall clock; `--optimizer-evals` makes a run reproducible.
 
 ### Performance
+
+**v6 engine** (2026-11-22, shared 4-core machine). Five jobs in the 380 × 284 × 380 box - the example parts (16
+copies; 40 with brackets and clamp rings) and the `test/rules` parts (70 small ones, 36 long ones, 110 for an
+over-full box) - with 300 optimizer evaluations (reproducible), seeds 0 / 1 / 2, 2 workers, v5.0 -> v6: 646 -> 680 of
+816 copies placed, mean build height 295.8 -> 278.9 mm, mean density 9.74 -> 10.87 % (16-part example job: 14.7 ->
+15.0 placed, 360.8 -> 315.7 mm; 70 small parts: 265.0 -> 240.7 mm; the 40-part job: 31.3 -> 33.7 placed); nearest
+gaps 5.1-5.9 mm for the 5 mm gap (v5.0: 5.7-9.5 mm); v6's speed-ups alone give v5.0's layouts with this budget. The
+build score J (same scarcity context in both versions) is lower in 12 of the 15 runs and higher in 3: one copy fewer
+(the example job, seed 2) and the 36 long parts at seeds 0 / 1 (21.9 / 21.8 -> 23.7 / 23.8 at a lower or equal height:
+more rods side by side on the floor, the P-JUMPS peak and start limits broken - NOTES.md, Known limits). Memory: one
+128 MB kernel-spectrum cache per process; the 16-part job with 4 worker processes peaks at about 4 GB of RAM for the
+whole process tree (v5.0 about 1.7 GB: since v6 the workers decode the finish at full resolution too). Run
+time Quick, seed 0, back to back against the speed-ups alone: example job 363.3 -> 335.6 mm and 70 small parts 260.9
+-> 238.1 mm at the same copies placed, 3-12 % longer runs (the 40-part job stays at the 150 s target). Testbench
+`--profile quick --random 4 --api`: 3579 checks, 0 FAIL, 0 ERROR; on its 25 single, holistic and trap jobs the mean
+height 92.8 -> 91.6 mm, density 7.87 -> 8.02 %, no job places fewer copies.
 
 Measured for v5.0 (branch v5: the integrated packages with the fixes of the three reviews) on a shared 4-core
 machine, 2026-10-19, one worker, so the times are upper bounds:
@@ -537,7 +567,13 @@ With the default run time Normal the automatic budgets give the optimizer twice 
 to 60-240 s, and the compaction half of it (20-90 s); Quick gives 1x (20-180 s, v3's budget) and 0.3x (10-60 s).
 Relaxed orientation searches run only while the job stays below ~300 s (Normal) or ~150 s (Quick); each gets at least
 0.4x the optimizer budget, and with the automatic budgets (no `--optimizer-time`) together they use the time up to
-that target less the later stages' budgets, so a job with copies left over takes about 5 minutes (2.5 in Quick). For
+that target less the later stages' budgets, so a job with copies left over takes about 5 minutes (2.5 in Quick).
+A stage also stops at the end of its budget inside a full-resolution decode, where the time goes when many copies find
+no place (each of them searches every orientation): the optimizer's finish (its first candidate gets the decode
+reserve once more), a relaxed step's start and the refill of left-over copies; the best layout found so far is kept
+(fitting first). With the automatic budgets the optimizer, compaction, leftover refill and cross-section pass of a big
+job share what the run-time target leaves after the greedy run (each at least a quarter of its own budget). With an
+evaluation budget (`--optimizer-evals`) none of these cuts applies, so the optimizer's result stays reproducible. For
 crowded or awkward builds give the optimizer more time (`--optimizer-time 120`, or the Run step in the app). Analysis
 takes 0.2-3 s per part type (a solid 60 mm block is the slowest case, because of the wall-thickness measurement).
 

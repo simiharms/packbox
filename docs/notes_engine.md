@@ -46,7 +46,8 @@ Jobs in the scratchpad (`dbg/*.json`), run through `knapsack_core.pack` with fra
   the allowance is used by the objective but 3.4 does not say how; this is my reading.
 * The exact packer keeps ~8-10 mm between parts for a 5 mm gap (dilation ceil((gap + 0.75 pitch) / pitch) voxels,
   v2 behaviour; the nearest distances in the logs are 8-10 mm). A smaller radius with the FCL check as the guarantee
-  would pack denser but needs more verifications per part - not changed (risk), worth a separate test.
+  would pack denser but needs more verifications per part - not changed (risk), worth a separate test. (Done in v6:
+  `packer_spacing`, see NOTES.md "Known limits" and README "How it works".)
 * Compaction overshoots its budget by up to ~40 % (one ruin & recreate move re-places several parts at full
   resolution; job_rules: 10 s budget, 12-14 s).
 * The optimizer's round time is ~0.3-0.5 s per decode per process (2x pitch, forced orientations, 1-4 FFT pairs per
