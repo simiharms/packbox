@@ -17,7 +17,7 @@ python testbench.py --profile quick --api            # + smoke test of the app e
 python testbench.py --profile quick --jobs parts,issue,region   # only the checks that do not pack (~30 s; with the
                                                      # default profile standard: every class in 3 formats, minutes)
 python knapsack_testparts.py -o parts_out             # generate the test parts and verify their analysis
-python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 packages (~2.5 min, below)
+python -m unittest discover -s test -p "test_*.py"   # the unit tests (~7 min, below)
 ```
 
 **New in 5.0** (each is described below):
@@ -32,7 +32,15 @@ python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 
 * **api**: the layout editor (validate the packed layout, a collision that blocks the exports with 409, valid again),
   the rating of any rotation (v6: a part while it is turned, a packed copy as the editor rates it, a turn about X in
   the editor), rate / flag the run (`run_flag` label) and the sharing status - 21 endpoint checks.
-* **Unit tests** in `test/` (not part of `testbench.py`; 100 in all): `test_edit.py` (23) and `test_edit_api.py` (7) - the
+* **Unit tests** in `test/` (not part of `testbench.py`; 154 in all). New in v6: `test_engine.py` (20) - the exact
+  speed-ups give the same anchors and layouts as v5's search (FFT free space, spectrum caches and their bound, one
+  kernel cache per process, lowest anchors per column, the tracked build top, the refill), the same layout for one and
+  two workers, the cross-section pass's moves judged by J, a cage turn keeping its contents in their locks, deadlines,
+  stage budgets, a relaxed step given up at the run-time target, cancel during the finish; `test_layout.py` (10) - one
+  packer spacing, the level quota, the safe-spacing fallback, the slide pass, the move at the build top, the
+  stagnation stop and the finish on the workers; `test_report.py` (19) - the part reports and the measurement sheet
+  (copies and centres, face roles per copy orientation, holes, an edited layout, the CLI flag, the app's export).
+  From v5 on: `test_edit.py` (26) and `test_edit_api.py` (7) - the
   layout editor: the unedited layout reproduces the engine's figures, moves, turns (v6: about X / Y, absolute
   orientations, the cage about Z only, a tilt out of the lock, its own O-XSEC, rounded rotations scoring as exact ones),
   the cage as one part, collisions, a part inside a solid, the engine's detangling test and the nested parts as the
@@ -40,7 +48,7 @@ python -m unittest discover -s test -p "test_*.py"   # the unit tests of the v5 
   export block of an invalid draft; v6: the rate endpoints - shape, 400 on a bad R, warm timings - and the orientation
   labels of the Label tab, a training-box save and a Result-step save) and the training box; `test_nest.py` (5) - three frames linked as a set (every pair comes apart, the three never do) fail the
   engine's final check, the audit and the editor's validation, with and without the engine's take-apart order;
-  `test_learn.py` (30; its Parquet test needs pyarrow) - flags, layout-edit labels, orientation edits (v6: rated on
+  `test_learn.py` (32; its Parquet test needs pyarrow) - flags, layout-edit labels, orientation edits (v6: rated on
   the server, MIN_DIFF, the model moving towards the preferred orientation, collector and tables),
   the dataset tables, exports, merging, model plugins, evaluation and model cards, hostile labels; `test_share_collect.py` (31) -
   the share client (consent, outbox, retries) and the collection server (token, size and time limits, zip-slip,

@@ -393,30 +393,29 @@ class EditApiTest(unittest.TestCase):
                            (dict(job=jid, part="nope", R_from=R0.tolist(), R_to=R1.tolist()), 404),
                            (dict(job="nope-1", part=part["key"], R_from=R0.tolist(), R_to=R1.tolist()), 404)):
             self.call("POST", "/api/learn/orient-edit", body, expect=code)
-        # the training box: a turn about X of a copy that stays valid -> an orientation label with the layout label
+        # the training box: a turn about X of a copy that stays valid -> an orientation label with the layout label;
+        # with a Z turn after it where the layout allows one (still one label for the copy). The moves are
+        # validated as a whole: which turns fit depends on the packed layout, not on this test.
         tb = self.call("GET", f"/api/learn/job/{jid}/layout")[0]
-        mv = None
-        for p in tb["parts"]:
-            for ax in ("x", "y"):
-                m = [dict(op="rotate", part=p["name"], axis=ax, deg=90)]
-                if self.call("POST", f"/api/learn/job/{jid}/edit/validate", dict(moves=m))[0]["ok"]:
-                    mv = m
-                    break
-            if mv:
-                break
+        cands = [[dict(op="rotate", part=p["name"], axis=ax, deg=90)] + spin
+                 for z in (True, False) for p in tb["parts"] for ax in ("x", "y")
+                 for spin in ([[dict(op="rotate", part=p["name"], deg=90)]] if z else [[]])]
+        mv = next((m for m in cands if self.call("POST", f"/api/learn/job/{jid}/edit/validate", dict(moves=m))[0]["ok"]), None)
         if mv is None:
             self.skipTest("no copy can be turned about X / Y in place")
-        res, _ = self.call("POST", f"/api/learn/job/{jid}/edit", dict(moves=mv + [dict(op="rotate", part=mv[0]["part"], deg=90)],
-                                                                       note="tilted"))
+        res, _ = self.call("POST", f"/api/learn/job/{jid}/edit", dict(moves=mv, note="tilted"))
         self.assertEqual([x["part"] for x in res["orient_labels"]], [mv[0]["part"]])
         self.assertIn("1 orientation label stored", res["orient_note"])
         lab = [r for r in st.labels("orient_edit") if r["id"] == res["orient_labels"][0]["id"]][0]
         self.assertEqual((lab["source"], lab["winner"], lab["copy"]), ("training", "to", int(mv[0]["part"].rsplit("_", 1)[1])))
         # the Result step: a turn saved -> an orientation label (source result); a Z turn alone gives none
+        # a tilt in place where the packed layout leaves room, else after lifting the copy (a dense layout
+        # may have no room for a 90 deg tilt at the copy's height)
         r0 = self.V([])
-        mv = next(([dict(op="rotate", part=p["name"], axis=ax, deg=90)] for p in r0["parts"] if not p["cage"]
-                   for ax in ("x", "y") if self.V([dict(op="rotate", part=p["name"], axis=ax, deg=90)])["ok"]), None)
-        self.assertIsNotNone(mv, "no copy of the packed job can be turned about X / Y in place")
+        cands = [([dict(op="move", part=p["name"], d=[0.0, 0.0, dz])] if dz else []) + [dict(op="rotate", part=p["name"], axis=ax, deg=90)]
+                 for dz in (0.0, 30.0, 60.0) for p in r0["parts"] if not p["cage"] for ax in ("x", "y")]
+        mv = next((m for m in cands if self.V(m)["ok"]), None)
+        self.assertIsNotNone(mv, "no copy of the packed job can be turned about X / Y, in place or lifted")
         if mv:
             d, _ = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=mv, orient_labels=False))
             self.assertEqual(d["orient_labels"], [])                                  # unticked: none stored

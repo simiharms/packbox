@@ -15,6 +15,10 @@ dimensions); better controls in the learning environment (turn a part to show a 
 following the part). knapsack stays an **internal tool for local use**: the order portal prototype (a separate branch,
 never part of knapsack) is dropped, and nothing in v6 is made for customers.
 
+* **Packing engine** (`knapsack_core`, `knapsack_optimizer`): exact speed-ups (the same layouts in less time), a
+  voxel spacing of about the gap (`packer_spacing`, with v5's spacing as the fallback where the exact check refuses),
+  the slide pass, the finish of the best 8 on the workers, the cross-section pass judged by J, one kernel cache per
+  process. The numbers: README, *Performance*; the decisions and the long-rod regression: *Known limits* below.
 * **Part reports** (`knapsack_report.write_part_report_pdf`, `write_measure_csv`): one section per part type; per copy
   its centre, X / Y / Z range, layers, rotation and part axes, locked / relaxed / turned by hand, nesting and cage; the
   faces for special treatment judged per copy orientation with the same function as the audit's U-FACE

@@ -33,6 +33,14 @@ rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and le
 
 ## What is new in 6.0
 
+* **A better packing engine.** The same build spaces are searched faster (exact FFT free-space search, one kernel
+  cache per process) and the parts sit closer: the voxel spacing is about the gap instead of 1.7-2.3 x the gap, every
+  pose still confirmed by the exact distance check. New are a slide pass (each free part lowered and slid towards the
+  walls), the finish of the optimizer's best 8 layouts at full resolution on the worker processes, and a cross-section
+  pass that keeps a move only when the build score does not rise. On five benchmark jobs (300 evaluations, seeds
+  0 / 1 / 2): 646 -> 680 of 816 copies placed, mean build height 295.8 -> 278.9 mm, density 9.74 -> 10.87 %; no
+  testbench job places fewer copies. The gap, the box, the way out of every part and fitting first stay hard rules.
+  Details and the one known regression (long thin rods side by side on the floor): [Performance](#performance).
 * **Part reports for the shop floor.** *Part reports (PDF)* in the Result step's downloads, or `--report-parts` on the
   command line: one section per part type with where each copy is in the build unit (top and front view with the
   copies numbered, centre, X / Y / Z range, layers, which part axis lies along which build axis), the settings used,
