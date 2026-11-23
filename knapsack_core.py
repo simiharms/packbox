@@ -1826,7 +1826,10 @@ class Packer:
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
         t.orients, t.penalty, t.terms, t.n_free = list(Rs), np.asarray(pen, float), list(terms), len(Rs)
         t.spins, t.spin_base, t.ext, t.profiles = {}, {}, {}, {}
-        if t.source == CAGE_SRC or mode == "fixed":
+        if t.source == CAGE_SRC:
+            self._cage_turns(t)
+            return
+        if mode == "fixed":
             return
         if part_grouping(t, s) == "grouped":
             self._add_spins(t, prio, mode)
@@ -1835,6 +1838,32 @@ class Packer:
             keep_i = [i for i in range(len(t.orients)) if t.penalty[i] <= float(t.penalty.min()) + delta]
             t.orients, t.terms = [t.orients[i] for i in keep_i], [t.terms[i] for i in keep_i]
             t.penalty, t.n_free, t.spins, t.spin_base = t.penalty[keep_i], len(keep_i), {}, {}
+
+    def _cage_turns(self, t):
+        """the small-parts cage turns about Z only (orientation 'upright'), and its contents with it: they keep the
+        orientations the cage packing gave them in the cage frame, but a content part whose penalty depends on its Z
+        spin (O-LONGY, sideways warpage, ...) can leave its lock by the turn - the testbench's robust_tiny: 1.343 in
+        the cage, 1.481 with the cage turned by 90 deg, the lock 1.393 (ORI-optimal FAIL). Only the turns that keep
+        every content within its lock (or at its own penalty) stay candidates of the cage; O-XSEC depends on the up
+        axis only, so the change is that of the fast penalty."""
+        members = getattr(t, "cage_members", None)
+        if not members or len(t.orients) < 2:
+            return
+        cost = []
+        for Rc in t.orients:
+            worst = -np.inf
+            for tm, oi, Rq in members:
+                if tm.penalty is None or not 0 <= oi < len(tm.penalty):
+                    continue
+                prio = part_weights(tm, self.s)
+                d = hp_penalty(tm, np.asarray(Rc, float) @ Rq, prio)[0] - hp_penalty(tm, Rq, prio)[0]
+                pen = float(tm.penalty[oi])
+                worst = max(worst, pen + d - max(pen, float(tm.pen_lock)))
+            cost.append(worst)
+        keep = [i for i, c in enumerate(cost) if c <= 1e-9] or [int(np.argmin(cost))]
+        if len(keep) < len(t.orients):
+            t.orients, t.terms = [t.orients[i] for i in keep], [t.terms[i] for i in keep]
+            t.penalty, t.n_free = t.penalty[keep], len(keep)
 
     def reorient(self, t, delta):
         """the orientation list of t again with the quality tolerance delta (the relaxed search); caches reset"""
@@ -3491,6 +3520,8 @@ class CrossSectionOptimizer(CountGrids):
         lim = swap_limit(t, p.orient_index, 0.02)
         wall = self.pk.in_hi - self.pk.in_lo
         free = [i for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]) if i != p.orient_index and t.penalty[i] <= lim]
+        if t.source == CAGE_SRC or t.rules.get("orientation") == "fixed":
+            free = []                                    # the cage keeps its contents' orientations (as compaction)
         idx = [p.orient_index] + free
         seen, ois = set(), []
         for i in idx:
@@ -4797,6 +4828,9 @@ def build_cage(small, settings, log=print):
                     uid="small_parts_cage_block")
     analyze(comp); comp.info.update(classes=["cage"], dense=False, plate=False, long_thin=False, _cyl=[], holes=0)
     comp.info["cage_contents"] = sum(t.qty for t in small)
+    # the contents' orientations in the cage frame: Packer._cage_turns keeps the turns of the cage that keep them in
+    # their locks
+    comp.cage_members = [(p.template, int(p.orient_index), np.asarray(p.R, float)) for p in placed]
     log(f"knapsack:   small parts cage: {len(placed)} parts < {s.cage_volume:g} cm³ in a "
         f"{inner[0] + 2 * bar:.0f} x {inner[1] + 2 * bar:.0f} x {inner[2] + 2 * bar:.0f} mm cage "
         f"(bars {bar:g} mm, openings {opening:.1f} mm, {len(cm.faces)} triangles)")

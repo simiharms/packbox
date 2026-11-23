@@ -340,6 +340,37 @@ class CrossSectionTest(unittest.TestCase):
                                           float(p.gap_req)))
 
 
+class CageTurnsTest(unittest.TestCase):
+    def test_turns_keep_the_contents_in_their_locks(self):
+        """the small-parts cage turns about Z, and its contents with it: only the turns that keep every content within
+        its lock stay candidates of the cage (the testbench's robust_tiny, a tilted 2 mm cube: 1.343 in the cage,
+        1.481 with the cage turned by 90 deg - ORI-optimal FAIL under load). Here a 40 mm bar (0.36 cm3, O-LONGY):
+        half turns keep its penalty, the others raise it beyond the lock"""
+        import trimesh
+        from scipy.spatial.transform import Rotation
+        s = pc.Settings.from_dict(dict(box=(200.0, 160.0, 150.0), learn_log=False, use_learned="off"))
+        pk = pc.Packer(s, log=None)
+        tm = pc.Template(name="bar", source="bar.stl", mesh=trimesh.creation.box((40.0, 3.0, 3.0)), qty=1, uid="bar")
+        pc.analyze(tm)
+        pk.prepare(tm)
+        oi = int(np.argmin(tm.penalty))
+        Rq = np.asarray(tm.orients[oi], float)
+        turns = [Rotation.from_euler("z", a, degrees=True).as_matrix() for a in range(0, 360, 15)]
+        comp = pc.Template(name="cage", source=pc.CAGE_SRC, mesh=trimesh.creation.box((10.0, 10.0, 10.0)), qty=1, uid="cage")
+        comp.orients, comp.penalty, comp.terms, comp.n_free = list(turns), np.zeros(len(turns)), [None] * len(turns), len(turns)
+        comp.cage_members = [(tm, oi, Rq)]
+        prio = pc.part_weights(tm, s)
+        rise = [pc.hp_penalty(tm, R @ Rq, prio)[0] - pc.hp_penalty(tm, Rq, prio)[0] for R in turns]
+        lock = max(float(tm.penalty[oi]), tm.pen_lock) - float(tm.penalty[oi])
+        pk._cage_turns(comp)
+        kept = [int(np.argmin([np.abs(R - T).max() for T in turns])) for R in comp.orients]
+        self.assertIn(0, kept)                                   # no turn: the contents as the cage packing put them
+        self.assertIn(12, kept)                                  # a half turn
+        self.assertLess(len(kept), len(turns))
+        self.assertEqual(kept, [i for i, d in enumerate(rise) if d <= lock + 1e-9])
+        self.assertEqual((len(comp.penalty), comp.n_free, len(comp.terms)), (len(kept),) * 3)
+
+
 class DeterminismTest(unittest.TestCase):
     def test_workers_one_and_two(self):
         """an evaluation budget gives the same layout in one process and in two (ENGINE-6), with the spectrum caches"""
