@@ -23,7 +23,7 @@ from __future__ import annotations
 
 __version__ = "5.0"
 
-import heapq, json, math, os, random, tempfile, time, warnings, zlib
+import heapq, json, math, os, random, tempfile, threading, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -354,7 +354,7 @@ def corr_valid(A, K):
 
 
 ZBUCKET = 1.2                       # FreeSpace: z FFT lengths rounded up to steps of about 20 % (kernel spectra recur)
-KSPEC_MB = 512                      # Packer.kspec: memory bound of the kernel spectrum cache (complex64, ~10 MB each)
+KSPEC_MB = 128                      # kspec_cache(): memory bound of the kernel spectra of one process (all its Packers)
 MONO_ANCHORS = True                 # Packer.run: score only the lowest free anchors per column where that is exact
 GSPEC_N = 6                         # grid spectra kept per grid owner (FloorCompactor: an undone move restores a grid)
 REFILL_SKIP = True                  # FloorCompactor.refill: no second search for a part while nothing was placed (exact)
@@ -390,29 +390,52 @@ class SpectrumCache:
         from collections import OrderedDict
         self.max_bytes, self.max_n, self.bytes, self.d = float(mb) * 2 ** 20, n, 0, OrderedDict()
         self.hits = self.misses = 0
+        self.lock = threading.Lock()                        # the process's kernel cache is shared by app job threads
 
     def get(self, key, make, keep=None):
-        e = self.d.get(key)
-        if e is not None and e[0] is keep:
-            self.d.move_to_end(key)
-            self.hits += 1
-            return e[1]
-        self.misses += 1
+        with self.lock:
+            e = self.d.get(key)
+            if e is not None and e[0] is keep:
+                self.d.move_to_end(key)
+                self.hits += 1
+                return e[1]
+            self.misses += 1
         F = make()
-        if e is not None:
-            self.bytes -= e[1].nbytes
-        self.d[key] = (keep, F)
-        self.d.move_to_end(key)
-        self.bytes += F.nbytes
-        while len(self.d) > 1 and (self.bytes > self.max_bytes or (self.max_n and len(self.d) > self.max_n)):
-            _, (_, old) = self.d.popitem(last=False)
-            self.bytes -= old.nbytes
+        with self.lock:
+            old = self.d.pop(key, None)
+            if old is not None:
+                self.bytes -= old[1].nbytes
+            self.d[key] = (keep, F)
+            self.bytes += F.nbytes
+            while len(self.d) > 1 and (self.bytes > self.max_bytes or (self.max_n and len(self.d) > self.max_n)):
+                _, (_, old) = self.d.popitem(last=False)
+                self.bytes -= old.nbytes
         return F
+
+    def clear(self):
+        with self.lock:
+            self.d.clear()
+            self.bytes = 0
 
     def kernel(self, K, fshape):
         """spectrum of the reversed kernel K at fshape"""
         fs = tuple(int(n) for n in fshape)
         return self.get((id(K), fs), lambda: _rfftn(K[::-1, ::-1, ::-1].astype(np.float32), fs), keep=K)
+
+
+_KSPEC = []                         # the kernel spectrum cache of this process (kspec_cache)
+_KSPEC_USERS = [0]                  # pack() calls running in this process (app job threads)
+_KSPEC_LOCK = threading.Lock()
+
+
+def kspec_cache():
+    """the kernel spectra of this process, one bounded LRU (KSPEC_MB) for every Packer in it: the main search, the
+    scarcity pre-pack, an optimizer Host's coarse decoder and its finish decoder (Packer.kspec). One cache per Packer
+    multiplied the bound by the Packers of a job - 1 + 2 x workers of them, 4-7 GB on a 16-part job"""
+    with _KSPEC_LOCK:
+        if not _KSPEC:
+            _KSPEC.append(SpectrumCache(KSPEC_MB))
+        return _KSPEC[0]
 
 
 class FreeSpace:
@@ -1668,7 +1691,7 @@ class Packer:
         m = float(getattr(s, "nest_min_cavity_mm", 0.0) or 0.0)
         self.seal_r = int(math.ceil(m / (2.0 * self.pitch) - 1e-9)) if m > 0 else 0
         self.fail = self.fail_by = None   # why the last _try / check refused a position (box, gap, trap) and the part
-        self.kspec = SpectrumCache()      # FreeSpace kernel spectra of this packer (its kernels and grid size)
+        self.kspec = kspec_cache()        # FreeSpace kernel spectra: one bound for the process (every Packer in it)
 
     def walls(self, arr, v=True):
         """mark the clearances to the side walls, the floor and the ceiling in a grid"""
@@ -5055,6 +5078,22 @@ def auto_budget(stage, t, settings):
 
 def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
          formats=("step", "3mf", "png"), frames=None):
+    """the packing job (_pack). The kernel spectra the job leaves in this process's cache (kspec_cache) are dropped
+    when the last pack() running in the process ends: an idle app holds none"""
+    with _KSPEC_LOCK:
+        _KSPEC_USERS[0] += 1
+    try:
+        return _pack(templates, settings, out, mesh_in_step, preview, log, progress, cancel, formats, frames)
+    finally:
+        with _KSPEC_LOCK:
+            _KSPEC_USERS[0] -= 1
+            last = _KSPEC_USERS[0] == 0
+        if last and _KSPEC:
+            _KSPEC[0].clear()
+
+
+def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
+          formats=("step", "3mf", "png"), frames=None):
     # learned multipliers: knapsack_learn.learned_weights is the one source (use_learned off -> none, auto -> the
     # activated model, on -> the newest); a value carried in by the settings (a replayed job file) is never used
     lw = None
@@ -5075,6 +5114,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
         def progress(d):
             _progress(dict(d, relaxed=dict(relax_now)) if relax_now else d)
     pk = Packer(settings, log, progress, cancel)
+    ks0 = (pk.kspec.hits, pk.kspec.misses)               # the process's kernel spectra: this job's hits / misses
     n_req = sum(t.qty for t in templates)
     log(f"knapsack: box {tuple(settings.box)} mm, gap {settings.gap} mm, walls {settings.wall_xy}/{settings.wall_z}/"
         f"{settings.wall_top} mm (side/floor/ceiling), {n_req} parts, quality {settings.quality:.2f} ({settings.priority_text()}), "
@@ -5647,7 +5687,7 @@ def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview
     files = write_outputs(placed, unplaced, out_templates, settings, out, summary, mesh_in_step, preview, log, formats)
     summary["files"] = files
     pk.timing["outputs"] = time.time() - t_out
-    pk.timing.update(kspec_hit_n=pk.kspec.hits, kspec_miss_n=pk.kspec.misses)    # kernel spectra (main process)
+    pk.timing.update(kspec_hit_n=pk.kspec.hits - ks0[0], kspec_miss_n=pk.kspec.misses - ks0[1])  # main process
     tm = {k: (round(v, 1) if isinstance(v, float) else v) for k, v in pk.timing.items()}
     summary["timing"] = tm
     if files.get("json"):                                 # add the timing to the written report

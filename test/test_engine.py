@@ -156,6 +156,26 @@ class FreeSpaceExactTest(unittest.TestCase):
         self.assertLessEqual(c.bytes, 2 ** 20 + 64 * 64 * 17 * 8)
         self.assertGreater(c.misses, 0)
 
+    def test_one_kernel_cache_per_process(self):
+        """every Packer of a process shares one bounded kernel spectrum cache (a cache per Packer multiplied the bound
+        by the Packers of a job: the main search, the scarcity pre-pack, each worker's coarse and finish decoders),
+        and the last pack() running in the process leaves it empty"""
+        R = REPO / "test" / "rules"
+        s = pc.Settings.from_dict(dict(box=(200.0, 160.0, 150.0), learn_log=False, use_learned="off", seed=0, workers=1,
+                                       attempts=1, orient_level="fast", optimize=False, compact=False, cross_section=False))
+        a, b = pc.Packer(s, log=None), pc.Packer(pc.Settings.from_dict(dict(box=(100.0, 100.0, 100.0))), log=None)
+        self.assertIs(a.kspec, b.kspec)
+        self.assertIs(a.kspec, pc.kspec_cache())
+        self.assertEqual(a.kspec.max_bytes, pc.KSPEC_MB * 2 ** 20)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tpl = pc.load_file(R / "block_60.stl", 2, "solid", {}, None)
+        summ, placed, unplaced = pc.pack(tpl, s, str(Path(tmp.name) / "k"), "tessellated", False, log=lambda m: None,
+                                         formats=())
+        self.assertTrue(placed)
+        self.assertGreater(summ["timing"]["kspec_hit_n"] + summ["timing"]["kspec_miss_n"], 0)
+        self.assertEqual((len(pc.kspec_cache().d), pc.kspec_cache().bytes), (0, 0))
+
 
 class LowestAnchorsTest(unittest.TestCase):
     def test_same_top_as_scoring_every_anchor(self):
