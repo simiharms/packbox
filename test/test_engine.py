@@ -303,6 +303,36 @@ class RefillTest(unittest.TestCase):
         self.assertLess(calls[1], calls[0])
 
 
+class CrossSectionTest(unittest.TestCase):
+    def test_moves_judged_by_J(self):
+        """the cross-section pass with the layout's unplaced copies judges every move by J too: J never rises over
+        the pass (pack() no longer has to undo the whole pass for a few moves that lift a part above the build), and
+        every pose it leaves passes the exact gap and box check"""
+        R = REPO / "test" / "rules"
+        s = pc.Settings.from_dict(dict(box=(220.0, 180.0, 200.0), learn_log=False, use_learned="off", seed=0, workers=1,
+                                       attempts=1, orient_level="fast", optimize=False, compact=False, cross_section=False))
+        tpl = (pc.load_file(R / "rod_150.stl", 4, "solid", {}, None) + pc.load_file(R / "tube_60x40.stl", 3, "solid", {}, None)
+               + pc.load_file(R / "block_60.stl", 2, "solid", {}, None))
+        pk = pc.Packer(s, log=None)
+        for t in tpl:
+            pk.prepare(t)
+        ctx, _ = pc.scarcity(tpl, s)
+        pk.ctx = ctx
+        placed, unplaced = pk.run(tpl, pc.make_orders(tpl, s, 1)[0], seed=0)
+        J0 = pc.objective(placed, unplaced, ctx)[0]
+        opt = pc.CrossSectionOptimizer(pk, tpl, placed, ctx=ctx, unplaced=unplaced)
+        res = opt.run(60.0)
+        J1 = pc.objective(placed, unplaced, ctx)[0]
+        self.assertLessEqual(J1, J0 + 1e-9)
+        self.assertAlmostEqual(opt.J, J1, places=6)
+        self.assertIn("refused_J", res)
+        for p in placed:
+            others = [q for q in placed if q is not p]
+            self.assertTrue(np.all(p.lo >= pk.lim_lo - 1e-6) and np.all(p.hi <= pk.lim_hi + 1e-6))
+            self.assertIsNotNone(pk.check(p.template, np.asarray(p.R, float), np.asarray(p.t, float), p.lo, p.hi, others,
+                                          float(p.gap_req)))
+
+
 class DeterminismTest(unittest.TestCase):
     def test_workers_one_and_two(self):
         """an evaluation budget gives the same layout in one process and in two (ENGINE-6), with the spectrum caches"""

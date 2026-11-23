@@ -1340,6 +1340,9 @@ def grid_pitch(s):
 SPACING_SLACK = 0.5      # the packer's voxel spacing: ceil(gap / pitch - SPACING_SLACK) voxels (packer_spacing)
 SAFE_AFTER = 2           # positions of an orientation refused by the exact gap check before a copy also gets the
                          # positions at the safe spacing (Packer.run, FloorCompactor._place)
+CS_SAFE_AFTER = 1        # ... in the cross-section pass, which tries only the few spots that lower its cost (often one)
+CS_TRIES = 6             # cross-section pass: spots exact-checked per move (the best by its cost); with J per move
+CS_TRIES_J = 24          # ... as many as this while J refuses them (a spot that lowers the jumps but raises J)
 
 
 def packer_spacing(gap, pitch, kind="pack"):
@@ -3201,9 +3204,16 @@ class CrossSectionOptimizer(CountGrids):
       * family: a level of a grouped family only as a whole, every copy by the same number of layers (U-GROUP)
     A move is kept only if it lowers the cost, does not raise the largest violation, passes the exact mesh-distance
     check, stays below the height limit and does not worsen the part's HP orientation penalty. Warpage-prone parts
-    move up only within the lowest quarter of the build (P-LOW, HP56 p11, p14)."""
+    move up only within the lowest quarter of the build (P-LOW, HP56 p11, p14). The grids hold the packer's spacing
+    (about the gap): a part whose best spots fail the exact gap check (CS_SAFE_AFTER) is searched again at the safe
+    spacing (its kernel dilated by packer_spacing 'safe' against the parts themselves), as the packer and the
+    compaction do - without it two thirds of the pass's exact checks failed at v6's spacing and it moved almost
+    nothing (long36).
+    unplaced given: every move is also judged by J (objective) and kept only when J does not rise - the pass's cost
+    has no height term, so its cheapest spots can lift a part above the build and raise J; pack()'s guard then undid
+    the whole pass (all-or-nothing), now only those moves are refused and the next spot is tried."""
 
-    def __init__(self, pk, templates, placed, log=None, progress=None, cancel=None, ctx=None):
+    def __init__(self, pk, templates, placed, log=None, progress=None, cancel=None, ctx=None, unplaced=None):
         self.pk, self.s, self.placed = pk, pk.s, placed
         self.ctx = ctx or pk.ctx
         self.log = log or (lambda *a: None)
@@ -3227,6 +3237,20 @@ class CrossSectionOptimizer(CountGrids):
         self._grids(pk)                                  # occupancy as counts (CountGrids)
         for p in placed:
             self.stamp(p, +1)
+        self.unplaced = unplaced
+        self.J = objective(placed, unplaced, self.ctx)[0] if unplaced is not None else None
+        self.refused_J = 0
+
+    def _J_ok(self):
+        """J per move (unplaced given): True and the new J kept when J does not rise"""
+        if self.J is None:
+            return True
+        J = objective(self.placed, self.unplaced, self.ctx)[0]
+        if J > self.J + 1e-9:
+            self.refused_J += 1
+            return False
+        self.J = J
+        return True
 
     # ---- helpers
     def prof(self, t, i):
@@ -3290,53 +3314,79 @@ class CrossSectionOptimizer(CountGrids):
         out.sort(key=lambda x: x[0])
         return out
 
-    def _commit(self, k, cands, cur, tries=6):
+    def _commit(self, k, cands, cur, tries=CS_TRIES):
         p = self.placed[k]
         others = [q for j, q in enumerate(self.placed) if j != k]
         t = p.template
-        for c, i, abc in cands[:tries]:
-            if c >= cur - 1e-4:
+        self.n_gap, self.gap_need = 0, 0.0              # this commit's spots refused by the exact gap check, the
+        n, n_J = 0, 0                                   # largest gap of the parts that refused them
+        for c, i, abc in cands:
+            if c >= cur - 1e-4 or n >= tries + min(n_J, CS_TRIES_J - tries):
                 break
+            n += 1
             res = self.pk._try(t, i, abc, others, self.lim_lo, self.lim_hi, p.gap_req)
             if res is None:
+                if self.pk.fail == "gap":
+                    self.n_gap += 1
+                    fb = self.pk.fail_by
+                    self.gap_need = max(self.gap_need, float(fb.gap_req) if fb is not None else 0.0)
                 continue
+            st = (p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap, self.C[k].copy(), self.tops[k])
             R, tr, d, obj, vlo, vhi, K = res
             p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc = R, tr, obj, vlo, vhi, i, tuple(int(x) for x in abc)
             p.gap = d
             self.C[k] = self.contrib(p, float(vlo[2]))
             self.A = self.C.sum(0)
             self.tops[k] = float(vhi[2])
-            return True
+            if self._J_ok():
+                return True
+            p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap, self.C[k], self.tops[k] = st
+            self.A = self.C.sum(0)
+            n_J += 1
         return False
 
-    def vertical(self, k, cur):
+    def _safe_r(self, k):
+        """the safe radius for part k after its last commit failed the exact gap check (CS_SAFE_AFTER): of its own
+        gap or the larger one of the parts that refused it (a 5 mm tube next to a dense 10 mm rod). None: no second
+        search - no gap failure, or the packer's radius is the safe one already"""
+        p = self.placed[k]
+        rs = packer_spacing(max(float(p.gap_req), getattr(self, "gap_need", 0.0)), self.pk.pitch, "safe")
+        return rs if getattr(self, "n_gap", 0) >= CS_SAFE_AFTER and rs > p.r else None
+
+    def vertical(self, k, cur, r=None):
         p = self.placed[k]
         ax, ay, _ = p.abc
-        cands = [(p.orient_index, (ax, ay, int(az))) for az in np.nonzero(self._free_z(k))[0] if az != p.abc[2]]
-        return self._commit(k, self._evaluate(k, cands), cur)
+        cands = [(p.orient_index, (ax, ay, int(az))) for az in np.nonzero(self._free_z(k, r))[0] if az != p.abc[2]]
+        if self._commit(k, self._evaluate(k, cands), cur):
+            return True
+        rs = self._safe_r(k) if r is None else None
+        return rs is not None and self.vertical(k, cur, rs)
 
-    def _free_z(self, k):
-        """layers az at which part k (removed from the grids) fits in its XY column"""
+    def _free_z(self, k, r=None):
+        """layers az at which part k (removed from the grids) fits in its XY column; r: its kernel dilated by r checked
+        against the parts themselves too (the safe spacing)"""
         p = self.placed[k]; t, i = p.template, p.orient_index
         K = self.pk.kernel(t, i)[0]
         ax, ay, _ = p.abc
         S = self._slab(self.occ, ax, ay, K.shape[0], K.shape[1], 0)
         ok = scipy.signal.fftconvolve(S, K[::-1, ::-1, ::-1].astype(np.float32), mode="valid")[0, 0, :] < 0.5
-        if p.r > self._other_r_min(k):                      # this part needs more gap than (some of) its neighbours
-            Kd = self.kd(t, i, p.r)
-            S2 = self._slab(self.raw, ax - p.r, ay - p.r, Kd.shape[0], Kd.shape[1], p.r)
+        r = p.r if r is None else r
+        if r > self._other_r_min(k):                        # this part needs more gap than (some of) its neighbours
+            Kd = self.kd(t, i, r)
+            S2 = self._slab(self.raw, ax - r, ay - r, Kd.shape[0], Kd.shape[1], r)
             ov2 = scipy.signal.fftconvolve(S2, Kd[::-1, ::-1, ::-1].astype(np.float32), mode="valid")[0, 0, :]
             n = min(len(ok), len(ov2)); ok = ok[:n] & (ov2[:n] < 0.5)
         return ok
 
-    def family_vertical(self, ks, cur):
+    def family_vertical(self, ks, cur, safe=False):
         """U-GROUP: one level of a grouped family moves only as a whole - every copy by the same number of layers, so
         the copies keep their common plane and their neighbourhood. The copies are removed from the grids by the
-        caller."""
+        caller. safe: the shifts at the safe spacing (after CS_SAFE_AFTER exact gap failures at the packer's)"""
         P = self.pk.pitch
+        rs = {k: packer_spacing(float(self.placed[k].gap_req), P, "safe") for k in ks}
         dz = None
         for k in ks:
-            d = set((np.flatnonzero(self._free_z(k)) - int(self.placed[k].abc[2])).tolist())
+            d = set((np.flatnonzero(self._free_z(k, rs[k] if safe else None)) - int(self.placed[k].abc[2])).tolist())
             dz = d if dz is None else dz & d
         dz = sorted(d for d in (dz or ()) if d != 0)
         if not dz:
@@ -3359,6 +3409,7 @@ class CrossSectionOptimizer(CountGrids):
                 if w[0] <= w0[0] + 1e-9 and w[1] <= w0[1] + 1e-9 and c < cur - 1e-4:
                     cands.append((c, d))
         others = [q for j, q in enumerate(self.placed) if j not in ks]
+        n_gap = 0
         for c, d in sorted(cands)[:4]:
             res = []
             for k in ks:
@@ -3366,20 +3417,30 @@ class CrossSectionOptimizer(CountGrids):
                 abc = (p.abc[0], p.abc[1], int(p.abc[2]) + d)
                 r = self.pk._try(p.template, p.orient_index, abc, others, self.lim_lo, self.lim_hi, p.gap_req)
                 if r is None:
+                    n_gap += self.pk.fail == "gap"
                     break
                 res.append((k, abc, r))
             if len(res) < len(ks):
                 continue
+            st = {k: (self.placed[k].t, self.placed[k].obj, self.placed[k].lo, self.placed[k].hi, self.placed[k].abc,
+                      self.placed[k].gap, self.placed[k].R, self.C[k].copy(), self.tops[k]) for k in ks}
             for k, abc, (R, tr, dd, obj, vlo, vhi, K) in res:
                 p = self.placed[k]
                 p.R, p.t, p.obj, p.lo, p.hi, p.abc, p.gap = R, tr, obj, vlo, vhi, tuple(int(x) for x in abc), dd
                 self.C[k] = self.contrib(p, float(vlo[2]))
                 self.tops[k] = float(vhi[2])
             self.A = self.C.sum(0)
-            return True
+            if self._J_ok():
+                return True
+            for k, (tr, obj, lo, hi, abc, gap, R, C, top) in st.items():
+                p = self.placed[k]
+                p.t, p.obj, p.lo, p.hi, p.abc, p.gap, p.R, self.C[k], self.tops[k] = tr, obj, lo, hi, abc, gap, R, C, top
+            self.A = self.C.sum(0)
+        if not safe and n_gap >= CS_SAFE_AFTER and any(rs[k] > self.placed[k].r for k in ks):
+            return self.family_vertical(ks, cur, safe=True)
         return False
 
-    def relocate(self, k, cur):
+    def relocate(self, k, cur, r=None):
         p = self.placed[k]; t = p.template
         lim = swap_limit(t, p.orient_index, 0.02)
         wall = self.pk.in_hi - self.pk.in_lo
@@ -3395,14 +3456,15 @@ class CrossSectionOptimizer(CountGrids):
                 break
         if not ois:
             return False
-        big_gap = p.r > self._other_r_min(k)
+        r = p.r if r is None else r
+        big_gap = r > self._other_r_min(k)
         lo, hi = self.pk.in_lo, self.pk.in_hi
-        space = self.free_space(np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0), big_gap, p.r, n_above=0)
+        space = self.free_space(np.max([self.pk.kernel(t, i)[0].shape for i in ois], axis=0), big_gap, r, n_above=0)
         cen0 = (np.array(p.lo) + np.array(p.hi)) / 2 / self.pk.pitch
         cands = []
         for i in ois:
             K, o, cen, h, prof = self.pk.kernel(t, i)
-            feas = space.positions(K, self.kd(t, i, p.r) if big_gap else None)
+            feas = space.positions(K, self.kd(t, i, r) if big_gap else None)
             # per height level keep the free spot closest to where the part is now (keeps the layout calm)
             if len(feas):
                 dxy = (feas[:, 0] + cen[0] - cen0[0]) ** 2 + (feas[:, 1] + cen[1] - cen0[1]) ** 2
@@ -3415,7 +3477,10 @@ class CrossSectionOptimizer(CountGrids):
             if np.all(pmax >= lo):
                 a, b = (int(np.clip(round(cen0[j] - cen[j]), lo[j], pmax[j])) for j in (0, 1))
                 cands += [(i, (a, b, c)) for c in range(max(space.zcut, int(lo[2])), int(pmax[2]) + 1)]
-        return self._commit(k, self._evaluate(k, cands), cur)
+        if self._commit(k, self._evaluate(k, cands), cur):
+            return True
+        rs = self._safe_r(k) if r is None else None
+        return rs is not None and self.relocate(k, cur, rs)
 
     # ---- main loop
     def run(self, budget, on_move=None):
@@ -3471,7 +3536,7 @@ class CrossSectionOptimizer(CountGrids):
                 break
         stopped = "time" if time.time() - t0 > budget else ("converged" if not improved else "passes")
         return dict(score_before=round(c0, 4), score_after=round(cur, 4), moves=moves,
-                    runtime_s=round(time.time() - t0, 1), passes=pas + 1, stopped_by=stopped)
+                    runtime_s=round(time.time() - t0, 1), passes=pas + 1, stopped_by=stopped, refused_J=self.refused_J)
 
 
 class FloorCompactor(CountGrids):
@@ -5493,7 +5558,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
     if placed:
         J_before = objective(placed, unplaced, ctx)[0]
         saved = _states(placed)
-        opt = CrossSectionOptimizer(pk, work, placed, log, progress, cancel, ctx=ctx)
+        opt = CrossSectionOptimizer(pk, work, placed, log, progress, cancel, ctx=ctx, unplaced=unplaced)
         A0, top0 = opt.A.copy(), float(opt.tops.max())
         cs = dict(enabled=bool(settings.cross_section), dz_mm=CS_DZ, before=None, metrics_before=None)
         t_cs = time.time()
