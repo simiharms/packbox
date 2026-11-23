@@ -393,18 +393,22 @@ class PartReportCasesTest(unittest.TestCase):
             ("bar", trimesh.creation.box((160.0, 14.0, 8.0)), 2), ("plate", trimesh.creation.box((90.0, 60.0, 3.0)), 2),
             ("block", trimesh.creation.box((40.0, 30.0, 20.0)), 1)], (300.0, 250.0, 150.0))
         lay = ke.EditLayout(placed, unplaced, tl, s, summary=summ)
+        # a turn in place where the packed layout leaves room, else after lifting the copy above the others
+        # (v6 packs these parts so closely that no copy turns 90 deg about Z where it stands)
         found = None
-        for p in placed:
-            for deg in (90, 270, 180):
-                mv = [dict(op="rotate", part=p.name, deg=deg)]
-                r = lay.validate(mv)
-                if r["ok"] and next(x for x in r["parts"] if x["name"] == p.name).get("out_of_lock"):
-                    found = mv
+        for dz in (0.0, 40.0, 80.0, 100.0):
+            for p in placed:
+                for deg in (90, 270, 180):
+                    mv = ([dict(op="move", part=p.name, d=[0.0, 0.0, dz])] if dz else []) + [dict(op="rotate", part=p.name, deg=deg)]
+                    r = lay.validate(mv)
+                    if r["ok"] and next(x for x in r["parts"] if x["name"] == p.name).get("out_of_lock"):
+                        found = mv
+                        break
+                if found:
                     break
             if found:
                 break
-        if not found:
-            self.skipTest("no copy can be turned out of its lock in this layout")
+        self.assertIsNotNone(found, "no copy can be turned out of its lock, in place or lifted")
         name = found[0]["part"]
         S, pl2, _ = lay.build(found, final=True)
         S.pop("_trapped", None)
