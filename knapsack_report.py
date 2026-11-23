@@ -115,6 +115,13 @@ def _pct(v, nd=1, none="-"):
     return none if x is None else f"{100 * x:.{nd}f} %"
 
 
+def _relax_searched(summ):
+    """a relaxed search ran (summary relaxed_search steps): a step given up at the run-time target (stopped_by: its
+    decode did not end, its layout was dropped) searched nothing to the end, as the audit's relax_tol counts it"""
+    steps = _d(summ, "relaxed_search", "steps")
+    return isinstance(steps, list) and any(isinstance(x, dict) and not x.get("stopped_by") for x in steps)
+
+
 def _d(obj, *keys, default=None):
     """nested dict lookup that never raises"""
     for k in keys:
@@ -1138,7 +1145,7 @@ def page_cover(doc, job, views):
     prof = str(job.cfg.get("print_profile", "balanced")).lower()
     sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else {}
     rx = job.s.get("relaxed_search") if isinstance(job.s.get("relaxed_search"), dict) else {}
-    searched = isinstance(rx.get("steps"), list) and len(rx["steps"]) > 0      # the relaxed search ran
+    searched = _relax_searched(job.s)                                            # the relaxed search ran
     wt = job.cfg.get("wall_top", job.cfg.get("wall_z"))
     q = _num(job.cfg.get("quality"))
     relax = job.cfg.get("relax_orientation", True)
@@ -1495,7 +1502,7 @@ def page_parts(doc, job, terms):
                          f"so the packer searched again with a wider tolerance (the box and the gaps come before the "
                          f"orientation rules); each relaxed copy costs a requirement unit in the objective (J1)."
                          if rel else "The relaxed search ran for the copies left over; none of them fitted in a "
-                         "relaxed orientation either." if _d(job.s, "relaxed_search", "steps") else
+                         "relaxed orientation either." if _relax_searched(job.s) else
                          "No part needed a relaxed orientation."), size=6.6)
     page_groups(doc, job)
     page_nesting(doc, job)
@@ -2271,8 +2278,9 @@ def page_optimizer(doc, job):
             lu = rx.get("locked_unplaced") if isinstance(rx.get("locked_unplaced"), dict) else {}
             rows.append(dict(k="relaxed search", v="; ".join(
                 f"tolerance {_f(x.get('delta'), 2)} from the {x.get('start') or 'greedy'}: "
-                f"{x.get('unplaced_before', '-')} → {x.get('unplaced_after', '-')} copies left over, "
-                + ("kept" if x.get("kept") else "not kept") for x in steps) or "-",
+                + (f"given up ({x.get('stopped_by')}: its decode did not end by the run-time target)" if x.get("stopped_by")
+                   else f"{x.get('unplaced_before', '-')} → {x.get('unplaced_after', '-')} copies left over, "
+                   + ("kept" if x.get("kept") else "not kept")) for x in steps) or "-",
                 n=("locked orientations left over: " + ", ".join(f"{k} {v}" for k, v in lu.items() if _num(v)))
                 if any(_num(v) for v in lu.values()) else ""))
         if comp:

@@ -470,6 +470,48 @@ class BudgetTest(unittest.TestCase):
             pc.RUN_TARGET = tgt
         self.assertAlmostEqual(summ["optimizer"]["budget_s"], 6.0, places=1)
 
+    def test_relaxed_step_out_of_time_is_no_search(self):
+        """a relaxed step whose own decode does not end by the run-time target is given up (OutOfTime): the layout is
+        kept and the summary records the step with stopped_by 'time', but no consumer counts it as a relaxed search
+        that ran - the audit judges the copies left over by the locked orientations (not 'relaxed searches
+        included': a free region for a relaxed orientation the engine never searched would be a FAIL) and the report
+        does not say 'searched'"""
+        import trimesh
+        import knapsack_audit as pa
+        import knapsack_report as kr
+        plate = pc.Template(name="plate", source="plate.stl", mesh=trimesh.creation.box((80.0, 60.0, 4.0)), qty=9, uid="plate")
+        pc.analyze(plate)
+        s = pc.Settings.from_dict(dict(box=(90.0, 110.0, 87.0), quality=0.8, learn_log=False, use_learned="off", seed=0,
+                                       workers=1, attempts=1, orient_level="fast", run_time="quick", optimize=False,
+                                       compact=False, cross_section=False))
+        run0, hits = pc.Packer.run, []
+
+        def run(pk, *a, **k):                                     # only the relaxed step decodes with a deadline here
+            if k.get("deadline") is not None:
+                hits.append(1)
+                raise pc.OutOfTime()
+            return run0(pk, *a, **k)
+        pc.Packer.run = run
+        try:
+            summ, placed, unplaced = pc.pack([plate], s, self.out("r"), "tessellated", False, log=lambda m: None, formats=())
+        finally:
+            pc.Packer.run = run0
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(unplaced)
+        steps = summ["relaxed_search"]["steps"]
+        self.assertEqual([(x["stopped_by"], x["kept"]) for x in steps], [("time", False)])
+        self.assertFalse(any("relaxed" in x["stage"] for x in summ["objective"]["stages"]))
+        rows = pa.audit(summ, placed, unplaced, [plate], s)
+        self.assertEqual([r for r in rows if r["status"] in ("FAIL", "ERROR")], [])
+        floor = [r for r in rows if r["rule"] == "FLOOR"]
+        self.assertTrue(any(r["part"] == "relaxed searches" and "to its end" in r["value"] for r in floor))
+        part_rows = [r for r in floor if r["part"].startswith("plate")]
+        self.assertTrue(part_rows)
+        self.assertFalse(any("relaxed searches included" in str(r.get("note", "")) + str(r.get("expected", ""))
+                             for r in part_rows))
+        self.assertFalse(kr._relax_searched(summ))
+        self.assertTrue(kr._relax_searched(dict(relaxed_search=dict(steps=steps + [dict(delta=0.9, parts=["plate"])]))))
+
     def test_cancel_during_the_finish(self):
         """cancel() while the workers decode their share of the finish: optimize() raises Cancelled at once - the busy
         workers are terminated, not sent 'stop' and waited for - and leaves no child process"""

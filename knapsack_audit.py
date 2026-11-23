@@ -2520,12 +2520,14 @@ class _Audit:
         """the widest orientation tolerance a relaxed search of the engine used for part t: the steps of summary
         relaxed_search (with the parts each step searched), else the stages 'previous best (relaxed d)' (older
         engines: 'greedy (relaxed d)') / 'optimizer (relaxed d)' of objective.stages; None when no relaxed search ran
-        (relax_orientation off, the run-time target used up, or no part had a rejected orientation)"""
+        (relax_orientation off, the run-time target used up, or no part had a rejected orientation). A step given up
+        (stopped_by: its decode did not end by the run-time target, its layout was dropped) searched nothing to the
+        end: it does not count"""
         rs = self.summ.get("relaxed_search")
         steps = rs.get("steps") if isinstance(rs, dict) else None
         if isinstance(steps, list):
             d = [float(x["delta"]) for x in steps if isinstance(x, dict) and x.get("delta") is not None
-                 and t.name in (x.get("parts") or [])]
+                 and not x.get("stopped_by") and t.name in (x.get("parts") or [])]
             return max(d) if d else None
         d = []
         for st in self.stages:
@@ -2538,7 +2540,11 @@ class _Audit:
         if not self.unplaced:
             return
         if self.s.relax_orientation and not any("relaxed" in st for st in self.stages):
-            self.add("FLOOR", "relaxed searches", "INFO", "no relaxed search ran", "-",
+            rs = self.summ.get("relaxed_search")
+            gave = [x for x in (rs.get("steps") if isinstance(rs, dict) and isinstance(rs.get("steps"), list) else [])
+                    if isinstance(x, dict) and x.get("stopped_by")]       # given up: its decode did not end in time
+            self.add("FLOOR", "relaxed searches", "INFO", "no relaxed search ran" + (
+                     f" to its end (tolerance {gave[0].get('delta')} given up: {gave[0].get('stopped_by')})" if gave else ""), "-",
                      "the engine skips them when the run-time target is used up or no part has a rejected orientation; "
                      "unplaced copies are judged with the orientations the engine searched (the locked ones)")
         seen = set()
