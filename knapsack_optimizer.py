@@ -639,6 +639,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         + f", {steps} moves per chain and round, coarse voxel {2 * pk.pitch:.2f} mm, seed {seed}")
     procs, conns, host = [], [], None
     ready = set()                                       # workers that have their payload (sent their first report)
+    busy = set()                                        # workers with a message not answered yet (a round, a finish share)
+    stop_now = []                                       # cancel: the workers are terminated, not waited for
     owner = {c: c % nproc for c in range(C)}
     dead = set()                                        # workers that failed: their chains are dropped
     last = {}                                           # the latest report of every chain
@@ -688,6 +690,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         except (EOFError, OSError) as ex:
             fail(w, type(ex).__name__)
             return None
+        busy.discard(w)
         if tag == "error":
             fail(w, data.strip().splitlines()[-1] if data.strip() else "error")
             return None
@@ -726,6 +729,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                     # (they run side by side: the finish still ends by then), the later ones the budget
                     conns[w].send(("full", tasks, None if evals else (t0 + budget + reserve, t0 + budget), kern))
                     sent.append(w)
+                    busy.add(w)
                 except (BrokenPipeError, OSError) as ex:
                     fail(w, type(ex).__name__)
         res, t_dec = {}, 0.0
@@ -851,6 +855,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                     if w not in dead:
                         try:
                             cn.send(("run", {c: temps[c] for c in range(C) if owner[c] == w}, n_steps))
+                            busy.add(w)
                         except (BrokenPipeError, OSError) as ex:
                             fail(w, type(ex).__name__)
                 reports = {}
@@ -893,6 +898,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         info.update(temperatures=[round(temps[c], 3) for c in range(C)])
         decoded = finish(True)                       # the workers decode their share before they stop
     except pc.Cancelled:
+        stop_now.append(True)
         raise
     except Exception as ex:                              # the search stops; the layouts found so far are still decoded
         info["error"] = f"{type(ex).__name__}: {ex}"
@@ -900,7 +906,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         log(f"  optimizer: search stopped by an error ({info['error']}) - finishing with the best layouts found so far")
     finally:
         for w, cn in enumerate(conns):
-            if w not in ready:                          # its payload may still be on the way: no message after it
+            # its payload may still be on the way (no message after it), it is busy (a finish share of full-resolution
+            # decodes takes seconds: 'stop' would be read only after it) or the job was cancelled: terminated at once
+            if w not in ready or w in busy or stop_now:
                 procs[w].terminate()
                 continue
             try:

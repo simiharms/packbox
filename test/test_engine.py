@@ -470,6 +470,31 @@ class BudgetTest(unittest.TestCase):
             pc.RUN_TARGET = tgt
         self.assertAlmostEqual(summ["optimizer"]["budget_s"], 6.0, places=1)
 
+    def test_cancel_during_the_finish(self):
+        """cancel() while the workers decode their share of the finish: optimize() raises Cancelled at once - the busy
+        workers are terminated, not sent 'stop' and waited for - and leaves no child process"""
+        import multiprocessing as mp
+        import knapsack_optimizer as po
+        tpl, s = self.job(attempts=4, workers=2)
+        pk = pc.Packer(s, log=None)
+        for t in tpl:
+            pk.prepare(t)
+        ctx, _ = pc.scarcity(tpl, s)
+        pk.ctx = ctx
+        order = pc.make_orders(tpl, s, 1)[0]
+        placed, unplaced = pk.run(tpl, order, seed=0)
+        flag = dict(t=None)
+
+        def log(m):
+            if flag["t"] is None and "decoding the best" in str(m):
+                flag["t"] = pc.time.time()
+        pk.cancel = lambda: flag["t"] is not None
+        with self.assertRaises(pc.Cancelled):
+            po.optimize(pk, tpl, ctx, order, placed, unplaced, 60.0, log=log, workers=2, evals=24, cancel=pk.cancel)
+        self.assertIsNotNone(flag["t"])
+        self.assertLess(pc.time.time() - flag["t"], 1.5)
+        self.assertEqual(mp.active_children(), [])
+
     def test_cancel_stops_pack(self):
         tpl, s = self.job()
         n = dict(k=0)
