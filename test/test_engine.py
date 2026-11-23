@@ -326,6 +326,13 @@ class CrossSectionTest(unittest.TestCase):
         self.assertLessEqual(J1, J0 + 1e-9)
         self.assertAlmostEqual(opt.J, J1, places=6)
         self.assertIn("refused_J", res)
+        # without J per move (v6's pass): it ends at the lowest J along its path, never above the start
+        opt2 = pc.CrossSectionOptimizer(pk, tpl, placed, ctx=ctx, unplaced=unplaced, per_move=False)
+        res2 = opt2.run(60.0)
+        J2 = pc.objective(placed, unplaced, ctx)[0]
+        self.assertLessEqual(J2, J1 + 1e-9)
+        self.assertAlmostEqual(opt2.J, J2, places=6)
+        self.assertFalse(res2["J_per_move"])
         for p in placed:
             others = [q for q in placed if q is not p]
             self.assertTrue(np.all(p.lo >= pk.lim_lo - 1e-6) and np.all(p.hi <= pk.lim_hi + 1e-6))

@@ -3217,9 +3217,13 @@ class CrossSectionOptimizer(CountGrids):
     unplaced given: every move is also judged by J (objective) and kept only when J does not rise - the pass's cost
     has no height term, so its cheapest spots can lift a part above the build and raise J; pack()'s guard then undid
     the whole pass (all-or-nothing), now only those moves are refused and the next spot is tried. J reads only the
-    poses, so it is tested before the exact check (as in slide_pass)."""
+    poses, so it is tested before the exact check (as in slide_pass). per_move=False (unplaced given): the pass
+    without J per move, as v6's, but it ends at the layout with the lowest J along its path (J after every move) -
+    pack() runs both from the same start and keeps the lower J: J per move refuses a move that pays off only with
+    the next ones."""
 
-    def __init__(self, pk, templates, placed, log=None, progress=None, cancel=None, ctx=None, unplaced=None):
+    def __init__(self, pk, templates, placed, log=None, progress=None, cancel=None, ctx=None, unplaced=None,
+                 per_move=True):
         self.pk, self.s, self.placed = pk, pk.s, placed
         self.ctx = ctx or pk.ctx
         self.log = log or (lambda *a: None)
@@ -3243,9 +3247,20 @@ class CrossSectionOptimizer(CountGrids):
         self._grids(pk)                                  # occupancy as counts (CountGrids)
         for p in placed:
             self.stamp(p, +1)
-        self.unplaced = unplaced
+        self.unplaced, self.per_move = unplaced, bool(per_move)
         self.J = objective(placed, unplaced, self.ctx)[0] if unplaced is not None else None
         self.refused_J = 0
+        # per_move False: the lowest J along the path (J, poses, contributions, tops); the start to begin with
+        self.best = (self.J, _states(placed), self.C.copy(), self.tops.copy()) \
+            if self.J is not None and not self.per_move else None
+
+    def _moved(self):
+        """after a committed move without J per move: J, and the lowest J along the path kept"""
+        if self.best is None:
+            return
+        self.J = objective(self.placed, self.unplaced, self.ctx)[0]
+        if self.J < self.best[0] - 1e-9:
+            self.best = (self.J, _states(self.placed), self.C.copy(), self.tops.copy())
 
     def _J_with(self, moves):
         """J with the parts moved to the given poses {k: (R, t, lo, hi, orientation)} (unplaced given; J reads only the
@@ -3336,7 +3351,7 @@ class CrossSectionOptimizer(CountGrids):
             if c >= cur - 1e-4 or n >= tries or n_J >= CS_TRIES_J:
                 break
             J = None
-            if self.J is not None:                       # J first: it reads only the pose (no exact check needed)
+            if self.J is not None and self.per_move:     # J first: it reads only the pose (no exact check needed)
                 R, tr, _, vlo, vhi = self.pk.pose(t, i, abc, self.lim_lo, self.lim_hi)
                 if not (np.any(vlo < self.lim_lo - 1e-9) or np.any(vhi > self.lim_hi + 1e-9)):
                     J = self._J_with({k: (R, tr, vlo, vhi, i)})
@@ -3360,6 +3375,7 @@ class CrossSectionOptimizer(CountGrids):
             self.tops[k] = float(vhi[2])
             if J is not None:
                 self.J = J
+            self._moved()
             return True
         return False
 
@@ -3432,7 +3448,7 @@ class CrossSectionOptimizer(CountGrids):
             if n_try >= 4 or n_J >= CS_TRIES_J:
                 break
             J = None
-            if self.J is not None:                       # J first: the shifted poses only
+            if self.J is not None and self.per_move:     # J first: the shifted poses only
                 mv = {}
                 for k in ks:
                     p = self.placed[k]
@@ -3464,6 +3480,7 @@ class CrossSectionOptimizer(CountGrids):
             self.A = self.C.sum(0)
             if J is not None:
                 self.J = J
+            self._moved()
             return True
         if not safe and n_gap >= CS_SAFE_AFTER and any(rs[k] > self.placed[k].r for k in ks):
             return self.family_vertical(ks, cur, safe=True)
@@ -3564,8 +3581,20 @@ class CrossSectionOptimizer(CountGrids):
             if not improved or time.time() - t0 > budget:
                 break
         stopped = "time" if time.time() - t0 > budget else ("converged" if not improved else "passes")
+        back = 0
+        if self.best is not None and self.J > self.best[0] + 1e-9:     # without J per move: back to its lowest J
+            self.J, st, C, tops = self.best
+            back = sum(1 for p, x in zip(self.placed, st) if p.t is not x[1])
+            _restore_states(self.placed, st)
+            self.C, self.tops = C.copy(), tops.copy()
+            self.A = self.C.sum(0)
+            self._grids(self.pk)
+            for p in self.placed:
+                self.stamp(p, +1)
+            cur = self.cost(self.A)[0]
         return dict(score_before=round(c0, 4), score_after=round(cur, 4), moves=moves,
-                    runtime_s=round(time.time() - t0, 1), passes=pas + 1, stopped_by=stopped, refused_J=self.refused_J)
+                    runtime_s=round(time.time() - t0, 1), passes=pas + 1, stopped_by=stopped, refused_J=self.refused_J,
+                    J_per_move=self.per_move, back_to_lowest_J=back)
 
 
 class FloorCompactor(CountGrids):
@@ -5597,8 +5626,24 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
             log(f"  cross-section optimizer (budget {budget:.0f} s, height limit {opt.Hlim:.1f} mm) ...")
             on_move = (lambda pl: fr.layout("cross-section", pl, best_info(pl, unplaced, ctx))) if fr else None
             res = opt.run(budget, on_move=on_move)
-            cs.update(res, before=[round(float(x) / 100, 3) for x in A0[:opt.nz]], metrics_before=cs_metrics(A0, top0))
             J_after = objective(placed, unplaced, ctx)[0]
+            # the same pass without J per move (v6's), from the same start, ending at the lowest J along its path: J
+            # per move refuses a move that pays off only with the next ones; the lower J of the two is kept
+            left = budget - (time.time() - t_cs)
+            if left > 1.0:
+                st_m = _states(placed)
+                _restore_states(placed, saved)
+                opt2 = CrossSectionOptimizer(pk, work, placed, log, progress, cancel, ctx=ctx, unplaced=unplaced,
+                                             per_move=False)
+                res2 = opt2.run(left, on_move=on_move)
+                J2 = objective(placed, unplaced, ctx)[0]
+                log(f"  cross-section: J {J_before:.2f} -> {J_after:.2f} with J per move, {J2:.2f} along the pass's own path"
+                    f" - {'the latter' if J2 < J_after - 1e-9 else 'the former'} kept")
+                if J2 < J_after - 1e-9:
+                    opt, res, J_after = opt2, res2, J2
+                else:
+                    _restore_states(placed, st_m)
+            cs.update(res, before=[round(float(x) / 100, 3) for x in A0[:opt.nz]], metrics_before=cs_metrics(A0, top0))
             if J_after > J_before + 1e-6:                     # jumps better but the whole layout worse: keep the old one
                 _restore_states(placed, saved)
                 opt.A, opt.tops = A0, np.array([float(p.hi[2]) for p in placed])
