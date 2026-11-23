@@ -190,7 +190,20 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   (NEST_MARGIN) keeps v5's radius, which its proof needs. The optimizer's coarse decoder (2x voxel) and the scarcity
   pre-pack keep v5's spacing, rounded up: the spacing the exact packer reaches in a full box, where its exact check
   refuses the closest poses. With the packer's nominal spacing they promised copies the full-resolution decode could
-  not place (fleet40's big parts; the testbench's holistic_orient_relax 7 of 9 instead of 8).
+  not place (fleet40's big parts; the testbench's holistic_orient_relax 7 of 9 instead of 8). The cross-section
+  pass's grids hold the packer's spacing too: on long36 most of its exact checks failed (49 of 56 and 31 of 46 at
+  seeds 0 / 1; v5.0 0 of 10 and 0 of 22) and pack() undid what it moved, so a part whose spots fail is searched
+  again at v5's spacing, and every move is judged by J as well (v5's pass without that runs from the same start
+  too, ending at its lowest J along the way; the lower J of the two is kept).
+* Thermal profile at v6's spacing (P-JUMPS; the bench's long36: 8 + 12 rods with a 10 mm gap, 6 plates, 10 tubes,
+  300 evaluations). The scarcity context is the same as v5.0's (sc 0, so J is comparable), the build is lower (seeds
+  0 / 1 / 2: 128.7 / 105.1 / 126.1 -> 105.1 / 105.1 / 114.9 mm) but J is higher at seeds 0 and 1 (21.91 / 21.79 ->
+  23.73 / 23.81; seed 2 23.01 -> 21.79): at the tighter spacing the greedy run lays more rods side by side on the
+  floor (largest layer 1.79 x the reference area, the first 3 mm 1.32 x: the P-JUMPS peak and onset limits 1.5 / 1.0
+  are broken), the optimizer's candidates decode worse than that greedy layout at full resolution, so it is kept, and
+  no later stage lowers those rods: P-LOW keeps them in the lowest quarter and no spot there passes the exact gap
+  check. v5.0 reached the same greedy profile, and its optimizer's layout let compaction and the cross-section pass
+  fix it (peak 1.31 / 1.34 x). Open; the audit's P-JUMPS rows show it (WARN).
 * **Why v4 seemed never to nest parts** (investigated for P-NEST, 2026-10-19). v4's voxel model already kept open
   cavities free: the hole fill closes only voids with no voxel path to the outside, the FFT placement (FreeSpace),
   the coarse decoder (pooled kernels), compaction and the cross-section pass all use those kernels, and the
@@ -250,7 +263,12 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   every copy on the coarse grid leave one out at full resolution, and the relaxed 0.9 step then finds a 15 / 15
   layout with no copy relaxed. (In earlier v4 builds a full-resolution decode tried only a copy's gene and the
   best few locked orientations; most of the copies lost there - job2, seed 0: 14 / 15, now 15 / 15 - were lost to
-  that limit, not to the coarse grid.)
+  that limit, not to the coarse grid.) v6 (the coarse decoder at v5's spacing, the finish decoding the best 8):
+  still so on the full jobs - 300 evaluations, seed 0, 2 workers: the 16-part example 8 of 24 finish candidates
+  place one copy fewer at full resolution than on the coarse grid (4 of 8 in the first, locked search), fleet40 7 of
+  22 (all in the relaxed searches), the 110-copy box 7 of 22; others place one more (1 / 2 / 10); seeds 1 / 2: 4-19
+  of 22-24 (the example job's seed 2, which places 14 / 16: 18 of 22). The rounding fix removed it only for the 20
+  big fleet40 copies it was measured on.
 * Short optimizer budgets (30 s) give only a few rounds on big jobs; most of the gain then comes from compaction
   and the cross-section pass. The automatic optimizer budget is twice the greedy time, clipped to 60-240 s (run time
   Normal), or the greedy time clipped to 20-180 s (Quick); see README, Performance.

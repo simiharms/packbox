@@ -384,7 +384,8 @@ These are written with the prefix given by `-o`; the app has download buttons fo
    caps it at 10 % of the greedy run (2-10 s).
 8. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
    never accepts a move that raises the largest jump or peak, and stays within the current height plus the
-   scarcity allowance.
+   scarcity allowance. Each move is kept only when J does not rise as well (the pass's own cost has no height
+   term), and a part whose best spots fail the exact gap check is searched again at v5's spacing.
 9. With floor mode *always* a final **settle** pass.
 10. **Final check** of every distance and limit and the **detangling check** (P-NEST): every pair of parts whose
    bounding boxes overlap must come apart along a straight path that keeps the pair's gap (exact FCL sweep along the
@@ -453,11 +454,16 @@ copies; 40 with brackets and clamp rings) and the `test/rules` parts (70 small o
 over-full box) - with 300 optimizer evaluations (reproducible), seeds 0 / 1 / 2, 2 workers, v5.0 -> v6: 646 -> 680 of
 816 copies placed, mean build height 295.8 -> 278.9 mm, mean density 9.74 -> 10.87 % (16-part example job: 14.7 ->
 15.0 placed, 360.8 -> 315.7 mm; 70 small parts: 265.0 -> 240.7 mm; the 40-part job: 31.3 -> 33.7 placed); nearest
-gaps 5.1-5.9 mm for the 5 mm gap (v5.0: 5.7-9.5 mm); v6's speed-ups alone give v5.0's layouts with this budget. Run
+gaps 5.1-5.9 mm for the 5 mm gap (v5.0: 5.7-9.5 mm); v6's speed-ups alone give v5.0's layouts with this budget. The
+build score J (same scarcity context in both versions) is lower in 12 of the 15 runs and higher in 3: one copy fewer
+(the example job, seed 2) and the 36 long parts at seeds 0 / 1 (21.9 / 21.8 -> 23.7 / 23.8 at a lower or equal height:
+more rods side by side on the floor, the P-JUMPS peak and start limits broken - NOTES.md, Known limits). Memory: one
+128 MB kernel-spectrum cache per process; the 16-part job with 4 worker processes peaks at about 4 GB of RAM for the
+whole process tree (v5.0 about 1.7 GB: since v6 the workers decode the finish at full resolution too). Run
 time Quick, seed 0, back to back against the speed-ups alone: example job 363.3 -> 335.6 mm and 70 small parts 260.9
 -> 238.1 mm at the same copies placed, 3-12 % longer runs (the 40-part job stays at the 150 s target). Testbench
-`--profile quick --random 4 --api`: 3606 checks, 0 FAIL, 0 ERROR; on its 25 single, holistic and trap jobs the mean
-height 92.8 -> 90.8 mm, density 7.87 -> 8.07 %, no job places fewer copies.
+`--profile quick --random 4 --api`: 3579 checks, 0 FAIL, 0 ERROR; on its 25 single, holistic and trap jobs the mean
+height 92.8 -> 91.6 mm, density 7.87 -> 8.02 %, no job places fewer copies.
 
 Measured for v5.0 (branch v5: the integrated packages with the fixes of the three reviews) on a shared 4-core
 machine, 2026-10-19, one worker, so the times are upper bounds:
