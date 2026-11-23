@@ -240,7 +240,8 @@ the keys (← → X, ↑ ↓ Y, PageUp / PageDown Z; step 1 / 5 / 10 mm or your 
 about X, Y or Z (buttons; keys T, Y, R, Shift the other way), freely by dragging a ring of the rotate gizmo (G shows /
 hides it; snap 15° on / off; one drag is one undo step), lay a picked face on the plate (L, then click the face) or
 turn it back to its packed orientation (*initial*), undo / redo (Ctrl+Z, Ctrl+Shift+Z) or reset to the packed layout;
-the small-parts cage moves as one part and only turns about Z. While a part's orientation differs from the packed
+the small-parts cage moves as one part and only turns about Z (a turn that takes one of its contents out of that
+part's orientation lock is marked and counts as a relaxed copy, as in the engine). While a part's orientation differs from the packed
 one, a translucent ghost shows its packed pose, and the panel's issue bar lists the factors of its rating, largest
 first, packed vs now, with the total and "better / worse by x": live while a ring is dragged (an estimate without the
 slow cross-section term O-XSEC) and exact on release, when the part's faces take their issue colours (I) with the
@@ -435,7 +436,10 @@ These are written with the prefix given by `-o`; the app has download buttons fo
 8. **Cross-section pass.** Moves parts (a grouped level only as a whole) to smooth the fused area per layer; it
    never accepts a move that raises the largest jump or peak, and stays within the current height plus the
    scarcity allowance. Each move is kept only when J does not rise as well (the pass's own cost has no height
-   term), and a part whose best spots fail the exact gap check is searched again at v5's spacing.
+   term), and a part whose best spots fail the exact gap check is searched again at v5's spacing. The pass runs
+   twice from the same start, once with J judged per move and once judged along its whole path (back to the lowest
+   J), and keeps the lower J; with an evaluation budget each run has a budget of its own, so the result does not
+   depend on the machine's speed.
 9. With floor mode *always* a final **settle** pass.
 10. **Final check** of every distance and limit and the **detangling check** (P-NEST): every pair of parts whose
    bounding boxes overlap must come apart along a straight path that keeps the pair's gap (exact FCL sweep along the

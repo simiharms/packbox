@@ -88,7 +88,10 @@ Self-tests on the shared 4-core machine, small jobs and short budgets (scripts i
   a busy core and 2 processes. The wall clock is then only a safety cap (5 x the budget, stopped_by 'time cap'). A
   time-budget run replays with optimizer_evals = its optimizer.evaluations (8 s run, 74 evaluations: same layout).
   summary.optimizer has seed, stopped_by and evaluations_budget. Compaction and the cross-section pass stay
-  time-bounded: the whole build is reproducible when their stopped_by is 'converged'.
+  time-bounded: the whole build is reproducible when their stopped_by is 'converged'. (v6: the cross-section pass
+  runs twice, with J per move and along its path; with an evaluation budget each run has a budget of its own, and
+  the summary's stopped_by is 'time' when either run was cut or the second could not start - runs_stopped_by has
+  both.)
 * ENGINE-8: worker start-up bounded by the search time (a late worker is dropped), the search leaves the expected
   full decode (greedy time without the orientation ranking, at most half the budget) for the finish, no round starts
   that would end after the search time, the greedy solution is not decoded again, later candidates are skipped once

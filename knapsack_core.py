@@ -1640,6 +1640,26 @@ def swap_limit(t, i0, slack):
     return min(lim, t.pen_lock + 1e-6) if in_lock(t, i0) else lim
 
 
+def cage_turn_cost(t, Rc, s):
+    """the small-parts cage block t at rotation Rc (its contents keep their orientations Rq in the cage frame, so in the
+    box they are Rc @ Rq): the largest excess of a content's penalty over its orientation lock (<= 0: every content
+    stays within its lock or at its own penalty) and the names of the contents that leave their lock. O-XSEC depends on
+    the up axis only, which a turn about Z keeps, so the change is that of the fast penalty. Used by
+    Packer._cage_turns, the summary's relaxed_orientation and the layout editor."""
+    worst, out = -np.inf, set()
+    for tm, oi, Rq in getattr(t, "cage_members", None) or ():
+        if tm.penalty is None or not 0 <= oi < len(tm.penalty):
+            continue
+        prio = part_weights(tm, s)
+        d = hp_penalty(tm, np.asarray(Rc, float) @ Rq, prio)[0] - hp_penalty(tm, Rq, prio)[0]
+        pen = float(tm.penalty[oi])
+        c = pen + d - max(pen, float(tm.pen_lock))
+        worst = max(worst, c)
+        if c > 1e-9:
+            out.add(tm.name)
+    return worst, sorted(out)
+
+
 def orient_state(t, state=None):
     """save (state None) or restore the orientation list of t and everything indexed by it"""
     if state is None:
@@ -1843,27 +1863,28 @@ class Packer:
         """the small-parts cage turns about Z only (orientation 'upright'), and its contents with it: they keep the
         orientations the cage packing gave them in the cage frame, but a content part whose penalty depends on its Z
         spin (O-LONGY, sideways warpage, ...) can leave its lock by the turn - the testbench's robust_tiny: 1.343 in
-        the cage, 1.481 with the cage turned by 90 deg, the lock 1.393 (ORI-optimal FAIL). Only the turns that keep
-        every content within its lock (or at its own penalty) stay candidates of the cage; O-XSEC depends on the up
-        axis only, so the change is that of the fast penalty."""
+        the cage, 1.481 with the cage turned by 90 deg, the lock 1.393 (ORI-optimal FAIL). The turns that keep every
+        content within its lock (or at its own penalty; cage_turn_cost) are the cage's lock (pen_lock). The others stay candidates outside it, as a relaxed orientation of
+        a free part does: a fallback only where no turn in the lock fits (L0 before O-*: a cage that fits only turned
+        never costs a part), charged by J1 and the placement cost through a penalty raised by the content's excess
+        over its lock; the summary lists those contents as relaxed. With relax_orientation off they are dropped."""
         members = getattr(t, "cage_members", None)
-        if not members or len(t.orients) < 2:
+        if not members or not t.orients:
             return
-        cost = []
-        for Rc in t.orients:
-            worst = -np.inf
-            for tm, oi, Rq in members:
-                if tm.penalty is None or not 0 <= oi < len(tm.penalty):
-                    continue
-                prio = part_weights(tm, self.s)
-                d = hp_penalty(tm, np.asarray(Rc, float) @ Rq, prio)[0] - hp_penalty(tm, Rq, prio)[0]
-                pen = float(tm.penalty[oi])
-                worst = max(worst, pen + d - max(pen, float(tm.pen_lock)))
-            cost.append(worst)
+        cost = [cage_turn_cost(t, Rc, self.s)[0] for Rc in t.orients]
         keep = [i for i, c in enumerate(cost) if c <= 1e-9] or [int(np.argmin(cost))]
-        if len(keep) < len(t.orients):
-            t.orients, t.terms = [t.orients[i] for i in keep], [t.terms[i] for i in keep]
-            t.penalty, t.n_free = t.penalty[keep], len(keep)
+        if not self.s.relax_orientation:
+            if len(keep) < len(t.orients):
+                t.orients, t.terms = [t.orients[i] for i in keep], [t.terms[i] for i in keep]
+                t.penalty, t.n_free = t.penalty[keep], len(keep)
+            t.pen_lock = float(np.max(np.asarray(t.penalty, float)))
+            return
+        pen = np.asarray(t.penalty, float).copy()
+        t.pen_lock = float(np.max(pen[keep]))
+        for i, c in enumerate(cost):
+            if i not in keep:
+                pen[i] = max(float(pen[i]), t.pen_lock) + max(float(c), 1e-6)
+        t.penalty = pen
 
     def reorient(self, t, delta):
         """the orientation list of t again with the quality tolerance delta (the relaxed search); caches reset"""
@@ -3565,6 +3586,7 @@ class CrossSectionOptimizer(CountGrids):
         n = len(self.placed)
         c0 = cur = self.cost(self.A)[0]
         moves = dict(vertical=0, relocate=0, family=0)
+        best_seen, best_moves = self.best, dict(moves)      # without J per move: the moves up to the lowest J
         for pas in range(8):
             improved, fam_done = False, set()
             # parts whose cross-sections sit in the worst layers first
@@ -3605,6 +3627,8 @@ class CrossSectionOptimizer(CountGrids):
                 if ok:
                     new = self.cost(self.A)[0]
                     moves[kind] += 1; improved = True
+                    if self.best is not best_seen:              # this move reached a new lowest J (_moved)
+                        best_seen, best_moves = self.best, dict(moves)
                     self.log(f"    cross-section: {p.name:28s} {kind:8s} -> bottom {p.lo[2]:6.1f} mm   jump cost {cur:.3f} -> {new:.3f}")
                     cur = new
                     if on_move is not None:
@@ -3616,6 +3640,7 @@ class CrossSectionOptimizer(CountGrids):
         if self.best is not None and self.J > self.best[0] + 1e-9:     # without J per move: back to its lowest J
             self.J, st, C, tops = self.best
             back = sum(1 for p, x in zip(self.placed, st) if p.t is not x[1])
+            moves = best_moves                                      # the moves undone are not counted
             _restore_states(self.placed, st)
             self.C, self.tops = C.copy(), tops.copy()
             self.A = self.C.sum(0)
@@ -5710,14 +5735,19 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
             res = opt.run(budget, on_move=on_move)
             J_after = objective(placed, unplaced, ctx)[0]
             # the same pass without J per move (v6's), from the same start, ending at the lowest J along its path: J
-            # per move refuses a move that pays off only with the next ones; the lower J of the two is kept
-            left = budget - (time.time() - t_cs)
+            # per move refuses a move that pays off only with the next ones; the lower J of the two is kept. With an
+            # evaluation budget (reproducible) the second run has a budget of its own, otherwise what the first one
+            # left; the summary's stopped_by is 'time' when either run was cut or the second could not start, so
+            # 'converged' still means the pass gives the same layout on any machine
+            left = budget if settings.optimizer_evals else budget - (time.time() - t_cs)
+            stops = [res.get("stopped_by"), "time"]
             if left > 1.0:
                 st_m = _states(placed)
                 _restore_states(placed, saved)
                 opt2 = CrossSectionOptimizer(pk, work, placed, log, progress, cancel, ctx=ctx, unplaced=unplaced,
                                              per_move=False)
                 res2 = opt2.run(left, on_move=on_move)
+                stops[1] = res2.get("stopped_by")
                 J2 = objective(placed, unplaced, ctx)[0]
                 log(f"  cross-section: J {J_before:.2f} -> {J_after:.2f} with J per move, {J2:.2f} along the pass's own path"
                     f" - {'the latter' if J2 < J_after - 1e-9 else 'the former'} kept")
@@ -5725,6 +5755,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                     opt, res, J_after = opt2, res2, J2
                 else:
                     _restore_states(placed, st_m)
+            res = dict(res, runs_stopped_by=stops, stopped_by="time" if "time" in stops else res.get("stopped_by"))
             cs.update(res, before=[round(float(x) / 100, 3) for x in A0[:opt.nz]], metrics_before=cs_metrics(A0, top0))
             if J_after > J_before + 1e-6:                     # jumps better but the whole layout worse: keep the old one
                 _restore_states(placed, saved)
@@ -5792,8 +5823,11 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                           metrics_after=cs_metrics(A, max((float(p.hi[2]) for p in placed), default=0.0)))
     # summary relaxed_orientation: the parts with copies in a relaxed orientation (not in_lock) in the final layout -
     # a relaxed search, a leftover refill; not every part a kept relaxed search looked at
-    relaxed = sorted({p.template.name for p in placed if p.template.source != CAGE_SRC
-                      and not in_lock(p.template, p.orient_index)})
+    relaxed = {p.template.name for p in placed if p.template.source != CAGE_SRC and not in_lock(p.template, p.orient_index)}
+    for p in placed:            # the cage in a turn outside its lock (a fallback, Packer._cage_turns): the contents that
+        if p.template.source == CAGE_SRC and not in_lock(p.template, p.orient_index):   # left their own locks
+            relaxed.update(cage_turn_cost(p.template, p.R, settings)[1])
+    relaxed = sorted(relaxed)
     # ... and per such copy its turn (strict D5, the audit's ORI-lock): where it took the relaxed orientation, how many
     # of the part's locked candidates its search tried, and whether it and every copy placed before it are still
     # where they were then (so the final layout shows the room it had); None: no record of a locked search

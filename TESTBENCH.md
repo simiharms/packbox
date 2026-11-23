@@ -32,10 +32,11 @@ python -m unittest discover -s test -p "test_*.py"   # the unit tests (~7 min, b
 * **api**: the layout editor (validate the packed layout, a collision that blocks the exports with 409, valid again),
   the rating of any rotation (v6: a part while it is turned, a packed copy as the editor rates it, a turn about X in
   the editor), rate / flag the run (`run_flag` label) and the sharing status - 21 endpoint checks.
-* **Unit tests** in `test/` (not part of `testbench.py`; 154 in all). New in v6: `test_engine.py` (20) - the exact
+* **Unit tests** in `test/` (not part of `testbench.py`; 156 in all). New in v6: `test_engine.py` (22) - the exact
   speed-ups give the same anchors and layouts as v5's search (FFT free space, spectrum caches and their bound, one
   kernel cache per process, lowest anchors per column, the tracked build top, the refill), the same layout for one and
-  two workers, the cross-section pass's moves judged by J, a cage turn keeping its contents in their locks, deadlines,
+  two workers, the cross-section pass's moves judged by J, the cage's turns (its contents' locks preferred, a cage
+  that fits only turned out of them still placed, the editor marking such a turn), deadlines,
   stage budgets, a relaxed step given up at the run-time target, cancel during the finish; `test_layout.py` (10) - one
   packer spacing, the level quota, the safe-spacing fallback, the slide pass, the move at the build top, the
   stagnation stop and the finish on the workers; `test_report.py` (19) - the part reports and the measurement sheet

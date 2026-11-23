@@ -319,6 +319,13 @@ class EditLayout:
                 pen, tm = p + float(prio.get("xsec", 0.0)) * xs, dict(tm, xsec=xs)
             else:                                        # the z row changed: its own cross-section term
                 pen, tm = pc.hp_penalty(t, R, prio, with_xsec=True)
+        elif t.source == pc.CAGE_SRC and getattr(t, "cage_members", None) and t.penalty is not None \
+                and oi0 < len(t.penalty):
+            # the cage block (a turn about Z): within its lock while its contents stay in theirs, else above it by
+            # their excess, as Packer._cage_turns rates the engine's turns (J1 counts it as a relaxed copy)
+            c = pc.cage_turn_cost(t, R, self.s)[0]
+            p0 = float(t.penalty[oi0])
+            pen, tm = (max(p0, t.pen_lock) + c if c > 1e-9 and math.isfinite(t.pen_lock) else p0), base_terms or None
         else:
             pen, tm = 0.0, None
         if len(slots) >= EDIT_ORIENTS:
@@ -954,6 +961,15 @@ class EditLayout:
             for i, u in enumerate(self.units):
                 if not turned[i]:
                     continue
+                if u["block"] is not None:          # the cage: its contents turn with it (the engine's cage_turn_cost)
+                    blk, bi = u["block"]
+                    j0 = u["members"][0]
+                    Rb = (R[j0] @ self.base[j0]["R"].T) @ np.asarray(blk.orients[bi], float)
+                    c, names = pc.cage_turn_cost(blk, Rb, self.s)
+                    if c > 1e-9 and pc.in_lock(blk, bi):
+                        out_lock[i] = True
+                        notes[i].append(f"turned out of the orientation lock of its contents ({', '.join(names)}: HP "
+                                        f"penalty +{c:.2f}): counts as a relaxed copy")
                 for j in u["members"]:
                     e = self.base[j]
                     t = e["t"]

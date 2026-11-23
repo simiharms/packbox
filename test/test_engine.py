@@ -342,33 +342,114 @@ class CrossSectionTest(unittest.TestCase):
 
 class CageTurnsTest(unittest.TestCase):
     def test_turns_keep_the_contents_in_their_locks(self):
-        """the small-parts cage turns about Z, and its contents with it: only the turns that keep every content within
-        its lock stay candidates of the cage (the testbench's robust_tiny, a tilted 2 mm cube: 1.343 in the cage,
-        1.481 with the cage turned by 90 deg - ORI-optimal FAIL under load). Here a 40 mm bar (0.36 cm3, O-LONGY):
+        """the small-parts cage turns about Z, and its contents with it: the turns that keep every content within its
+        lock are the cage's lock (the testbench's robust_tiny, a tilted 2 mm cube: 1.343 in the cage, 1.481 with the
+        cage turned by 90 deg - ORI-optimal FAIL under load); the others stay candidates outside it (a fallback, charged
+        like a relaxed orientation), or are dropped with relax_orientation off. Here a 40 mm bar (0.36 cm3, O-LONGY):
         half turns keep its penalty, the others raise it beyond the lock"""
         import trimesh
         from scipy.spatial.transform import Rotation
-        s = pc.Settings.from_dict(dict(box=(200.0, 160.0, 150.0), learn_log=False, use_learned="off"))
-        pk = pc.Packer(s, log=None)
-        tm = pc.Template(name="bar", source="bar.stl", mesh=trimesh.creation.box((40.0, 3.0, 3.0)), qty=1, uid="bar")
-        pc.analyze(tm)
-        pk.prepare(tm)
-        oi = int(np.argmin(tm.penalty))
-        Rq = np.asarray(tm.orients[oi], float)
-        turns = [Rotation.from_euler("z", a, degrees=True).as_matrix() for a in range(0, 360, 15)]
-        comp = pc.Template(name="cage", source=pc.CAGE_SRC, mesh=trimesh.creation.box((10.0, 10.0, 10.0)), qty=1, uid="cage")
-        comp.orients, comp.penalty, comp.terms, comp.n_free = list(turns), np.zeros(len(turns)), [None] * len(turns), len(turns)
-        comp.cage_members = [(tm, oi, Rq)]
-        prio = pc.part_weights(tm, s)
-        rise = [pc.hp_penalty(tm, R @ Rq, prio)[0] - pc.hp_penalty(tm, Rq, prio)[0] for R in turns]
-        lock = max(float(tm.penalty[oi]), tm.pen_lock) - float(tm.penalty[oi])
-        pk._cage_turns(comp)
-        kept = [int(np.argmin([np.abs(R - T).max() for T in turns])) for R in comp.orients]
-        self.assertIn(0, kept)                                   # no turn: the contents as the cage packing put them
-        self.assertIn(12, kept)                                  # a half turn
-        self.assertLess(len(kept), len(turns))
-        self.assertEqual(kept, [i for i, d in enumerate(rise) if d <= lock + 1e-9])
-        self.assertEqual((len(comp.penalty), comp.n_free, len(comp.terms)), (len(kept),) * 3)
+        for relax in (True, False):
+            s = pc.Settings.from_dict(dict(box=(200.0, 160.0, 150.0), learn_log=False, use_learned="off",
+                                           relax_orientation=relax))
+            pk = pc.Packer(s, log=None)
+            tm = pc.Template(name="bar", source="bar.stl", mesh=trimesh.creation.box((40.0, 3.0, 3.0)), qty=1, uid="bar")
+            pc.analyze(tm)
+            pk.prepare(tm)
+            oi = int(np.argmin(tm.penalty))
+            Rq = np.asarray(tm.orients[oi], float)
+            turns = [Rotation.from_euler("z", a, degrees=True).as_matrix() for a in range(0, 360, 15)]
+            comp = pc.Template(name="cage", source=pc.CAGE_SRC, mesh=trimesh.creation.box((10.0, 10.0, 10.0)), qty=1,
+                               uid="cage")
+            comp.orients, comp.penalty, comp.terms, comp.n_free = list(turns), np.zeros(len(turns)), [None] * len(turns), len(turns)
+            comp.cage_members = [(tm, oi, Rq)]
+            prio = pc.part_weights(tm, s)
+            rise = [pc.hp_penalty(tm, R @ Rq, prio)[0] - pc.hp_penalty(tm, Rq, prio)[0] for R in turns]
+            lock = max(float(tm.penalty[oi]), tm.pen_lock) - float(tm.penalty[oi])
+            locked = [i for i, d in enumerate(rise) if d <= lock + 1e-9]
+            self.assertIn(0, locked)                             # no turn: the contents as the cage packing put them
+            self.assertIn(12, locked)                            # a half turn
+            self.assertLess(len(locked), len(turns))
+            pk._cage_turns(comp)
+            idx = [int(np.argmin([np.abs(R - T).max() for T in turns])) for R in comp.orients]
+            self.assertEqual((len(comp.penalty), comp.n_free, len(comp.terms)), (len(idx),) * 3)
+            if not relax:
+                self.assertEqual(idx, locked)                    # relax_orientation off: only the locked turns
+                continue
+            self.assertEqual(idx, list(range(len(turns))))       # every turn stays a candidate ...
+            self.assertEqual([i for i in range(len(turns)) if pc.in_lock(comp, i)], locked)   # ... the lock as above
+            for i in range(len(turns)):
+                if i not in locked:                              # charged by the content's excess over its lock
+                    self.assertAlmostEqual(float(comp.penalty[i]) - comp.pen_lock, rise[i] - lock, places=6)
+                    self.assertEqual(pc.cage_turn_cost(comp, turns[i], s)[1], ["bar"])
+
+    def test_a_cage_that_fits_only_turned_costs_no_part(self):
+        """fitting first (L0 before O-*): a tray nearly fills the box and the cage of four 40 mm bars fits only in its
+        pocket, turned by 90 deg - a turn outside the cage's lock. Every part is placed, the cage in that turn, charged
+        in J1 and its bars listed as relaxed (the audit's ORI-optimal: WARN, not FAIL)"""
+        import tempfile
+        from pathlib import Path
+        import trimesh
+        def tray(ox=72.0, oy=60.0, oz=20.0, w=4.0, fl=4.0):
+            T = trimesh.transformations.translation_matrix
+            parts = [trimesh.creation.box((ox, oy, fl), T((0, 0, fl / 2)))]
+            h = oz - fl
+            parts += [trimesh.creation.box((ox, w, h), T((0, sy * (oy - w) / 2, fl + h / 2))) for sy in (-1, 1)]
+            parts += [trimesh.creation.box((w, oy - 2 * w, h), T((sx * (ox - w) / 2, 0, fl + h / 2))) for sx in (-1, 1)]
+            m = trimesh.util.concatenate(parts)
+            m.merge_vertices()
+            return m
+        s = pc.Settings.from_dict(dict(box=(96.0, 84.0, 50.0), learn_log=False, use_learned="off", seed=0, workers=1,
+                                       optimizer_evals=24, run_time="quick"))
+        tr = pc.Template(name="tray", source="tray.stl", mesh=tray(), qty=1, uid="tray", rules=dict(orientation="fixed"))
+        bar = pc.Template(name="bar", source="bar.stl", mesh=trimesh.creation.box((40.0, 3.0, 3.0)), qty=4, uid="bar")
+        for t in (tr, bar):
+            pc.analyze(t)
+        with tempfile.TemporaryDirectory() as d:
+            summ, placed, unplaced = pc.pack([tr, bar], s, str(Path(d) / "k"), "tessellated", False, log=lambda m: None,
+                                             formats=())
+        self.assertEqual((summ["placed"], summ["requested"], unplaced), (5, 5, []))
+        self.assertEqual(summ["relaxed_orientation"], ["bar"])
+        self.assertGreaterEqual(summ["objective"]["tiers"]["J1"], 200.0)
+        self.assertGreaterEqual(summ["min_gap_mm"], 3.0 - 1e-6)
+        import knapsack_audit as ka
+        rows = ka.audit(summ, placed, unplaced, [tr, bar], s)
+        self.assertEqual([(r["rule"], r["part"]) for r in rows if r["status"] in ("FAIL", "ERROR")], [])
+        self.assertTrue(any(r["rule"] == "ORI-optimal" and r["part"].startswith("bar") and r["status"] == "WARN"
+                            for r in rows))
+
+    def test_editor_marks_a_cage_turn_out_of_its_contents_locks(self):
+        """the layout editor judges a cage turn as the engine does (cage_turn_cost): turned by 90 deg its 40 mm bars
+        leave their locks - marked out of lock and charged in J like a relaxed copy; a half turn is neither"""
+        import tempfile
+        from pathlib import Path
+        import trimesh
+        import knapsack_edit as ke
+        s = pc.Settings.from_dict(dict(box=(300.0, 260.0, 100.0), learn_log=False, use_learned="off", seed=0, workers=1,
+                                       optimizer_evals=12, run_time="quick"))
+        bar = pc.Template(name="bar", source="bar.stl", mesh=trimesh.creation.box((40.0, 3.0, 3.0)), qty=4, uid="bar")
+        pc.analyze(bar)
+        with tempfile.TemporaryDirectory() as d:
+            summ, placed, unplaced = pc.pack([bar], s, str(Path(d) / "k"), "tessellated", False, log=lambda m: None,
+                                             formats=())
+        cage = next(p for p in placed if p.template.source == pc.CAGE_SRC)
+        lay = ke.EditLayout(placed, unplaced, [bar], s, summary=summ)
+        v0 = lay.validate([])
+        J0 = v0["summary"]["objective"]["J"]
+        out = {}
+        for deg in (90, 180):
+            v = lay.validate([dict(op="rotate", part=cage.name, deg=deg)])
+            u = next(p for p in v["parts"] if p["cage"])
+            out[deg] = (v["ok"], u["out_of_lock"], v["summary"]["objective"]["J"] - J0 if v.get("summary") else None,
+                        " ".join(u["notes"]))
+        if not out[90][0]:
+            self.skipTest("no room to turn the cage by 90 deg in this layout")
+        self.assertTrue(out[90][1], out[90])
+        self.assertGreaterEqual(out[90][2], 200.0)
+        self.assertIn("bar", out[90][3])
+        if out[180][0]:
+            self.assertFalse(out[180][1], out[180])
+            self.assertLess(abs(out[180][2]), 1.0)
 
 
 class DeterminismTest(unittest.TestCase):
