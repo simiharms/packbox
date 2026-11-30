@@ -922,7 +922,7 @@ class _Audit:
         key = id(t)
         if key not in self._cand:
             s = self.s
-            Rs = [R for R in pr.candidate_orientations(t, s.orient_level) if pr.allowed_orientation(R, t.rules)] or [np.eye(3)]
+            Rs = pr.allowed_candidates(t, s.orient_level)
             inner = np.array([self.box[0] - 2 * s.wall_xy, self.box[1] - 2 * s.wall_xy, self.H_usable]) + 1e-3
             hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
             fit = [R for R in Rs if np.all(np.ptp(hv @ R.T, axis=0) <= inner)]
@@ -2513,7 +2513,7 @@ class _Audit:
         if id(t) not in self._fit:
             inner = np.array([self.box[0] - 2 * self.s.wall_xy, self.box[1] - 2 * self.s.wall_xy, self.H_usable]) + 1e-3
             hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
-            Rs = [R for R in pr.candidate_orientations(t, "fast") if pr.allowed_orientation(R, t.rules)] or [np.eye(3)]
+            Rs = pr.allowed_candidates(t, "fast")
             self._fit[id(t)] = any(np.all(np.ptp(hv @ R.T, axis=0) <= inner) for R in Rs)
         return self._fit[id(t)]
 

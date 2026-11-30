@@ -74,7 +74,7 @@ MATERIALS = {
 }
 PRINT_PROFILES = {"balanced": "Balanced", "standard": "Standard", "fast": "Fast"}
 ORIENT_RULES = {"auto": "Auto (rule book)", "free": "Free (best fit only)", "upright": "Upright only (spin about Z)",
-                "fixed": "Keep as imported"}
+                "fixed": "Keep (as imported, or as you turned it in the part popup)"}
 FACE_ROLES = {
     "cosmetic": "Cosmetic / visible face - face down (HP56 p7)",
     "datum": "Datum / sealing / mating face - face down, the smoothest side (HP56 p24)",
@@ -136,11 +136,12 @@ RULES = [
               "Voxel model: closed voids are solid, a cavity behind an opening narrower than nest_min_cavity_mm "
               "(default 15 mm) is closed, the other open cavities stay free (nest_cavities on, the default; off: "
               "everything a part encloses along a straight line is closed). Precise cavities: a copy that fits nowhere "
-              "at the packer's conservative voxel spacing (about 1.5-2 x the gap) searches the cavities of the placed "
-              "parts (its voxel box inside a part's box) at a tight spacing (the voxel dilation about one voxel smaller), every position "
+              "at the packer's voxel spacing (v6: about the gap, `packer_spacing`; v5: about 1.5-2 x the gap) searches "
+              "the cavities of the placed parts (its voxel box inside a part's box) at a tight spacing (the voxel "
+              "dilation one voxel smaller), every position "
               "confirmed by the exact gap check; a copy of a grouped family always weighs those positions against its "
               "others, and the level merge tries them too. Every placement and every move (greedy, the optimizer's "
-              "exact decodes, compaction, level merge, cross-section pass, settle; the coarse decoder's estimates are "
+              "exact decodes, compaction, level merge, slide, cross-section pass, settle; the coarse decoder's estimates are "
               "not tested - every layout it proposes is decoded exactly): one of the 26 lattice "
               "directions along which the copy, moved voxel by voxel, never meets the neighbour dilated by the gap - "
               "with a 4-voxel margin no further test, else an exact FCL sweep; when every lattice direction is "
@@ -1559,13 +1560,52 @@ def candidate_orientations(t, level: str) -> list[np.ndarray]:
     return mats
 
 
+def base_rotation(rules) -> np.ndarray | None:
+    """the orientation the user set for the part (rules 'R': the rotation part -> build of a turn in the import
+    dialog), or None: the part as imported. It is the part's orientation with 'fixed' and the one its turns about Z
+    start from with 'upright'; 'auto' and 'free' do not use it"""
+    R = (rules or {}).get("R")
+    if R is None:
+        return None
+    try:
+        R = np.asarray(R, float).reshape(3, 3)
+    except (TypeError, ValueError):
+        return None
+    return R if np.all(np.isfinite(R)) else None
+
+
 def allowed_orientation(R: np.ndarray, rules: dict) -> bool:
     mode = rules.get("orientation", rules.get("orientations", "auto"))
+    B = base_rotation(rules)
     if mode == "fixed":
-        return np.allclose(R, np.eye(3), atol=1e-6)
+        return np.allclose(R, np.eye(3) if B is None else B, atol=1e-6)
     if mode in ("upright", "z-spin"):
-        return abs(R[2, 2] - 1.0) < 1e-6
+        up = R[2, 2] if B is None else (np.asarray(R, float) @ B.T)[2, 2]
+        return abs(up - 1.0) < 1e-6
     return True
+
+
+def allowed_candidates(t, level: str) -> list[np.ndarray]:
+    """the candidate orientations the part's orientation rule allows: 'fixed' the part as imported or in the user's
+    orientation (base_rotation), 'upright' the turns about Z of either, 'auto' / 'free' every candidate"""
+    rules = t.rules or {}
+    mode = rules.get("orientation", rules.get("orientations", "auto"))
+    B = base_rotation(rules)
+    if B is not None and mode == "fixed":
+        return [B]
+    cands = candidate_orientations(t, level)
+    if B is not None and mode in ("upright", "z-spin"):
+        spins = [R for R in cands if abs(R[2, 2] - 1.0) < 1e-6]           # the candidate set's turns about Z ...
+        for a in (0.0, 90.0, 180.0, 270.0):                               # ... and the quarter turns
+            c, s_ = np.cos(np.radians(a)), np.sin(np.radians(a))
+            spins.append(np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]]))
+        out = []
+        for S in spins:
+            X = S @ B
+            if not any(np.allclose(X, Y, atol=1e-6) for Y in out):
+                out.append(X)
+        return out
+    return [R for R in cands if allowed_orientation(R, rules)] or [np.eye(3) if B is None else B]
 
 
 # =========================================================================== orientation penalty
@@ -1794,7 +1834,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
 
 def best_orientation(t, settings):
     prio = part_weights(t, settings)
-    Rs = [R for R in candidate_orientations(t, _sget(settings, "orient_level", "normal")) if allowed_orientation(R, t.rules)] or [np.eye(3)]
+    Rs = allowed_candidates(t, _sget(settings, "orient_level", "normal"))
     tot, terms = orientation_penalties(t, Rs, prio)
     i = int(np.argmin(tot))
     return Rs[i], (float(tot[i]), terms[i])

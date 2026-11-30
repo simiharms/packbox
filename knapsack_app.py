@@ -131,7 +131,7 @@ class State:
 
 
 STATE: State = None
-PART_RULE_KEYS = ("orientation", "critical", "priority", "emphasis", "quality", "gap", "holes_critical", "grouping",
+PART_RULE_KEYS = ("orientation", "R", "critical", "priority", "emphasis", "quality", "gap", "holes_critical", "grouping",
                   "faces", "load_axis", "cosmetic")
 
 
@@ -162,11 +162,28 @@ def _vec(v, unit=False):
     return [round(float(x), 6) for x in a]
 
 
+def _rot(v):
+    """a rotation matrix (3 x 3, orthonormal, det +1 within 1e-3; made exactly orthonormal), else None"""
+    try:
+        R = np.asarray(v, float).reshape(3, 3)
+    except (TypeError, ValueError):
+        return None
+    if not np.all(np.isfinite(R)) or np.abs(R @ R.T - np.eye(3)).max() > 1e-3 or np.linalg.det(R) < 0.5:
+        return None
+    U, _, Vt = np.linalg.svd(R)
+    R = U @ Vt
+    return [[round(float(x), 9) for x in row] for row in R]
+
+
 def part_rules(p):
     """per-part settings from the browser; empty / 'build' values fall back to the build settings"""
     r = dict(orientation=p.get("orientation", "auto") or "auto", critical=bool(p.get("critical", False)))
     if r["orientation"] not in pc.ORIENT_RULES:
         r["orientation"] = "auto"
+    if r["orientation"] in ("fixed", "upright") and p.get("R") is not None:
+        R = _rot(p["R"])                      # the orientation turned in the part popup (knapsack_rules.base_rotation)
+        if R is not None and np.abs(np.asarray(R) - np.eye(3)).max() > 1e-6:
+            r["R"] = R
     if p.get("priority") and p["priority"] != "build":
         r["priority"] = p["priority"]
         if p["priority"] == "custom" and isinstance(p.get("emphasis"), dict):
@@ -360,14 +377,17 @@ def run_job(job_id, payload):
 
 
 def rule_book_orientation(t, settings):
-    """orientation of the part preview: the rule book's best one (auto / upright), else as imported; with its
+    """orientation of the part preview: the rule book's best one (auto / upright), else as imported or as the user
+    turned it in the part popup ('fixed' with rules R); with its
     penalty, the terms and their explanation (rule ids, weights, contributions). With the learned multipliers of
     settings (request_settings) - the orientation the packer locks."""
     prio = pc.part_weights(t, settings)
-    if t.rules.get("orientation", "auto") in ("auto", "upright"):
+    mode = t.rules.get("orientation", "auto")
+    if mode in ("auto", "upright"):
         R, pen, terms = pc.Packer(settings).best_orientation(t)
-    else:
-        R = np.eye(3)
+    else:                                         # fixed: as imported or as turned in the popup; free: as imported
+        B = pc.base_rotation(t.rules) if mode == "fixed" else None
+        R = np.eye(3) if B is None else B
         pen, terms = pc.hp_penalty(t, R, prio, with_xsec=True)
     return R, pen, terms, pc.explain_terms(terms, prio)
 

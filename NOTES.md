@@ -31,6 +31,7 @@ never part of knapsack) is dropped, and nothing in v6 is made for customers.
   about X / Y / Z, the rotate gizmo, lay a face on the plate, a ghost of the initial pose, and the live issue bar
   (`GET /api/.../rate`, the rule book's `rate_orientation`). Saved turns are `orient_edit` labels. Details:
   `docs/notes_ui.md`, `LEARNING.md`.
+* **Your orientation from the part popup** (2026-11-30): a turn in the popup is kept on Confirm (rules `R`, orientation mode *Keep*, or *Upright only*: turns about Z from it); `knapsack_rules.allowed_candidates` gives every caller the orientations a part may take. *Auto* and *Free* drop it. A job file can carry it too (`"rules": {"orientation": "fixed", "R": [[...], [...], [...]]}`, the rotation part -> build).
 * **Rule book 6.0**: one rating function for any rotation and one angle tolerance (`ANGLE_EPS`) at every limit, used by
   the popup, the editor, the issue bars, the audit and both reports.
 

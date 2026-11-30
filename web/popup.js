@@ -83,7 +83,14 @@ export function initPopup(cfg, context) {
   $('pd-q').onchange = () => changed();
   $('pd-gap').onchange = (e) => { const v = parseFloat(e.target.value); if (v > 0) cur.rules.gap = v; else delete cur.rules.gap; };
   $('pd-orient').innerHTML = Object.entries(CFG.orient_rules).map(([k, v]) => `<button data-v="${k}" title="${esc(v)}">${esc(v.split(' (')[0].replace(' only', ''))}</button>`).join('');
-  segment('pd-orient', (v) => { cur.rules.orientation = v; syncForm(); changed(); });
+  segment('pd-orient', (v) => {
+    cur.rules.orientation = v;
+    if (v === 'auto' || v === 'free') {           // the packer chooses: no orientation of the user's (rules R, a turn)
+      delete cur.rules.R;
+      if (cur.turn) { cur.turn = null; rater.reset(); }
+    }
+    syncForm(); changed();
+  });
   // copies of this part: scattered (default, no key) or grouped (U-GROUP); v4 has no build-level default any more
   segment('pd-group', (v) => { if (v === 'grouped') cur.rules.grouping = v; else delete cur.rules.grouping; syncForm(); });
   $('pd-crit').onchange = (e) => { cur.rules.critical = e.target.checked; };
@@ -185,6 +192,11 @@ function close(how) {
   setPick(null);
   $('part-dlg').close();
   if (how === 'confirm' || how === 'rest') {       // 'rest' confirms this part, the waiting ones keep their defaults
+    if (turnedP(c)) {                              // the turned orientation is the part's from now on (rules R): kept
+      const mode = c.rules.orientation || 'auto'; // ('fixed'), or the start of its turns about Z ('upright')
+      c.rules = { ...c.rules, R: c.turn.R.map((r) => r.map((x) => Math.round(x * 1e9) / 1e9)),
+        orientation: mode === 'upright' ? 'upright' : 'fixed' };
+    }
     c.part.rules = c.rules; c.part.qty = c.qty;
   }
   cur = null;
@@ -357,7 +369,7 @@ function renderExplain() {
   const max = Math.max(0.05, ...ex.map((e) => e[4]));
   const mode = c.rules.orientation || 'auto';
   $('pd-explain').innerHTML = `${turnBar(c)}<div class="pen"><b class="${c.rule.pen < 0.3 ? 'good' : c.rule.pen < 1 ? '' : 'bad'}">${fmt(c.rule.pen, 2)}</b>
-      <span>penalty of the ${mode === 'auto' || mode === 'upright' ? 'rule-book' : 'imported'} orientation · ${penaltyWord(c.rule.pen)}<br>
+      <span>penalty of the ${mode === 'auto' || mode === 'upright' ? 'rule-book' : c.rules.R ? 'kept (turned by you)' : 'imported'} orientation · ${penaltyWord(c.rule.pen)}<br>
       <span class="muted">0 = ideal · weighted sum of the rule terms for this part's goal${learnedTag(c.rule.learned)}</span></span>
       <button class="ghost small" id="pd-seerule">show ▸</button></div>
     ${ex.length ? `<div class="bars">${ex.map(([k, rid, v, w, cn]) => `<div class="brow" title="${esc(k)} = ${v} × weight ${w}">
@@ -539,7 +551,8 @@ export function popupKey(k, shift = false) {
   return true;
 }
 
-/* ---------- turning the part in the rule-book view (a try: nothing is stored). cur.turn: {R0 (the rule book's), R
+/* ---------- turning the part in the rule-book view (Confirm keeps the turn: rules R, orientation 'fixed' or 'upright';
+   Auto / Free drop it). cur.turn: {R0 (the rule book's), R
    (now), hist (undo), init / init0 (the rating of R0: exact / estimate), now (the newest rating), full (the newest exact
    one), est, mask, err}; the ratings come from GET /api/part/<uid>/rate with the popup's settings and rules */
 const turnedP = (c) => !!c?.turn && !!c.turn.R0 && !sameR(c.turn.R, c.turn.R0, 1e-6);
@@ -630,7 +643,8 @@ async function showTurned(keepView) {
   placeTurned(c);
   syncLegend();
   if (!keepView) view.setView(view.curView || 'iso', false);
-  label(`Turned by you · penalty ${fmt(t.now?.penalty ?? NaN, 2)} (rule book ${fmt(t.init?.penalty ?? c.rule?.pen ?? NaN, 2)}) · a try: the packer chooses its own orientation`);
+  label(`Turned by you · penalty ${fmt(t.now?.penalty ?? NaN, 2)} (initial ${fmt(t.init?.penalty ?? c.rule?.pen ?? NaN, 2)}) · Confirm keeps this orientation`
+    + ((c.rules.orientation || 'auto') === 'upright' ? ' (the packer may turn it about Z)' : ''));
 }
 /* the gizmo on the rule tab's part, the ghost of the rule book's orientation while turned */
 function syncTurner() {
@@ -670,13 +684,16 @@ function turnBar(c) {
   const tb = (ax, key) => `<span class="lt-ax" role="group" aria-label="turn about ${ax}"><b>${ax}</b>`
     + `<button data-pturn="${ax.toLowerCase()}" data-s="-1" title="turn −90° about ${ax} (Shift+${key})">−90</button>`
     + `<button data-pturn="${ax.toLowerCase()}" data-s="1" title="turn +90° about ${ax} (${key})">+90</button></span>`;
-  return `<div class="lturn pd-turn" role="toolbar" aria-label="turn the part to see how another orientation rates"><span class="lt-lbl">Try</span>
+  return `<div class="lturn pd-turn" role="toolbar" aria-label="turn the part: Confirm keeps the orientation"><span class="lt-lbl">Turn</span>
     ${tb('X', 'T')}${tb('Y', 'Y')}${tb('Z', 'R')}
     <button class="lt-btn ${pRing ? 'on' : ''}" data-pact="ring" aria-pressed="${pRing}" title="free rotation in the rule-book view: drag a ring of the gizmo (G)">◎ rings</button>
     <button class="lt-btn ${pSnap ? 'on' : ''}" data-pact="snap" aria-pressed="${pSnap}" title="the rings turn in steps of ${SNAP_DEG}°">snap ${SNAP_DEG}°</button>
-    <button class="lt-btn" ${on ? '' : 'disabled'} data-pact="initial" title="back to the rule-book orientation">↺ rule book</button>
+    <button class="lt-btn" ${on ? '' : 'disabled'} data-pact="initial" title="back to the initial orientation (the rule book's, or the one the part keeps)">↺ initial</button>
     <button class="lt-btn" ${t?.hist.length ? '' : 'disabled'} data-pact="undo" title="undo the last turn">↶</button>
-    <span class="lt-hint muted">${on ? 'a try: nothing is stored' : 'how would another orientation rate?'}</span></div>`;
+    <span class="lt-hint muted">${on ? ((c.rules.orientation || 'auto') === 'upright'
+    ? 'Confirm keeps this orientation; the packer may still turn it about Z (Upright only)'
+    : 'Confirm keeps this orientation: the packer will not turn the part (orientation: Keep)')
+    : 'turn the part to see how another orientation rates; Confirm keeps it'}</span></div>`;
 }
 /* the explanation while turned: the rule book's orientation vs yours, factor by factor (estimates while a ring is
    dragged: both without O-XSEC) */

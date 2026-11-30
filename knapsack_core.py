@@ -42,7 +42,7 @@ from knapsack_rules import (                                          # the rule
     BOX_PRESETS, PRIORITIES, COSMETIC_W, HOLES_CRITICAL_X, GOALS, GOAL_LABELS, EMPHASIS_PRESETS, PRIORITY_LABELS,
     ORIENT_RULES, RULES, CONFLICTS, CONFLICT_BY_ID, TERM_WEIGHTS, TERM_RULE, MATERIALS, PRINT_PROFILES, GROUPING,
     goal_shares, mix_weights, part_shares, part_weights, part_quality, part_grouping, analyze, reclassify,
-    candidate_orientations, allowed_orientation, orientation_penalties, hp_penalty, xsec_term, best_orientation, process_advice,
+    candidate_orientations, allowed_orientation, allowed_candidates, base_rotation, orientation_penalties, hp_penalty, xsec_term, best_orientation, process_advice,
     dst_axis_name, rulebook_json, explain_terms, segment_region, seed_face, region_info, face_role_regions)
 from knapsack_geom import (pool2, ball, dilate, fill_holes, surface_points, surface_samples, area_profile, LATTICE_DIRS,
                            line_family, line_maps, dilate_line_maps, ray_blocked, seal_cavities, line_fill)
@@ -1796,7 +1796,7 @@ class Packer:
         """the orientation the Parts step shows: the best one of the packer's own pipeline (refinement, box fit, real
         O-XSEC), so the preview and the build agree. Returns (R, penalty, terms); t is not changed."""
         Rs, pen, terms, prio, mode = self.rulebook_candidates(t, 0.0)
-        if mode != "auto":                                   # upright / fixed: the part as imported
+        if mode != "auto":                    # upright / fixed: as imported or as the user turned it (base_rotation)
             p, tm = hp_penalty(t, Rs[0], prio, with_xsec=True)
             return Rs[0], float(p), tm
         i = int(np.argmin(pen))
@@ -1808,7 +1808,7 @@ class Packer:
         within delta of the best"""
         s = self.s
         mode = t.rules.get("orientation", "auto")
-        Rs = [R for R in candidate_orientations(t, s.orient_level) if allowed_orientation(R, t.rules)] or [np.eye(3)]
+        Rs = allowed_candidates(t, s.orient_level)
         prio = part_weights(t, s)
         if mode == "auto":
             pen, terms = orientation_penalties(t, Rs, prio)

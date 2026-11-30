@@ -477,7 +477,8 @@ function ownSettings(p) {
 }
 function ruleSummary(p) {
   const r = p.rules || {}, out = [];
-  out.push(r.orientation && r.orientation !== 'auto' ? esc(CFG.orient_rules[r.orientation]?.split(' (')[0] || r.orientation) : 'auto orientation');
+  out.push(r.orientation && r.orientation !== 'auto' ? (r.R ? 'your orientation' + (r.orientation === 'upright' ? ' (upright)' : '')
+    : esc(CFG.orient_rules[r.orientation]?.split(' (')[0] || r.orientation)) : 'auto orientation');
   if (r.priority) out.push(esc(CFG.priorities[r.priority] || r.priority));
   if (r.quality != null) out.push(`quality ${Math.round(100 * r.quality)} %`);
   if (r.gap) out.push(`gap ${r.gap} mm`);
@@ -603,7 +604,7 @@ async function preview(p, keepView) {
     const ex = JSON.parse(r.headers.get('X-Explain') || '[]').filter((e) => e[4] > 0.004).slice(0, 4);
     const ext = JSON.parse(r.headers.get('X-Extents') || '[]'), pen = +r.headers.get('X-HP-Penalty');
     const mode = p.rules.orientation || 'auto';
-    setLabel(`<b>${esc(p.name)}</b> — ${mode === 'auto' ? 'rule-book orientation' : esc(CFG.orient_rules[mode])}${learnedTag(r.headers.get('X-Learned'))} · ${ext.join(' × ')} mm<br>
+    setLabel(`<b>${esc(p.name)}</b> — ${mode === 'auto' ? 'rule-book orientation' : p.rules.R ? (mode === 'upright' ? 'your orientation, turned about Z by the packer' : 'your orientation (kept)') : esc(CFG.orient_rules[mode])}${learnedTag(r.headers.get('X-Learned'))} · ${ext.join(' × ')} mm<br>
       penalty <b>${pen.toFixed(2)}</b> (${penaltyWord(pen)})${ex.length ? ` · ${ex.map((e) => `<span class="nowrap">${esc(e[1] || e[0])} ${e[4].toFixed(2)}</span>`).join(' · ')}` : ''}`);
     if (!keepView) view.setView(view.curView);
   } catch (err) { setLabel('⚠ ' + esc(err.message)); }

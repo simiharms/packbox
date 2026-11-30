@@ -2663,7 +2663,8 @@ BLANK_ROWS = 6                                      # empty rows for the inspect
 MEASURE_KEEP = 2                                    # rows of the last table that stay with the sign-off lines
 FACE_VIEWS_MAX = 12                                 # pictures of the face roles: up to this many copy orientations
 ROLE_AZIMUTHS = (-55.0, 35.0, 125.0, -145.0)        # the role pictures' camera sides (front right first)
-ORIENT_SHORT = {"fixed": "as imported", "upright": "upright", "free": "free (best fit)"}   # rules.orientation, not auto
+ORIENT_SHORT = {"fixed": "as imported", "upright": "upright", "free": "free (best fit)",   # rules.orientation, not auto
+                "fixed+R": "kept as turned", "upright+R": "upright as turned"}               # +R: the user's turn
 GREY_RGB = (0.86, 0.87, 0.89)                       # the other parts in a locator view
 LOC_W = (CW - 6.0) / 2                              # one locator view (top / front), mm
 
@@ -3358,6 +3359,8 @@ def _section_position(doc, job, e, views):
     table(doc, cols, rows, size=6.9)
     # orientation and clearance; a part with its own orientation mode (not 'auto') has no rule-book lock
     mode = str((getattr(t, "rules", None) or {}).get("orientation") or "auto")
+    if mode in ("fixed", "upright") and rb.base_rotation(getattr(t, "rules", None)) is not None:
+        mode += "+R"                                # the user's orientation from the part popup (rules R)
     cols = [_Col("c", "Copy", 13, weight=doc.ty.semibold), _Col("e", "Rotation x, y, z [°]", 27, "right"),
             _Col("a", "Part axes in the build", 45), _Col("g", "Nearest part / required", 30, "right"),
             _Col("o", "Orientation", 22), _Col("n", "Nested in / cage", 41)]
@@ -3383,7 +3386,9 @@ def _section_position(doc, job, e, views):
               "because no locked orientation fitted at the copy's turn; turned by hand: out of the lock in the "
               "layout editor. " if mode == "auto" else
               f"{ORIENT_SHORT.get(mode, mode).capitalize()}: the part's own orientation mode "
-              f"'{rb.ORIENT_RULES.get(mode, mode)}' (Settings used); the rule book's orientation lock does not "
+              f"'{rb.ORIENT_RULES.get(mode.split('+')[0], mode)}'" + (" with the orientation turned by hand in the part popup"
+                                                                   if mode.endswith("+R") else "")
+              + " (Settings used); the rule book's orientation lock does not "
               "apply to it. ")
            + "Nearest part of a copy in the small-parts cage: the cage packs its contents at the cage gap.")
     doc.need(16)
@@ -3430,7 +3435,11 @@ def _section_settings(doc, job, e):
     for f in (r.get("faces") or []):
         if isinstance(f, dict):
             roles[f.get("role", "cosmetic")] = roles.get(f.get("role", "cosmetic"), 0) + 1
-    right = [("Orientation mode", rb.ORIENT_RULES.get(r.get("orientation", "auto"), str(r.get("orientation", "auto")))),
+    om = rb.ORIENT_RULES.get(r.get("orientation", "auto"), str(r.get("orientation", "auto")))
+    if r.get("orientation") in ("fixed", "upright") and rb.base_rotation(r) is not None:
+        om = ("Keep: the orientation turned in the part popup" if r.get("orientation") == "fixed"
+              else "Upright only: the orientation turned in the part popup, spun about Z")
+    right = [("Orientation mode", om),
              ("Critical", "yes: centred and low in the build (U-CRIT)" if r.get("critical") else "no"),
              ("Holes critical", "yes: hole axes vertical (U-HOLES, L1)" if r.get("holes_critical") else "no"),
              ("Quality", (_f(q, 2) if q is not None else "-") + own("quality")),
