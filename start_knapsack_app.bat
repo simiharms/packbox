@@ -21,8 +21,8 @@ if not defined PY (
   python -c "import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,14) else 1)" >nul 2>&1 && set "PY=python"
 )
 if not defined PY (
-  echo No suitable Python found ^(need 3.10 - 3.13^).
-  echo Install Python 3.13 from https://www.python.org/downloads/windows/ and start this again.
+  echo No suitable Python found ^(need 3.10 - 3.14; 3.15 does not work yet^).
+  echo Install Python 3.14 from https://www.python.org/downloads/windows/ and start this again.
   pause
   exit /b 1
 )

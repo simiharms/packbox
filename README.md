@@ -153,8 +153,11 @@ on-demand STEP / 3MF / PNG, fixed 3MF writer, HP penalty explained.
 
 ## Start
 
-You need Python 3.10–3.13 (3.14 also works on Apple-silicon Macs). If you don't have it, get it from
-[python.org](https://www.python.org/downloads/).
+You need Python 3.10–3.14. **Python 3.15 does not work yet:** the CAD kernel (`cadquery-ocp`) and the collision
+library (`python-fcl`) have no builds for it. If you install Python now, take **3.14** from
+[python.org](https://www.python.org/downloads/): python.org no longer has installers for 3.13 (it only gets security
+fixes, as source code). 3.14 and 3.15 can be installed side by side; the launchers pick a version that works. On an
+Intel Mac use 3.13 or older (`brew install python@3.13`): one package (`nlopt`) has no Intel build for 3.14 yet.
 
 | system | how to start |
 |---|---|
