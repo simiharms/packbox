@@ -1068,7 +1068,7 @@ class _Audit:
                               mode=mode, info=info, th_up=prio["_stair"][0], th_dn=prio["_stair"][1])
         for fn in (self.o_stair, self.o_capil, self.o_last, self.o_first, self.o_xsec, self.o_bleed, self.o_height,
                    self.o_warp, self.o_long, self.o_longy, self.o_holes, self.o_small, self.o_thinwall, self.o_ribs,
-                   self.o_hollow, self.o_dense, self.o_tiger, self.o_matsurf, self.u_face, self.u_holes,
+                   self.o_hollow, self.o_dense, self.o_ramp, self.o_tiger, self.o_matsurf, self.u_face, self.u_holes,
                    self.u_load):
             try:
                 fn(ctx)
@@ -1323,6 +1323,21 @@ class _Audit:
         a = float(np.degrees(np.arccos(np.clip(np.abs(ax).max(), 0, 1))))
         self.judge("O-DENSE", c, a >= 20.0, f"closest box axis {a:.0f} deg from vertical", ">= 20 deg (at an angle)", ("dense",),
                    "HP56 p15: at an angle, not along clear array patterns; 20 deg is the audit's threshold")
+
+    def o_ramp(self, c):
+        """O-RAMP (rule book 6.1): the fused area in the part's first and last band against its size. A soft rule the
+        build's objective may trade (K32: the lock holds the best orientation without it too), so not met is INFO"""
+        if not c.t.mesh.is_watertight:
+            return self.na("O-RAMP", "open mesh: no fused area per layer to measure", c.label)
+        if c.prio.get("ramp", 0.0) <= 0:
+            return self.na("O-RAMP", "no weight for this part's goals", c.label)
+        v, vb = float(c.terms.get("ramp", 0.0)), float(c.best.get("ramp", 0.0))
+        val = f"start / end area {v:.2f} of the part's size (0 = an edge or a corner, 1 = a full face)"
+        if v <= 0.5:
+            return self.add("O-RAMP", c.label, "PASS", val, "<= 0.50", f"ramp term {v:.3f}")
+        note = ("K32: the rule-book best starts small (ramp {:.2f}); the build's objective took a low orientation".format(vb)
+                if vb <= 0.5 else "no orientation within the part's lock starts small")
+        self.add("O-RAMP", c.label, "INFO", val, "<= 0.50", note)
 
     def o_tiger(self, c):
         if self.material not in ("PA12S", "PA12W"):
@@ -1870,6 +1885,9 @@ class _Audit:
         # the reference area: the same in jumps and scarcity, = requested volume / compact height of the pre-pack
         sc = self.summ.get("scarcity") if isinstance(self.summ.get("scarcity"), dict) else {}
         ej, es, Hmin = jr.get("area_ref_cm2"), sc.get("area_ref_cm2"), sc.get("H_min_mm")
+        ex = sc.get("exact") if isinstance(sc.get("exact"), dict) else {}
+        if isinstance(ex.get("H_min"), (int, float)):            # unrounded: H_min_mm is rounded to 0.1 mm, which is
+            Hmin = float(ex["H_min"])                            # more than 1 % of a pre-pack a few mm high
         vol = 0.0
         for t in self.templates:
             v = (t.info or {}).get("volume_cm3")

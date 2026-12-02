@@ -1332,7 +1332,8 @@ def placement_terms(placed, ctx):
             if c["plate"]:                                       # HP56 p17: flat parts in the lowest quarter
                 low += c["q"] * c["prio"]["low"] * 2.0 * max(0.0, p.hi[2] - s.wall_z - 0.25 * H) / Hu
         if c["floor"]:                     # HP56 p18: thin & long parts at the bottom of the bucket; U-CRIT: critical low
-            band, w_f = (LONG_BAND, FLOOR_LONG_OUT) if c["long"] else (0.0, FLOOR_LONG)
+            # the band (room for the staircase) shrinks as the volume gets scarce: then the floor comes first (P-FLOOR)
+            band, w_f = (LONG_BAND * (1.0 - ctx.sc), FLOOR_LONG_OUT) if c["long"] else (0.0, FLOOR_LONG)
             low += c["q"] * max(c["prio"]["low"], 0.3) * w_f * max(0.0, p.lo[2] - s.wall_z - band) / FLOOR_REF
         zv += c["vol"] * zc; vv += c["vol"]
     low += LOW_TIE * zv / max(vv, 1e-9)
@@ -1355,7 +1356,8 @@ def stagger_cost(placed, ctx):
     close = np.abs(zb[:, None] - zb[None, :]) < STAGGER_MM
     iu = np.triu_indices(len(zb), 1)
     w = np.sqrt(q[:, None] * q[None, :])
-    return float(STAGGER_W * (w * close)[iu].sum() / len(zb))
+    # a scarce volume puts the floor first (P-FLOOR): the staircase gives way
+    return float((1.0 - ctx.sc) * STAGGER_W * (w * close)[iu].sum() / len(zb))
 
 
 def family_levels(zb, tol=LEVEL_TOL):
@@ -1911,12 +1913,15 @@ class Packer:
             # small start and end or a low part serves the build better is the build's objective's call (J: height,
             # the fused area per layer), not the part's alone. The lock reaches up to them, so they are no relaxed copies.
             w_r = float(prio.get("ramp", 0.0))
-            if w_r > 0:
+            if w_r > 0:                       # the lock's own tolerance d0, never a relaxed step's delta
                 p0 = pen - w_r * np.array([float((tm or {}).get("ramp", 0.0)) for tm in terms])
-                low = [i for i in range(len(Rs)) if p0[i] <= p0.min() + delta and i not in keep_i]
-                if low:
-                    keep_i = sorted(set(keep_i) | set(low))
-                    t.pen_lock = max(t.pen_lock, float(max(pen[i] for i in low)) + 1e-9)
+                low = [i for i in range(len(Rs)) if p0[i] <= p0.min() + d0]
+                hi = float(max(pen[i] for i in low))
+                if hi > t.pen_lock:
+                    t.pen_lock = hi + 1e-9
+                    # every orientation the lock now holds is searched (in_lock reads pen_lock): none counts as locked
+                    # without having been a candidate, and a relaxed step still begins where the lock ends
+                    keep_i = sorted(set(keep_i) | {i for i in range(len(Rs)) if pen[i] <= t.pen_lock})
             t.reserve = [(Rs[i], float(pen[i]), terms[i]) for i in np.argsort(pen, kind="stable")
                          if i not in keep_i and self._fits(t, Rs[i])][:8]
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
@@ -2420,11 +2425,11 @@ class Packer:
                             ref = max(H_ref, top_cur)
                             sc = sc + q_t * prio["low"] * np.maximum(0, feas[:, 2] + K.shape[2] - wz - 0.25 * (ref - wz)) / N[2]
                     if pc_["floor"]:                         # P-LOW / U-CRIT: thin & long and critical parts low
-                        band, w_f = (LONG_BAND, FLOOR_LONG_OUT) if pc_["long"] else (0.0, FLOOR_LONG)
+                        band, w_f = (LONG_BAND * (1.0 - ctx.sc), FLOOR_LONG_OUT) if pc_["long"] else (0.0, FLOOR_LONG)
                         sc = sc + q_t * max(prio["low"], 0.3) * w_f * np.maximum(0, (feas[:, 2] - wz) * self.pitch - band) / FLOOR_REF
-                    if len(lpeers):                          # a staircase: not on the layer of another thin & long part
+                    if len(lpeers) and ctx.sc < 1.0:         # a staircase: not on the layer of another thin & long part
                         zb = feas[:, 2] * self.pitch
-                        sc = sc + q_t * STAGGER_W * 0.5 * (np.abs(zb[:, None] - lpeers[None, :]) < STAGGER_MM).sum(1)
+                        sc = sc + q_t * (1.0 - ctx.sc) * STAGGER_W * 0.5 * (np.abs(zb[:, None] - lpeers[None, :]) < STAGGER_MM).sum(1)
                     if dpeers:                               # P-NOARRAY: no row of copies of a dense part (HP56 p15)
                         ax, ay = cx * self.pitch, cy * self.pitch
                         zl = feas[:, 2] * self.pitch

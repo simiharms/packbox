@@ -95,7 +95,7 @@ LIMITS = dict(
 # the term names of knapsack_rules (ORIENT_TERMS, L1_TERMS) and of J (knapsack_core.OBJ_W): this module is standard
 # library only, so they are copied here (a unit test keeps them in step). A term dict of a record may hold only these.
 ORIENT_TERMS = ("stair", "top", "last", "first", "xsec", "bleed", "height", "warp", "long", "longy", "cyl", "smallup",
-                "thinwall", "ribs", "hollow", "dense", "tiger", "matsurf")
+                "thinwall", "ribs", "hollow", "dense", "tiger", "matsurf", "ramp")     # ramp: rule book 6.1 (O-RAMP)
 L1_TERMS = ("faces", "load", "holes")
 J_TERMS = ("unplaced", "height", "quality", "jumps", "homog", "center", "low", "group")
 # value ranges of what knapsack writes, with a wide margin (training reads these numbers: a record outside them is no

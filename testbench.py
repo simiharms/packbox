@@ -392,7 +392,9 @@ def job_trap(name, a, prof, out, log):
     kind, params, qty, rules, box, known = TRAPS[name]
     part = tp.make(kind, out / "trap", ("stl",), name=f"trap_{name}", **params)
     ts = load_part(part, "stl", qty, rules)
-    s = settings_for(a, prof, box=box, optimizer_time=max(10.0, 2 * float(prof["budget"])))
+    # the trap boxes are sized for 6.0's clearances (dense parts 10 mm apart, 5 mm to the floor): 6.1's defaults
+    # (15 / 10 mm) would change the instance, not test the optimizer
+    s = settings_for(a, prof, box=box, optimizer_time=max(10.0, 2 * float(prof["budget"])), dense_gap=10.0, wall_z=5.0)
     res, jr = run_job(f"trap_{name}", ts, s, out / "jobs", log, False, "trap")
     if jr is None:
         return res, None
@@ -599,8 +601,8 @@ def nest_audit(out):
     a cup behind the lip of a box (the audit must FAIL it), the same cup in the open box (PASS, listed with the
     direction +Z by the engine's nesting_check) - and the contract knapsack_core.detangle_ok on world meshes (the open
     box: a direction, the lip box: None, a ring around the spool's shaft: None)"""
-    s = pc.Settings.from_dict(dict(box=(150.0, 150.0, 130.0), gap=5.0, orient_level="fast", learn_log=False,
-                                   use_learned="off"))
+    s = pc.Settings.from_dict(dict(box=(150.0, 150.0, 130.0), gap=5.0, dense_gap=10.0, orient_level="fast", learn_log=False,
+                                   use_learned="off"))                 # the fixtures' gaps: dense parts 10 mm (6.0)
     load = lambda f, n: pc.load_file(TRAP_DIR / f, 1, "solid", dict(orientation="upright"), n)[0]
     cup, lip, obox = load("cup_46x46x30.stl", "cup"), load("lip_box_120x120x70_o40.stl", "lbox"), load("open_box_120x120x70.stl", "obox")
     spool, ring = load("spool_D60_d20_L120.stl", "spool"), load("ring_OD50_ID40_H20.stl", "ring")

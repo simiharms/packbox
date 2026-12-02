@@ -477,7 +477,7 @@ class EditTest(unittest.TestCase):
         for t in (th, tb):
             pc.analyze(t)
             t.orients, t.penalty, t.terms, t.n_free, t.pen_lock = [np.eye(3)], np.zeros(1), [None], 1, float("inf")
-        s = pc.Settings.from_dict(dict(FAST, box=(200, 200, 100)))
+        s = pc.Settings.from_dict(dict(FAST, box=(200, 200, 100), wall_z=5.0))   # the hand layout stands at z = 10 mm
         ph = pc.Placement(th, 1, np.eye(3), np.array([20.0, 20.0, 10.0]), 0, None, 0, np.array([20, 20, 10.0]),
                           np.array([100, 100, 40.0]), 5.0)
         pb = pc.Placement(tb, 1, np.eye(3), np.array([60.0, 60.0, 15.0]), 0, None, 0, np.array([55, 55, 10.0]),
@@ -525,7 +525,7 @@ class EditTest(unittest.TestCase):
             if closed:
                 parts.append(trimesh.creation.box((L, L, w)).apply_translation((L / 2, L / 2, H + w / 2)))
             return trimesh.util.concatenate(parts)
-        s = pc.Settings.from_dict(dict(FAST, box=(200, 200, 120)))
+        s = pc.Settings.from_dict(dict(FAST, box=(200, 200, 120), wall_z=5.0))   # the hand layout stands at z = 10 mm
         for closed in (False, True):
             th = pc.Template(name="host", source="host.stl", mesh=shell(closed), qty=1, uid="host")
             tc = pc.Template(name="cube", source="cube.stl", mesh=trimesh.creation.box((20, 20, 20)), qty=1, uid="cube")

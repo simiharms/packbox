@@ -1,6 +1,8 @@
 {
  "box": [75, 75, 225],
  "gap": 5,
+ "dense_gap": 10,
+ "wall_z": 5,
  "quality": 0.5,
  "priority": "balanced",
  "items": [

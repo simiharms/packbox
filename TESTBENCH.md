@@ -20,6 +20,8 @@ python knapsack_testparts.py -o parts_out             # generate the test parts 
 python -m unittest discover -s test -p "test_*.py"   # the unit tests (~7 min, below)
 ```
 
+**New in 6.1:** O-RAMP is judged per part (PASS when the part's start and end areas are at most half of its size; INFO otherwise, with the reason: no orientation in the lock starts small, or K32 - the build's objective took a low orientation). The trap boxes (TRAPS, NEST-TUBE) and the static NEST-AUDIT fixtures keep 6.0's clearances (dense parts 10 mm apart, 5 mm to the floor): they are sized for them, and 6.1's defaults (15 / 10 mm) would change the instance instead of testing the engine.
+
 **New in 5.0** (each is described below):
 
 * **P-NEST** (the audit, every packed layout): every pair of parts whose bounding boxes overlap comes apart along a
@@ -32,7 +34,7 @@ python -m unittest discover -s test -p "test_*.py"   # the unit tests (~7 min, b
 * **api**: the layout editor (validate the packed layout, a collision that blocks the exports with 409, valid again),
   the rating of any rotation (v6: a part while it is turned, a packed copy as the editor rates it, a turn about X in
   the editor), rate / flag the run (`run_flag` label) and the sharing status - 21 endpoint checks.
-* **Unit tests** in `test/` (not part of `testbench.py`; 161 in all). New in v6: `test_orientation_keep.py` (5) - the orientation turned in the part popup kept by the packer, the audit, the preview and the app's check of it; `test_engine.py` (22) - the exact
+* **Unit tests** in `test/` (not part of `testbench.py`; 168 in all). New in 6.1: `test_guide.py` (7) - a job with every part type of HP's build-layout rules (RapidMade MJF guide ch. 5) measured directly: gaps, the 15 mm dense gap, walls and the 10 mm floor, long rods low on a staircase, plates, critical parts, the cage, dense parts at an angle and never lined up in rows in one pose, the density advice. New in v6: `test_orientation_keep.py` (5) - the orientation turned in the part popup kept by the packer, the audit, the preview and the app's check of it; `test_engine.py` (22) - the exact
   speed-ups give the same anchors and layouts as v5's search (FFT free space, spectrum caches and their bound, one
   kernel cache per process, lowest anchors per column, the tracked build top, the refill), the same layout for one and
   two workers, the cross-section pass's moves judged by J, the cage's turns (its contents' locks preferred, a cage

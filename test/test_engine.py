@@ -358,6 +358,8 @@ class CageTurnsTest(unittest.TestCase):
             pk.prepare(tm)
             oi = int(np.argmin(tm.penalty))
             Rq = np.asarray(tm.orients[oi], float)
+            tm.pen_lock = float(tm.penalty[oi]) + 0.05         # a tight lock (K32 may widen the real one to the best
+            #                                                    orientation without O-RAMP): the premise of this test
             turns = [Rotation.from_euler("z", a, degrees=True).as_matrix() for a in range(0, 360, 15)]
             comp = pc.Template(name="cage", source=pc.CAGE_SRC, mesh=trimesh.creation.box((10.0, 10.0, 10.0)), qty=1,
                                uid="cage")
@@ -429,7 +431,14 @@ class CageTurnsTest(unittest.TestCase):
                                        optimizer_evals=12, run_time="quick"))
         bar = pc.Template(name="bar", source="bar.stl", mesh=trimesh.creation.box((40.0, 3.0, 3.0)), qty=4, uid="bar")
         pc.analyze(bar)
-        with tempfile.TemporaryDirectory() as d:
+        from unittest import mock
+        orient0 = pc.Packer.orientations
+
+        def tight(pk, t, delta=None):                            # the bars' lock tight from the start (K32 may widen
+            orient0(pk, t, delta)                                # the real one to the best orientation without O-RAMP,
+            if t.name == "bar" and t.penalty is not None and len(t.penalty):   # which holds every Z turn of them)
+                t.pen_lock = float(np.min(t.penalty)) + 0.05
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(pc.Packer, "orientations", tight):
             summ, placed, unplaced = pc.pack([bar], s, str(Path(d) / "k"), "tessellated", False, log=lambda m: None,
                                              formats=())
         cage = next(p for p in placed if p.template.source == pc.CAGE_SRC)
