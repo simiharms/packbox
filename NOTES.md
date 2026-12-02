@@ -20,11 +20,17 @@ owner's choice over a single floor layer), 10 mm to the floor and 15 mm between 
   Measured (seed 0, 60 evaluations, the 6.0 defaults, `bench_angle.py`): example job jumps -43 % RMS / jump cost
   -48 %, 70 small parts -9 % / -11 %; on 36 long parts O-RAMP alone made the build 22 % taller with worse jumps
   (tubes tilted, rods all starting on the floor) - the reason for the K32 lock and the staircase. With both (final
-  6.1, same runs), against 6.0: RMS jumps -43 % / -15 % / -2 % / -27 % (example, 70 small, 36 long, guide job), the
-  largest jump -9 % / -55 % / +22 % / -28 %, height +10 % (one more copy placed) / +18 % / 0 / -5 %. The largest
-  jump of the 36 long parts is the build's first layer: six standing plates and five rods start on the floor
-  clearance (P-JUMPS' onset rule is met: the first 3 mm stay below the reference area). Open: a staircase for every
-  part on the floor, not only the thin & long ones.
+  6.1, same runs), against 6.0 - example job / 70 small / 36 long / guide job: RMS jumps per 1 mm -85 % / -2 % /
+  +2 % / -26 %, the largest jump -92 % / -49 % / +22 % / -29 %, the cross-section pass's thermal score -97 % / +70 % /
+  +93 % / -6 %, height +10 % (one more copy placed) / +14 % / 0 / -4 %. The 70 small parts: the largest jump falls
+  from 74 to 30 cm² and the root-sum-square of the jumps from 123 to 101 cm², but the build is taller with the same
+  volume, so its peak layer stands higher above the mean (peak / mean 1.40 -> 1.81) and the score rises; an earlier
+  6.1 snapshot, before the scarcity yield of the staircase (band and stagger scaled by 1 - sc; sc = 0.44 here) and
+  the K32 lock fix, scored 0.039 against 6.0's 0.045 and this 0.077, with the rods' starts spread over more layers. The largest jump
+  of the 36 long parts is the build's first layer: six standing plates and five rods start on the floor clearance
+  (P-JUMPS' onset rule is met: the first 3 mm stay below the reference area). Open: how far the staircase should
+  yield in a half-full build (the 70 small parts), and a staircase for every part on the floor, not only the thin &
+  long ones.
 * **P-NOARRAY for dense parts** (`dense_array_terms`, the placement's `dpeers`): neighbouring copies of a dense
   part with centres on one X / Y line, same pose 1, turned 0.5.
 * **P-LOW**: `LONG_BAND` 15 mm, `STAGGER_MM` 2.5 mm, `FLOOR_LONG_OUT` above the band; critical parts `FLOOR_LONG`

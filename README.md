@@ -39,9 +39,12 @@ of 2026-12-02: more and better angles, and a smooth fused area per layer for the
 * **Start small, end small (O-RAMP).** Every part is rated on how big its fused area is in its first and last 3 mm:
   an edge or a corner first and last scores well, a flat face badly. Parts that start and end small keep the
   build's area per layer smooth when they are stacked. Measured against 6.0 (seed 0, 60 evaluations, 6.0's floor
-  and dense-gap values): the jumps of the build's fused area (RMS) fall by 43 % on the 16-part example job, 15 % on
-  70 small parts and 27 % on the guide job, and stay level on 36 long parts; the 70 small parts need 18 % more build
-  height (their rods now lie at the bottom), the others the same or less. A token tilt of a flat face (inside its stair-stepping band) earns nothing; long parts
+  and dense-gap values): the jumps of the build's fused area per 1 mm (RMS) fall by 85 % on the 16-part example job
+  (one more part placed) and 26 % on the guide job, and stay level on 70 small parts and on 36 long parts; the
+  largest jump falls by 92 %, 29 % and 49 % on the first three and rises by 22 % on the long parts (their first
+  layer). The 70 small parts need 14 % more build height (their rods now lie at the bottom) and knapsack's own
+  thermal score of them is worse (the same volume over a taller build has a higher peak); the others need the same
+  height or less. Details: NOTES.md, *What 6.1 changed*. A token tilt of a flat face (inside its stair-stepping band) earns nothing; long parts
   earn it only by a roll about their own axis. Each part keeps both its best orientation with and without this
   rule, so the build's own score picks per copy: the tilt where it smooths the build, the low pose where it only
   adds height. New corner-down candidates for every part.
