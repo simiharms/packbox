@@ -29,6 +29,11 @@ owner's choice over a single floor layer), 10 mm to the floor and 15 mm between 
   part with centres on one X / Y line, same pose 1, turned 0.5.
 * **P-LOW**: `LONG_BAND` 15 mm, `STAGGER_MM` 2.5 mm, `FLOOR_LONG_OUT` above the band; critical parts `FLOOR_LONG`
   per `FLOOR_REF` 100 mm (the pull per box height was too weak in a build a third of the box high).
+* **Scarcity and oversize parts** (`scarcity`): a part too large for the empty box in every orientation its rule
+  allows no longer makes the build count as scarce (it did: s = 1, floor first, no height allowance for the
+  cross-section pass); summary `scarcity.oversize` names such parts. The audit already ignored them; now the engine
+  agrees with it (testbench: the robust job's FLOOR FAIL, a part 12.8 mm above free floor in a "scarce" build that
+  used 35 of 360 mm).
 * Rule book 6.1 (`RULEBOOK_VERSION`); learning records carry it.
 
 ## What v6 changed
@@ -345,8 +350,6 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
 
 * **Weights:** the goal weights of every rule term (`TERM_WEIGHTS`) and of the build score (`OBJ_W`) are first
   calibrations against the test parts. Tell me where a real build comes out wrong and which rule should have won.
-* **Oversize parts and scarcity:** a part that fits the box in no orientation makes the pre-pack report the build
-  as scarce. The audit ignores such parts for its own check; the engine does not yet.
 * **Partner documents:** the HP17 / HPDG / HPSS / Forward AM statements are search excerpts. If you can upload
   those PDFs, knapsack can quote them by page like HP56.
 * **Over-full jobs:** when even the compact pre-pack leaves parts out (the example job), the relaxed searches

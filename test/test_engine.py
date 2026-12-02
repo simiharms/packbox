@@ -461,6 +461,30 @@ class CageTurnsTest(unittest.TestCase):
             self.assertLess(abs(out[180][2]), 1.0)
 
 
+class ScarcityTest(unittest.TestCase):
+    def test_oversize_part_not_scarce(self):
+        """P-FLOOR (knapsack 6.1): a part too large for the empty box in every allowed orientation fits no layout and
+        says nothing about the volume - a small job with one does not count as scarce (it did in 6.0: s = 1, floor
+        first); a left-out part that does fit the empty box still makes the volume scarce"""
+        import trimesh
+        s = pc.Settings.from_dict(dict(box=(200.0, 160.0, 200.0), learn_log=False, use_learned="off", seed=0, workers=1,
+                                       attempts=1, orient_level="fast"))
+
+        def tpl(name, ext, qty=1):
+            t = pc.Template(name=name, source=name + ".stl", mesh=trimesh.creation.box(ext), qty=qty, uid=name)
+            pc.analyze(t)
+            return t
+        small = tpl("small", (30.0, 20.0, 10.0), 2)
+        ctx, info = pc.scarcity([small, tpl("huge", (400.0, 400.0, 400.0))], s)
+        self.assertEqual((info["pre_unplaced"], info["oversize"]), (1, ["huge"]))
+        self.assertLess(ctx.s, 0.4)
+        self.assertEqual(ctx.sc, 0.0)
+        # a left-out part that fits the empty box (two of them do not fit together): scarce
+        ctx2, info2 = pc.scarcity([tpl("big", (150.0, 120.0, 170.0), 2)], s)
+        self.assertGreaterEqual(info2["pre_unplaced"], 1)
+        self.assertEqual((info2["oversize"], ctx2.sc), ([], 1.0))
+
+
 class DeterminismTest(unittest.TestCase):
     def test_workers_one_and_two(self):
         """an evaluation budget gives the same layout in one process and in two (ENGINE-6), with the spectrum caches"""

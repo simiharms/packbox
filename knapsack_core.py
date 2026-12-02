@@ -4668,7 +4668,9 @@ def scarcity(work, settings, log=None, cancel=None):
     one attempt, floor first always, fast orientation search, voxel check only, no optimizers). Compact: the
     orientations pass the job's quality filter, but the placement has no quality terms (centre pull, border band, P-LOW,
     orientation penalty, ...) - a centred first part must not leave the others out of a box they fit in.
-      s = H_min / H_usable (1 if a part did not fit), sc = clip((s - 0.4) / 0.4, 0, 1)
+      s = H_min / H_usable (1 if a part did not fit), sc = clip((s - 0.4) / 0.4, 0, 1); a part too large for the
+      empty usable box in every orientation its rule allows (oversize) fits no layout and says nothing about the
+      volume: it is left out of that test (knapsack 6.1; summary scarcity 'oversize')
       floor weight: auto = floor_weight x max(sc, 0.05), always = floor_weight, off = 0
       height allowance = min(H_usable - H_min, max(10, 0.25 H_min)) x (1 - sc) (0 when scarce or floor mode always) + cs_extra_height
     Returns (JobContext, summary dict)."""
@@ -4686,7 +4688,15 @@ def scarcity(work, settings, log=None, cancel=None):
     placed, unplaced = pk.run(clones, make_orders(clones, sub, 1)[0], exact=False)
     Hu = max(1.0, float(s.box[2]) - s.wall_z - s.wall_top)
     H_min = max((float(p.hi[2]) for p in placed), default=s.wall_z) - s.wall_z
-    ratio = 1.0 if unplaced else H_min / Hu
+    inner = np.array([float(s.box[0]) - 2 * s.wall_xy, float(s.box[1]) - 2 * s.wall_xy, Hu]) + 1e-3
+
+    def fits_empty(t):
+        hv = np.asarray(t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices, float)
+        return any(np.all(np.ptp(hv @ np.asarray(R, float).T, axis=0) <= inner) for R in allowed_candidates(t, "fast"))
+
+    oversize = [t for t, _ in unplaced if not fits_empty(t)]
+    short = [t for t, _ in unplaced if not any(t is o for o in oversize)]
+    ratio = 1.0 if short else H_min / Hu
     sc = float(np.clip((ratio - 0.4) / 0.4, 0.0, 1.0))
     fw = {"auto": float(s.floor_weight) * max(sc, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
     allow = 0.0 if (sc >= 1.0 or s.floor_mode == "always") else max(0.0, min(Hu - H_min, max(10.0, 0.25 * H_min)) * (1.0 - sc))
@@ -4699,13 +4709,14 @@ def scarcity(work, settings, log=None, cancel=None):
                      A_ref=A_ref)
     info = dict(s=round(ratio, 3), sc=round(sc, 3), mode=s.floor_mode, H_min_mm=round(H_min, 1), H_usable_mm=round(Hu, 1),
                 floor_weight=round(fw, 3), allowance_mm=round(allow, 1), pre_unplaced=len(unplaced),
-                area_ref_cm2=round(A_ref / 100.0, 2),
+                oversize=sorted({t.name for t in oversize}), area_ref_cm2=round(A_ref / 100.0, 2),
                 runtime_s=round(time.time() - t0, 1),
                 # the job context unrounded: the layout editor (knapsack_edit) recomputes J of an edited layout with it
                 exact=dict(s=float(ratio), sc=sc, H_min=float(H_min), floor_weight=float(fw), allowance=float(allow),
                            A_ref=float(A_ref), pre_unplaced=len(unplaced)))
     if log:
         log(f"  scarcity: a compact pre-pack needs {H_min:.0f} of {Hu:.0f} mm{f', {len(unplaced)} parts left out' if unplaced else ''}"
+            f"{f' ({len(oversize)} too large for the box: not counted)' if oversize else ''}"
             f" (s = {ratio:.2f}) -> sc = {sc:.2f} ({'scarce' if sc >= 0.999 else 'relaxed' if sc <= 0.001 else 'partly scarce'}), "
             f"floor weight {fw:.2f}, height allowance {allow:.0f} mm  [{info['runtime_s']} s]")
     return ctx, info

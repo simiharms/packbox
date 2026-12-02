@@ -53,6 +53,8 @@ of 2026-12-02: more and better angles, and a smooth fused area per layer for the
   up on one layer. Critical parts are pulled to the floor per 100 mm rather than per box height.
 * **New defaults:** 10 mm to the floor (HP: 10-20 mm from the walls of the build volume) and 15 mm between dense
   parts (HP's figures). Both are settings in the Build step.
+* **An oversize part no longer makes the build "scarce".** A part too large for the box in every allowed
+  orientation is still reported as not placed, but it no longer switches the rest of the job to floor-first mode.
 * `test/test_guide.py` packs a job with every part type the guide names and measures the layout against these rules.
 
 ## What is new in 6.0
