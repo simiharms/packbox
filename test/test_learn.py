@@ -802,6 +802,24 @@ class TestMisc(Base):
         with self.assertRaises(ValueError):
             kl.demo_store(d.root, jobs=4)
 
+    def test_next_pairs_parts_take_turns(self):
+        """the labelling queue goes round the parts (knapsack 6.1): the first pairs show as many different parts as there
+        are, and a part comes back only after every other part with pairs left (one part with many near-equal
+        orientations used to fill the queue)"""
+        st = self.fresh("turns")
+        pairs = kl.next_pairs(st, 10_000, seed=0)
+        meshes = [p["mesh"] for p in pairs]
+        parts = len(set(meshes))
+        self.assertGreater(parts, 2)
+        self.assertEqual(len(set(meshes[:parts])), parts)
+        left = {m: meshes.count(m) for m in set(meshes)}
+        for i, m in enumerate(meshes):
+            # every part seen again before m returns: no repeat while another part still has pairs waiting
+            if i and m == meshes[i - 1]:
+                self.assertEqual([k for k, v in left.items() if v and k != m], [], i)
+            left[m] -= 1
+        self.assertEqual([p["mesh"] for p in kl.next_pairs(st, 5, seed=0)], meshes[:5])
+
     def test_next_pairs_prefers_flagged_orientation(self):
         """the pairs of a run flagged for a bad orientation move up the labelling queue; other reasons change nothing"""
         st = self.fresh("np")

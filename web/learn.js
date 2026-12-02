@@ -6,10 +6,13 @@
      rotate gizmo, "lay a face on the plate" L, undo Ctrl+Z) to show a better orientation than the logged one: its
      issue bar compares the logged orientation with yours live, the faces show their issues, and "Save: this
      orientation is better" stores an orientation label (orient_edit; the server rates both orientations).
-   - Print feedback: the logged builds, newest first; per copy OK / defects and a note, per build a 1-5 rating.
+   - Print feedback: the logged builds, newest first; per copy OK / defects and a note, per build a 1-5 rating. The
+     build in 3D (the logged layout, /api/learn/job/<id>/layout.glb): a copy or part card under the mouse lights up
+     there (the others fade), a click on a copy jumps to its row; colour by part (as the thumbnails of the part
+     cards) or by feedback (not checked grey, OK green, defects red). The copies' boxes (top and front) only when the 3D layout cannot be loaded.
    - Model: data counts, Train (log, agreement of the rule book vs the learned model), the learned multipliers
      (bounded 0.5-2x the rule-book weights), the switch "Use learned weights in packing" and the data export. */
-import { Viewer, THREE, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
+import { Viewer, THREE, VIEWS, Thumbnailer, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
 import { $, store, esc, api, fmt } from './util.js';
 import { openTraining } from './training.js';
 import { IssueLegend, issueGeometry, paint as paintIssues, decodeMask } from './issues.js';
@@ -25,6 +28,10 @@ let jobs = [], jobSel = null, job = null, edits = {}, buildEdit = null, lastTrai
 const side = { a: null, b: null }, turners = {}, raters = {}, legends = {}, geoCache = new Map();
 let turnSide = store.get('learnTurnSide', 'a'), lIssues = store.get('learnIssues', true), lRing = store.get('learnRing', true);
 let lSnap = store.get('learnSnap', true), orientBusy = false;
+/* the print feedback's 3D build: view, its host (kept across re-renders of the tab), the job shown, the meshes per copy
+   row key, the highlighted copy / part, part thumbnails per job|part, the load error (then the boxes are drawn) */
+const fb = { view: null, host: null, loaded: null, objs: new Map(), hot: null, thumbs: new Map(), err: null, tn: null,
+  by: store.get('learnColourBy', 'part') };
 
 export const DEFECT_LABEL = { stair: 'stair-stepping', rough_top: 'rough top surface', first_layer: 'first layers / down-skin',
   bleed: 'thermal bleed', warpage: 'warpage', sinks: 'sink marks', porosity: 'porosity', small_features: 'small features lost',
@@ -164,6 +171,7 @@ async function fetchPairs() {
 }
 
 async function nextPair() {
+  const last = cur?.mesh ?? null;                    // the part just shown: another part next, where one is queued
   if (cur) queue = queue.filter((q) => pairKey(q) !== pairKey(cur));
   queue = queue.filter((q) => !skipped.has(pairKey(q)));
   cur = null;
@@ -178,7 +186,7 @@ async function nextPair() {
          (no packing needed) – or pack a build: every packing job is logged here as learning data.`);
     return;
   }
-  showPair(queue[0]);
+  showPair(queue[Math.max(0, queue.findIndex((q) => q.mesh !== last))]);
 }
 
 function emptyState(html) {
@@ -597,7 +605,7 @@ function renderJob() {
       · height ${fmt(b.height_mm, 0)} mm · density ${dens === null || dens === undefined ? '–' : fmt(100 * dens, 1)} %${d.learned ? ` · learned weights v${esc(d.learned.version)}` : ''}</span></div>
       <button class="accent-btn" data-act="training" title="arrange this build by hand in the layout editor and save it as a learning example (web/training.js)">Open as training box</button></div>
     <div class="ljtop">
-      <div class="llayout" aria-label="layout: top and front view; hover a copy to find it">${layoutSvg(d)}</div>
+      <div class="lslot"></div>
       <section class="card lbuild"><h3>The build</h3>
         <div class="row"><span class="lstars" role="radiogroup" aria-label="build rating">${[1, 2, 3, 4, 5].map((n) =>
           `<button data-act="rate" data-n="${n}" class="${n <= be.rating ? 'on' : ''}" role="radio" aria-checked="${n === be.rating}" title="${['', 'poor', 'below expectations', 'acceptable', 'good', 'excellent'][n]}">★</button>`).join('')}</span>
@@ -613,12 +621,14 @@ function renderJob() {
       <span class="row"><span id="fb-dirty" class="muted"></span><button class="primary" data-act="saveprints" id="fb-save" disabled>Save feedback</button></span></div>
     <div class="lparts">${d.parts.filter((p) => p.copies.length).map((p) => partCard(p)).join('')}</div>`;
   syncDirty();
+  mountBuild(d);
 }
 
 function partCard(p) {
   const cls = (p.classes || []).map((c) => `<span class="badge ${esc(c)}">${esc(ctx.classLabel(c))}</span>`).join('');
+  const th = fb.thumbs.get(`${job.id}|${p.key}`);
   return `<section class="lpcard" data-part-card="${esc(p.key)}">
-    <div class="row between"><div><b>${esc(p.name)}</b> <span class="muted">${p.copies.length} cop${p.copies.length === 1 ? 'y' : 'ies'}${p.dims?.length ? ` · ${p.dims.map((x) => fmt(x, 0)).join(' × ')} mm` : ''}</span>
+    <div class="row between"><div class="lphead"><span class="lpthumb" data-thumb="${esc(p.key)}">${th ? `<img src="${th}" alt="">` : ''}</span><b>${esc(p.name)}</b> <span class="muted">${p.copies.length} cop${p.copies.length === 1 ? 'y' : 'ies'}${p.dims?.length ? ` · ${p.dims.map((x) => fmt(x, 0)).join(' × ')} mm` : ''}</span>
       ${cls ? `<span class="badges inl">${cls}</span>` : ''}</div>
       <button class="ghost small" data-act="allok" data-part="${esc(p.key)}">all OK</button></div>
     ${p.copies.map((c) => copyRow(p, c)).join('')}</section>`;
@@ -653,7 +663,7 @@ function editOf(k) {
 function rerenderRow(k) {
   const el = $('fb-job').querySelector(`.lcopy[data-k="${CSS.escape(k)}"]`), [p, c] = findCopy(k);
   if (el && p) el.outerHTML = copyRow(p, c);
-  syncDirty();
+  syncDirty(); paintBuild();
 }
 
 function syncDirty() {
@@ -666,10 +676,7 @@ function onFeedbackClick(e) {
   const b = e.target.closest('[data-act]');
   if (!b) {
     const r = e.target.closest('rect[data-k]');
-    if (r) {
-      const row = $('fb-job').querySelector(`.lcopy[data-k="${CSS.escape(r.dataset.k)}"]`);
-      if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
-    }
+    if (r) jumpToRow(r.dataset.k);
     return;
   }
   const act = b.dataset.act, row = b.closest('.lcopy'), k = row?.dataset.k;
@@ -747,11 +754,168 @@ function layoutSvg(d) {
 }
 
 function highlight(el) {
+  const k = el?.dataset.k, p = el?.dataset.partCard;
+  const hot = k || p ? { k: k || null, p: k ? null : p, dim: true } : null;
+  if (JSON.stringify(hot) !== JSON.stringify(fb.hot)) { fb.hot = hot; paintBuild(); }
   const svg = $('fb-job').querySelector('.llayout svg');
   if (!svg) return;
-  const k = el?.dataset.k, p = el?.dataset.partCard;
   svg.querySelectorAll('rect[data-k]').forEach((r) => r.classList.toggle('hot', (k && r.dataset.k === k) || (!!p && r.dataset.p === p)));
   svg.classList.toggle('hl', !!(k || p));
+}
+
+function jumpToRow(k) {
+  const row = $('fb-job').querySelector(`.lcopy[data-k="${CSS.escape(k)}"]`);
+  if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
+}
+
+/* ---- the build in 3D (print feedback) */
+function buildHost() {
+  if (fb.host) return fb.host;
+  const h = fb.host = document.createElement('div');
+  h.className = 'lbview';
+  h.setAttribute('aria-label', 'the build in 3D: hover a copy to see its name, click it to jump to its row');
+  h.innerHTML = `<div class="lvcan"></div>
+    <div class="ttl"><div class="toolbar lvtools"><div class="group">${VIEWS.map((v, i) =>
+      `<button data-view="${v}" title="${v} view">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}<button data-fit title="fit the build into the view">⤢ Fit</button></div>
+      <div class="group" role="radiogroup" aria-label="colour the copies by"><button data-by="part" role="radio" title="every part in its own colour (as its thumbnail)">Parts</button><button data-by="feedback" role="radio" title="not checked grey, OK green, defects red">Feedback</button></div></div></div>
+    <div class="lvlegend" aria-hidden="true"></div>
+    <div class="busy hidden"><i></i>loading the build …</div>`;
+  h.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => { fb.view?.setView(b.dataset.view); viewBtns(b.dataset.view); }));
+  h.querySelector('[data-fit]').onclick = () => fb.view?.fit();
+  h.querySelectorAll('[data-by]').forEach((b) => (b.onclick = () => { fb.by = b.dataset.by; store.set('learnColourBy', fb.by); paintBuild(); }));
+  return h;
+}
+
+function syncColourBy() {
+  const h = fb.host;
+  if (!h) return;
+  h.querySelectorAll('[data-by]').forEach((b) => { b.classList.toggle('on', b.dataset.by === fb.by); b.setAttribute('aria-checked', String(b.dataset.by === fb.by)); });
+  h.querySelector('.lvlegend').innerHTML = fb.by === 'feedback'
+    ? '<span><i class="sw"></i>not checked</span><span><i class="sw ok"></i>OK</span><span><i class="sw bad"></i>defects</span><span class="muted">click a copy to find its row</span>'
+    : '<span class="muted">each part in its own colour · hover a part card to find its copies · click a copy to find its row</span>';
+}
+
+function viewBtns(v) { fb.host?.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v)); }
+
+/* the 3D view in the job's slot: the same view for every job (one WebGL context), its model loaded once per job; the
+   copies' boxes instead when the layout could not be loaded */
+function mountBuild(d) {
+  const slot = $('fb-job').querySelector('.lslot');
+  if (!slot) return;
+  if (fb.err && fb.loaded === d.id) { slot.replaceWith(boxesView(d)); return; }
+  const h = buildHost();
+  slot.replaceWith(h);
+  if (!fb.view) {
+    fb.view = new Viewer(h.querySelector('.lvcan'), { edges: true, ao: false, frameMode: 'parts', axesSize: 56, hoverHighlight: false,
+      toolbar: () => h.querySelector('.lvtools'), onHover: onBuildHover, onClick: (hit) => { const k = hit?.object?.userData.copyKey; if (k) jumpToRow(k); } });
+  } else fb.view.resize();
+  if (fb.loaded !== d.id) loadBuild(d); else paintBuild();
+}
+
+function boxesView(d) {
+  const el = document.createElement('div');
+  el.className = 'llayout';
+  el.setAttribute('aria-label', 'layout: top and front view; hover a copy to find it');
+  el.innerHTML = `${layoutSvg(d)}<p class="muted small">no 3D view (${esc(fb.err || 'the layout could not be loaded')}): the copies' boxes</p>`;
+  return el;
+}
+
+async function loadBuild(d) {
+  const id = d.id, busy = fb.host.querySelector('.busy');
+  Object.assign(fb, { loaded: id, err: null, hot: null }); fb.objs.clear();
+  busy.classList.remove('hidden');
+  try {
+    const s = d.settings || {};
+    fb.view.drawBox(s.box || [380, 284, 380], { xy: s.wall_xy ?? 0, floor: s.wall_z ?? 0, top: s.wall_top ?? s.wall_z ?? 0 });
+    const res = await fb.view.loadModel(`/api/learn/job/${encodeURIComponent(id)}/layout.glb`, { kind: 'feedback', isCurrent: () => fb.loaded === id });
+    if (!res || fb.loaded !== id) return;
+    // the file names every copy as in the 3MF / STEP (name_copy); the loader sanitises node names
+    const byName = new Map();
+    for (const p of d.parts) for (const c of p.copies) byName.set(THREE.PropertyBinding.sanitizeNodeName(`${p.name}_${c.copy}`), `${p.key}|${c.copy}`);
+    res.gltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      let n = o;
+      while (n && !byName.has(n.name)) n = n.parent;
+      const k = n ? byName.get(n.name) : null;
+      if (!k) return;
+      o.userData.copyKey = k;
+      if (!fb.objs.has(k)) fb.objs.set(k, []);
+      fb.objs.get(k).push(o);
+    });
+    fb.view.setView('iso', true); viewBtns('iso');
+    paintBuild();
+    thumbnails(d);
+  } catch (e) {
+    if (fb.loaded !== id) return;
+    fb.err = e.message || String(e);
+    $('fb-job').querySelector('.lbview')?.replaceWith(boxesView(d));
+  } finally {
+    if (fb.loaded === id) busy.classList.add('hidden');
+  }
+}
+
+/* the copies' look: by part, their part colours; by feedback, not checked grey, OK green, defects red. The highlighted
+   copy (or part) lights up and, from the list, the others fade so it can be found in a full build */
+function paintBuild() {
+  syncColourBy();
+  if (!fb.view || !job || fb.loaded !== job.id || fb.err) return;
+  const css = getComputedStyle(document.documentElement), cv = (k, d) => new THREE.Color(css.getPropertyValue(k).trim() || d);
+  const col = { ok: cv('--ok', '#4cc35e'), bad: cv('--bad', '#e8644e'), '': cv('--series-base', '#8b96a8') }, byFb = fb.by === 'feedback';
+  const hot = fb.hot;
+  for (const [k, objs] of fb.objs) {
+    const [p, c] = findCopy(k);
+    if (!p || !c) continue;
+    const st = copyState(p, c).state, on = !!hot && (hot.k === k || hot.p === p.key), fade = !!hot?.dim && !on;
+    for (const o of objs) {
+      const m = o.material;
+      if (!m) continue;
+      const vc = !byFb;
+      if (m.vertexColors !== vc || m.transparent !== fade) { m.vertexColors = vc; m.transparent = fade; m.needsUpdate = true; }
+      m.color.set(byFb ? col[st] : 0xffffff);
+      m.opacity = fade ? 0.18 : 1; m.depthWrite = !fade;
+      m.emissive?.setHex(on ? 0x3a3a3a : 0x000000);                // brighter in its own colour
+      o.children.forEach((x) => { if (x.userData.edge) x.visible = !fade; });
+    }
+  }
+  fb.view.invalidate();
+}
+
+function onBuildHover(hit, ev) {
+  const k = hit?.object?.userData.copyKey || null;
+  $('fb-job').querySelectorAll('.lcopy.hot').forEach((r) => r.classList.remove('hot'));
+  if (!k) {
+    hideTip();
+    if (fb.hot && !fb.hot.dim) { fb.hot = null; paintBuild(); }
+    return;
+  }
+  const [p, c] = findCopy(k);
+  if (!p || !c) return;
+  const st = copyState(p, c).state;
+  showTip(ev, `<b>${esc(p.name)}_${c.copy}</b><br><span class="k">${st === 'ok' ? 'printed well' : st === 'bad' ? 'printed with defects' : 'not checked yet'}
+    · z ${fmt(c.lo?.[2], 0)}–${fmt(c.hi?.[2], 0)} mm · click: its row</span>`);
+  $('fb-job').querySelector(`.lcopy[data-k="${CSS.escape(k)}"]`)?.classList.add('hot');
+  if (fb.hot?.k !== k || fb.hot?.dim) { fb.hot = { k, p: null, dim: false }; paintBuild(); }
+}
+
+/* a thumbnail per part card, from the part's first copy in the loaded build (as imported, in its colour) */
+async function thumbnails(d) {
+  fb.tn = fb.tn || new Thumbnailer(96, 72);
+  for (const p of d.parts) {
+    const ck = `${d.id}|${p.key}`, o = fb.objs.get(`${p.key}|${p.copies[0]?.copy}`)?.[0];
+    if (fb.thumbs.has(ck) || !o) continue;
+    const ca = o.geometry.attributes.color;
+    const color = ca ? `#${new THREE.Color(ca.getX(0), ca.getY(0), ca.getZ(0)).getHexString()}` : '#8fa3bf';
+    const edge = o.children.find((x) => x.userData.edge);
+    try {
+      const url = await fb.tn.render({ g: o.geometry, e: edge?.geometry || null }, color);
+      if (!url) continue;
+      fb.thumbs.set(ck, url);
+      while (fb.thumbs.size > 120) fb.thumbs.delete(fb.thumbs.keys().next().value);
+      if (job?.id !== d.id) return;
+      const slot = $('fb-job').querySelector(`[data-thumb="${CSS.escape(p.key)}"]`);
+      if (slot) slot.innerHTML = `<img src="${url}" alt="">`;
+    } catch { /* a thumbnail is optional */ }
+  }
 }
 
 /* ================================================================== c) model */

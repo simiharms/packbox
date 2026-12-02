@@ -58,7 +58,6 @@ import argparse
 import copy
 import csv
 import hashlib
-import heapq
 import importlib
 import importlib.util
 import json
@@ -631,7 +630,9 @@ def next_pairs(store, n=1, seed=None, job=None):
     """orientation pairs worth labelling: two candidates of one logged part whose learnable terms differ but whose
     current scores (rule-book weights x the newest model's multipliers, plus the L1 terms) are close - the model is
     least sure there. One pair per mesh and two orientations over all jobs (from the newest job); pairs already
-    labelled are skipped. Pairs of runs flagged for a bad orientation come first among equals."""
+    labelled are skipped. Pairs of runs flagged for a bad orientation come first among equals. The parts take turns
+    (knapsack 6.1): the most uncertain pair of every part (mesh), the parts ordered by it, then the second of every
+    part, ... - a part with many near-equal orientations (a cube, a tube, a ring) no longer fills the queue."""
     store = as_store(store)
     rng = random.Random(seed)
     mult = (store.model() or {}).get("orient") or {}
@@ -646,8 +647,13 @@ def next_pairs(store, n=1, seed=None, job=None):
     pool = list(pool.values())
     score = [(abs(float(e[5] @ mv) + e[6]) / (1.0 + e[7]) + 0.05 * rng.random()) * (0.5 if e[1] in flagged else 1.0)
              for e in pool]
+    by_part = {}
+    for i in sorted(range(len(pool)), key=score.__getitem__):
+        by_part.setdefault(pool[i][2].get("mesh") or pool[i][2].get("key"), []).append(i)
+    groups = sorted(by_part.values(), key=lambda g: score[g[0]])
+    turns = [g[r] for r in range(max(map(len, groups), default=0)) for g in groups if r < len(g)]
     out = []
-    for i in heapq.nsmallest(n, range(len(pool)), key=score.__getitem__):
+    for i in turns[:max(0, int(n))]:
         _, jid, part, a, b = pool[i][:5]
         if rng.random() < 0.5:
             a, b = b, a

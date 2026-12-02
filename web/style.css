@@ -407,7 +407,7 @@ pre#log, pre#res-log { font: 11.5px/1.45 var(--mono); max-height: 260px; overflo
 #tl { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 0; align-items: center; pointer-events: none; }
 .toolbar > * { pointer-events: auto; }
-#view-tools, #pd-tools, #train-tools { background: var(--glass); border: 1px solid var(--glass-line); border-radius: 20px; padding: 3px 8px; box-shadow: var(--shadow-sm);
+#view-tools, #pd-tools, #train-tools, .lvtools { background: var(--glass); border: 1px solid var(--glass-line); border-radius: 20px; padding: 3px 8px; box-shadow: var(--shadow-sm);
   -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 .toolbar .group, .seg-mini { display: flex; gap: 0; background: none; border: none; border-radius: 0; padding: 0; }
 .toolbar > .group, .toolbar > .seg-mini { position: relative; padding: 0 4px; }
@@ -757,7 +757,21 @@ kbd { font: 600 10.5px var(--mono); border: 1px solid currentColor; border-radiu
 .llayout .lcopies rect { fill: var(--series-base); fill-opacity: .35; stroke: var(--series-base); stroke-width: .6; cursor: pointer; }
 .llayout svg.hl .lcopies rect { fill-opacity: .12; stroke-opacity: .4; }
 .llayout .lcopies rect.hot, .llayout svg.hl .lcopies rect.hot { fill: var(--accent); fill-opacity: .9; stroke: var(--accent); stroke-opacity: 1; }
-.lbuild { flex: 1; min-width: 300px; display: flex; flex-direction: column; gap: 10px; }
+.lbuild { flex: 1; min-width: 360px; display: flex; flex-direction: column; gap: 10px; }
+/* the build in 3D (print feedback) */
+.lbview { position: relative; flex: 1.2 1 440px; height: 420px; min-width: 0; background: var(--viewer); border-radius: 6px; overflow: hidden; }
+.lbview .lvcan { position: absolute; inset: 0; }
+.lbview .lvcan canvas { display: block; width: 100%; height: 100%; outline: none; }
+.lvlegend { position: absolute; left: 12px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px;
+  color: var(--ink); background: var(--glass); border: 1px solid var(--glass-line); border-radius: 14px; padding: 4px 10px; pointer-events: none;
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.lvlegend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; background: var(--series-base); }
+.lvlegend .sw.ok { background: var(--ok); } .lvlegend .sw.bad { background: var(--bad); }
+.lcopy.hot { background: var(--accent-soft); }
+.lphead { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.lpthumb { flex: none; width: 64px; height: 48px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
+.lpthumb:empty { display: none; }
+.lpthumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .ltab .card.lbuild { padding: 16px 0 8px; }
 .lbuild h3 { margin: 0; }
 .lbuild input { flex: 1; margin: 0; }
