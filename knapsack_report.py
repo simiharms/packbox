@@ -1049,7 +1049,7 @@ def _views(job):
         return job._views_cache
     items = [(p.template.mesh, p.R, p.t, job.color_of(p.template)) for p in job.placed]
     X, Y, Z = job.box
-    walls = (float(job.cfg.get("wall_xy", 10.0) or 0), float(job.cfg.get("wall_z", 5.0) or 0),
+    walls = (float(job.cfg.get("wall_xy", 10.0) or 0), float(job.cfg.get("wall_z", 10.0) or 0),
              float(job.cfg.get("wall_top", job.cfg.get("wall_z", 10.0)) or 0))
     out = {}
     specs = {"iso": (_Camera(24, -55), CW, 118.0), "top": (_Camera(90, -90), 86.0, 70.0), "front": (_Camera(0, -90), 86.0, 70.0)}
@@ -2922,7 +2922,7 @@ def _part_views(job):
     if getattr(job, "_loc_cache", None) is not None:
         return job._loc_cache
     X, Y, Z = job.box
-    walls = (float(job.cfg.get("wall_xy", 10.0) or 0), float(job.cfg.get("wall_z", 5.0) or 0),
+    walls = (float(job.cfg.get("wall_xy", 10.0) or 0), float(job.cfg.get("wall_z", 10.0) or 0),
              float(job.cfg.get("wall_top", job.cfg.get("wall_z", 10.0)) or 0))
     items = [(p.template.mesh, p.R, p.t, GREY_RGB) for p in job.placed]
     zc = min(Z, max((job.height or 0.0) * 1.12 + 8.0, 0.30 * X))          # front view: the used height, not the box

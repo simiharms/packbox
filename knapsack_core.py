@@ -57,7 +57,7 @@ class Settings:
     box: tuple = (380.0, 284.0, 380.0)
     gap: float = 5.0                  # min distance between parts
     wall_xy: float = 10.0             # min distance to the side walls (HP56 p39: avoid the 10-15 mm edge)
-    wall_z: float = 5.0               # min distance to the floor (knapsack default: HP gives no number)
+    wall_z: float = 10.0              # min distance to the floor (RM ch. 5: 10-20 mm from the walls; HP56 gives no number)
     wall_top: float = 10.0            # min distance below the maximum height (knapsack default: HP gives no number)
     quality: float = 0.5              # 0 = max quantity (pure packing) ... 1 = max quality (HP rules dominate)
     priority: str = "balanced"        # preset: balanced | look | accuracy | mechanical | custom
@@ -67,7 +67,7 @@ class Settings:
     orient_level: str = "normal"      # fast | normal | thorough
     attempts: int = 4                 # chains of the global optimizer (v2: Monte Carlo restarts), parallel on all cores
     pitch: float | None = None        # voxel size, default box/150
-    dense_gap: float = 10.0           # HP: >= 10 mm between dense parts (elephant skin), 0 = off
+    dense_gap: float = 15.0           # HP56 p16: 10-15 mm, Fig 1 drawn at 15 mm; RM ch. 5 (elephant skin), 0 = off
     dense_wall: float = 10.0          # mm: dense = >= half of the material inside walls thicker than this (HP56 flowcharts: > 10 mm)
     cross_section: bool = True        # HP p10: cross-section optimizer (balance the fused area over the height)
     cs_extra_height: float = 0.0      # mm the cross-section optimizer may add to the build height
@@ -1003,6 +1003,9 @@ ONSET_MM = 3.0       # the start and the end of the build ...
 ONSET_X = 1.0        # ... should not carry more than the reference area (start and finish small, HP56 p6, HP17)
 ONSET_W = 0.25
 LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted mean height, 0..1)
+DENSE_ARRAY_W = 1.0                # P-NOARRAY: cost of two copies of a dense part lined up as neighbours (same pose; a
+#                                    turned copy half), in the greedy placement and in J's group term (HP56 p15)
+FLOOR_LONG = 3.0                   # P-LOW: cost of a thin & long part's bottom above the floor (x its height share; HP56 p18)
 # weights of the terms of J (DESIGN_v3 3.4). knapsack_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
 # J is tiered by the rule hierarchy (knapsack_rules.LEVELS): J = J0 + J1 + Js (objective())
 #   J0  OBJ_W unplaced per part that did not fit (L0: fitting every requested part)
@@ -1098,6 +1101,8 @@ class JobContext:
                      plate=bool(info.get("plate")), pull=pull, crit=crit, vol=max(vol, 1e-6),
                      grouped=part_grouping(t, s) == "grouped" and t.source != CAGE_SRC,
                      long_warp=bool(info.get("long_thin") or (info.get("plate") and info.get("big"))),
+                     floor=bool(info.get("long_thin")),                                # P-LOW: thin & long on the floor
+                     dense=dense,                                                      # P-NOARRAY: not in arrays
                      count=int(info.get("cage_contents") or 1))
             self.classes[t.name] = c
         return c
@@ -1317,6 +1322,8 @@ def placement_terms(placed, ctx):
             low += c["q"] * c["prio"]["low"] * zc
             if c["plate"]:                                       # HP56 p17: flat parts in the lowest quarter
                 low += c["q"] * c["prio"]["low"] * 2.0 * max(0.0, p.hi[2] - s.wall_z - 0.25 * H) / Hu
+        if c["floor"]:                                           # HP56 p18: thin & long parts at the bottom of the bucket
+            low += c["q"] * max(c["prio"]["low"], 0.3) * FLOOR_LONG * max(0.0, p.lo[2] - s.wall_z) / Hu
         zv += c["vol"] * zc; vv += c["vol"]
     low += LOW_TIE * zv / max(vv, 1e-9)
     return center, low
@@ -1483,6 +1490,35 @@ def group_terms(placed, ctx):
     return hard_t, soft_t, out
 
 
+def dense_array_terms(placed, ctx):
+    """P-NOARRAY for dense parts (HP56 p15: dense parts at an angle, not along clear array patterns): every pair of
+    copies of one dense part that are neighbours (footprints closer than their own size), overlap in Z and have their
+    centres on one X or Y line (ALIGN_MM) - an array row - costs 1, a pair in different orientations 0.5 (a turned
+    copy breaks the pattern). Returns (soft cost before OBJ_W group, {part: dict(copies, links)})."""
+    by_t = {}
+    for p in placed:
+        if ctx.part(p.template).get("dense") and not (p.template.info or {}).get("in_cage") and p.template.source != CAGE_SRC:
+            by_t.setdefault(p.template.name, []).append(p)
+    tot, out = 0.0, {}
+    for name, ps in by_t.items():
+        if len(ps) < 2:
+            continue
+        lo = np.array([p.lo for p in ps]); hi = np.array([p.hi for p in ps])
+        mid = (lo + hi) / 2.0
+        gxy, _, neigh = family_pairs(lo, hi)
+        dm = np.abs(mid[:, None, :2] - mid[None, :, :2])
+        al = (dm[:, :, 0] < ALIGN_MM) | (dm[:, :, 1] < ALIGN_MM)
+        zo = (lo[:, None, 2] < hi[None, :, 2]) & (lo[None, :, 2] < hi[:, None, 2])
+        oi = np.array([p.orient_index for p in ps])
+        w = np.where(oi[:, None] == oi[None, :], 1.0, 0.5)
+        iu = np.triu_indices(len(ps), 1)
+        links = (w * (al & zo & neigh))[iu]
+        cost = DENSE_ARRAY_W * ctx.part(ps[0].template)["q"] * float(links.sum())
+        tot += cost
+        out[name] = dict(copies=len(ps), links=round(float(links.sum()), 2), cost=round(OBJ_W["group"] * cost, 3))
+    return tot, out
+
+
 def family_pairs(lo, hi):
     """pairwise XY gap of the bounding boxes (< 0: footprints overlap), |bottom difference| and the neighbour matrix
     (UNDEFINED_TERMS 'neighbour': footprints closer than their own size)"""
@@ -1550,7 +1586,8 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
         c, lw = placement_terms(placed, ctx)
         raw["center"], raw["low"] = OBJ_W["center"] * c, OBJ_W["low"] * lw
         hg, gs, _ = group_terms(placed, ctx)
-        raw["group"] = OBJ_W["group"] * gs
+        ds, _ = dense_array_terms(placed, ctx)                   # P-NOARRAY: dense parts not in array rows
+        raw["group"] = OBJ_W["group"] * (gs + ds)
     lw = (s.learned_weights or {}).get("build") if s.learned_weights and learned else None
     if lw:
         for k, m in lw.items():
@@ -2192,6 +2229,10 @@ class Packer:
             gw = (1.0 + q * prio.get("jobh", 0.0) * ctx.sc) * ctx.gravity(t)    # HP56 p19: short builds (scaled by scarcity)
             same = [p for p in placed if p.template is t]
             fam = self._family(t, same) if pc_["grouped"] and same else None
+            # P-NOARRAY: the placed copies of a dense part (HP56 p15: not along clear array patterns)
+            dpeers = [((p.lo[0] + p.hi[0]) / 2, (p.lo[1] + p.hi[1]) / 2, float(p.lo[2]), float(p.hi[2]),
+                       float(p.hi[0] - p.lo[0]), float(p.hi[1] - p.lo[1]), p.orient_index)
+                      for p in same if p.lo is not None] if pc_.get("dense") and q_t > 0 else []
             vol_t = pc_["vol"]
             pm, anc = PLACE_POLICIES[policy[n]] if policy is not None else (1.0, None)
             if anc is not None:                              # anchor corner of the free floor (voxels)
@@ -2337,6 +2378,21 @@ class Packer:
                         if pc_["plate"]:
                             ref = max(H_ref, top_cur)
                             sc = sc + q_t * prio["low"] * np.maximum(0, feas[:, 2] + K.shape[2] - wz - 0.25 * (ref - wz)) / N[2]
+                    if pc_["floor"]:                         # P-LOW: thin & long parts on the floor (HP56 p18)
+                        sc = sc + q_t * max(prio["low"], 0.3) * FLOOR_LONG * np.maximum(0, feas[:, 2] - wz) / N[2]
+                    if dpeers:                               # P-NOARRAY: no row of copies of a dense part (HP56 p15)
+                        ax, ay = cx * self.pitch, cy * self.pitch
+                        zl = feas[:, 2] * self.pitch
+                        zh = zl + K.shape[2] * self.pitch
+                        sx, sy = K.shape[0] * self.pitch, K.shape[1] * self.pitch
+                        tol = ALIGN_MM + 0.5 * self.pitch    # the voxel anchor's centre is within half a voxel
+                        links = 0.0
+                        for mx, my, lz, hz, ex, ey, oi in dpeers:
+                            dx, dy = np.abs(ax - mx), np.abs(ay - my)
+                            gap = np.maximum(dx - (sx + ex) / 2.0, dy - (sy + ey) / 2.0)
+                            hit = ((dx < tol) | (dy < tol)) & (zl < hz) & (zh > lz) & (gap < min(sx, sy, ex, ey))
+                            links = links + (1.0 if oi == i else 0.5) * hit
+                        sc = sc + q_t * DENSE_ARRAY_W * 0.5 * links
                     if cells.any():                          # P-HOMOG: do not crowd one zone of the floor
                         ix = np.clip(((cx - self.in_lo[0]) * HOMOG_GRID[0] / span[0]).astype(int), 0, HOMOG_GRID[0] - 1)
                         iy = np.clip(((cy - self.in_lo[1]) * HOMOG_GRID[1] / span[1]).astype(int), 0, HOMOG_GRID[1] - 1)

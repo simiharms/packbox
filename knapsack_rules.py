@@ -34,9 +34,10 @@ from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation as Rot
 
-from knapsack_geom import surface_samples, voxelize_solid, area_profile
+from knapsack_geom import surface_samples, voxelize_solid, area_profile, areas_at as area_profile_at
 
-RULEBOOK_VERSION = "6.0"         # 6.0: one angle tolerance (ANGLE_EPS) for every limit and O-XSEC off the round
+RULEBOOK_VERSION = "6.1"         # 6.1: O-RAMP (a small fused area first and last), dense parts not in arrays
+#                                  (P-ARRAY); 6.0: one angle tolerance (ANGLE_EPS) for every limit and O-XSEC off the round
 #                                  heights (XSEC_OFFSET) - the same orientation scores slightly apart from 5.0; learning
 #                                  records and models keep the version that scored them
 SOURCES = {
@@ -48,6 +49,8 @@ SOURCES = {
     "FAM-TPU": "Forward AM - Business and Technology Overview of Ultrasint TPU01 (2023, excerpts)",
     "PB": "knapsack default (HP gives no number; adjustable)",
     "USER": "shop owner's decision given to knapsack",
+    "RM": "RapidMade, MJF Ultimate Guide ch. 4-5 (HP certified Multi Jet Fusion provider; restates HP's 2019 build "
+          "guidance; rapidmade.com, Nov 2026)",
 }
 LEVELS = {
     0: "Hard constraint (never traded): box, clearances, gaps, nested parts can be taken out",
@@ -95,11 +98,13 @@ RULES = [
     # ---- L0 hard constraints
     dict(id="C-BOX", level=0, scope="constraint", title="Inside the printable volume, away from walls, floor and ceiling",
          sources=["HP56 p39 (avoid the 10-15 mm edge: lava)", "HP56 p28 Fig 25", "HP17 (avoid the borders)",
-                  "PB (floor 5 mm, ceiling 10 mm: HP gives no number)"],
-         rule="Avoid the borders of the build unit: parts at least 10 mm (up to 15 mm) from the side walls. HP gives "
-              "no number for the floor and the top.",
-         impl="Hard limits wall_xy (default 10 mm, HP56 p39), wall_z (5 mm) and wall_top (10 mm) - the last two are "
-              "knapsack defaults; every placement is checked on the mesh.",
+                  "RM ch. 5 (10-20 mm between parts and the walls of the build volume)",
+                  "USER 2026-12-02 (floor 10 mm)", "PB (ceiling 10 mm: HP gives no number)"],
+         rule="Avoid the borders of the build unit: parts at least 10 mm (up to 15 mm) from the side walls. HP56 gives "
+              "no number for the floor and the top; HP's 2019 guidance (RM ch. 5) says 10-20 mm from the walls of "
+              "the build volume.",
+         impl="Hard limits wall_xy (default 10 mm, HP56 p39), wall_z (10 mm, RM ch. 5 / USER) and wall_top (10 mm, a "
+              "knapsack default); every placement is checked on the mesh.",
          terms=[], conflicts=["K15"]),
     dict(id="C-GAP", level=0, scope="constraint", title="Part-to-part clearance",
          sources=["HP56 p5 (5 mm)", "HPDG (3 mm; 2 mm for parts of about 1 cm3)", "HP1200 (about 3 mm)"],
@@ -111,7 +116,7 @@ RULES = [
          sources=["HP56 p5 (>10 mm)", "HP56 p7 (sinks, bubbles: >10 mm, esp. above)", "HP56 p16 (10-15 mm)",
                   "HP56 p27 (big parts >10 mm)", "HP17 (>= 10 mm for dense parts and elephant skin)"],
          rule="Dense parts (walls thicker than ~10 mm) at least 10 mm from any neighbour.",
-         impl="dense_gap (default 10 mm) for parts classed dense; the pair rule applies it to all their neighbours.",
+         impl="dense_gap (default 15 mm: HP56 p16 10-15 mm, Fig 1 drawn at 15 mm; RM ch. 5) for parts classed dense; the pair rule applies it to all their neighbours.",
          terms=[], conflicts=["K30"]),
     dict(id="C-PARALLEL", level=0, scope="constraint", title="Many identical flat parts with parallel main faces = dense",
          sources=["HP56 p19"],
@@ -285,6 +290,18 @@ RULES = [
          sources=["HP56 p15"],
          rule="Dense parts are printed at an angle, not along clear array patterns.",
          impl="Dense parts: penalty when one of their box axes is vertical.", terms=["dense"], conflicts=[]),
+    dict(id="O-RAMP", level=2, scope="orientation", title="Start and end with a small fused area",
+         sources=["HP56 p6 (avoid drastic changes of the printed area per layer)",
+                  "HP56 p28-29 Fig 27 (start and finish with small areas)", "RM ch. 5 (dense parts at an angle)",
+                  "USER 2026-12-02 (start and end every part with a small cross-section, so a stack of parts keeps "
+                  "the build's area per layer smooth)"],
+         rule="Orient a part so that its fused area per layer starts small and ends small - an edge or a corner "
+              "first and last rather than a flat face: the build's area per layer then ramps up and down at every "
+              "part instead of jumping, also where parts are stacked.",
+         impl="The fused area in the part's first and last 3 mm (a quarter of a part lower than 12 mm; three slices "
+              "each) against the larger of its mean cross-section and the face of a cube of its volume: 0 = a point "
+              "or an edge, 1 = a full face; mean of both ends. Closed meshes only.",
+         terms=["ramp"], conflicts=["K3", "K32"]),
     dict(id="O-TIGER", level=2, scope="orientation", title="PA12S / PA12W: few planes facing front or rear",
          sources=["HP56 p31"], rule="Tiger stripes: minimise planes facing front or rear (normals along Y).",
          impl="PA12S / PA12W only: share of the surface with normals along +-Y.", terms=["tiger"], conflicts=[]),
@@ -314,7 +331,8 @@ RULES = [
                   "bucket)", "HP17 (aspect > 10:1: low)"],
          rule="Warpage-prone and Z-critical parts as low as possible (flat plates in the lowest quarter).",
          impl="Gravity term per part class, independent of the floor-first rule; flat & thin parts aim for the lowest "
-              "quarter of the build.", terms=["low"], conflicts=["K10"]),
+              "quarter of the build; thin & long parts for the floor itself (their bottom above the floor costs, in "
+              "the placement and in J).", terms=["low"], conflicts=["K10"]),
     dict(id="P-HOMOG", level=4, scope="build", title="Homogeneous distribution in X, Y and Z",
          sources=["HP56 p5 (more noticeable in Y)", "HP56 p6 Fig 2", "HP56 p9"],
          rule="Distribute the parts homogeneously; no dense concentration of large parts in one zone; large "
@@ -334,9 +352,13 @@ RULES = [
               "requirement unit (L1). The limits, the report and the cross-section pass use the raw jump cost.",
          terms=["jumps"], conflicts=["K24", "K25"]),
     dict(id="P-NOARRAY", level=2, scope="build", title="Not in clear array patterns; shuffle XY",
-         sources=["HP56 p15 Fig 12", "HP56 p17 (shuffle, printhead load)", "HP56 p9 (rotation about Z)"],
+         sources=["HP56 p15 Fig 12", "HP56 p17 (shuffle, printhead load)", "HP56 p9 (rotation about Z)",
+                  "RM ch. 5 (dense parts: at an angle, not in obvious array patterns)"],
          rule="Do not line identical parts up on the same XY coordinates; dense parts not in arrays.",
-         impl="Grouped copies: cost for common x / y lines and for copies stacked without XY offset; Z spins allowed.",
+         impl="Grouped copies: cost for common x / y lines and for copies stacked without XY offset; Z spins allowed. "
+              "Dense parts (every copy, grouped or not): two copies that are neighbours, overlap in Z and have their "
+              "centres on one X or Y line cost one unit in the placement and in J (half when the two are turned "
+              "differently), so their copies are staggered or turned instead of lined up in rows.",
          terms=["group"], conflicts=["K6"]),
     dict(id="P-FLOOR", level=5, scope="build", title="Floor first only when the volume is scarce",
          sources=["USER 2026-10-17", "HP56 p15 / p19 (short buckets)"],
@@ -504,7 +526,15 @@ CONFLICTS = [
     dict(id="K30", title="Dense gap 10 or 15 mm",
          hp="HP56 p5 / p27 / flowcharts: > 10 mm; p16: > 10-15 mm; Fig 1 drawn at 15 mm.",
          other="HP17: >= 10 mm for dense parts and elephant skin (excerpt).",
-         resolution={"hp": "Default 10 mm (setting dense_gap); advice suggests more for many massive parts."}),
+         resolution={"hp": "Default 15 mm (setting dense_gap; USER 2026-12-02, HP56 Fig 1, RM ch. 5), never below 10 mm by "
+                           "default; the setting may lower it to HP's 10 mm."}),
+    dict(id="K32", title="Small start and end vs. a low part",
+         hp="HP56 p6: avoid drastic changes of the printed area per layer; p28-29 Fig 27: start and finish with small "
+            "areas; p18 flowchart / p19: minimize Z, short jobs. An edge or a corner first makes a part taller.",
+         other="RM ch. 5: dense parts at an angle; minimize Z for accuracy. USER 2026-12-02: start and end every part "
+               "small, so stacked parts keep the build's area per layer smooth.",
+         resolution={"hp": "Both terms count (O-RAMP for every goal, O-HEIGHT mainly for accuracy and strength); the "
+                           "goal mix and the quality tolerance decide, and the build's own height stays in J."}),
     dict(id="K31", title="TPU: large horizontal cross-sections",
          hp="HP56 covers PA12 materials only; for them big thin parts lie flat (p14).",
          other="FAM-TPU (Forward AM, TPU01): large horizontal cross-sections should always be avoided - porous and "
@@ -661,6 +691,7 @@ TERM_WEIGHTS = {
     "ribs":      (0.3, 1.5, 0.5),   # O-RIBS     HP56 p14 (warpage)
     "hollow":    (1.0, 0.6, 0.6),   # O-HOLLOW   HP56 p35-36
     "dense":     (0.6, 0.6, 0.6),   # O-DENSE    HP56 p15 (thermal, all goals)
+    "ramp":      (0.6, 0.7, 0.7),   # O-RAMP     HP56 p6 (area per layer), USER 2026-12-02 (thermal, all goals)
     "tiger":     (1.0, 0.2, 0.0),   # O-TIGER    HP56 p31 (PA12S / PA12W only)
     "matsurf":   (1.0, 0.2, 0.0),   # O-MATSURF  HP56 p30 (PA12W / PA12FR), FAM-TPU (TPU: all goals, see part_weights)
     # placement / holistic (used by the packing engine and the optimizers)
@@ -672,11 +703,11 @@ TERM_WEIGHTS = {
 }
 TERM_RULE = {"xsec": "O-XSEC", "stair": "O-STAIR", "top": "O-CAPIL", "last": "O-LAST", "first": "O-FIRST", "bleed": "O-BLEED",
              "height": "O-HEIGHT", "warp": "O-WARP", "long": "O-LONG", "longy": "O-LONGY", "cyl": "O-HOLES",
-             "smallup": "O-SMALL", "thinwall": "O-THINWALL", "ribs": "O-RIBS", "hollow": "O-HOLLOW", "dense": "O-DENSE",
+             "smallup": "O-SMALL", "thinwall": "O-THINWALL", "ribs": "O-RIBS", "hollow": "O-HOLLOW", "dense": "O-DENSE", "ramp": "O-RAMP",
              "tiger": "O-TIGER", "matsurf": "O-MATSURF", "faces": "U-FACE", "load": "U-LOAD", "holes": "U-HOLES",
              "center": "P-CENTER", "low": "P-LOW", "layer": "P-JUMPS", "homog": "P-HOMOG", "jobh": "P-FLOOR"}
 ORIENT_TERMS = ("stair", "top", "last", "first", "xsec", "bleed", "height", "warp", "long", "longy", "cyl", "smallup",
-                "thinwall", "ribs", "hollow", "dense", "tiger", "matsurf")
+                "thinwall", "ribs", "hollow", "dense", "tiger", "matsurf", "ramp")
 L1_WEIGHT = 3.0               # faces, load axis: explicit requirements, any goal
 L1_TERMS = ("faces", "load", "holes")   # explicit part requirements: face roles, load axis, holes / threads critical
 HOLES_CRITICAL_X = L1_WEIGHT  # v2 name: "holes / threads critical" now adds the hole tilt as an L1 term (weight 3)
@@ -1543,12 +1574,14 @@ def candidate_orientations(t, level: str) -> list[np.ndarray]:
         v = (C[tfi] * a[tfi, None]).sum(0) / a[tfi].sum() - (C * a[:, None]).sum(0) / a.sum()
         if np.linalg.norm(v) > 1e-6:
             rs += zspin(_align(v, [0, 0, -1]), 8, 45)
-    # dense parts at an angle (HP56 p15): box diagonal vertical
-    if info.get("dense") and info.get("_obb_axes"):
+    # dense parts at an angle (HP56 p15): box diagonal vertical; every other part a corner first and last too (O-RAMP:
+    # a small fused area at both ends), fewer spins
+    if info.get("_obb_axes") and level in ("normal", "thorough") or info.get("dense") and info.get("_obb_axes"):
         A3 = np.array(info["_obb_axes"])
+        n_sp = 6 if info.get("dense") else 3
         for sx in (1, -1):
             for sy in (1, -1):
-                rs += zspin(_align(A3[0] + sx * A3[1] + sy * A3[2], [0, 0, 1]), 6, 60)
+                rs += zspin(_align(A3[0] + sx * A3[1] + sy * A3[2], [0, 0, 1]), n_sp, 360 // n_sp)
     if level == "thorough":
         rs += list(Rot.random(48, random_state=1))
     mats = []                                    # drop duplicates (first one kept), one array compare per candidate
@@ -1673,6 +1706,88 @@ def xsec_term(t, R, prio=None):
     return 0.6 * v1 + 0.4 * v5
 
 
+def ramp_term(t, R):
+    """O-RAMP: how big the part's fused area is in its first and its last band (end_band: 3 mm, a quarter of a part
+    lower than 12 mm), each sampled by three slices, against the larger of the part's mean cross-section (volume /
+    height) and the face of a cube of its volume - both independent of the orientation's footprint, so a plate on
+    its edge is not judged like a plate lying flat. 0 = a point or an edge first and last, 1 = a full face; the
+    mean of both ends. Open meshes: 0 (no volume, slices do not close). Slices sit XSEC_OFFSET off the band's
+    round heights, as O-XSEC's (a rounded rotation must keep the value)."""
+    m = t.mesh
+    if not m.is_watertight:
+        return 0.0
+    vol = abs(float(m.volume))
+    z = m.vertices @ R[2]
+    H = float(z.max() - z.min())
+    if vol <= 0 or H <= 1e-6:
+        return 0.0
+    ref = max(vol / H, vol ** (2.0 / 3.0))
+    b = end_band(H)
+    fr = np.array([1.0, 3.0, 5.0]) / 6.0
+    hs = np.r_[b * fr, H - b * fr[::-1]] + XSEC_OFFSET
+    try:
+        A = area_profile_at(m, R, np.clip(hs, 0.0, H))
+    except Exception:
+        return 0.0
+    start, end = float(A[:3].mean()), float(A[3:].mean())
+    return float(np.clip((min(start / ref, 1.0) + min(end / ref, 1.0)) / 2.0, 0.0, 1.0))
+
+
+RAMP_FACET = 0.25        # O-RAMP guard: a planar face of at least this x the face of a cube of the part's volume
+#                          is a 'main face' (a block's side, a plate's face, a tube's end ring; not a hole's rim)
+
+
+def _ramp_facets(t):
+    """the part's main planar faces (area >= RAMP_FACET x volume^(2/3), the scale O-RAMP measures against):
+    [(unit normal in the part frame, area relative to that scale)], largest first; cached on the template"""
+    got = getattr(t, "_ramp_fc", None)
+    if got is None:
+        got = []
+        try:
+            m = t.mesh
+            ref = abs(float(m.volume)) ** (2.0 / 3.0) if m.is_watertight else 0.0
+            if ref > 0:
+                for area, nrm in zip(m.facets_area, m.facets_normal):
+                    if area >= RAMP_FACET * ref:
+                        got.append((np.asarray(nrm, float), float(area / ref)))
+                for i in np.flatnonzero(m.area_faces >= RAMP_FACET * ref):          # a big single triangle
+                    got.append((np.asarray(m.face_normals[i], float), float(m.area_faces[i] / ref)))
+        except Exception:
+            got = []
+        got.sort(key=lambda x: -x[1])
+        t._ramp_fc = got
+    return got
+
+
+def _level(R, v, target):
+    """R turned by the smallest rotation that takes the part-frame vector v (in the build: R @ v) onto target"""
+    return _align(np.asarray(R, float) @ np.asarray(v, float), target).as_matrix() @ np.asarray(R, float)
+
+
+def ramp_value(t, R, th_up=25.0, th_dn=15.0):
+    """O-RAMP of orientation R with HP's guard against token tilts: a small start or end bought by tilting a main
+    flat face only a little (within its stair-stepping band: up-facing below th_up, down-facing below th_dn, HP56
+    p24 - such a face prints with lines, HP56 p8 / p10 / K1 ask for a real angle) earns nothing: the face is
+    levelled for the measurement. A thin & long part is measured with its long axis horizontal: it earns the ramp
+    only by a roll about that axis (HP56 p8 Fig 5), never by lifting one end (O-LONG: long parts horizontal)."""
+    R = np.asarray(R, float)
+    info = t.info or {}
+    if info.get("long_thin") and info.get("_long_axis") is not None:
+        lw = R @ np.asarray(info["_long_axis"], float)
+        if abs(lw[2]) > 1e-9:
+            h = np.array([lw[0], lw[1], 0.0])
+            R = _level(R, info["_long_axis"], h if np.linalg.norm(h) > 1e-6 else [0.0, 1.0, 0.0])
+    v = ramp_term(t, R)
+    for nrm, _ in _ramp_facets(t):
+        nz = float((R @ nrm)[2])
+        ang = math.degrees(math.acos(min(1.0, abs(nz))))
+        lim = th_up if nz > 0 else th_dn
+        if 0.05 < ang < lim:
+            v = max(v, ramp_term(t, _level(R, nrm, [0.0, 0.0, 1.0 if nz > 0 else -1.0])))
+            break
+    return v
+
+
 def orientation_penalties(t, Rs, prio, k_xsec=24):
     """penalties of many candidate orientations: every term for all, plus the (slow) cross-section term O-XSEC for
     the k_xsec best ones; the others get a pessimistic estimate (75th percentile of the computed values), so they
@@ -1740,7 +1855,7 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     height = H / length                                                # own longest dimension: spin-invariant
     terms = dict(stair=stair, top=top, last=last, first=first, xsec=0.0, bleed=bleed, height=height, warp=0.0, long=0.0,
                  longy=0.0, cyl=0.0, smallup=0.0, thinwall=0.0, ribs=0.0, hollow=0.0, dense=0.0, tiger=0.0,
-                 matsurf=0.0, faces=0.0, load=0.0, holes=0.0)
+                 matsurf=0.0, ramp=0.0, faces=0.0, load=0.0, holes=0.0)
     # O-WARP: flat & thin parts
     if info.get("plate"):
         phi = _tilt_from((R @ np.array(info["_thin_axis"]))[2])      # 0 = flat, 90 = standing
@@ -1799,6 +1914,9 @@ def hp_penalty(t, R: np.ndarray, prio: dict, with_xsec=False) -> tuple[float, di
     if info.get("dense") and info.get("_obb_axes"):
         cz = np.abs(np.array(info["_obb_axes"]) @ R[2])
         terms["dense"] = float(cz.max() ** 6)
+    # O-RAMP: a small fused area first and last (USER 2026-12-02, HP56 p6), no credit for token tilts
+    if prio.get("ramp", 0.0) > 0:
+        terms["ramp"] = ramp_value(t, R, th_up, th_dn)
     # material surfaces (HP56 p30-31)
     mat = prio.get("_material", "PA12")
     if mat in ("PA12S", "PA12W"):
@@ -1952,7 +2070,7 @@ def process_advice(templates, placed, settings, density=None):
         else:
             adv.append(f"Packing density {100 * d:.1f} % is within the target {100 * lo:.0f}-{100 * hi:.0f} %. [{src}]")
     if dense:
-        adv.append(f"Dense parts ({short(dense)}): >= {_sget(settings, 'dense_gap', 10.0):g} mm apart, centred, consider hollowing "
+        adv.append(f"Dense parts ({short(dense)}): >= {_sget(settings, 'dense_gap', 15.0):g} mm apart, centred, consider hollowing "
                    f"(2 mm walls, two 5 mm drain holes) or lattices. [HP56 p5, p15, p21]")
     if hollow:
         adv.append(f"Hollow enclosed parts ({short(hollow)}): perforate them (escape holes) against hot spots. [HP56 p35-36]")

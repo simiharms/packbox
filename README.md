@@ -308,7 +308,7 @@ python knapsack.py --job example_job.json -o out/build --report-pdf out/build.pd
 
 ```json
 {
-  "box": [380, 284, 380], "gap": 5, "wall_xy": 10, "wall_z": 5, "wall_top": 10,
+  "box": [380, 284, 380], "gap": 5, "wall_xy": 10, "wall_z": 10, "wall_top": 10,
   "material": "PA12", "print_profile": "balanced", "floor_mode": "auto", "run_time": "normal",
   "quality": 0.6, "priority": "custom", "emphasis": {"look": 70, "accuracy": 30, "mechanical": 0},
   "items": [
@@ -329,8 +329,8 @@ app once first.
 | option | default | meaning |
 |---|---|---|
 | `--box X Y Z` | 380 284 380 | box size in mm; Z is the build height |
-| `--gap` | 5 | minimum distance between parts, mm (at least 3; dense parts `--dense-gap` 10) |
-| `--wall-xy` / `--wall-z` / `--wall-top` | 10 / 5 / 10 | distance to the side walls (HP56 p39) / floor / maximum height (knapsack defaults) |
+| `--gap` | 5 | minimum distance between parts, mm (at least 3; dense parts `--dense-gap` 15) |
+| `--wall-xy` / `--wall-z` / `--wall-top` | 10 / 10 / 10 | distance to the side walls (HP56 p39) / floor (10-20 mm from the walls, HP 2019 guidance) / maximum height (knapsack default) |
 | `--material` / `--profile` | PA12 / balanced | material and print profile: stair-stepping limits, capillarity, porosity and advice |
 | `--run-time normal/quick` | normal | automatic time budgets: up to ~5 min, or v3's shorter ones |
 | `--jump-limits 1MM 5MM PEAK` | 0.40 0.25 1.5 | fused-area limits (knapsack defaults; HP gives no number) |

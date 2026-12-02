@@ -266,11 +266,22 @@ def area_profile(mesh, R, step=0.25, offset=0.0):
     the planes off round heights (knapsack_rules.xsec_term)."""
     V = mesh.vertices @ R.T
     V = V - V.min(0)
+    nplanes = max(1, int(math.ceil(V[:, 2].max() / step)))
+    hs = (np.arange(nplanes) + 0.5) * step + offset
+    return areas_at(mesh, R, hs, V)
+
+
+def areas_at(mesh, R, hs, V=None):
+    """Exact cross-sectional areas (mm²) of a closed mesh in orientation R at the ascending heights hs (mm above its
+    lowest point); the slicing of area_profile (knapsack_rules.ramp_term: a few planes at the part's ends)"""
+    if V is None:
+        V = mesh.vertices @ R.T
+        V = V - V.min(0)
+    hs = np.asarray(hs, float)
     F = mesh.faces
     nrm = mesh.face_normals @ R.T
     zf = V[F][:, :, 2]
-    nplanes = max(1, int(math.ceil(V[:, 2].max() / step)))
-    hs = (np.arange(nplanes) + 0.5) * step + offset
+    nplanes = len(hs)
     j0 = np.searchsorted(hs, zf.min(1), "right")
     j1 = np.searchsorted(hs, zf.max(1), "left")
     cnt = np.maximum(j1 - j0, 0)

@@ -374,7 +374,7 @@ def _settings_ns(settings):
     elif settings is not None:
         d.update({k: v for k, v in vars(settings).items() if v is not None})
     d.setdefault("box", (380.0, 284.0, 380.0))
-    for k, v in dict(wall_xy=10.0, wall_z=5.0, wall_top=10.0, gap=5.0, dense_gap=10.0, quality=0.5, material="PA12",
+    for k, v in dict(wall_xy=10.0, wall_z=10.0, wall_top=10.0, gap=5.0, dense_gap=15.0, quality=0.5, material="PA12",
                      print_profile="balanced", floor_mode="auto", floor_weight=6.0, cs_extra_height=0.0, cage_gap=3.0,
                      cage_volume=1.0, cage_small=True, orient_level="normal", big_part_mm=200.0, grouping="scattered",
                      jump_1mm=0.40, jump_5mm=0.25, peak_x=1.5, relax_orientation=True, run_time="normal",
@@ -658,10 +658,10 @@ class _Audit:
             self.add("C-BOX", "-", "FAIL" if fail else "PASS",
                      f"min clearance: floor +{_f(worst['floor'])}, ceiling +{_f(worst['ceiling'])}, sides +{_f(worst['side'])} mm",
                      f"walls {s.wall_xy:g} / floor {s.wall_z:g} / ceiling {s.wall_top:g} mm", "margins beyond the set clearances")
-        low = [f"{n} {v:g} < {m:g}" for n, v, m in (("side walls", s.wall_xy, 10.0), ("floor", s.wall_z, 5.0), ("ceiling", s.wall_top, 10.0))
+        low = [f"{n} {v:g} < {m:g}" for n, v, m in (("side walls", s.wall_xy, 10.0), ("floor", s.wall_z, 10.0), ("ceiling", s.wall_top, 10.0))
                if float(v) < m - 1e-9]
         self.add("C-BOX", "settings", "WARN" if low else "PASS", f"wall_xy {s.wall_xy:g}, wall_z {s.wall_z:g}, wall_top {s.wall_top:g} mm",
-                 ">= 10 mm side walls (HP56 p39); floor 5 / ceiling 10 mm (knapsack defaults)",
+                 ">= 10 mm side walls (HP56 p39), floor (RM ch. 5: 10-20 mm from the walls) and ceiling (knapsack default)",
                  ("clearances below the defaults, allowed by the settings: " + ", ".join(low) + "; K15") if low else "K15")
 
     def c_gap(self):

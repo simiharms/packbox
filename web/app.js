@@ -1186,7 +1186,7 @@ async function init() {
   $('floormode').innerHTML = Object.keys(CFG.floor_modes).map((k) => `<button data-v="${k}" title="${esc(CFG.floor_modes[k])}">${{ auto: 'Auto (when scarce)', always: 'Always', off: 'Off' }[k] || k}</button>`).join('');
   const d = CFG.defaults, e0 = CFG.emphasis_presets.balanced;
   const def = { bx: d.box[0], by: d.box[1], bz: d.box[2], material: d.material, profile: d.print_profile, gap: d.gap, wxy: d.wall_xy, wz: d.wall_z,
-    wtop: d.wall_top, 'dense-gap': d.dense_gap || 10, dense: d.dense_gap > 0, priority: d.priority, 'g-look': e0.look, 'g-accuracy': e0.accuracy,
+    wtop: d.wall_top, 'dense-gap': d.dense_gap || 15, dense: d.dense_gap > 0, priority: d.priority, 'g-look': e0.look, 'g-accuracy': e0.accuracy,
     'g-mechanical': e0.mechanical, quality: Math.round(d.quality * 100), cage: d.cage_small, 'cage-vol': d.cage_volume, 'cage-bar': d.cage_bar,
     'cage-gap': d.cage_gap, 'dense-wall': d.dense_wall, 'big-part': d.big_part_mm, 'thin-wall': d.thin_wall_mm, orient: d.orient_level,
     nest: d.nest_cavities ?? true, 'nest-min': d.nest_min_cavity_mm ?? 15,
