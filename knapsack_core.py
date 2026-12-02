@@ -21,7 +21,7 @@ selection of a layout compares (unplaced copies, J).
 """
 from __future__ import annotations
 
-__version__ = "6.1"
+__version__ = "6.2"
 
 import heapq, json, math, os, random, tempfile, threading, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
@@ -40,7 +40,7 @@ TESS_TOL = 0.05                     # mm, B-rep -> mesh chordal tolerance (added
 
 from knapsack_rules import (                                          # the rule book (v3)
     BOX_PRESETS, PRIORITIES, COSMETIC_W, HOLES_CRITICAL_X, GOALS, GOAL_LABELS, EMPHASIS_PRESETS, PRIORITY_LABELS,
-    ORIENT_RULES, RULES, CONFLICTS, CONFLICT_BY_ID, TERM_WEIGHTS, TERM_RULE, MATERIALS, PRINT_PROFILES, GROUPING,
+    ORIENT_RULES, RULES, CONFLICTS, CONFLICT_BY_ID, TERM_WEIGHTS, TERM_RULE, MATERIALS, PRINT_PROFILES, GROUPING, L1_TERMS,
     goal_shares, mix_weights, part_shares, part_weights, part_quality, part_grouping, analyze, reclassify,
     candidate_orientations, allowed_orientation, allowed_candidates, base_rotation, orientation_penalties, hp_penalty, xsec_term, best_orientation, process_advice,
     dst_axis_name, rulebook_json, explain_terms, segment_region, seed_face, region_info, face_role_regions)
@@ -97,6 +97,7 @@ class Settings:
     floor_mode: str = "auto"          # auto: floor first only when the volume is scarce (USER) | always | off
     run_time: str = "normal"          # automatic budgets: normal (about 2x the greedy time, up to ~5 min) | quick
     relax_orientation: bool = True    # copies that fit in no allowed orientation: search again (RELAX_STEPS)
+    loosen: str = "auto"              # orientations loosened for the build (LOOSEN): off | auto | more
     learn_log: bool = True            # write the job as learning data (knapsack_learn; local folder learn_dir)
     learn_dir: str = ""               # learning folder ("" = ~/.knapsack/learning or KNAPSACK_LEARN_DIR)
     use_learned: str = "auto"         # learned weight multipliers: auto (if activated in the Learning page) | on | off
@@ -142,6 +143,7 @@ class Settings:
         s.zstagger_mm = 0.0                                         # v4: grouped copies share one level (HP56 p17)
         s.optimizer_time = float(s.optimizer_time or 0)
         s.run_time = "quick" if str(s.run_time).lower() == "quick" else "normal"
+        s.loosen = str(s.loosen).lower() if str(s.loosen).lower() in ("off", "auto", "more") else "auto"
         s.use_learned = str(s.use_learned).lower() if str(s.use_learned).lower() in ("auto", "on", "off") else "auto"
         if s.use_learned == "off":                                  # switched off: no multipliers, whatever was carried in
             s.learned_weights = None
@@ -1054,6 +1056,7 @@ class JobContext:
     floor_weight: float = 6.0         # effective weight of growing the build (floor_mode x scarcity)
     allowance: float = 0.0            # mm the cross-section optimizer may add to the height
     A_ref: float = 0.0                # mm² per mm: the parts' volume over the compact height (jump_terms reference)
+    effort: tuple = (1.0, 1.0, 1.0)   # (size, need, effort) of job_effort: the automatic budgets scale with it
     classes: dict = field(default_factory=dict)
 
     @staticmethod
@@ -1610,6 +1613,8 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
             raw["quality"] += OBJ_W["quality"] * ctx.part(t)["q"] * pen
             if in_lock(t, i):                                    # a Z spin of a locked candidate: its small excess
                 raw["quality"] += OBJ_W["quality"] * RELAX_J * ex
+            elif is_loose(p) and ex <= ctx_band(ctx, t) + 1e-6:  # loosened for the build (LOOSEN): a soft price
+                raw["quality"] += OBJ_W["quality"] * loose_price(s) * max(ctx.part(t)["q"], LOOSE_QMIN) * ex
             else:                                                # D5: a relaxed copy is an L1 unit
                 hq += L1_UNIT["relaxed"] + RELAX_J * ex
         raw["jumps"] = OBJ_W["jumps"] * jump_terms(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw)["cost"]
@@ -1638,6 +1643,14 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
     full = dict(raw, unplaced=U, quality=raw["quality"] + hq, group=raw["group"] + hg)
     return J, terms, dict(U=float(U), J1=float(hq + hg), J1_terms=dict(quality=float(hq), group=float(hg)), r=r,
                           Js=float(Js), slope=float(f * f), raw={k: round(float(v), 4) for k, v in full.items()})
+
+
+def ctx_band(ctx, t):
+    """loose_band of t, cached in the job context"""
+    c = ctx.part(t)
+    if "loose_band" not in c:
+        c["loose_band"] = loose_band(t, ctx.settings)
+    return c["loose_band"]
 
 
 def rulebook_penalties(t, ctx, lo):
@@ -1673,6 +1686,31 @@ TH_CAP = 2.5                        # ... saturated below TH_CAP (after every co
 ORIENT_TIE = 0.05                   # orientations within this penalty of the best count as equally good
 ORIENT_RELAX = 1.5                  # quality 0: tolerance above the best orientation (falls to 0 at quality 0.5)
 RELAX_STEPS = (0.35, 0.9)           # tolerances of the relaxed searches (copies that fit in no allowed orientation)
+# Loosened orientations (knapsack 6.1, USER 2026-12-02: "check how bad a small change in orientation is in order to
+# satisfy the global optimization and compression; loosen rules when it gives enough benefit for global packing - it
+# may lead to elephant skin etc - and also if the cross-section is massively optimized"). After the searches a part
+# the rule book orients by itself (orientation 'auto', not grouped, not critical) may leave its lock by a band
+# (LOOSEN band: a + b (1 - quality)) for one of its best rejected candidates or a small tilt (LOOSE_TILTS, about X and
+# Y) of a locked orientation - rated by the rule book like any candidate, never worse in the L1 terms (face roles,
+# load axis, holes) than its best locked one. Only the compaction ('loosen' moves) and the cross-section pass use
+# them, each move judged by J, which charges the excess over the lock at LOOSEN price x quality (soft, in Js): a move
+# is kept only when the build gains more - mostly the build height when the volume is scarce, or a much smoother
+# fused area per layer (with auto, a part of quality 0.5 loosened by 0.1 costs what 4-5 mm of a scarce build's
+# height do). Relaxed copies (L0: fit first) stay relaxed; summary 'loosened' lists every loosened copy with what
+# its orientation risks (LOOSE_RISK) and what the moves bought.
+LOOSEN = dict(auto=dict(band=(0.15, 0.25), price=25.0), more=dict(band=(0.3, 0.5), price=10.0))
+LOOSE_TILTS = (2.0, 5.0, 10.0)      # deg: tilts of a part's two best locked orientations (different up directions);
+                                    # one the rule book rates within the lock is free (an equally good small change)
+LOOSE_N = 6                         # loosened orientations per part (the lowest penalties)
+LOOSE_QMIN = 0.2                    # the price's quality factor is at least this
+LOOSE_MOVE = 0.25                   # compaction: share of the moves that try a top copy in a loosened orientation
+# what a term that rose risks in print (the defects of knapsack_learn.DEFECTS, read the other way)
+LOOSE_RISK = dict(stair="stair-stepping", top="rough top surfaces", last="rough last layers / sink marks",
+                  first="rough first layers / down-skin", bleed="thermal bleed", warp="warpage", long="warpage (long part)",
+                  longy="warpage (long axis across the recoater)", cyl="holes out of round", smallup="small features lost",
+                  thinwall="porosity of thin walls", ribs="warpage (ribs)", hollow="trapped powder, uneven cooling",
+                  dense="sink marks", tiger="tiger stripes", matsurf="surface colour", height="dimensions (taller part)",
+                  xsec="thermal lines (big cross-section)", ramp="thermal lines (big first / last layers)")
 RELAX_W = 3.0                       # placement cost per unit of penalty above the quality filter's limit (pen_lock) ...
 RELAX_J = 10.0                      # ... and in J1 on top of L1_UNIT relaxed: a relaxed orientation only where it makes
                                     # a copy fit
@@ -1689,6 +1727,45 @@ def orient_cost(t, i, q, w=RELAX_W):
         return 0.0
     p = float(t.penalty[i])
     return q * p + w * max(0.0, p - t.pen_lock)
+
+
+def loose_band(t, s):
+    """how far above its lock (pen_lock) a copy of t may be loosened for the build (LOOSEN); 0: never - loosening off,
+    an orientation rule of the user (fixed / upright), a grouped family (U-GROUP keeps one orientation), a critical
+    part, the small-parts cage and its contents"""
+    m = LOOSEN.get(str(getattr(s, "loosen", "off")))
+    if not m or t.penalty is None or not math.isfinite(t.pen_lock) or t.source == CAGE_SRC or (t.info or {}).get("in_cage"):
+        return 0.0
+    r = t.rules or {}
+    if r.get("orientation", r.get("orientations", "auto")) != "auto" or r.get("critical") or part_grouping(t, s) == "grouped":
+        return 0.0
+    return float(m["band"][0] + m["band"][1] * (1.0 - float(part_quality(t, s))))
+
+
+def loose_price(s):
+    """J's price per unit of penalty above the lock of a loosened copy (x its quality, at least LOOSE_QMIN)"""
+    return float((LOOSEN.get(str(getattr(s, "loosen", "off"))) or {}).get("price", 0.0))
+
+
+def is_loose(p):
+    """copy p is loosened for the build: it holds one of its part's loosened orientations (Packer.add_loose) and is
+    no relaxed copy (a copy that fit in no locked orientation stays relaxed: L0)"""
+    li = getattr(p.template, "loose_idx", None)
+    return (bool(li) and p.orient_index in li and getattr(p, "turn", None) is None
+            and not in_lock(p.template, p.orient_index))
+
+
+def loose_terms(t, i, s, n=3):
+    """the rule-book terms of t's orientation i that rose over its best locked orientation: [(term, rule id, weighted
+    increase, risk)] - the largest n"""
+    if not t.terms or i >= len(t.terms) or t.penalty is None:
+        return []
+    m = t.n_free or len(t.orients)
+    lock_i = [j for j in range(min(m, len(t.penalty))) if in_lock(t, j)] or list(range(min(m, len(t.penalty))))
+    b = min(lock_i, key=lambda j: float(t.penalty[j]))
+    w, tb, ti = part_weights(t, s), t.terms[b] or {}, t.terms[i] or {}
+    up = sorted(((float(w.get(k, 0.0)) * (float(ti.get(k, 0.0)) - float(tb.get(k, 0.0))), k) for k in ti), reverse=True)
+    return [(k, TERM_RULE.get(k, ""), round(d, 3), LOOSE_RISK.get(k, "")) for d, k in up[:n] if d > 1e-3]
 
 
 def in_lock(t, i):
@@ -1775,6 +1852,7 @@ class Packer:
         self.cancel = cancel or (lambda: False)
         self.q = float(s.quality)
         self.timing = {}
+        self.loose_log = []                              # LOOSEN: the moves that loosened a copy (summary)
         self.done_offset, self.total_all, self.estimate_s = 0, 0, None
         self.approx = 0.0                 # decoder grids (optimizer, scarcity pre-pack): pitch of the packer they imitate
         # P-NEST: a cavity whose opening is closed by walls thickened by seal_r voxels counts as closed (an opening up
@@ -1967,9 +2045,63 @@ class Packer:
                 pen[i] = max(float(pen[i]), t.pen_lock) + max(float(c), 1e-6)
         t.penalty = pen
 
+    def add_loose(self, t):
+        """the loosened orientations of t (LOOSEN), once per part: its best rejected candidates (t.reserve) and the
+        tilts LOOSE_TILTS about X and Y of its two best locked orientations with different up directions, rated by
+        the rule book (O-XSEC included), at most loose_band above the lock (a tilt within it is an equally good small
+        change: no price), fitting the empty box and no worse in the L1 terms (face roles, load axis, holes) than its
+        best locked orientation; the LOOSE_N with the lowest penalty are appended to t.orients (the indices before
+        them keep theirs) and listed in t.loose_idx"""
+        if getattr(t, "loose_idx", None) is not None:
+            return t.loose_idx
+        t.loose_idx = set()
+        band = loose_band(t, self.s)
+        if band <= 0 or not t.orients or not t.terms:
+            return t.loose_idx
+        n = t.n_free or len(t.orients)
+        lock_i = [int(i) for i in np.argsort(t.penalty[:n], kind="stable") if in_lock(t, int(i))]
+        if not lock_i:
+            return t.loose_idx
+        prio = part_weights(t, self.s)
+        l1 = lambda tm: sum(float((tm or {}).get(k, 0.0)) for k in L1_TERMS)
+        l1_best = min(l1(t.terms[i]) for i in lock_i)
+        Rs = [np.asarray(R, float) for R, _, _ in (t.reserve or [])]
+        ups = []
+        for i in lock_i:                                       # the two best locked up directions
+            z = np.asarray(t.orients[i][2], float)
+            if any(float(np.abs(z - u).max()) < 1e-3 for u in ups):
+                continue
+            ups.append(z)
+            R0 = np.asarray(t.orients[i], float)
+            Rs += [Rot.from_euler(ax, sg * a, degrees=True).as_matrix() @ R0
+                   for ax in ("x", "y") for a in LOOSE_TILTS for sg in (1, -1)]
+            if len(ups) >= 2:
+                break
+        hi = t.pen_lock + band
+        out = []
+        for R in Rs:
+            if not allowed_orientation(R, t.rules) or not self._fits(t, R):
+                continue
+            pen, tm = hp_penalty(t, R, prio, with_xsec=True)
+            if pen <= hi and l1(tm) <= l1_best + 1e-6:
+                out.append((float(pen), R, tm))
+        # the free ones (within the lock) take at most half of the places: the others are the real loosening
+        out.sort(key=lambda c: c[0])
+        free = [c for c in out if c[0] <= t.pen_lock + 1e-6][:LOOSE_N // 2]
+        above = [c for c in out if c[0] > t.pen_lock + 1e-6]
+        pick = free + above[:LOOSE_N - len(free)]
+        have = np.asarray(t.orients, float)
+        for pen, R, tm in pick:
+            if float(np.abs(have - R).max(axis=(1, 2)).min()) < 1e-6:
+                continue
+            t.orients.append(R); t.penalty = np.r_[np.asarray(t.penalty, float), pen]; t.terms.append(tm)
+            have = np.asarray(t.orients, float)
+            t.loose_idx.add(len(t.orients) - 1)
+        return t.loose_idx
+
     def reorient(self, t, delta):
         """the orientation list of t again with the quality tolerance delta (the relaxed search); caches reset"""
-        t.orients, t.kernels, t.ext, t.profiles = None, {}, {}, {}
+        t.orients, t.kernels, t.ext, t.profiles, t.loose_idx = None, {}, {}, {}, None
         self.orientations(t, delta)
 
     def _real_xsec(self, t, Rs, pen, terms, prio, delta):
@@ -3139,8 +3271,9 @@ def _rebuild(pk, templates, res):
     return placed, [(templates[k], c) for k, c in un_data]
 
 
-def estimate_time(pk, templates, settings, orders, nproc, optimizer_s=0.0):
-    """rough a-priori run time: one timed FFT pair on this box x expected orientations per part"""
+def estimate_time(pk, templates, settings, orders, nproc, optimizer_s=0.0, effort=(1.0, 1.0, 1.0)):
+    """rough a-priori run time: one timed FFT pair on this box x expected orientations per part (effort: job_effort's,
+    the automatic budgets scale with it)"""
     try:
         shp = [scipy.fft.next_fast_len(int(n + 40), real=True) for n in pk.N]
         a = np.zeros(pk.N, np.float32); t0 = time.time()
@@ -3155,8 +3288,8 @@ def estimate_time(pk, templates, settings, orders, nproc, optimizer_s=0.0):
     parts = sum(len(o) for o in orders)
     place = parts * per_part / max(1, min(nproc, len(orders)))
     prep = 1.5 * len(templates)
-    cs = float(np.clip(0.5 * place, 15, 120)) if settings.cross_section else 0.0
-    comp = auto_budget("compaction", place, settings) if settings.compact and not settings.compact_time else \
+    cs = cs_budget(place, effort[0]) if settings.cross_section else 0.0
+    comp = auto_budget("compaction", place, settings, effort[2]) if settings.compact and not settings.compact_time else \
         float(settings.compact_time or 0) if settings.compact else 0.0
     return round(place + prep + cs + comp + optimizer_s + 3, 1)
 
@@ -3356,6 +3489,61 @@ class CountGrids:
                          gver=frozenset(self._stamps.items()))
 
 
+def loosened_summary(placed, ctx, pk, density_used=None, templates=()):
+    """summary 'loosened' (LOOSEN): the setting, its price and band per part, every loosened copy (penalty, lock, the
+    excess, its price in J, the rule-book terms that rose and what they risk in print), the moves that loosened the
+    copies still loosened (stage, J / build height / raw jump term before and after) and their sums, and the build's
+    print risks: those of the terms, plus elephant skin and thermal bleed when the build is denser than HP's 8-12 %
+    (HP17: dense parts and elephant skin) - loosened orientations pack tighter"""
+    s = ctx.settings
+    out = dict(mode=s.loosen, price=loose_price(s), copies=[], moves=[], risks=[])
+    if s.loosen == "off":
+        return out
+    out["band"] = {t.name: round(ctx_band(ctx, t), 3) for t in templates if t.source != CAGE_SRC and ctx_band(ctx, t) > 0}
+    for p in placed:
+        if not is_loose(p):
+            continue
+        t, i = p.template, p.orient_index
+        ex = float(t.penalty[i]) - float(t.pen_lock)
+        q = max(float(ctx.part(t)["q"]), LOOSE_QMIN)
+        out["copies"].append(dict(copy=p.name, part=t.name, penalty=round(float(t.penalty[i]), 3),
+                                  lock=round(float(t.pen_lock), 3), excess=round(ex, 3),
+                                  price=round(OBJ_W["quality"] * loose_price(s) * q * ex, 3),
+                                  terms=[dict(term=k, rule=r, increase=d, risk=rk) for k, r, d, rk in loose_terms(t, i, s)]))
+    names = {c["copy"] for c in out["copies"]}
+    out["moves"] = [e for e in pk.loose_log if e["copy"] in names]
+    if out["moves"]:
+        tot = lambda key: [sum(e[key][0] for e in out["moves"] if key in e), sum(e[key][1] for e in out["moves"] if key in e)]
+        dJ = tot("J")
+        out["gain"] = dict(J=round(dJ[0] - dJ[1], 3),
+                           height_mm=round(sum(e["height_mm"][0] - e["height_mm"][1] for e in out["moves"] if "height_mm" in e), 1),
+                           jumps_raw=round(sum(e["jumps_raw"][0] - e["jumps_raw"][1] for e in out["moves"] if "jumps_raw" in e), 4))
+    risks = sorted({tm["risk"] for c in out["copies"] for tm in c["terms"] if tm["risk"]})
+    if out["copies"] and density_used is not None and float(density_used) > 0.12:
+        risks.append("elephant skin and thermal bleed (packing density above HP's 8-12 %)")
+    out["risks"] = risks
+    return out
+
+
+def loose_state(placed, unplaced, ctx):
+    """(J, build height, raw jump term) of a layout: what a loosening move is judged by (LOOSEN ledger)"""
+    if unplaced is None:
+        unplaced = []
+    J, _, d = objective(placed, unplaced, ctx, detail=True)
+    return float(J), max((float(q.hi[2]) for q in placed), default=0.0), float(d["raw"].get("jumps", 0.0))
+
+
+def loose_entry(stage, p, before, after, s):
+    """a ledger entry of pk.loose_log: the copy loosened by a move and what the move changed (J, height, jumps)"""
+    t = p.template
+    ex = float(t.penalty[p.orient_index]) - float(t.pen_lock)
+    e = dict(stage=stage, copy=p.name, excess=round(ex, 3), terms=[k for k, *_ in loose_terms(t, p.orient_index, s)])
+    if before is not None and after is not None:
+        e.update(J=[round(before[0], 3), round(after[0], 3)], height_mm=[round(before[1], 1), round(after[1], 1)],
+                 jumps_raw=[round(before[2], 4), round(after[2], 4)])
+    return e
+
+
 class CrossSectionOptimizer(CountGrids):
     """P-JUMPS (requirement 7): local search after packing whose only objective is the thermal cost of the build's
     fused-area profile (jump_terms: interior jumps, peaks, onset, gaps; HP56 p5, p6) plus 0.1 x the root-sum-square of
@@ -3524,8 +3712,12 @@ class CrossSectionOptimizer(CountGrids):
                     self.gap_need = max(self.gap_need, float(fb.gap_req) if fb is not None else 0.0)
                 continue
             R, tr, d, obj, vlo, vhi, K = res
+            was = is_loose(p) or i not in (getattr(t, "loose_idx", None) or ())
+            d0 = None if was else loose_state(self.placed, self.unplaced, self.ctx)
             p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc = R, tr, obj, vlo, vhi, i, tuple(int(x) for x in abc)
             p.gap = d
+            if not was and is_loose(p):                  # LOOSEN: what loosening this copy bought
+                self.pk.loose_log.append(loose_entry("cross-section", p, d0, loose_state(self.placed, self.unplaced, self.ctx), self.s))
             self.C[k] = self.contrib(p, float(vlo[2]))
             self.A = self.C.sum(0)
             self.tops[k] = float(vhi[2])
@@ -3649,15 +3841,19 @@ class CrossSectionOptimizer(CountGrids):
         free = [i for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]) if i != p.orient_index and t.penalty[i] <= lim]
         if t.source == CAGE_SRC or t.rules.get("orientation") == "fixed":
             free = []                                    # the cage keeps its contents' orientations (as compaction)
-        idx = [p.orient_index] + free
+        # LOOSEN: the part's loosened orientations after those (J per move charges their price)
+        loose = []
+        if self.s.loosen != "off" and p.turn is None and (in_lock(t, p.orient_index) or is_loose(p)):
+            loose = sorted((i for i in self.pk.add_loose(t) if i != p.orient_index), key=lambda i: float(t.penalty[i]))
         seen, ois = set(), []
-        for i in idx:
-            K, o, cen, h, prof = self.pk.kernel(t, int(i))
-            if h in seen or np.any(np.array(K.shape) > wall):
-                continue
-            seen.add(h); ois.append(int(i))
-            if len(ois) >= 4:
-                break
+        for group, cap in (([p.orient_index] + free, 4), (loose, 4 + LOOSE_N)):
+            for i in group:
+                if len(ois) >= cap:
+                    break
+                K, o, cen, h, prof = self.pk.kernel(t, int(i))
+                if h in seen or np.any(np.array(K.shape) > wall):
+                    continue
+                seen.add(h); ois.append(int(i))
         if not ois:
             return False
         r = p.r if r is None else r
@@ -3800,6 +3996,9 @@ class FloorCompactor(CountGrids):
     def J(self):
         return objective(self.placed, self.unplaced, self.ctx)[0]
 
+    def loose_detail(self):
+        return loose_state(self.placed, self.unplaced, self.ctx)
+
     def J_tol(self, eps=0.05):
         """(J, the margin a move must gain): eps raw units of the continuous terms as a J difference - Js compresses
         them by its slope (SOFT_CAP / (SOFT_CAP + r))^2, so a height or thermal gain of eps keeps counting"""
@@ -3912,13 +4111,14 @@ class FloorCompactor(CountGrids):
     def _restore(self, p, st):
         p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap = st
 
-    def _move(self, k, score_fn, free=True, lower_only=False):
-        """re-place part k (already removed from the grids by the caller); True if moved"""
+    def _move(self, k, score_fn, free=True, lower_only=False, ois=None):
+        """re-place part k (already removed from the grids by the caller) in its orientations (ois: these); True if
+        moved"""
         p = self.placed[k]; t = p.template
         others = [q for j, q in enumerate(self.placed) if j != k]
         low = lower_only or t.info.get("long_thin") or t.info.get("plate")
         zmax = p.abc[2] if low else None
-        r = self._place(t, self._orients(t, p.orient_index, free), p.r, p.gap_req, others, score_fn, zmax)
+        r = self._place(t, ois or self._orients(t, p.orient_index, free), p.r, p.gap_req, others, score_fn, zmax)
         if r is None:
             return False
         (R, tr, d, obj, vlo, vhi, K), i, abc = r
@@ -3964,6 +4164,15 @@ class FloorCompactor(CountGrids):
             ois = ois + [i for i in idx if not in_lock(t, i)][:max(1, self.s.fine_k)]
             ois = ois + list(getattr(self, "extra", {}).get(id(t), []))
         return ois
+
+    def loose_orients(self, p):
+        """the orientations a 'loosen' move tries for copy p: its own and its part's loosened ones (LOOSEN; none for a
+        relaxed copy or a part that may not loosen)"""
+        t = p.template
+        if p.turn is not None or not (in_lock(t, p.orient_index) or is_loose(p)):
+            return []
+        li = self.pk.add_loose(t)
+        return [p.orient_index] + sorted((i for i in li if i != p.orient_index), key=lambda i: float(t.penalty[i])) if li else []
 
     def ruin_recreate(self, k):
         """take out the top part k plus 1-4 random neighbours, put them back floor first in random order.
@@ -4040,7 +4249,7 @@ class FloorCompactor(CountGrids):
         t0 = time.time()
         J0, H0, n0 = self.J(), self.height(), len(self.placed)
         rdl = t0 + budget if refill_budget else None
-        moves = dict(drop=0, shake=0, rr=0, refill=0)
+        moves = dict(drop=0, shake=0, rr=0, refill=0, loosen=0)
         tried = fails = 0
         if self.unplaced:
             moves["refill"] += self.refill(rdl)
@@ -4062,6 +4271,29 @@ class FloorCompactor(CountGrids):
             kind = "drop" if u < 0.25 else ("shake" if u < 0.45 else "rr")
             saved = {k: self._state(self.placed[k])}
             shaken = []
+            lo_ois = self.loose_orients(self.placed[k]) if self.s.loosen != "off" and self.rng.random() < LOOSE_MOVE else []
+            if len(lo_ois) > 1:                               # LOOSEN: the top copy in a loosened orientation
+                p_k = self.placed[k]
+                was = is_loose(p_k)
+                d0 = self.loose_detail() if not was else None
+                self.stamp(p_k, -1)
+                moved = self._move(k, self._score_drop(k), ois=lo_ois)
+                self.stamp(p_k, +1)
+                new = self.J(); tried += 1
+                if moved and new < cur - tol:
+                    moves["loosen"] += 1; fails = 0
+                    if is_loose(p_k) and not was:
+                        self.pk.loose_log.append(loose_entry("compaction", p_k, d0, self.loose_detail(), self.s))
+                    self.log(f"    compaction: loosen {p_k.name:27s} -> bottom {p_k.lo[2]:6.1f} mm, penalty "
+                             f"{float(p_k.template.penalty[p_k.orient_index]):.2f}   build height {H:.1f} -> {self.height():.1f} mm")
+                    if self.unplaced:
+                        moves["refill"] += self.refill(rdl)
+                    if self.on_move is not None:
+                        self.on_move(self.placed)
+                else:
+                    fails += 1
+                    self.stamp(p_k, -1); self._restore(p_k, saved[k]); self.stamp(p_k, +1)
+                continue
             if kind == "rr":
                 saved, ok = self.ruin_recreate(k)
                 new = self.J(); tried += 1
@@ -5255,7 +5487,8 @@ def report_rows(placed, unplaced, settings=None):
                          centre_mm=[round(float(x), 3) for x in (lo + hi) / 2], size_mm=[round(float(x), 3) for x in hi - lo],
                          layers=[int(math.floor(lo[2] / LAYER_MM + 1e-6)) + 1, max(int(math.ceil(hi[2] / LAYER_MM - 1e-6)), 1)],
                          gap_margin_mm=round(min(float(p.gap), 1e6) - float(p.gap_req or 0.0), 2),
-                         in_lock=lock, relaxed=bool(p.turn is not None or not lock),
+                         in_lock=lock, relaxed=bool((p.turn is not None or not lock) and not is_loose(p)),
+                         loosened=is_loose(p),
                          face_roles=copy_face_roles(t, p.R, settings)))
     for t, c in unplaced:
         rows.append(dict(part=f"{t.name}_{c}", source=Path(t.source).name, placed=False))
@@ -5418,9 +5651,50 @@ AUTO_BUDGET = dict(quick=dict(optimizer=(1.0, 20, 180), compaction=(0.3, 10, 60)
                    normal=dict(optimizer=(2.0, 60, 240), compaction=(0.5, 20, 90)))
 
 
-def auto_budget(stage, t, settings):
+# knapsack 6.1 (USER 2026-12-02: "the packing shouldn't take that long when space is not scarce; the algorithm should
+# work harder when a lot of parts are there to pack"): the automatic budgets scale with the job's effort - its size (the
+# copies to place, square root, against EFFORT_REF) times its need (EFFORT_FREE of the budgets in a volume that is not
+# scarce, all of them when it is): a few parts in a roomy box get a fraction of AUTO_BUDGET's bounds, a full box of
+# many parts up to EFFORT_SIZE[1] x. The optimizer's patience (stagnation, in evaluations) scales with them too.
+EFFORT_REF = 40.0                   # copies: a job of this size, scarce, gets AUTO_BUDGET's bounds as they were
+EFFORT_SIZE = (0.3, 2.5)            # bounds of the size factor sqrt(copies / EFFORT_REF)
+EFFORT_FREE = 0.25                  # the need factor of a volume that is not scarce (sc = 0); 1 when scarce
+EFFORT_SOLO = 0.2                   # effort below this: the optimizer runs its chains in the main process (no worker
+                                    # start-up: a spawned process costs seconds, a small job's decode milliseconds)
+STALL_PER_COPY = 6                  # time mode: the optimizer stops when this many evaluations per copy (x the need,
+STALL_EVALS = (96, 2400)            # within STALL_EVALS) and half of all so far brought no better coarse layout
+
+
+def job_effort(n, sc):
+    """(size, need, effort) of a job of n copies at scarcity sc: size = sqrt(n / EFFORT_REF) within EFFORT_SIZE, need =
+    EFFORT_FREE + (1 - EFFORT_FREE) x sc, effort = size x need (1: AUTO_BUDGET's bounds)"""
+    size = float(np.clip(math.sqrt(max(1.0, float(n)) / EFFORT_REF), *EFFORT_SIZE))
+    need = EFFORT_FREE + (1.0 - EFFORT_FREE) * float(np.clip(sc, 0.0, 1.0))
+    return size, need, size * need
+
+
+def stall_evals(n, need):
+    """time mode: the optimizer's patience in evaluations without a better coarse layout (STALL_PER_COPY per copy x
+    the need, within STALL_EVALS)"""
+    return int(np.clip(STALL_PER_COPY * max(1, int(n)) * float(need), *STALL_EVALS))
+
+
+def auto_budget(stage, t, settings, effort=1.0):
+    """a stage's automatic budget: f x t (t: the greedy placement's time) within AUTO_BUDGET's bounds x effort"""
     f, lo, hi = AUTO_BUDGET[settings.run_time][stage]
-    return float(np.clip(f * t, lo, hi))
+    e = float(effort)
+    return float(np.clip(f * t, lo * e, hi * e))
+
+
+def cs_budget(t, size=1.0):
+    """the cross-section pass's automatic budget: 0.5 t within 15-120 s x the job's size factor (the fused area per
+    layer matters in a roomy box too: no need factor)"""
+    return float(np.clip(0.5 * t, 15.0 * size, 120.0 * size))
+
+
+def run_target(settings, effort=1.0):
+    """s: the relaxed searches run only while the job stays below this (RUN_TARGET; more for a job of more effort)"""
+    return RUN_TARGET[settings.run_time] * max(1.0, float(effort))
 
 
 def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
@@ -5494,7 +5768,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
 
     def tail_s(t):
         """time mode: what the stages after the searches get (compaction, cross-section, level merge) + RUN_SLACK"""
-        tl = auto_budget("compaction", t, settings) + float(np.clip(0.5 * t, 15, 120)) + RUN_SLACK
+        tl = auto_budget("compaction", t, settings, E) + cs_budget(t, E_size) + RUN_SLACK
         if any(ctx.part(u)["grouped"] for u in work):
             tl += float(np.clip(0.5 * t, 3.0, 15.0))
         return tl
@@ -5504,7 +5778,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
         the stages that follow it), at least a quarter of b - a big job ends near RUN_TARGET instead of far past it"""
         if not timed:
             return b
-        return float(min(b, max(0.25 * b, t0 + RUN_TARGET[settings.run_time] - after - time.time())))
+        return float(min(b, max(0.25 * b, t0 + run_target(settings, E) - after - time.time())))
     # ---- small parts into a printed cage (they must not get lost in the powder)
     work, cage = list(templates), None
     if settings.cage_small:
@@ -5534,8 +5808,14 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
         progress(dict(stage="scarcity", index=0, total=1, part="compact pre-pack"))
     ts = time.time()
     ctx, scar = scarcity(work, settings, log, cancel)
+    n_copies = sum(int(t.qty) for t in work)
+    ctx.effort = job_effort(n_copies, 1.0 if settings.floor_mode == "always" else ctx.sc)
     pk.ctx = ctx
     pk.timing["scarcity"] = time.time() - ts
+    E_size, E_need, E = ctx.effort
+    if settings.optimizer_time <= 0 and not settings.optimizer_evals:
+        log(f"  effort {E:.2f} ({n_copies} copies: size {E_size:.2f}; scarcity: need {E_need:.2f}) - the automatic "
+            f"budgets scale with it")
     stages = []
 
     def map_solution(bs):
@@ -5589,7 +5869,8 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
             pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=0.0)
             if settings.optimize:                                 # the optimizer's budget (auto: about the greedy run)
                 pk.estimate_s = estimate_time(pk, work, settings, orders[:1], 1, optimizer_s=settings.optimizer_time
-                                              if settings.optimizer_time > 0 else auto_budget("optimizer", pk.estimate_s, settings))
+                                              if settings.optimizer_time > 0 else auto_budget("optimizer", pk.estimate_s, settings, E),
+                                              effort=ctx.effort)
             if progress:
                 progress(dict(stage="placing", index=0, total=len(orders[0]), done=0, total_all=len(orders[0]),
                               estimate_s=pk.estimate_s, part=""))
@@ -5627,7 +5908,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
         if settings.optimize and sum(len(o) for o in orders[:1]) > 1:
             tg = time.time()
             budget = scale * (settings.optimizer_time if settings.optimizer_time > 0
-                              else auto_budget("optimizer", t_pack if t_ref is None else t_ref, settings))
+                              else auto_budget("optimizer", t_pack if t_ref is None else t_ref, settings, E))
             if deadline is not None:                              # time mode: what the run-time target leaves
                 left_s = deadline - time.time()
                 budget = max(10.0, min(left_s, max(budget, left_s / share)))
@@ -5640,10 +5921,15 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                 import knapsack_optimizer as po
                 # evaluation mode: the budget scales the evaluations as well (a relaxed search: 0.4 x)
                 evals = max(1, int(round(scale * settings.optimizer_evals))) if settings.optimizer_evals else 0
+                # time mode: patience by the job's size and need; a small job in a roomy box runs its chains in this
+                # process (no worker start-up) unless the workers are set
+                solo = timed and E < EFFORT_SOLO and not settings.workers
                 placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
                                                         progress=progress, cancel=cancel, frames=fr, seed=seed,
                                                         evals=evals, t_full=t_full,
-                                                        init=init[4] if init is not None else None)
+                                                        init=init[4] if init is not None else None,
+                                                        workers=1 if solo else None,
+                                                        stall=stall_evals(n_copies, E_need) if timed else None)
             except Cancelled:
                 raise
             except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
@@ -5699,7 +5985,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
         # step's start is one full-resolution decode (the previous search's longest), a relaxed greedy run instead
         # takes up to ~2.5x the first one
         tail = tail_s(t_pack)
-        left = RUN_TARGET[settings.run_time] - (time.time() - t0) - tail
+        left = run_target(settings, E) - (time.time() - t0) - tail
         bs = (opt_res or {}).get("best_solution")
         if timed and left < ((bs.get("t_decode") or t_full0) if bs else 2.5 * t_pack) + 10:
             log(f"  {len(unplaced)} copies did not fit - no time left for a relaxed search (run time {settings.run_time})")
@@ -5723,7 +6009,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
         seed = settings.seed + 1000 * (step + 1)
         try:
             res_b = search(0.4, f" (relaxed {delta:g})", init=init, t_ref=t_pack if init is not None else None, seed=seed,
-                           deadline=t0 + RUN_TARGET[settings.run_time] - tail if timed else None,
+                           deadline=t0 + run_target(settings, E) - tail if timed else None,
                            share=len(RELAX_STEPS) - step)
         except OutOfTime:
             relax_now.clear()
@@ -5763,7 +6049,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
     if settings.compact and placed and (len(placed) > 1 or unplaced):
         tcm = time.time()
         budget = settings.compact_time if settings.compact_time and settings.compact_time > 0 else \
-            fit_target(auto_budget("compaction", t_pack, settings), tail_s(t_pack) - auto_budget("compaction", t_pack, settings))
+            fit_target(auto_budget("compaction", t_pack, settings, E), tail_s(t_pack) - auto_budget("compaction", t_pack, settings, E))
         log(f"  compaction (large neighbourhood search, budget {budget:.0f} s) ...")
         on_move = (lambda pl: fr.layout("compaction", pl, best_info(pl, fc.unplaced, ctx))) if fr else None
         fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel, seed=settings.seed, ctx=ctx, on_move=on_move)
@@ -5827,7 +6113,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
             # one compaction budget at most (each copy that finds no place searches every orientation), except with an
             # evaluation budget (reproducible)
             b_l = settings.compact_time if settings.compact_time and settings.compact_time > 0 else \
-                fit_target(auto_budget("compaction", t_pack, settings), float(np.clip(0.5 * t_pack, 15, 120)) + RUN_SLACK)
+                fit_target(auto_budget("compaction", t_pack, settings, E), cs_budget(t_pack, E_size) + RUN_SLACK)
             tl = time.time()
             fc.refill(None if settings.optimizer_evals else tl + b_l)
             pk.timing["leftover"] = time.time() - tl
@@ -5846,10 +6132,12 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
         t_cs = time.time()
         if settings.cross_section:
             budget = settings.cs_time if settings.cs_time and settings.cs_time > 0 else \
-                fit_target(float(np.clip(0.5 * t_pack, 15, 120)), RUN_SLACK)
+                fit_target(cs_budget(t_pack, E_size), RUN_SLACK)
             log(f"  cross-section optimizer (budget {budget:.0f} s, height limit {opt.Hlim:.1f} mm) ...")
             on_move = (lambda pl: fr.layout("cross-section", pl, best_info(pl, unplaced, ctx))) if fr else None
+            n_lz0 = len(pk.loose_log)                    # LOOSEN ledger: the moves of a run not kept are dropped
             res = opt.run(budget, on_move=on_move)
+            n_lz1 = len(pk.loose_log)
             J_after = objective(placed, unplaced, ctx)[0]
             # the same pass without J per move (v6's), from the same start, ending at the lowest J along its path: J
             # per move refuses a move that pays off only with the next ones; the lower J of the two is kept. With an
@@ -5870,12 +6158,15 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                     f" - {'the latter' if J2 < J_after - 1e-9 else 'the former'} kept")
                 if J2 < J_after - 1e-9:
                     opt, res, J_after = opt2, res2, J2
+                    del pk.loose_log[n_lz0:n_lz1]
                 else:
                     _restore_states(placed, st_m)
+                    del pk.loose_log[n_lz1:]
             res = dict(res, runs_stopped_by=stops, stopped_by="time" if "time" in stops else res.get("stopped_by"))
             cs.update(res, before=[round(float(x) / 100, 3) for x in A0[:opt.nz]], metrics_before=cs_metrics(A0, top0))
             if J_after > J_before + 1e-6:                     # jumps better but the whole layout worse: keep the old one
                 _restore_states(placed, saved)
+                del pk.loose_log[n_lz0:]
                 opt.A, opt.tops = A0, np.array([float(p.hi[2]) for p in placed])
                 cs.update(reverted=True, score_after=res["score_before"])
                 log(f"  cross-section: J {J_before:.2f} -> {J_after:.2f} would rise - moves undone")
@@ -5940,7 +6231,8 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                           metrics_after=cs_metrics(A, max((float(p.hi[2]) for p in placed), default=0.0)))
     # summary relaxed_orientation: the parts with copies in a relaxed orientation (not in_lock) in the final layout -
     # a relaxed search, a leftover refill; not every part a kept relaxed search looked at
-    relaxed = {p.template.name for p in placed if p.template.source != CAGE_SRC and not in_lock(p.template, p.orient_index)}
+    relaxed = {p.template.name for p in placed if p.template.source != CAGE_SRC and not in_lock(p.template, p.orient_index)
+               and not is_loose(p)}
     for p in placed:            # the cage in a turn outside its lock (a fallback, Packer._cage_turns): the contents that
         if p.template.source == CAGE_SRC and not in_lock(p.template, p.orient_index):   # left their own locks
             relaxed.update(cage_turn_cost(p.template, p.R, settings)[1])
@@ -5953,7 +6245,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
     turns = {p.name: None if p.turn is None else dict(
         stage=p.turn["stage"], locked_tried=p.turn["locked_tried"], locked_n=p.turn["locked_n"],
         unmoved=bool(same_lo(p.name, p.turn["lo"]) and all(same_lo(n, lo) for n, lo in p.turn["before"])))
-        for p in placed if p.template.source != CAGE_SRC and not in_lock(p.template, p.orient_index)}
+        for p in placed if p.template.source != CAGE_SRC and not in_lock(p.template, p.orient_index) and not is_loose(p)}
     J_final, J_terms, J_det = objective(placed, unplaced, ctx, detail=True)
     J_tiers = dict(J0=round(J_det["U"], 3), J1=round(J_det["J1"], 3), Js=round(J_det["Js"], 3), r=round(J_det["r"], 3),
                    soft_cap=SOFT_CAP, slope=round(J_det["slope"], 6),
@@ -6009,6 +6301,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                    used_height_mm=float(hi[2]) if placed else 0.0,
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
                    compaction=comp_res, merge=merge, relaxed_orientation=relaxed,
+                   loosened=loosened_summary(placed, ctx, pk, density.get("used"), templates),
                    relaxed_search=dict(locked_unplaced=locked_unplaced, steps=relax_steps, turns=turns)
                    if relax_steps or relaxed else None,
                    learned=dict(version=settings.learned_weights.get("version"), orient=settings.learned_weights.get("orient"),

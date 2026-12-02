@@ -350,6 +350,7 @@ code in step.
 | `ry_deg` | float | deg | ... |
 | `rz_deg` | float | deg | ... |
 | `R` | str | JSON 3x3 | rotation (schema &gt;= 3: of the copy; schema 2: of its candidate) |
+| `loose` | bool |  | the packer loosened the copy's orientation for the build (knapsack 6.1, LOOSEN) |
 
 ### labels
 

@@ -408,6 +408,12 @@ def faces_lost(part):
                for c in part.get("candidates") or [] if isinstance(c, dict) and isinstance(c.get("terms"), dict))
 
 
+def _is_loose(p):
+    """a copy the packer loosened for the build (knapsack_core.is_loose: one of its part's loose_idx, not relaxed)"""
+    import knapsack_core as pc
+    return pc.is_loose(p)
+
+
 def job_record(summary, placed, templates, settings, store, name=""):
     """the learning record of one packing job (see the module doc); part meshes go to the store. Weights, penalties
     and build terms are the rule book's: the learned multipliers of the job (in settings, and summary['learned'] for
@@ -465,7 +471,8 @@ def job_record(summary, placed, templates, settings, store, name=""):
             candidates=cands,
             copies=[dict(copy=int(p.copy), i=int(p.orient_index), lo=np.round(p.lo, 2).tolist(),
                          hi=np.round(p.hi, 2).tolist(), R=np.round(np.asarray(p.R, float), 6).tolist(),
-                         t=np.round(np.asarray(p.t, float), 3).tolist()) for p in ps]))
+                         t=np.round(np.asarray(p.t, float), 3).tolist(),
+                         **(dict(loose=True) if _is_loose(p) else {})) for p in ps]))
     lb = (summary.get("learned") or {}).get("build") or {}
     ob = summary.get("objective") or {}
     if ob.get("terms_raw") and ob.get("tiers"):
@@ -1710,6 +1717,7 @@ TABLE_DOC = {
         ("rx_deg", "float", "deg", "rotation as xyz Euler angles (as in the report CSV)"),
         ("ry_deg", "float", "deg", "..."), ("rz_deg", "float", "deg", "..."),
         ("R", "str", "JSON 3x3", "rotation (schema >= 3: of the copy; schema 2: of its candidate)"),
+        ("loose", "bool", "", "the packer loosened the copy's orientation for the build (knapsack 6.1, LOOSEN)"),
     ],
     "labels": [
         ("label_id", "str", "", "label id"),
@@ -2005,7 +2013,7 @@ class Dataset:
                                      i=_i(c.get("i")), pen=_f(ca.get("pen")), lo_x=_f(lo[0]), lo_y=_f(lo[1]),
                                      lo_z=_f(lo[2]), hi_x=_f(hi[0]), hi_y=_f(hi[1]), hi_z=_f(hi[2]), tx=_f(t[0]),
                                      ty=_f(t[1]), tz=_f(t[2]), rx_deg=e[0], ry_deg=e[1], rz_deg=e[2],
-                                     R=json.dumps(R) if R is not None else None))
+                                     R=json.dumps(R) if R is not None else None, loose=bool(c.get("loose"))))
         return rows
 
     def _labels(self):

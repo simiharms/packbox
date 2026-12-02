@@ -52,7 +52,9 @@ def main(argv=None):
     ap.add_argument("--attempts", type=int, help="chains of the global optimizer (with --optimizer off: part orders to try)")
     ap.add_argument("--optimizer", choices=("on", "off"), help="global optimizer: parallel tempering over order and orientations (default on)")
     ap.add_argument("--optimizer-time", type=float, help="time budget of the global optimizer in s (default 0 = automatic)")
-    ap.add_argument("--run-time", choices=["normal", "quick"], help="automatic time budgets: normal (default, up to ~5 min) or quick")
+    ap.add_argument("--run-time", choices=["normal", "quick"], help="automatic time budgets: normal (default; scaled to the number of copies and how full the box is) or quick")
+    ap.add_argument("--loosen", choices=("auto", "more", "off"), help="orientations loosened for the build where the whole build "
+                    "gains more than the price the objective charges (default auto; off: every copy keeps its lock)")
     ap.add_argument("--optimizer-evals", type=int, help="stop the global optimizer after this many evaluations instead of the "
                                                          "time budget: the same seed gives the same layout on any machine and "
                                                          "load (default 0 = off; the time budget is then only a safety cap)")
@@ -102,7 +104,7 @@ def main(argv=None):
                floor_weight=a.floor_weight, compact_time=a.compact_time, wall_top=a.wall_top, material=a.material,
                print_profile=a.profile, big_part_mm=a.big_part,
                thin_wall_mm=a.thin_wall, optimizer_time=a.optimizer_time, optimizer_evals=a.optimizer_evals, seed=a.seed,
-               run_time=a.run_time,
+               run_time=a.run_time, loosen=a.loosen,
                wall_xy=a.wall_xy if a.wall_xy is not None else a.wall, wall_z=a.wall_z if a.wall_z is not None else a.wall)
     cfg.update({k: v for k, v in cli.items() if v is not None})
     if a.emphasis:

@@ -1219,6 +1219,7 @@ def page_cover(doc, job, views):
         ("Quality", _f(q, 2) + ("  (orientation locked to the rule-book best)" if q is not None and q >= 0.5 else "")),
         ("Relaxed orientation", ("on" if relax else "off") + (f": {_short_list(rel, 3)}" if rel else (
             ", searched, no copy fitted in a relaxed orientation" if searched else ", none needed") if relax else "")),
+        ("Loosened for the build", _loosen_text(job.s)),
         ("Grouping (default)", str(job.cfg.get("grouping", "scattered"))),
         ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + (f"  (scarcity {_f(sc.get('s'), 2)})" if sc.get("s") is not None else "")),
         ("Gaps", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
@@ -2869,6 +2870,29 @@ def _bounds(q):
     return np.asarray(lo, float), np.asarray(hi, float)
 
 
+LOOSEN_LABEL = {"off": "off", "auto": "when the build gains clearly", "more": "more freely"}
+
+
+def _loosen_text(s):
+    """the build overview's line on loosened orientations (summary loosened, knapsack 6.1)"""
+    lz = s.get("loosened") if isinstance(s.get("loosened"), dict) else None
+    if not lz:
+        return "-"
+    mode = str(lz.get("mode", "off"))
+    cps = [c for c in lz.get("copies") or [] if isinstance(c, dict)]
+    if mode == "off" or not cps:
+        return LOOSEN_LABEL.get(mode, mode) + ("" if mode == "off" else ", no copy")
+    g = lz.get("gain") if isinstance(lz.get("gain"), dict) else {}
+    bought = []
+    if (g.get("height_mm") or 0) > 0.05:
+        bought.append(f"build {g['height_mm']:.1f} mm lower")
+    if (g.get("jumps_raw") or 0) > 1e-4:
+        bought.append("smoother fused area per layer")
+    return (f"{LOOSEN_LABEL.get(mode, mode)}: {len(cps)} cop{'y' if len(cps) == 1 else 'ies'}"
+            + (f" ({', '.join(bought)})" if bought else "")
+            + (f"; risks: {_short_list(lz.get('risks') or [], 3)}" if lz.get("risks") else ""))
+
+
 def _copy_info(job, terms):
     """per placed copy (not the cage): the numbers every part section shows, by id(placement)"""
     nest = {}
@@ -2881,6 +2905,8 @@ def _copy_info(job, terms):
     except Exception:
         lock_of = lambda q: True
     cage_gap = max(_num(job.cfg.get("cage_gap", 3.0)) or 3.0, 3.0)
+    lz = job.s.get("loosened") if isinstance(job.s.get("loosened"), dict) else {}
+    loosened = {str(c.get("copy")): c for c in lz.get("copies") or [] if isinstance(c, dict)}
     # a layout edited by hand: the copies the user turned out of their lock (knapsack_audit.hand_turned, as the audit's
     # ORI-lock row reads summary.manual_edits)
     try:
@@ -2903,7 +2929,8 @@ def _copy_info(job, terms):
         req = cage_gap if in_cage else max(_num(getattr(q, "gap_req", None)) or job.gap_required(), 3.0)
         gap = _num(getattr(q, "gap", None))
         name = f"{t.name}_{q.copy}"
-        relaxed = bool(getattr(q, "turn", None) is not None or not lock)
+        loose = loosened.get(name)                                         # LOOSEN: summary loosened
+        relaxed = bool(getattr(q, "turn", None) is not None or not lock) and loose is None
         hand = bool(not lock and by_hand is not None and by_hand(name))
         try:
             pens = (float(t.penalty[int(q.orient_index)]), float(t.pen_lock))
@@ -2912,7 +2939,7 @@ def _copy_info(job, terms):
         out[id(q)] = dict(name=name, n=int(q.copy), lo=lo, hi=hi, c=(lo + hi) / 2, R=R, pens=pens,
                           layers=(int(math.floor(lo[2] / LAYER_MM + 1e-6)) + 1, max(int(math.ceil(hi[2] / LAYER_MM - 1e-6)), 1)),
                           euler=_euler(R), axes=_axes_text(t, R), gap=gap, req=req,
-                          relaxed=relaxed, hand=hand, lock=lock, in_cage=in_cage,
+                          relaxed=relaxed, hand=hand, lock=lock, in_cage=in_cage, loose=loose,
                           nest=nest.get(name), terms=terms.get(id(q), (None, [], True)))
     return out
 
@@ -3173,6 +3200,13 @@ def _part_warnings(job, t, cps, ci, unpl):
                         f"{pen}: the user's choice, not the engine's; it counts as a relaxed copy, an L1 unit of J." if d["hand"]
                         else "Relaxed orientation: the copy fitted in no orientation within the quality tolerance of the "
                         f"rule-book best at its turn, so it takes a worse one{pen} (an L1 unit of J)."))
+        if d.get("loose") and ("ORI-lock", d["n"]) not in said:
+            lz = d["loose"]
+            risk = sorted({tm.get("risk") for tm in lz.get("terms") or [] if tm.get("risk")})
+            out.append(("WARN", [d["n"]], "ORI-lock", f"Loosened for the build: {lz.get('excess', 0):.2f} above the "
+                        f"orientation lock (penalty {lz.get('penalty', 0):.2f}), taken because the whole build gained more "
+                        f"than the price the objective charges for it ({lz.get('price', 0):.2f})."
+                        + (f" Watch for {', '.join(risk)}." if risk else "")))
         if d["gap"] is not None and np.isfinite(d["gap"]) and d["gap"] < 1e5:
             m = d["gap"] - d["req"]
             if m < -0.01:
@@ -3378,12 +3412,14 @@ def _section_position(doc, job, e, views):
         rows.append(dict(c=f"#{d['n']}", e="{:.1f}, {:.1f}, {:.1f}".format(*d["euler"]), a=d["axes"],
                          g={"text": f"{g} / {d['req']:g}", "color": WARN if low else INK},
                          o={"text": "turned by hand" if d["hand"] else "relaxed", "color": WARN} if d["relaxed"] else
+                         {"text": "loosened", "color": WARN} if d.get("loose") else
                          {"text": "locked" if mode == "auto" else ORIENT_SHORT.get(mode, mode), "color": MUTED},
                          n=", ".join(nest) or {"text": "-", "color": MUTED}))
     leg = ("Rotation: Euler angles x, y, z of the copy against the CAD file (the matrix R of the STEP / 3MF). "
            "Part axes: the long / mid / thin edge of the part's oriented box and the build axis it lies along. "
            + ("Locked: within the quality tolerance of the rule-book best orientation; relaxed: a worse one, "
-              "because no locked orientation fitted at the copy's turn; turned by hand: out of the lock in the "
+              "because no locked orientation fitted at the copy's turn; loosened: a slightly worse one the packer "
+              "chose because the whole build gained more than its price; turned by hand: out of the lock in the "
               "layout editor. " if mode == "auto" else
               f"{ORIENT_SHORT.get(mode, mode).capitalize()}: the part's own orientation mode "
               f"'{rb.ORIENT_RULES.get(mode.split('+')[0], mode)}'" + (" with the orientation turned by hand in the part popup"

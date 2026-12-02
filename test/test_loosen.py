@@ -1,0 +1,170 @@
+"""knapsack 6.1, USER 2026-12-02: the run time scales with the job (effort: copies x scarcity), and orientations may be
+loosened for the build (LOOSEN): a part's next-best orientations and small tilts, above its lock by at most a band,
+charged in J at a price so that a move keeps one only when the whole build gains more. Your own requirements never
+loosen; a relaxed copy (fit first) stays relaxed.
+
+    python -m unittest discover -s test -p "test_loosen.py"        (about a minute)
+"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import knapsack_core as pc  # noqa: E402
+import knapsack_rules as pr  # noqa: E402
+
+R_ = REPO / "test" / "rules"
+
+
+def settings(**kw):
+    d = dict(learn_log=False, use_learned="off", seed=0, workers=1, attempts=1, orient_level="fast")
+    d.update(kw)
+    return pc.Settings.from_dict(d)
+
+
+class EffortTest(unittest.TestCase):
+    def test_effort_scales_with_copies_and_scarcity(self):
+        small_free, small_full = pc.job_effort(12, 0.0), pc.job_effort(12, 1.0)
+        big_full = pc.job_effort(150, 1.0)
+        self.assertLess(small_free[2], small_full[2])
+        self.assertLess(small_full[2], big_full[2])
+        self.assertAlmostEqual(pc.job_effort(pc.EFFORT_REF, 1.0)[2], 1.0)
+        self.assertLessEqual(pc.job_effort(10_000, 1.0)[0], pc.EFFORT_SIZE[1])
+        s = settings()
+        # a roomy small job gets a fraction of the optimizer's bounds, a full big job more than them
+        lo, hi = pc.AUTO_BUDGET["normal"]["optimizer"][1:]
+        self.assertLess(pc.auto_budget("optimizer", 0.1, s, small_free[2]), lo)
+        self.assertGreater(pc.auto_budget("optimizer", 1e4, s, big_full[2]), hi)
+        self.assertEqual(pc.auto_budget("optimizer", 1.0, s), lo)            # effort 1: as before
+        self.assertGreater(pc.run_target(s, big_full[2]), pc.RUN_TARGET["normal"])
+        self.assertEqual(pc.run_target(s, small_free[2]), pc.RUN_TARGET["normal"])
+        # the optimizer's patience grows with the job, within its bounds
+        self.assertLess(pc.stall_evals(12, small_free[1]), pc.stall_evals(150, big_full[1]))
+        self.assertGreaterEqual(pc.stall_evals(1, 0.35), pc.STALL_EVALS[0])
+        self.assertLessEqual(pc.stall_evals(10_000, 1.0), pc.STALL_EVALS[1])
+
+
+class LoosenTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = settings(box=(220.0, 180.0, 160.0))
+        cls.pk = pc.Packer(cls.s, log=None)
+        cls.t = pc.load_file(R_ / "tube_60x40.step", 2)[0]
+        cls.pk.prepare(cls.t)
+
+    def test_band_and_eligibility(self):
+        t, s = self.t, self.s
+        self.assertGreater(pc.loose_band(t, s), 0.0)
+        self.assertEqual(pc.loose_band(t, settings(loosen="off")), 0.0)
+        self.assertGreater(pc.loose_band(t, settings(loosen="more")), pc.loose_band(t, s))
+        self.assertGreater(pc.loose_price(s), pc.loose_price(settings(loosen="more")))
+        self.assertEqual(pc.loose_price(settings(loosen="off")), 0.0)
+        for rules in (dict(orientation="fixed"), dict(orientation="upright"), dict(critical=True), dict(grouping="grouped")):
+            u = pc.load_file(R_ / "bracket_holes.step", 2, rules=rules)[0]
+            self.pk.prepare(u)
+            self.assertEqual(pc.loose_band(u, s), 0.0, rules)
+            self.assertEqual(self.pk.add_loose(u), set(), rules)
+
+    def test_loosened_orientations(self):
+        t, s = self.t, self.s
+        n0 = len(t.orients)
+        li = self.pk.add_loose(t)
+        self.assertTrue(li, "a tube has next-best orientations and tilts within the band")
+        self.assertTrue(any(not pc.in_lock(t, i) for i in li), "and some of them above its lock")
+        self.assertLessEqual(len(li), pc.LOOSE_N)
+        self.assertEqual(min(li), n0)                                        # appended: earlier indices keep theirs
+        band = pc.loose_band(t, s)
+        l1 = lambda tm: sum(float((tm or {}).get(k, 0.0)) for k in pr.L1_TERMS)
+        l1_best = min(l1(t.terms[i]) for i in range(n0) if pc.in_lock(t, i))
+        prio = pr.part_weights(t, s)
+        for i in li:
+            self.assertLessEqual(float(t.penalty[i]), t.pen_lock + band + 1e-9)
+            self.assertLessEqual(l1(t.terms[i]), l1_best + 1e-6)
+            self.assertTrue(np.allclose(np.asarray(t.orients[i]) @ np.asarray(t.orients[i]).T, np.eye(3), atol=1e-6))
+            self.assertAlmostEqual(pr.hp_penalty(t, t.orients[i], prio, with_xsec=True)[0], float(t.penalty[i]), places=6)
+        self.assertIs(self.pk.add_loose(t), li)                              # once per part
+
+    def test_price_in_J(self):
+        """a loosened copy pays a soft price in Js (no requirement unit), growing with its excess; the same orientation
+        on a relaxed copy (it fitted in no locked one: L0) stays a requirement unit of J1"""
+        t, s = self.t, self.s
+        li = sorted((i for i in self.pk.add_loose(t) if not pc.in_lock(t, i)), key=lambda i: float(t.penalty[i]))
+        ctx = pc.JobContext.default(s)
+
+        def lay(i, turn=None):
+            R = np.asarray(t.orients[i], float)
+            lo, hi = pc.orient_ext(t, i)
+            tr = np.array([60.0, 60.0, 20.0]) - lo
+            p = pc.Placement(t, 1, R, tr, 99.0, None, i, lo + tr, hi + tr, 5.0)
+            p.turn = turn
+            return [p]
+        i_lock = int(np.argmin(t.penalty[:t.n_free]))
+        J0, _, d0 = pc.objective(lay(i_lock), [], ctx, detail=True)
+        Ja, _, da = pc.objective(lay(li[0]), [], ctx, detail=True)
+        Jb, _, db = pc.objective(lay(li[-1]), [], ctx, detail=True)
+        self.assertEqual(da["J1"], d0["J1"])                                 # soft: no L1 unit
+        self.assertTrue(pc.is_loose(lay(li[0])[0]))
+        q = max(ctx.part(t)["q"], pc.LOOSE_QMIN)
+        ex = float(t.penalty[li[0]]) - t.pen_lock
+        extra = da["raw"]["quality"] - d0["raw"]["quality"]
+        self.assertAlmostEqual(extra, q * (float(t.penalty[li[0]]) - float(t.penalty[i_lock])) + pc.loose_price(s) * q * ex, places=3)
+        if float(t.penalty[li[-1]]) > float(t.penalty[li[0]]) + 1e-6:
+            self.assertGreater(db["raw"]["quality"], da["raw"]["quality"])
+        relaxed = lay(li[0], turn=dict(stage="test", locked_tried=1, locked_n=1, lo=np.zeros(3), before=[]))
+        self.assertFalse(pc.is_loose(relaxed[0]))
+        self.assertGreaterEqual(pc.objective(relaxed, [], ctx, detail=True)[2]["J1"], pc.L1_UNIT["relaxed"])
+        terms = pc.loose_terms(t, li[0], s)
+        self.assertTrue(all(d > 0 and k in pr.ORIENT_TERMS for k, _, d, _ in terms))
+
+
+class LoosenJobTest(unittest.TestCase):
+    """a scarce job packed with loosening: every loosened copy within its band, listed with its price and risks, the
+    audit without a FAIL; with loosening off no copy is loosened"""
+
+    @classmethod
+    def setUpClass(cls):
+        import knapsack_audit as pa
+        cls.res = {}
+        for mode in ("off", "auto"):
+            tpl = (pc.load_file(R_ / "bracket_holes.step", 8) + pc.load_file(R_ / "tube_60x40.step", 6)
+                   + pc.load_file(R_ / "block_60.step", 2) + pc.load_file(R_ / "rod_150.step", 3))
+            s = settings(box=(220.0, 180.0, 160.0), optimizer_evals=30, run_time="quick", loosen=mode, orient_level="normal")
+            with tempfile.TemporaryDirectory() as d:
+                summ, placed, unplaced = pc.pack(tpl, s, str(Path(d) / "k"), "tessellated", False, log=lambda m: None, formats=())
+            rows = pa.audit(summ, placed, unplaced, tpl, s)
+            cls.res[mode] = (summ, placed, unplaced, rows, s)
+
+    def test_off(self):
+        summ, placed, _, _, _ = self.res["off"]
+        self.assertEqual(summ["loosened"]["mode"], "off")
+        self.assertFalse(any(pc.is_loose(p) for p in placed))
+        self.assertEqual(summ["loosened"]["copies"], [])
+
+    def test_auto(self):
+        summ, placed, unplaced, rows, s = self.res["auto"]
+        lz = summ["loosened"]
+        self.assertEqual(lz["mode"], "auto")
+        names = {c["copy"] for c in lz["copies"]}
+        self.assertEqual(names, {p.name for p in placed if pc.is_loose(p)})
+        for c in lz["copies"]:
+            self.assertGreater(c["excess"], 0.0)
+            self.assertLessEqual(c["excess"], lz["band"][c["part"]] + 1e-3)
+            self.assertGreater(c["price"], 0.0)
+        self.assertFalse(names & set(summ.get("relaxed_orientation") or []))
+        bad = [(r["rule"], r["part"], r["note"][:120]) for r in rows if r["status"] in ("FAIL", "ERROR")]
+        self.assertEqual(bad, [])
+        per = {r["part"]: r for r in summ.get("parts") or [] if r.get("placed")}
+        for n in names:
+            self.assertTrue(per[n]["loosened"] and not per[n]["relaxed"], n)
+        # J never pays for a loosening that bought nothing: every recorded move lowered J
+        for m in lz["moves"]:
+            if "J" in m:
+                self.assertLess(m["J"][1], m["J"][0] + 1e-9, m)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -159,6 +159,8 @@
         <p class="hint small" id="runtime-hint"></p>
         <label class="check top" title="copies that fit in no orientation the quality filter allows: search again with a larger orientation tolerance (first for those parts, then for all); the better layout by J is kept">
           <input id="relax" type="checkbox"> <span>Relax orientation only when a part does not fit <span class="muted">(fit before orientation, L0)</span></span></label>
+        <label title="after the searches a part may leave its orientation lock by a little - one of its next-best orientations or a 5-10° tilt - where the whole build gains more than the price the objective charges for it: a lower build when the volume is scarce, a much smoother fused area per layer. Your own requirements (fixed / upright orientation, faces, load axis, critical holes, grouped and critical parts) never loosen; the report names what each loosened copy risks (stair-stepping, rough surfaces, ...)">Loosen orientations for the build
+          <select id="loosen"><option value="auto">when the build gains clearly</option><option value="more">more freely</option><option value="off">off</option></select></label>
         <label>Orientation search
           <select id="orient"><option value="fast">fast (24 orientations)</option><option value="normal">normal (~100)</option><option value="thorough">thorough (~200)</option></select></label>
         <label>Search
@@ -217,6 +219,7 @@
           <div id="stats"></div>
           <div id="unplaced" class="warn hidden"></div>
           <p id="relaxed-note" class="hint small hidden"></p>
+<p id="loosened-note" class="hint small hidden"></p>
         </section>
 
         <!-- review the run before exporting: the layout editor (web/editor.js, knapsack_edit) moves parts by hand, the

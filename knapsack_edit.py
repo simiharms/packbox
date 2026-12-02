@@ -410,6 +410,7 @@ class EditLayout:
         lock = float(t.pen_lock) if t.pen_lock is not None and math.isfinite(t.pen_lock) else None
         return dict(pen=round(now["penalty"], 4), pen_packed=round(packed["penalty"], 4),
                     in_lock=bool(pc.in_lock(t, OI[j])), lock=lock,
+                    loosened=bool(OI[j] in (getattr(t, "loose_idx", None) or ())),
                     allowed=bool(pc.allowed_orientation(R[j], t.rules or {})),
                     R=np.round(R[j], 6).tolist(), R_packed=np.round(e["R"], 6).tolist(),
                     explain_now=top(now), explain_packed=top(packed))
@@ -1141,7 +1142,7 @@ class EditLayout:
             if mv:
                 stages = stages + [dict(stage="edited by hand", J=round(J, 3))]
             relaxed = sorted({p.template.name for p in view if p.template.source != pc.CAGE_SRC
-                              and not pc.in_lock(p.template, p.orient_index)})
+                              and not pc.in_lock(p.template, p.orient_index) and not pc.is_loose(p)})
             templates_user = [t for t in self.templates if t.source != pc.CAGE_SRC]
             advice = pc.process_advice(templates_user, placed, s, density.get("used"))
             rows = pc.report_rows(placed, unplaced, s)
@@ -1462,6 +1463,8 @@ def training_layout(store, job_id):
                 i = len(t.orients) - 1
             elo, ehi = pc.orient_ext(t, i)
             g = pc.part_gap(t, s)
+            if c.get("loose") and not pc.in_lock(t, i):   # LOOSEN: a copy the packer loosened for the build
+                t.loose_idx = set(getattr(t, "loose_idx", None) or ()) | {i}
             placed.append(pc.Placement(t, int(c["copy"]), R, tr, float("inf"), None, i, elo + tr, ehi + tr, g))
             done.add(int(c["copy"]))
         for cp in range(1, t.qty + 1):

@@ -1,4 +1,4 @@
-# Rule book of knapsack 6.1
+# Rule book of knapsack 6.2
 
 This file is generated from `knapsack_rules.py` by `docs/gen_rules_md.py`; edit the code, not this file.
 
@@ -262,7 +262,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Rule:* The fused area per layer changes gradually, has no peaks, and the build starts and ends with small areas. HP gives no numbers; knapsack defaults (adjustable): <= 40 % change within 1 mm (50 % in Fast), <= 25 % within 5 mm, no layer above 1.5x the reference area, first and last 3 mm below 1x.  
 *knapsack:* Thermal term while placing (peaks, start, interior jumps), the build score J and the cross-section optimizer; the reference area is the parts' volume over the compact build height. Bounded by the hierarchy: while placing the thermal term saturates below 2.5 points, under a grouped copy's level step; in J it is a soft term (Js, all soft terms below 150), so it never outweighs fitting a part or a requirement unit (L1). The limits, the report and the cross-section pass use the raw jump cost.  
 *Terms:* jumps  
-*Conflicts:* K24, K25
+*Conflicts:* K24, K25, K33
 
 **P-NOARRAY — Not in clear array patterns; shuffle XY** (L2)  
 *Sources:* HP56 p15 Fig 12; HP56 p17 (shuffle, printhead load); HP56 p9 (rotation about Z); RM ch. 5 (dense parts: at an angle, not in obvious array patterns)  
@@ -276,7 +276,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Rule:* Minimise the build height when the build volume is scarce; with free volume, part quality may use a bit more height.  
 *knapsack:* Scarcity from a quick compact pre-pack scales the floor weight and the cross-section optimizer's height allowance.  
 *Terms:* floor  
-*Conflicts:* K7
+*Conflicts:* K7, K33
 
 ### Process advice
 
@@ -474,6 +474,11 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 *HP56:* HP56 covers PA12 materials only; for them big thin parts lie flat (p14).  
 *Other HP / partner documents:* FAM-TPU (Forward AM, TPU01): large horizontal cross-sections should always be avoided - porous and weak (excerpt).  
 *knapsack:* TPU: the horizontal-area term (O-MATSURF) counts; no TPU-specific gap or density.
+
+**K33 — Orientation lock vs. the whole build**  
+*HP56:* HP56 p11-18: the orientation rules of each part; p6 / p10: an even fused area per layer; p15 / p19: short buckets (minimise Z) when the volume is scarce. HP17: dense packing and elephant skin.  
+*Other HP / partner documents:* USER 2026-12-02: check how bad a small change in orientation is; loosen the rules where the whole build gains enough - a lower build, a much smoother cross-section - accepting risks such as elephant skin.  
+*knapsack:* LOOSEN (setting loosen, default auto): after the searches a part the rule book orients may leave its lock by a band (0.15 + 0.25 x (1 - quality); 'more': twice that) for one of its next-best orientations or a 2-10 deg tilt, each rated by the rule book (a tilt within the lock is free). J charges the excess at a price (25 x quality; 'more': 10): the compaction and the cross-section pass keep such a move only when the build gains more. Your requirements (orientation fixed / upright, face roles, load axis, critical holes, grouping, critical parts), relaxed copies and the gaps never loosen; the report names each loosened copy's print risks, and elephant skin / thermal bleed when the build ends up denser than HP's 8-12 %.
 
 ## Terms the guides do not define, and how knapsack quantifies them
 

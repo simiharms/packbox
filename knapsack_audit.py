@@ -484,6 +484,10 @@ class _Audit:
         self.H_used = max((g["hi"][2] for g in self.geo), default=0.0)
         rel = self.summ.get("relaxed_orientation")
         self.relaxed = set(rel) if isinstance(rel, (list, tuple, set)) else set()
+        # LOOSEN (knapsack 6.1): the copies the engine loosened for the build, and the band of each part
+        lz = self.summ.get("loosened") if isinstance(self.summ.get("loosened"), dict) else {}
+        self.loosened = {str(c.get("copy")): c for c in lz.get("copies") or [] if isinstance(c, dict)}
+        self.loose_band = {str(k): float(v) for k, v in (lz.get("band") or {}).items()}
         stg = (self.summ.get("objective") or {}).get("stages") if isinstance(self.summ.get("objective"), dict) else None
         self.stages = [str(x.get("stage", "")) for x in stg if isinstance(x, dict)] if isinstance(stg, list) else []
         me = self.summ.get("manual_edits")
@@ -1012,6 +1016,17 @@ class _Audit:
                             f"top terms: {self._top(terms, prio)}") if t.name in self.relaxed else \
                            ("FAIL", "engine bookkeeping: a copy in a leftover orientation, but the part is not listed in "
                             "relaxed_orientation")
+            elif st == "FAIL" and all(self.geo[k]["name"] in self.loosened for k in ks):
+                # LOOSEN: the engine left the lock for the build (summary loosened); its band bounds the regret
+                band = self.loose_band.get(t.name, 0.0)
+                lk = [self.loosened[self.geo[k]["name"]] for k in ks]
+                if regret <= tol + band + 0.03:
+                    st, note = "WARN", (f"loosened for the build (summary loosened, setting '{getattr(s, 'loosen', '?')}'): "
+                                        f"up to {band:.2f} above the lock, charged in J; risks: "
+                                        + (", ".join(sorted({tm.get('risk') for c in lk for tm in c.get('terms') or [] if tm.get('risk')}))
+                                           or "none named") + f"; top terms: {self._top(terms, prio)}")
+                else:
+                    note = f"loosened beyond its band {band:.2f} (engine bookkeeping); top terms: {self._top(terms, prio)}"
             elif st == "FAIL" and t.name in self.relaxed and regret <= max(tol, RELAX_TOL[1]) + 0.03:
                 # L0 before O-*: copies that fit in no locked orientation may take a relaxed one (relax_orientation)
                 st, note = "WARN", (f"relaxed orientation (summary relaxed_orientation): the copies did not fit in the "
@@ -1498,8 +1513,27 @@ class _Audit:
                         hk = {k for _, _, k in hand}
                         above = [a for a, k in zip(above, above_k) if k not in hk]
                         above_k = [k for k in above_k if k not in hk]
+                    # LOOSEN: copies the engine loosened for the build (summary loosened), within the part's band
+                    lz = [(nm, d, k) for (nm, d), k in zip(above, above_k) if nm in self.loosened]
+                    if lz:
+                        band = self.loose_band.get(t.name, 0.0)
+                        over = [(nm, d) for nm, d, _ in lz if d > band + 1e-3]
+                        risks = sorted({tm.get("risk") for nm, _, _ in lz for tm in self.loosened[nm].get("terms") or []
+                                        if tm.get("risk")})
+                        price = sum(float(self.loosened[nm].get("price") or 0.0) for nm, _, _ in lz)
+                        self.add("ORI-lock", label, "FAIL" if over else "WARN",
+                                 val + f"; {len(lz)} loosened for the build, up to +{max(d for _, d, _ in lz):.2f}",
+                                 f"a loosened copy within its part's band ({band:.2f} above the lock)",
+                                 (f"engine bookkeeping: loosened beyond the band: {', '.join(nm for nm, _ in over[:4])}" if over else
+                                  f"LOOSEN ('{getattr(self.s, 'loosen', '?')}'): left the lock where the build gained more than "
+                                  f"the price J charges ({price:.2f} in all): " + ", ".join(nm for nm, _, _ in lz[:4])
+                                  + f"; risks: {', '.join(risks) or 'none named'}"),
+                                 copies=self.names([k for _, _, k in lz]))
+                        lk = {k for _, _, k in lz}
+                        above = [a for a, k in zip(above, above_k) if k not in lk]
+                        above_k = [k for k in above_k if k not in lk]
                     if not above:
-                        if not hand:                    # else every copy out of the lock is the user's (the row above)
+                        if not hand and not lz:         # else every copy out of the lock is the user's / loosened (above)
                             self.add("ORI-lock", label, "PASS", val, "every copy <= pen_lock",
                                      "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
                                      ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5

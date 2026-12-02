@@ -288,7 +288,7 @@ document.querySelectorAll('[data-goto-step]').forEach((b) => (b.onclick = () => 
 /* ================================================================== settings: build and run */
 const SETTINGS_IDS = ['bx', 'by', 'bz', 'material', 'profile', 'gap', 'wxy', 'wz', 'wtop', 'dense-gap', 'priority', 'g-look', 'g-accuracy',
   'g-mechanical', 'quality', 'cage-vol', 'cage-bar', 'cage-gap', 'dense-wall', 'big-part', 'thin-wall', 'nest-min',
-  'orient', 'search', 'opt', 'attempts', 'workers', 'compact-time', 'csx', 'j1', 'j5', 'peakx', 'meshstep'];
+  'orient', 'search', 'opt', 'attempts', 'workers', 'compact-time', 'csx', 'j1', 'j5', 'peakx', 'meshstep', 'loosen'];
 const CHECK_IDS = ['dense', 'cage', 'relax', 'compact', 'cs', 'nest'];
 const SEG_IDS = ['floormode', 'runtime'];
 const segVal = (id) => document.querySelector(`#${id} .on`)?.dataset.v;
@@ -322,8 +322,8 @@ const FLOOR_HINT = {
   off: 'No floor preference: placement follows the part rules only (sensitive parts still low, P-LOW).',
 };
 const RUNTIME_HINT = {
-  normal: 'Automatic budgets: the global optimizer gets about twice the time of the first placement (60–240 s), compaction half of it (20–90 s); up to about 5 min in total.',
-  quick: 'The automatic budgets of v3: the global optimizer gets about the time of the first placement (20–180 s), compaction a third of it (10–60 s).',
+  normal: 'Automatic budgets: the global optimizer gets about twice the time of the first placement, compaction half of it, scaled to the job - a few parts in a roomy box get a fraction of the 60–240 s, a full box of many parts up to 2.5× (and up to about 12 min in total instead of 5).',
+  quick: 'The shorter budgets: the global optimizer gets about the time of the first placement (20–180 s), compaction a third of it (10–60 s), scaled to the job like Normal.',
 };
 
 /* the three goal bars are one mix (shares add up to 100 %): moving one rebalances the other two (util.rebalanceGoals) */
@@ -378,7 +378,7 @@ function gatherSettings() {
     big_part_mm: +$('big-part').value, thin_wall_mm: +$('thin-wall').value,
     cage_small: $('cage').checked, cage_volume: +$('cage-vol').value, cage_bar: +$('cage-bar').value, cage_gap: +$('cage-gap').value,
     nest_cavities: $('nest').checked, nest_min_cavity_mm: Math.max(0, +$('nest-min').value || 0),
-    run_time: segVal('runtime') || 'normal', relax_orientation: $('relax').checked,
+    run_time: segVal('runtime') || 'normal', relax_orientation: $('relax').checked, loosen: $('loosen').value || 'auto',
     orient_level: $('orient').value, search: $('search').value, optimizer_time: +$('opt').value,
     attempts: Math.max(1, +$('attempts').value || 1), workers: Math.max(0, +$('workers').value || 0),
     compact: $('compact').checked, compact_time: Math.max(0, +$('compact-time').value || 0),
@@ -453,6 +453,7 @@ function renderJobSummary() {
     ['Rules', `floor ${s.floor_mode} · copies ${grouped ? `grouped for ${grouped} part type${grouped > 1 ? 's' : ''}, the others scattered` : 'scattered'}`
       + ` · ${s.nest_cavities ? `parts inside cavities (openings from ${fmt(s.nest_min_cavity_mm, 0)} mm)` : 'no parts inside cavities'}`],
     ['Run', `${esc(CFG.run_times?.[s.run_time] || s.run_time)} · relaxed orientation ${s.relax_orientation ? 'when a part does not fit' : 'off'}`
+      + ` · loosen orientations for the build ${({ auto: 'when it gains clearly', more: 'more freely', off: 'off' })[s.loosen] || s.loosen}`
       + ` · fused-area limits ${Math.round(100 * s.jump_1mm)} % / 1 mm, ${Math.round(100 * s.jump_5mm)} % / 5 mm, peak ${s.peak_x}×`],
   ];
   $('job-summary').innerHTML = `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
@@ -868,6 +869,18 @@ function renderPanels(s) {
   $('relaxed-note').classList.toggle('hidden', !rel.length);
   $('relaxed-note').innerHTML = rel.length ? `<b>Relaxed orientation:</b> ${rel.map(esc).join(', ')} – some copies fit in no rule-book orientation, `
     + 'a search with a larger orientation tolerance placed them (fit before orientation rules, L0). Their HP penalty is in the hover tip and the PDF report.' : '';
+  // LOOSEN (knapsack 6.2): copies the packer took slightly out of their orientation lock because the whole build gained
+  const lz = s.loosened || {}, lzc = lz.copies || [];
+  $('loosened-note').classList.toggle('hidden', !lzc.length);
+  if (lzc.length) {
+    const g = lz.gain || {}, got = [];
+    if ((g.height_mm || 0) > 0.05) got.push(`the build ${fmt(g.height_mm, 1)} mm lower`);
+    if ((g.jumps_raw || 0) > 1e-4) got.push('a smoother fused area per layer');
+    $('loosened-note').innerHTML = `<b>Loosened for the build:</b> ${lzc.map((c) => `${esc(c.copy)} (+${fmt(c.excess, 2)})`).join(', ')}`
+      + ` – ${lzc.length === 1 ? 'this copy is' : 'these copies are'} a little worse than ${lzc.length === 1 ? 'its' : 'their'} rule-book best orientation`
+      + `${got.length ? `, for ${got.join(' and ')}` : ''}; the objective charged the price and the build still gained.`
+      + `${(lz.risks || []).length ? ` Watch for ${lz.risks.map(esc).join(', ')}.` : ''}`;
+  }
   // density against the HP56 targets (K5)
   const strict = (s.parts || []).some((r) => /dense/.test(r.classes || ''));
   $('density').innerHTML = s.density ? `${densityGauge(s.density.used, strict)}
@@ -1192,7 +1205,8 @@ async function init() {
     nest: d.nest_cavities ?? true, 'nest-min': d.nest_min_cavity_mm ?? 15,
     search: d.search, opt: d.optimizer_time, attempts: d.attempts, workers: d.workers, compact: d.compact, 'compact-time': d.compact_time,
     cs: d.cross_section, csx: d.cs_extra_height, j1: Math.round(100 * (d.jump_1mm ?? 0.4)), j5: Math.round(100 * (d.jump_5mm ?? 0.25)),
-    peakx: d.peak_x ?? 1.5, relax: d.relax_orientation ?? true, runtime: d.run_time || 'normal', meshstep: 'tessellated', floormode: d.floor_mode };
+    peakx: d.peak_x ?? 1.5, relax: d.relax_orientation ?? true, runtime: d.run_time || 'normal', meshstep: 'tessellated', floormode: d.floor_mode,
+    loosen: d.loosen || 'auto' };
   const s = { ...def, ...(store.get('settings3', null) || {}) };
   if (!CFG.priorities[s.priority]) s.priority = 'balanced';
   SETTINGS_IDS.forEach((id) => { if (s[id] !== undefined && s[id] !== null) $(id).value = s[id]; });

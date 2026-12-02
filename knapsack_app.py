@@ -61,13 +61,13 @@ FACE_ROLE_LABELS = pr.FACE_ROLE_LABELS
 REPORT_KINDS = ("pdf", "parts", "measure")
 FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
                "off": "Off: no floor preference"}
-RUN_TIMES = {"normal": "Normal (up to ~5 min)", "quick": "Quick"}
+RUN_TIMES = {"normal": "Normal (scaled to the job)", "quick": "Quick"}
 # which settings belong to which step / block of the browser flow (DESIGN 4.2). v4: grouping is set per part only
 SETTINGS_GROUPS = {
     "build": ["box", "material", "print_profile", "gap", "wall_xy", "wall_z", "wall_top", "dense_gap", "priority",
               "emphasis", "floor_mode", "quality", "cage_small", "cage_volume", "cage_bar", "cage_gap", "dense_wall",
               "big_part_mm", "thin_wall_mm", "nest_cavities", "nest_min_cavity_mm"],
-    "run": ["run_time", "relax_orientation", "orient_level", "search", "attempts", "optimizer_time", "compact",
+    "run": ["run_time", "relax_orientation", "loosen", "orient_level", "search", "attempts", "optimizer_time", "compact",
             "compact_time", "cross_section", "cs_extra_height", "cs_time", "jump_1mm", "jump_5mm", "peak_x", "workers",
             "mesh_in_step"],
     "part": ["qty", "priority", "emphasis", "quality", "gap", "orientation", "grouping", "critical", "holes_critical",

@@ -36,7 +36,8 @@ from scipy.spatial.transform import Rotation as Rot
 
 from knapsack_geom import surface_samples, voxelize_solid, area_profile, areas_at as area_profile_at
 
-RULEBOOK_VERSION = "6.1"         # 6.1: O-RAMP (a small fused area first and last), dense parts not in arrays
+RULEBOOK_VERSION = "6.2"         # 6.2: K33 orientations loosened for the build (LOOSEN, a price in J)
+#                                  6.1: O-RAMP (a small fused area first and last), dense parts not in arrays
 #                                  (P-ARRAY); 6.0: one angle tolerance (ANGLE_EPS) for every limit and O-XSEC off the round
 #                                  heights (XSEC_OFFSET) - the same orientation scores slightly apart from 5.0; learning
 #                                  records and models keep the version that scored them
@@ -357,7 +358,7 @@ RULES = [
               "hierarchy: while placing the thermal term saturates below 2.5 points, under a grouped copy's level step; "
               "in J it is a soft term (Js, all soft terms below 150), so it never outweighs fitting a part or a "
               "requirement unit (L1). The limits, the report and the cross-section pass use the raw jump cost.",
-         terms=["jumps"], conflicts=["K24", "K25"]),
+         terms=["jumps"], conflicts=["K24", "K25", "K33"]),
     dict(id="P-NOARRAY", level=2, scope="build", title="Not in clear array patterns; shuffle XY",
          sources=["HP56 p15 Fig 12", "HP56 p17 (shuffle, printhead load)", "HP56 p9 (rotation about Z)",
                   "RM ch. 5 (dense parts: at an angle, not in obvious array patterns)"],
@@ -371,7 +372,7 @@ RULES = [
          sources=["USER 2026-10-17", "HP56 p15 / p19 (short buckets)"],
          rule="Minimise the build height when the build volume is scarce; with free volume, part quality may use a "
               "bit more height.", impl="Scarcity from a quick compact pre-pack scales the floor weight and the "
-              "cross-section optimizer's height allowance.", terms=["floor"], conflicts=["K7"]),
+              "cross-section optimizer's height allowance.", terms=["floor"], conflicts=["K7", "K33"]),
     # ---- build / process advice
     dict(id="B-DENSITY", level=5, scope="process", title="Packing density",
          sources=["HP56 p5 (8-12 %)", "HP56 p16 (dense: 8-10 %, > 20 % strongly discouraged)", "HP56 p19 (mechanical "
@@ -550,6 +551,19 @@ CONFLICTS = [
          other="FAM-TPU (Forward AM, TPU01): large horizontal cross-sections should always be avoided - porous and "
                "weak (excerpt).",
          resolution={"hp": "TPU: the horizontal-area term (O-MATSURF) counts; no TPU-specific gap or density."}),
+    dict(id="K33", title="Orientation lock vs. the whole build",
+         hp="HP56 p11-18: the orientation rules of each part; p6 / p10: an even fused area per layer; p15 / p19: short "
+            "buckets (minimise Z) when the volume is scarce. HP17: dense packing and elephant skin.",
+         other="USER 2026-12-02: check how bad a small change in orientation is; loosen the rules where the whole build "
+               "gains enough - a lower build, a much smoother cross-section - accepting risks such as elephant skin.",
+         resolution={"hp": "LOOSEN (setting loosen, default auto): after the searches a part the rule book orients may "
+                           "leave its lock by a band (0.15 + 0.25 x (1 - quality); 'more': twice that) for one of its "
+                           "next-best orientations or a 2-10 deg tilt, each rated by the rule book (a tilt within the "
+                           "lock is free). J charges the excess at a price (25 x quality; 'more': 10): the compaction and "
+                           "the cross-section pass keep such a move only when the build gains more. Your requirements "
+                           "(orientation fixed / upright, face roles, load axis, critical holes, grouping, critical "
+                           "parts), relaxed copies and the gaps never loosen; the report names each loosened copy's print "
+                           "risks, and elephant skin / thermal bleed when the build ends up denser than HP's 8-12 %."}),
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
