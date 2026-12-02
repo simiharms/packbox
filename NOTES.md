@@ -7,6 +7,30 @@ and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
 changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
 
+## What 6.1 changed (2026-12-02)
+
+The owner asked for more and better angles - every part starting and ending with a small cross-section, so that
+stacked parts keep the build's area per layer smooth - and for everything the RapidMade guide check raised: dense
+parts at an angle and not in arrays, long thin parts at the bottom (on a staircase of a few millimetres, the
+owner's choice over a single floor layer), 10 mm to the floor and 15 mm between dense parts.
+
+* **O-RAMP** (`knapsack_rules.ramp_term`, `ramp_value`): three slices in each end band against the part's size;
+  the token-tilt guard (main faces in their stair band are levelled; thin & long parts are measured lying). K32: the
+  quality filter keeps the best orientations with and without O-RAMP, the audit's ORI-optimal accepts either.
+  Measured (seed 0, 60 evaluations, the 6.0 defaults, `bench_angle.py`): example job jumps -43 % RMS / jump cost
+  -48 %, 70 small parts -9 % / -11 %; on 36 long parts O-RAMP alone made the build 22 % taller with worse jumps
+  (tubes tilted, rods all starting on the floor) - the reason for the K32 lock and the staircase. With both (final
+  6.1, same runs), against 6.0: RMS jumps -43 % / -15 % / -2 % / -27 % (example, 70 small, 36 long, guide job), the
+  largest jump -9 % / -55 % / +22 % / -28 %, height +10 % (one more copy placed) / +18 % / 0 / -5 %. The largest
+  jump of the 36 long parts is the build's first layer: six standing plates and five rods start on the floor
+  clearance (P-JUMPS' onset rule is met: the first 3 mm stay below the reference area). Open: a staircase for every
+  part on the floor, not only the thin & long ones.
+* **P-NOARRAY for dense parts** (`dense_array_terms`, the placement's `dpeers`): neighbouring copies of a dense
+  part with centres on one X / Y line, same pose 1, turned 0.5.
+* **P-LOW**: `LONG_BAND` 15 mm, `STAGGER_MM` 2.5 mm, `FLOOR_LONG_OUT` above the band; critical parts `FLOOR_LONG`
+  per `FLOOR_REF` 100 mm (the pull per box height was too weak in a build a third of the box high).
+* Rule book 6.1 (`RULEBOOK_VERSION`); learning records carry it.
+
 ## What v6 changed
 
 The owner's requests of 2026-11-22: a better packing algorithm; part reports for the shop floor (where each copy is

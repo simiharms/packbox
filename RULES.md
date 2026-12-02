@@ -1,4 +1,4 @@
-# Rule book of knapsack 6.0
+# Rule book of knapsack 6.1
 
 This file is generated from `knapsack_rules.py` by `docs/gen_rules_md.py`; edit the code, not this file.
 
@@ -14,6 +14,7 @@ This file is generated from `knapsack_rules.py` by `docs/gen_rules_md.py`; edit 
 | FAM-TPU | Forward AM - Business and Technology Overview of Ultrasint TPU01 (2023, excerpts) |
 | PB | knapsack default (HP gives no number; adjustable) |
 | USER | shop owner's decision given to knapsack |
+| RM | RapidMade, MJF Ultimate Guide ch. 4-5 (HP certified Multi Jet Fusion provider; restates HP's 2019 build guidance; rapidmade.com, Nov 2026) |
 
 HP56 page numbers are the PDF pages of the HP document; HP56 is quoted from the document itself. The other HP and HP-partner documents could only be read as search excerpts so far: the table above calls them excerpts, every statement taken from them is marked 'excerpt' (rule sources, conflicts, definitions), and their wording and page are to be checked. PB marks knapsack defaults for numbers HP does not give - they are settings.
 
@@ -37,9 +38,9 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 ### Hard constraints
 
 **C-BOX — Inside the printable volume, away from walls, floor and ceiling** (L0)  
-*Sources:* HP56 p39 (avoid the 10-15 mm edge: lava); HP56 p28 Fig 25; HP17 (avoid the borders; excerpt); PB (floor 5 mm, ceiling 10 mm: HP gives no number)  
-*Rule:* Avoid the borders of the build unit: parts at least 10 mm (up to 15 mm) from the side walls. HP gives no number for the floor and the top.  
-*knapsack:* Hard limits wall_xy (default 10 mm, HP56 p39), wall_z (5 mm) and wall_top (10 mm) - the last two are knapsack defaults; every placement is checked on the mesh.  
+*Sources:* HP56 p39 (avoid the 10-15 mm edge: lava); HP56 p28 Fig 25; HP17 (avoid the borders; excerpt); RM ch. 5 (10-20 mm between parts and the walls of the build volume); USER 2026-12-02 (floor 10 mm); PB (ceiling 10 mm: HP gives no number)  
+*Rule:* Avoid the borders of the build unit: parts at least 10 mm (up to 15 mm) from the side walls. HP56 gives no number for the floor and the top; HP's 2019 guidance (RM ch. 5) says 10-20 mm from the walls of the build volume.  
+*knapsack:* Hard limits wall_xy (default 10 mm, HP56 p39), wall_z (10 mm, RM ch. 5 / USER) and wall_top (10 mm, a knapsack default); every placement is checked on the mesh.  
 *Conflicts:* K15
 
 **C-GAP — Part-to-part clearance** (L0)  
@@ -51,7 +52,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 **C-DENSEGAP — Dense / big / sink-prone parts further apart** (L0)  
 *Sources:* HP56 p5 (>10 mm); HP56 p7 (sinks, bubbles: >10 mm, esp. above); HP56 p16 (10-15 mm); HP56 p27 (big parts >10 mm); HP17 (>= 10 mm for dense parts and elephant skin; excerpt)  
 *Rule:* Dense parts (walls thicker than ~10 mm) at least 10 mm from any neighbour.  
-*knapsack:* dense_gap (default 10 mm) for parts classed dense; the pair rule applies it to all their neighbours.  
+*knapsack:* dense_gap (default 15 mm: HP56 p16 10-15 mm, Fig 1 drawn at 15 mm; RM ch. 5) for parts classed dense; the pair rule applies it to all their neighbours.  
 *Conflicts:* K30
 
 **C-PARALLEL — Many identical flat parts with parallel main faces = dense** (L0)  
@@ -192,6 +193,13 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *knapsack:* Dense parts: penalty when one of their box axes is vertical.  
 *Terms:* dense
 
+**O-RAMP — Start and end with a small fused area** (L2)  
+*Sources:* HP56 p6 (avoid drastic changes of the printed area per layer); HP56 p28-29 Fig 27 (start and finish with small areas); RM ch. 5 (dense parts at an angle); USER 2026-12-02 (start and end every part with a small cross-section, so a stack of parts keeps the build's area per layer smooth)  
+*Rule:* Orient a part so that its fused area per layer starts small and ends small - an edge or a corner first and last rather than a flat face: the build's area per layer then ramps up and down at every part instead of jumping, also where parts are stacked.  
+*knapsack:* The fused area in the part's first and last 3 mm (a quarter of a part lower than 12 mm; three slices each) against the larger of its mean cross-section and the face of a cube of its volume: 0 = a point or an edge, 1 = a full face; mean of both ends. Closed meshes only. No credit for a token tilt: a main flat face tilted only within its stair-stepping band is measured levelled, and a thin & long part with its long axis horizontal (it earns the ramp by a roll about that axis). The quality filter keeps the best orientations with and without this term (K32), so the build's objective chooses per copy.  
+*Terms:* ramp  
+*Conflicts:* K3, K32
+
 **O-TIGER — PA12S / PA12W: few planes facing front or rear** (L2)  
 *Sources:* HP56 p31  
 *Rule:* Tiger stripes: minimise planes facing front or rear (normals along Y).  
@@ -210,7 +218,7 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 **U-CRIT — Critical part: centre and low** (L1)  
 *Sources:* HP56 p11; HP56 p12 Fig 7  
 *Rule:* Parts with the highest dimensional requirements (especially in Z) as centred and as low as possible.  
-*knapsack:* Star = critical: strong XY centre pull and low placement; never moved by the optimizers.  
+*knapsack:* Star = critical: strong XY centre pull and low placement - its bottom above the floor clearance costs per 100 mm in the placement and in J, not per box height; never moved by the optimizers.  
 *Terms:* center, low
 
 **U-GROUP — Grouped or scattered, per part** (L1)  
@@ -235,11 +243,11 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Conflicts:* K15
 
 **P-LOW — Warpage-prone and accurate parts low** (L2)  
-*Sources:* HP56 p11; HP56 p14; HP56 p17 (lowest quarter); HP56 p18 flowchart (thin & long: bottom of the bucket); HP17 (aspect > 10:1: low; excerpt)  
+*Sources:* HP56 p11; HP56 p14; HP56 p17 (lowest quarter); HP56 p18 flowchart (thin & long: bottom of the bucket); HP17 (aspect > 10:1: low; excerpt); USER 2026-12-02 (thin & long parts low, but on a staircase: not all starting on one layer)  
 *Rule:* Warpage-prone and Z-critical parts as low as possible (flat plates in the lowest quarter).  
-*knapsack:* Gravity term per part class, independent of the floor-first rule; flat & thin parts aim for the lowest quarter of the build.  
+*knapsack:* Gravity term per part class, independent of the floor-first rule; flat & thin parts aim for the lowest quarter of the build; thin & long parts for a band of LONG_BAND (15 mm) above the floor clearance - free inside it, steep above it (per 100 mm, in the placement and in J) - where they start on a staircase: two of them whose bottoms are closer than 2.5 mm cost, so their starts and ends do not add up on one layer of the build.  
 *Terms:* low  
-*Conflicts:* K10
+*Conflicts:* K10, K32
 
 ### Build level (holistic)
 
@@ -257,9 +265,9 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 *Conflicts:* K24, K25
 
 **P-NOARRAY — Not in clear array patterns; shuffle XY** (L2)  
-*Sources:* HP56 p15 Fig 12; HP56 p17 (shuffle, printhead load); HP56 p9 (rotation about Z)  
+*Sources:* HP56 p15 Fig 12; HP56 p17 (shuffle, printhead load); HP56 p9 (rotation about Z); RM ch. 5 (dense parts: at an angle, not in obvious array patterns)  
 *Rule:* Do not line identical parts up on the same XY coordinates; dense parts not in arrays.  
-*knapsack:* Grouped copies: cost for common x / y lines and for copies stacked without XY offset; Z spins allowed.  
+*knapsack:* Grouped copies: cost for common x / y lines and for copies stacked without XY offset; Z spins allowed. Dense parts (every copy, grouped or not): two copies that are neighbours, overlap in Z and have their centres on one X or Y line cost one unit in the placement and in J (half when the two are turned differently), so their copies are staggered or turned instead of lined up in rows.  
 *Terms:* group  
 *Conflicts:* K6
 
@@ -322,6 +330,7 @@ Each orientation and placement term costs 0 (ideal) to about 1. A part's weight 
 | ribs | O-RIBS | 0.3 | 1.5 | 0.5 |
 | hollow | O-HOLLOW | 1 | 0.6 | 0.6 |
 | dense | O-DENSE | 0.6 | 0.6 | 0.6 |
+| ramp | O-RAMP | 0.6 | 0.7 | 0.7 |
 | tiger | O-TIGER | 1 | 0.2 | 0 |
 | matsurf | O-MATSURF | 1 | 0.2 | 0 |
 | center | P-CENTER | 0.3 | 1 | 0.3 |
@@ -454,7 +463,12 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 **K30 — Dense gap 10 or 15 mm**  
 *HP56:* HP56 p5 / p27 / flowcharts: > 10 mm; p16: > 10-15 mm; Fig 1 drawn at 15 mm.  
 *Other HP / partner documents:* HP17: >= 10 mm for dense parts and elephant skin (excerpt).  
-*knapsack:* Default 10 mm (setting dense_gap); advice suggests more for many massive parts.
+*knapsack:* Default 15 mm (setting dense_gap; USER 2026-12-02, HP56 Fig 1, RM ch. 5), never below 10 mm by default; the setting may lower it to HP's 10 mm.
+
+**K32 — Small start and end vs. a low part**  
+*HP56:* HP56 p6: avoid drastic changes of the printed area per layer; p28-29 Fig 27: start and finish with small areas; p18 flowchart / p19: minimize Z, short jobs. An edge or a corner first makes a part taller.  
+*Other HP / partner documents:* RM ch. 5: dense parts at an angle; minimize Z for accuracy. USER 2026-12-02: start and end every part small, so stacked parts keep the build's area per layer smooth.  
+*knapsack:* Both terms count (O-RAMP for every goal, O-HEIGHT mainly for accuracy and strength). The quality filter keeps the best orientations with and without O-RAMP: the build's objective J (height, fused area per layer) chooses per copy - a small start and end where it smooths the build, a low part where the tilt only adds height. Thin & long parts stay low on a staircase of bottoms (P-LOW).
 
 **K31 — TPU: large horizontal cross-sections**  
 *HP56:* HP56 covers PA12 materials only; for them big thin parts lie flat (p14).  

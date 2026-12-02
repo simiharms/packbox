@@ -185,7 +185,8 @@ RULES = [
     dict(id="U-CRIT", level=1, scope="placement", title="Critical part: centre and low",
          sources=["HP56 p11", "HP56 p12 Fig 7"],
          rule="Parts with the highest dimensional requirements (especially in Z) as centred and as low as possible.",
-         impl="Star = critical: strong XY centre pull and low placement; never moved by the optimizers.",
+         impl="Star = critical: strong XY centre pull and low placement - its bottom above the floor clearance costs "
+              "per 100 mm in the placement and in J, not per box height; never moved by the optimizers.",
          terms=["center", "low"], conflicts=[]),
     dict(id="U-GROUP", level=1, scope="placement", title="Grouped or scattered, per part",
          sources=["USER 2026-10-17", "HP56 p17 (a similar number of parts at each level; shuffle so they do not line up "
@@ -300,7 +301,10 @@ RULES = [
               "part instead of jumping, also where parts are stacked.",
          impl="The fused area in the part's first and last 3 mm (a quarter of a part lower than 12 mm; three slices "
               "each) against the larger of its mean cross-section and the face of a cube of its volume: 0 = a point "
-              "or an edge, 1 = a full face; mean of both ends. Closed meshes only.",
+              "or an edge, 1 = a full face; mean of both ends. Closed meshes only. No credit for a token tilt: a main "
+              "flat face tilted only within its stair-stepping band is measured levelled, and a thin & long part "
+              "with its long axis horizontal (it earns the ramp by a roll about that axis). The quality filter keeps "
+              "the best orientations with and without this term (K32), so the build's objective chooses per copy.",
          terms=["ramp"], conflicts=["K3", "K32"]),
     dict(id="O-TIGER", level=2, scope="orientation", title="PA12S / PA12W: few planes facing front or rear",
          sources=["HP56 p31"], rule="Tiger stripes: minimise planes facing front or rear (normals along Y).",
@@ -328,11 +332,14 @@ RULES = [
          impl="Soft cost in the outer border band of the floor for every part.", terms=["center"], conflicts=["K15"]),
     dict(id="P-LOW", level=2, scope="placement", title="Warpage-prone and accurate parts low",
          sources=["HP56 p11", "HP56 p14", "HP56 p17 (lowest quarter)", "HP56 p18 flowchart (thin & long: bottom of the "
-                  "bucket)", "HP17 (aspect > 10:1: low)"],
+                  "bucket)", "HP17 (aspect > 10:1: low)", "USER 2026-12-02 (thin & long parts low, but on a staircase: "
+                  "not all starting on one layer)"],
          rule="Warpage-prone and Z-critical parts as low as possible (flat plates in the lowest quarter).",
          impl="Gravity term per part class, independent of the floor-first rule; flat & thin parts aim for the lowest "
-              "quarter of the build; thin & long parts for the floor itself (their bottom above the floor costs, in "
-              "the placement and in J).", terms=["low"], conflicts=["K10"]),
+              "quarter of the build; thin & long parts for a band of LONG_BAND (15 mm) above the floor clearance - "
+              "free inside it, steep above it (per 100 mm, in the placement and in J) - where they start on a "
+              "staircase: two of them whose bottoms are closer than 2.5 mm cost, so their starts and ends do not "
+              "add up on one layer of the build.", terms=["low"], conflicts=["K10", "K32"]),
     dict(id="P-HOMOG", level=4, scope="build", title="Homogeneous distribution in X, Y and Z",
          sources=["HP56 p5 (more noticeable in Y)", "HP56 p6 Fig 2", "HP56 p9"],
          rule="Distribute the parts homogeneously; no dense concentration of large parts in one zone; large "
@@ -533,8 +540,11 @@ CONFLICTS = [
             "areas; p18 flowchart / p19: minimize Z, short jobs. An edge or a corner first makes a part taller.",
          other="RM ch. 5: dense parts at an angle; minimize Z for accuracy. USER 2026-12-02: start and end every part "
                "small, so stacked parts keep the build's area per layer smooth.",
-         resolution={"hp": "Both terms count (O-RAMP for every goal, O-HEIGHT mainly for accuracy and strength); the "
-                           "goal mix and the quality tolerance decide, and the build's own height stays in J."}),
+         resolution={"hp": "Both terms count (O-RAMP for every goal, O-HEIGHT mainly for accuracy and strength). The "
+                           "quality filter keeps the best orientations with and without O-RAMP: the build's objective J "
+                           "(height, fused area per layer) chooses per copy - a small start and end where it smooths the "
+                           "build, a low part where the tilt only adds height. Thin & long parts stay low on a staircase "
+                           "of bottoms (P-LOW)."}),
     dict(id="K31", title="TPU: large horizontal cross-sections",
          hp="HP56 covers PA12 materials only; for them big thin parts lie flat (p14).",
          other="FAM-TPU (Forward AM, TPU01): large horizontal cross-sections should always be avoided - porous and "

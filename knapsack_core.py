@@ -21,7 +21,7 @@ selection of a layout compares (unplaced copies, J).
 """
 from __future__ import annotations
 
-__version__ = "6.0"
+__version__ = "6.1"
 
 import heapq, json, math, os, random, tempfile, threading, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
@@ -1005,7 +1005,15 @@ ONSET_W = 0.25
 LOW_TIE = 0.5        # every part: tiny tie-break towards low (volume-weighted mean height, 0..1)
 DENSE_ARRAY_W = 1.0                # P-NOARRAY: cost of two copies of a dense part lined up as neighbours (same pose; a
 #                                    turned copy half), in the greedy placement and in J's group term (HP56 p15)
-FLOOR_LONG = 3.0                   # P-LOW: cost of a thin & long part's bottom above the floor (x its height share; HP56 p18)
+FLOOR_LONG = 10.0                  # P-LOW / U-CRIT: cost of the bottom of a thin & long or a critical part per FLOOR_REF
+FLOOR_REF = 100.0                  # mm above the floor (HP56 p18 'bottom of the bucket'; U-CRIT 'as low as possible'): per
+#                                    100 mm, not per box height - in a build of a third of the box the pull keeps its weight
+FLOOR_LONG_OUT = 30.0              # ... of a thin & long part above LONG_BAND: off the bottom of the bucket (HP56 p18)
+LONG_BAND = 15.0                   # mm: thin & long parts lie free of cost up to this far above the floor clearance - room
+#                                    for a staircase (USER 2026-12-02); a critical part has no band
+STAGGER_MM = 2.5                   # mm: two thin & long parts whose bottoms are closer than this start on the same layers
+STAGGER_W = 1.0                    # cost of such a pair (J: per thin & long copy; placement: per placed copy it meets), so
+#                                    they start one above the other - a staircase - and the build's area per layer ramps
 # weights of the terms of J (DESIGN_v3 3.4). knapsack_optimizer.OBJECTIVE_DOC documents them for the rule-weights page.
 # J is tiered by the rule hierarchy (knapsack_rules.LEVELS): J = J0 + J1 + Js (objective())
 #   J0  OBJ_W unplaced per part that did not fit (L0: fitting every requested part)
@@ -1101,7 +1109,8 @@ class JobContext:
                      plate=bool(info.get("plate")), pull=pull, crit=crit, vol=max(vol, 1e-6),
                      grouped=part_grouping(t, s) == "grouped" and t.source != CAGE_SRC,
                      long_warp=bool(info.get("long_thin") or (info.get("plate") and info.get("big"))),
-                     floor=bool(info.get("long_thin")),                                # P-LOW: thin & long on the floor
+                     floor=bool(info.get("long_thin") or crit),                        # P-LOW / U-CRIT: low
+                     long=bool(info.get("long_thin")) and not crit,                   # P-LOW: a staircase near the floor
                      dense=dense,                                                      # P-NOARRAY: not in arrays
                      count=int(info.get("cage_contents") or 1))
             self.classes[t.name] = c
@@ -1322,11 +1331,31 @@ def placement_terms(placed, ctx):
             low += c["q"] * c["prio"]["low"] * zc
             if c["plate"]:                                       # HP56 p17: flat parts in the lowest quarter
                 low += c["q"] * c["prio"]["low"] * 2.0 * max(0.0, p.hi[2] - s.wall_z - 0.25 * H) / Hu
-        if c["floor"]:                                           # HP56 p18: thin & long parts at the bottom of the bucket
-            low += c["q"] * max(c["prio"]["low"], 0.3) * FLOOR_LONG * max(0.0, p.lo[2] - s.wall_z) / Hu
+        if c["floor"]:                     # HP56 p18: thin & long parts at the bottom of the bucket; U-CRIT: critical low
+            band, w_f = (LONG_BAND, FLOOR_LONG_OUT) if c["long"] else (0.0, FLOOR_LONG)
+            low += c["q"] * max(c["prio"]["low"], 0.3) * w_f * max(0.0, p.lo[2] - s.wall_z - band) / FLOOR_REF
         zv += c["vol"] * zc; vv += c["vol"]
     low += LOW_TIE * zv / max(vv, 1e-9)
+    low += stagger_cost(placed, ctx)
     return center, low
+
+
+def stagger_cost(placed, ctx):
+    """P-LOW / P-JUMPS for thin & long parts near the floor (USER 2026-12-02): pairs of them whose bottoms are closer than
+    STAGGER_MM start (and, of one part, end) on the same layers - the build's area per layer jumps there. STAGGER_W per
+    pair, per thin & long copy (q-weighted): a staircase of bottoms costs nothing"""
+    zb, q = [], []
+    for p in placed:
+        c = ctx.part(p.template)
+        if c.get("long") and p.template.source != CAGE_SRC:
+            zb.append(float(p.lo[2])); q.append(c["q"])
+    if len(zb) < 2:
+        return 0.0
+    zb, q = np.array(zb), np.array(q)
+    close = np.abs(zb[:, None] - zb[None, :]) < STAGGER_MM
+    iu = np.triu_indices(len(zb), 1)
+    w = np.sqrt(q[:, None] * q[None, :])
+    return float(STAGGER_W * (w * close)[iu].sum() / len(zb))
 
 
 def family_levels(zb, tol=LEVEL_TOL):
@@ -1878,6 +1907,16 @@ class Packer:
         t.reserve = []
         if mode == "auto" and len(Rs) > 1:
             keep_i = [i for i in range(len(Rs)) if pen[i] <= pen.min() + delta]
+            # K32: the lock holds the best orientations without O-RAMP too (a low part with a flat start): whether a
+            # small start and end or a low part serves the build better is the build's objective's call (J: height,
+            # the fused area per layer), not the part's alone. The lock reaches up to them, so they are no relaxed copies.
+            w_r = float(prio.get("ramp", 0.0))
+            if w_r > 0:
+                p0 = pen - w_r * np.array([float((tm or {}).get("ramp", 0.0)) for tm in terms])
+                low = [i for i in range(len(Rs)) if p0[i] <= p0.min() + delta and i not in keep_i]
+                if low:
+                    keep_i = sorted(set(keep_i) | set(low))
+                    t.pen_lock = max(t.pen_lock, float(max(pen[i] for i in low)) + 1e-9)
             t.reserve = [(Rs[i], float(pen[i]), terms[i]) for i in np.argsort(pen, kind="stable")
                          if i not in keep_i and self._fits(t, Rs[i])][:8]
             Rs, pen, terms = [Rs[i] for i in keep_i], pen[keep_i], [terms[i] for i in keep_i]
@@ -2230,6 +2269,8 @@ class Packer:
             same = [p for p in placed if p.template is t]
             fam = self._family(t, same) if pc_["grouped"] and same else None
             # P-NOARRAY: the placed copies of a dense part (HP56 p15: not along clear array patterns)
+            lpeers = np.array([float(p.lo[2]) for p in placed if ctx.part(p.template).get("long")]) \
+                if pc_.get("long") and q_t > 0 else np.zeros(0)               # P-LOW: thin & long parts' bottoms
             dpeers = [((p.lo[0] + p.hi[0]) / 2, (p.lo[1] + p.hi[1]) / 2, float(p.lo[2]), float(p.hi[2]),
                        float(p.hi[0] - p.lo[0]), float(p.hi[1] - p.lo[1]), p.orient_index)
                       for p in same if p.lo is not None] if pc_.get("dense") and q_t > 0 else []
@@ -2378,8 +2419,12 @@ class Packer:
                         if pc_["plate"]:
                             ref = max(H_ref, top_cur)
                             sc = sc + q_t * prio["low"] * np.maximum(0, feas[:, 2] + K.shape[2] - wz - 0.25 * (ref - wz)) / N[2]
-                    if pc_["floor"]:                         # P-LOW: thin & long parts on the floor (HP56 p18)
-                        sc = sc + q_t * max(prio["low"], 0.3) * FLOOR_LONG * np.maximum(0, feas[:, 2] - wz) / N[2]
+                    if pc_["floor"]:                         # P-LOW / U-CRIT: thin & long and critical parts low
+                        band, w_f = (LONG_BAND, FLOOR_LONG_OUT) if pc_["long"] else (0.0, FLOOR_LONG)
+                        sc = sc + q_t * max(prio["low"], 0.3) * w_f * np.maximum(0, (feas[:, 2] - wz) * self.pitch - band) / FLOOR_REF
+                    if len(lpeers):                          # a staircase: not on the layer of another thin & long part
+                        zb = feas[:, 2] * self.pitch
+                        sc = sc + q_t * STAGGER_W * 0.5 * (np.abs(zb[:, None] - lpeers[None, :]) < STAGGER_MM).sum(1)
                     if dpeers:                               # P-NOARRAY: no row of copies of a dense part (HP56 p15)
                         ax, ay = cx * self.pitch, cy * self.pitch
                         zl = feas[:, 2] * self.pitch

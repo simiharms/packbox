@@ -1,4 +1,4 @@
-# knapsack 6.0 — HP MJF 5600 build packer with a rule book
+# knapsack 6.1 — HP MJF 5600 build packer with a rule book
 
 *An internal tool for local use: the app runs on your own computer and listens on 127.0.0.1 only unless it is
 started with `--host` (see [Start](#start)).*
@@ -30,6 +30,30 @@ The rules, their sources with page numbers, the hierarchy and the documented con
 rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and learned weights:
 **[LEARNING.md](LEARNING.md)**; the learning data platform for a data scientist and the collection server:
 **[docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)**.
+
+## What is new in 6.1
+
+Checked against HP's build-layout rules as RapidMade's MJF guide (chapter 5) restates them, and the owner's request
+of 2026-12-02: more and better angles, and a smooth fused area per layer for the whole build.
+
+* **Start small, end small (O-RAMP).** Every part is rated on how big its fused area is in its first and last 3 mm:
+  an edge or a corner first and last scores well, a flat face badly. Parts that start and end small keep the
+  build's area per layer smooth when they are stacked. Measured against 6.0 (seed 0, 60 evaluations, 6.0's floor
+  and dense-gap values): the jumps of the build's fused area (RMS) fall by 43 % on the 16-part example job, 15 % on
+  70 small parts and 27 % on the guide job, and stay level on 36 long parts; the 70 small parts need 18 % more build
+  height (their rods now lie at the bottom), the others the same or less. A token tilt of a flat face (inside its stair-stepping band) earns nothing; long parts
+  earn it only by a roll about their own axis. Each part keeps both its best orientation with and without this
+  rule, so the build's own score picks per copy: the tilt where it smooths the build, the low pose where it only
+  adds height. New corner-down candidates for every part.
+* **Dense parts not in arrays.** Copies of a dense part are no longer lined up in rows in the same pose (HP56 p15:
+  at an angle, not along clear array patterns) - in the placement and in the build score, as the audit already
+  checked.
+* **Long thin parts low, on a staircase.** Rods and other thin & long parts lie within 15 mm of the floor clearance
+  (HP: bottom of the bucket), each starting a few millimetres above the last, so their starts and ends do not pile
+  up on one layer. Critical parts are pulled to the floor per 100 mm rather than per box height.
+* **New defaults:** 10 mm to the floor (HP: 10-20 mm from the walls of the build volume) and 15 mm between dense
+  parts (HP's figures). Both are settings in the Build step.
+* `test/test_guide.py` packs a job with every part type the guide names and measures the layout against these rules.
 
 ## What is new in 6.0
 

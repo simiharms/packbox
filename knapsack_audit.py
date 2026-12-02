@@ -996,6 +996,15 @@ class _Audit:
             regret = tot - best
             st = "PASS" if regret <= tol + 0.03 else "FAIL"
             note = ""
+            w_r = float(prio.get("ramp", 0.0))
+            if st == "FAIL" and w_r > 0:
+                # K32: the lock also holds the best orientation without O-RAMP (a low part, flat start); the build's
+                # objective chose between them
+                b0 = float(np.min(np.asarray(ctot, float) - w_r * np.array([float((tm or {}).get("ramp", 0.0)) for tm in cterms])))
+                r0 = tot - w_r * float(terms.get("ramp", 0.0)) - b0
+                if r0 <= tol + 0.03:
+                    st, note = "PASS", (f"K32: the best orientation without O-RAMP (regret {r0:.3f}): the build's objective "
+                                        "took the lower part over a small start and end")
             if st == "FAIL" and left:
                 # the leftover refill: copies still left over at the end take one of the best rejected orientations
                 st, note = ("WARN", "leftover copy (stage 'leftover'): it fit in none of the searched orientations, the "
