@@ -79,7 +79,7 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   *always*, Normal): the plate stands at 30° on the floor; largest jump of the fused area
   319 -> 67 cm², busiest layer 332 -> 89 cm², the cross-section pass's jump cost 8.3 -> 0.16; the build 30 mm taller
   (201 -> 231 mm), which the build score weighed against the smoother fade; the same run time (125 / 124 s). With floor
-  mode *auto* likewise (324 -> 75 cm², 326 -> 87 cm², 198 -> 232 mm).
+  mode *auto* likewise (324 -> 76 cm², 326 -> 86 cm², 198 -> 229 mm).
 * **The cross-section pass's second tries run.** Its loosened second try (6.2) and its safe-spacing retry for spots
   that failed the exact gap check (6.0) never ran: the radius was overwritten before the check. Both run now.
 * **Less rating before the packing begins.** The scarcity pre-pack packs with the job's own orientation ratings

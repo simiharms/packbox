@@ -104,8 +104,8 @@ also for a much better cross-section.
   bottom in the lowest quarter, then anywhere, the parts put back (locked, loosened, relaxed tiers); kept when every
   part is back and J falls by J_tol. Before the cross-section pass, which then smooths around it. Reproduction job (`scratchpad` CadQuery stand-ins, Normal, seed 0, 2 workers), committed 6.2 -> now:
   'always' plate flat -> 30 deg on the floor, largest jump 318.7 -> 66.8 cm2, peak 331.9 -> 88.9 cm2, cross-section
-  cost 8.34 -> 8.29 vs 1.57 -> 0.16, H 200.8 -> 231.1 mm, 125 / 124 s; 'auto' 323.7 -> 75.5 cm2, 326.0 -> 86.9 cm2,
-  H 198.3 -> 232.1 mm, 90 / 95 s. The audit of the 'always' run FAILed FLOOR once: the cross-section pass had lifted
+  cost 8.34 -> 8.29 vs 1.57 -> 0.16, H 200.8 -> 231.1 mm, 125 / 124 s; 'auto' 323.7 -> 75.5 cm2, 326.0 -> 85.7 cm2,
+  H 198.3 -> 229.0 mm, 90 / 87 s (final code; audit clean both). The audit of the 'always' run FAILed FLOOR once: the cross-section pass had lifted
   a 15 mm body to 208 mm and settle kept it there (lowering it raised the start of the fused area above its limit) -
   settle now lists such parts (summary settle.kept_up) and the audit makes that a WARN with the reason.
 * **Rating cache** (`RATE_CACHE_N`, `RATE_SKIP`, `rating_key`, `_rating_copy`, `clear_rating_cache`; in
