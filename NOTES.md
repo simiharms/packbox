@@ -60,6 +60,27 @@ also for a much better cross-section.
   * Open: the price and the band are first calibrations; tell me where a loosened copy printed worse than it was
     worth, or where you would have accepted more.
 
+* **Make room** (`FloorCompactor.make_room`, summary `make_room`; USER 2026-12-03: "not placing all parts is the
+  absolute last resort"). The example job left F_upper_4 out in every version; the finished layout had no place for
+  it in 2070 orientations (every candidate x 6 turns about Z, the packer's exact search), and the relaxed searches
+  never found one - fitting it needs other parts moved, which no stage did for a copy left over (the compaction
+  moves the top parts to lower the build). Now each copy left over takes the place of a placed part and 0-4 of its
+  nearest neighbours: the copy first (every orientation it has: locked, relaxed, its best rejected ones), then the
+  others back in (locked orientations first, a relaxed one only where none fits: strict D5), all packed towards a
+  random corner of the floor so the room stays in one piece; kept when every part has a place and J falls. A first
+  version without the corner pull failed 40 tries (every try put the copy in the same middle spot); with it the
+  example job places all 16 in 3 tries (7 s). Budget: 1.5x the greedy time within 30-180 s x sqrt(copies left),
+  past the run-time target (L0 first); evaluation mode 40 tries per copy.
+* **Flat parts** (`LOOSE_FLAT_*`; USER 2026-12-03): no small tilts - upright or 30 / 60 deg, band 4x, the tilts at
+  2x the price. The test plate (150 x 100 x 3 mm) already stands on edge in its best orientation (O-WARP, O-RAMP);
+  lying flat rates +0.90 over its lock, 30 / 60 deg +0.37 to +0.52.
+* **SPREAD** (`spread_target`, `spread_ref`, setting `spread_density`, rule book K34; USER 2026-12-03: "most parts are
+  pressed to the floor while global optimisation should spread them out", weighing the cross-section against a
+  density target of 5-8 %). P-HOMOG's rule already said X, Y and Z, but only XY was measured, and the fused-area
+  reference was the compact pre-pack's mean area, so a build pressed to the floor looked normal. With room in the box
+  (sc < 1) the reference moves by 1 - sc towards the area per layer of the target's middle density, and the
+  cross-section allowance reaches the height of its lower end. SPREAD_NOTES_PLACEHOLDER
+
 ## What 6.1 changed (2026-12-02)
 
 The owner asked for more and better angles - every part starting and ending with a small cross-section, so that

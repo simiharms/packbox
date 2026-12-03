@@ -59,6 +59,20 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   of 19 parts (220 x 180 x 220 mm) the layout with loosening came out a little better than without (J 63.0 vs 63.2,
   the same height), from free small tilts; one loosening move laid a tube down one step and lowered the build by
   12.7 mm at that point, but no copy above its lock stayed in the final layouts - the price is meant to be steep.
+* **Leaving a part out is the last resort: make room.** A copy that fits nowhere in the finished layout takes the
+  place of a placed part and up to four of its neighbours, which are put back around it (packed towards a corner of
+  the floor, their locked orientations first); kept when every part has a place again. It gets its own time, past
+  the run-time target. The 16-part example job, which left one copy out in every earlier version (its 16 parts are
+  open shells whose boxes add up to 2.4x the usable box; no place in 2070 orientations of the finished layout), now
+  places all 16 (3 tries, 7 s). AUDIT_PLACEHOLDER
+* **Flat parts stand upright or tilt 30° / 60°, never a few degrees.** A small tilt of a flat face stair-steps, so
+  flat parts get no 2-10° tilts; upright (on edge) and 30° / 60° are their loosened orientations, in a band 4x as
+  wide, the tilts at twice the price - only for a drastic cross-section gain.
+* **A roomy build spreads its parts over the height** (Build step *Spread a roomy build*, density target 5-8 %;
+  `--spread-density 5 8`). With room in the box, the reference area of the fused area per layer becomes the area
+  per layer at the target density, so layers crowded with parts count as peaks and the parts leave the floor; the
+  build may grow up to the height of the target's lower end, weighed against the cross-section in the build score.
+  A full box keeps the floor first. The advice names your target next to HP's 8-12 %. SPREAD_PLACEHOLDER
 * **An oversize part no longer makes the build "scarce"** (also in the 6.1 zip of 2026-12-02).
 
 ## What is new in 6.1
