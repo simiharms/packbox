@@ -3,7 +3,7 @@ loosened for the build (LOOSEN): a part's next-best orientations and small tilts
 charged in J at a price so that a move keeps one only when the whole build gains more. Your own requirements never
 loosen; a relaxed copy (fit first) stays relaxed.
 
-    python -m unittest discover -s test -p "test_loosen.py"        (about a minute)
+    python -m unittest discover -s test -p "test_loosen.py"        (about three minutes)
 """
 import sys
 import tempfile
@@ -122,48 +122,62 @@ class LoosenTest(unittest.TestCase):
 
 
 class LoosenJobTest(unittest.TestCase):
-    """a scarce job packed with loosening: every loosened copy within its band, listed with its price and risks, the
-    audit without a FAIL; with loosening off no copy is loosened"""
+    """a box that the parts fill (scarce, everything fits), packed with loosening 'more' and a 40 s compaction (where a
+    tube laid down one step below its best orientation lowered the build by ~13 mm in the owner's check): every loosened
+    copy within its band, listed with its price and risks, none counted as relaxed, the audit without a FAIL, the
+    reports written; with loosening off a part gets no loosened orientations at all. The compaction is time-budgeted:
+    on a slow machine it may loosen nothing - the checks then hold for an empty list."""
 
     @classmethod
     def setUpClass(cls):
         import knapsack_audit as pa
-        cls.res = {}
-        for mode in ("off", "auto"):
-            tpl = (pc.load_file(R_ / "bracket_holes.step", 8) + pc.load_file(R_ / "tube_60x40.step", 6)
-                   + pc.load_file(R_ / "block_60.step", 2) + pc.load_file(R_ / "rod_150.step", 3))
-            s = settings(box=(220.0, 180.0, 160.0), optimizer_evals=30, run_time="quick", loosen=mode, orient_level="normal")
-            with tempfile.TemporaryDirectory() as d:
-                summ, placed, unplaced = pc.pack(tpl, s, str(Path(d) / "k"), "tessellated", False, log=lambda m: None, formats=())
-            rows = pa.audit(summ, placed, unplaced, tpl, s)
-            cls.res[mode] = (summ, placed, unplaced, rows, s)
+        tpl = (pc.load_file(R_ / "bracket_holes.step", 8) + pc.load_file(R_ / "tube_60x40.step", 6)
+               + pc.load_file(R_ / "block_60.step", 2) + pc.load_file(R_ / "rod_150.step", 3))
+        s = settings(box=(220.0, 180.0, 220.0), optimizer_evals=40, run_time="quick", loosen="more", orient_level="normal",
+                     compact_time=40.0)
+        cls.tmp = Path(tempfile.mkdtemp())
+        summ, placed, unplaced = pc.pack(tpl, s, str(cls.tmp / "k"), "tessellated", False, log=lambda m: None, formats=())
+        cls.res = (summ, placed, unplaced, pa.audit(summ, placed, unplaced, tpl, s), s, tpl)
 
     def test_off(self):
-        summ, placed, _, _, _ = self.res["off"]
-        self.assertEqual(summ["loosened"]["mode"], "off")
+        s = settings(box=(220.0, 180.0, 220.0), optimizer_evals=10, run_time="quick", loosen="off")
+        tpl = pc.load_file(R_ / "tube_60x40.step", 3)
+        with tempfile.TemporaryDirectory() as d:
+            summ, placed, _ = pc.pack(tpl, s, str(Path(d) / "k"), "tessellated", False, log=lambda m: None, formats=())
+        self.assertEqual((summ["loosened"]["mode"], summ["loosened"]["copies"]), ("off", []))
+        self.assertFalse(getattr(tpl[0], "loose_idx", None))
         self.assertFalse(any(pc.is_loose(p) for p in placed))
-        self.assertEqual(summ["loosened"]["copies"], [])
 
-    def test_auto(self):
-        summ, placed, unplaced, rows, s = self.res["auto"]
+    def test_more(self):
+        summ, placed, unplaced, rows, s, tpl = self.res
         lz = summ["loosened"]
-        self.assertEqual(lz["mode"], "auto")
+        self.assertEqual(lz["mode"], "more")
+        self.assertIn("loosen", summ["compaction"]["moves"])
         names = {c["copy"] for c in lz["copies"]}
         self.assertEqual(names, {p.name for p in placed if pc.is_loose(p)})
         for c in lz["copies"]:
             self.assertGreater(c["excess"], 0.0)
             self.assertLessEqual(c["excess"], lz["band"][c["part"]] + 1e-3)
             self.assertGreater(c["price"], 0.0)
+            self.assertTrue(all(tm["risk"] for tm in c["terms"]))
         self.assertFalse(names & set(summ.get("relaxed_orientation") or []))
         bad = [(r["rule"], r["part"], r["note"][:120]) for r in rows if r["status"] in ("FAIL", "ERROR")]
         self.assertEqual(bad, [])
         per = {r["part"]: r for r in summ.get("parts") or [] if r.get("placed")}
         for n in names:
             self.assertTrue(per[n]["loosened"] and not per[n]["relaxed"], n)
-        # J never pays for a loosening that bought nothing: every recorded move lowered J
-        for m in lz["moves"]:
+        for m in lz["moves"]:                                           # every recorded loosening lowered J
             if "J" in m:
                 self.assertLess(m["J"][1], m["J"][0] + 1e-9, m)
+        if names:                                                       # the audit says so, as a WARN of ORI-lock
+            self.assertTrue(any(r["rule"] == "ORI-lock" and r["status"] == "WARN" and "LOOSEN" in r["note"] for r in rows))
+
+    def test_reports(self):
+        import knapsack_report as kr
+        summ, placed, unplaced, rows, s, tpl = self.res
+        pdf = kr.write_part_report_pdf(summ, placed, unplaced, tpl, s, self.tmp / "parts.pdf", audit=rows)
+        self.assertTrue(Path(pdf).stat().st_size > 10_000)
+        self.assertNotEqual(kr._loosen_text(summ), "-")
 
 
 if __name__ == "__main__":
