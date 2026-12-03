@@ -607,11 +607,12 @@ class BudgetTest(unittest.TestCase):
             pc.RUN_TARGET = tgt
         self.assertEqual(summ["placed"], 5)
         opt = summ["optimizer"]
-        self.assertAlmostEqual(opt["budget_s"], 5.0, places=1)        # 0.25 x clip(t, 20, 180)
+        ef = summ["effort"]                                           # 6.2: a few copies in a roomy box: a fraction
+        self.assertAlmostEqual(opt["budget_s"], 0.25 * 20.0 * ef["total"], places=1)   # 0.25 x clip(t, 20 E, 180 E)
         comp = [float(m) for l in logs for m in re.findall(r"compaction \(large neighbourhood search, budget ([0-9.]+) s", l)]
         cs = [float(m) for l in logs for m in re.findall(r"cross-section optimizer \(budget ([0-9.]+) s", l)]
-        self.assertEqual(comp, [round(0.25 * 10.0)])                  # 0.25 x clip(0.3 t, 10, 60), printed as %.0f
-        self.assertEqual(cs, [round(0.25 * 15.0)])                    # 0.25 x clip(0.5 t, 15, 120)
+        self.assertEqual(comp, [float(f"{0.25 * 10.0 * ef['total']:.0f}")])   # 0.25 x clip(0.3 t, 10 E, 60 E), as %.0f
+        self.assertEqual(cs, [float(f"{0.25 * 15.0 * ef['size']:.0f}")])      # 0.25 x clip(0.5 t, 15 S, 120 S)
         self.assertLessEqual(summ["compaction"]["runtime_s"], 2.5 + 5.0)
         # an explicit optimizer budget is the user's: not cut
         tpl, s = self.job(optimizer_time=6.0, run_time="quick")

@@ -6822,6 +6822,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                    used_height_mm=float(hi[2]) if placed else 0.0,
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
                    compaction=comp_res, merge=merge, make_room=room, reshape=reshape, relaxed_orientation=relaxed,
+                   effort=dict(size=round(float(E_size), 4), need=round(float(E_need), 4), total=round(float(E), 4)),
                    loosened=loosened_summary(placed, ctx, pk, density.get("used"), templates),
                    relaxed_search=dict(locked_unplaced=locked_unplaced, steps=relax_steps, turns=turns)
                    if relax_steps or relaxed else None,

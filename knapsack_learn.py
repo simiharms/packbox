@@ -122,7 +122,7 @@ ID_RE = re.compile(r"[\w-]+")    # job ids and mesh hashes are file names inside
 # and the clearances read (dense_wall, thin_wall_mm, big_part_mm: knapsack_rules.analyze / reclassify; the walls)
 RECORD_SETTINGS = ("box", "gap", "quality", "priority", "emphasis", "material", "print_profile", "floor_mode",
                    "run_time", "jump_1mm", "jump_5mm", "peak_x", "dense_wall", "thin_wall_mm", "big_part_mm",
-                   "wall_xy", "wall_z", "wall_top", "loosen", "spread_density")
+                   "wall_xy", "wall_z", "wall_top", "loosen")
 L1_SEEN_TOL = 0.02               # an L1 term of an orient_edit rated apart from what the user was shown (the job's
 #                                  own template) by more than this: the label does not say what the user saw
 
@@ -1726,6 +1726,8 @@ TABLE_DOC = {
         ("ry_deg", "float", "deg", "..."), ("rz_deg", "float", "deg", "..."),
         ("R", "str", "JSON 3x3", "rotation (schema >= 3: of the copy; schema 2: of its candidate)"),
         ("loose", "bool", "", "the packer loosened the copy's orientation for the build (knapsack 6.1, LOOSEN)"),
+        ("loose_mult", "float", "", "a loosened copy's price factor when not 1 (a flat part tilted 30 / 60 deg: 2; "
+                                    "knapsack 6.2)"),
     ],
     "labels": [
         ("label_id", "str", "", "label id"),
@@ -2021,7 +2023,8 @@ class Dataset:
                                      i=_i(c.get("i")), pen=_f(ca.get("pen")), lo_x=_f(lo[0]), lo_y=_f(lo[1]),
                                      lo_z=_f(lo[2]), hi_x=_f(hi[0]), hi_y=_f(hi[1]), hi_z=_f(hi[2]), tx=_f(t[0]),
                                      ty=_f(t[1]), tz=_f(t[2]), rx_deg=e[0], ry_deg=e[1], rz_deg=e[2],
-                                     R=json.dumps(R) if R is not None else None, loose=bool(c.get("loose"))))
+                                     R=json.dumps(R) if R is not None else None, loose=bool(c.get("loose")),
+                                     loose_mult=float(c["loose_mult"]) if _finite(c.get("loose_mult")) else None))
         return rows
 
     def _labels(self):
