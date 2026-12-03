@@ -4358,7 +4358,7 @@ class FloorCompactor(CountGrids):
 
     def make_room(self, budget=None, max_tries=None):
         """L0 (USER 2026-12-03: "not placing all parts is the absolute last resort"): for a copy that fits nowhere in
-        the layout, take out a placed part and 0-3 of its nearest neighbours (not critical, not the cage), put the
+        the layout, take out a placed part and 0-4 of its nearest neighbours (not critical, not the cage), put the
         copy in first - in every orientation it has (locked, relaxed, its best rejected ones: the leftover stage's) -
         then the parts taken out back in, floor first (locked orientations first); kept when every part has a place
         again and J falls (a copy placed is worth 1000 of J0, a relaxed copy costs an L1 unit), else undone. Until
@@ -4379,7 +4379,7 @@ class FloorCompactor(CountGrids):
             c0 = (self.placed[k].lo + self.placed[k].hi) / 2
             near = sorted((j for j in movable if j != k),
                           key=lambda j: np.linalg.norm((self.placed[j].lo + self.placed[j].hi) / 2 - c0) + self.rng.uniform(0, 60))
-            ks = [k] + near[:self.rng.randint(0, 3)]
+            ks = [k] + near[:self.rng.randint(0, 4)]
             saved = {j: (self._state(self.placed[j]), self.placed[j].turn) for j in ks}
             for j in ks:
                 self.stamp(self.placed[j], -1)
