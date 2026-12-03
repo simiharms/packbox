@@ -2687,9 +2687,18 @@ class _Audit:
                 st = "FAIL" if kind == "definite" else "WARN"
             name = (f"{self.placed[k].template.name}: level at {self.geo[k]['lo'][2]:.1f} mm" if kind == "level" else
                     self.geo[k]["name"])
+            # floor mode 'always': the engine's settle pass kept this copy up on purpose - lowering it would have
+            # raised the start, the finish or a peak of the fused area above its limit (P-JUMPS, L4, before P-FLOOR)
+            st_ = self.summ.get("settle") if isinstance(self.summ.get("settle"), dict) else {}
+            kept = {str(x.get("copy")): x for x in (st_.get("kept_up") or []) if isinstance(x, dict)}
+            note = ""
+            if st == "FAIL" and self.geo[k]["name"] in kept:
+                st = "WARN"
+                note = (f"; kept up by the settle pass: lowering it raised the {kept[self.geo[k]['name']].get('why')} of "
+                        "the fused area above its limit (P-JUMPS, L4, outranks P-FLOOR)")
             self.add("FLOOR", name, st, f"could drop {d:.1f} mm ({how})", "no droppable part when scarce",
                      f"{'scarce' if scarce else 'relaxed: allowed'} ({why})" + ("; the packer missed free space" if st == "FAIL" else "")
-                     + ("; U-GROUP: a level moves as a whole" if kind == "level" else ""))
+                     + note + ("; U-GROUP: a level moves as a whole" if kind == "level" else ""))
 
     def _family_level(self, k):
         """the placements on placement k's level of its grouped family (bottoms within LEVEL_TOL, levels), or None if

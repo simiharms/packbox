@@ -5114,7 +5114,7 @@ def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
     before L5): lowering a part the cross-section pass lifted to cover a large top cross-section must not leave that
     cross-section as the finish again."""
     log = log or (lambda *a: None)
-    res = dict(moves=0, lowered_mm=0.0, refused=0)
+    res = dict(moves=0, lowered_mm=0.0, refused=0, kept_up=[])
     floor = float(pk.lim_lo[2])
     PX = float(ctx.settings.peak_x)
     th = lambda: (lambda j: (j["peak_max"], j["onset_max"], j["finish_max"]))(
@@ -5153,6 +5153,10 @@ def settle_pass(pk, placed, ctx, log=None, cancel=None, on_move=None):
         if pk1 > max(pk0, PX) + 1e-6 or on1 > max(on0, ONSET_X) + 1e-6 or fi1 > max(fi0, ONSET_X) + 1e-6:
             p.t, p.lo, p.hi, p.gap, p.obj, p.abc = saved
             res["refused"] += 1
+            # the audit's FLOOR check reads this: kept up on purpose (P-JUMPS before P-FLOOR), not free space missed
+            res["kept_up"].append(dict(copy=p.name, drop_mm=round(-float(dz), 1),
+                                       why="peak" if pk1 > max(pk0, PX) + 1e-6 else
+                                       "start" if on1 > max(on0, ONSET_X) + 1e-6 else "finish"))
             continue
         pk0, on0, fi0 = max(pk0, pk1), max(on0, on1), max(fi0, fi1)
         res["moves"] += 1; res["lowered_mm"] = round(res["lowered_mm"] - dz, 1)
