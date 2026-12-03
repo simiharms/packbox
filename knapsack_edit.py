@@ -430,6 +430,25 @@ class EditLayout:
                 out.append((u["name"], e["t"], int(e["copy"]), e["R"].copy(), np.asarray(R[j], float).copy()))
             return out
 
+    def turn_between(self, before, after, part):
+        """the turn of one adjustment step (knapsack_learn.adjustment_turn): dict(name, key (the template's uid or
+        name: the learning record's part key), copy, R_from, R_to, seen = the terms the editor rated both with - the
+        layout's own template, cached by the validations) when the unit of `part` has another z row after the moves
+        `after` than after `before` (a turn beyond a Z spin); None otherwise, for the cage or an unknown part"""
+        before, after = clean_moves(before), clean_moves(after)
+        with self.lock:
+            ui = self.unit_of.get(part)
+            if ui is None or self.units[ui]["cage"]:
+                return None
+            j = self.units[ui]["members"][0]
+            R0, R1 = self.poses(before)[0][j], self.poses(after)[0][j]
+            if float(np.abs(R1[2] - R0[2]).max()) <= 1e-6:
+                return None
+            e = self.base[j]
+            t = e["t"]
+            return dict(name=self.units[ui]["name"], key=t.uid or t.name, copy=int(e["copy"]), R_from=R0.copy(),
+                        R_to=R1.copy(), seen=[self.rating(t, R)["terms"] for R in (R0, R1)])
+
     def poses(self, moves):
         """the layout after the moves: per base placement (R, t, orientation index) and per unit (shift, turn)"""
         R = [e["R"].copy() for e in self.base]

@@ -74,6 +74,17 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   build may grow up to the height of the target's lower end, weighed against the cross-section in the build score.
   A full box keeps the floor first. The advice names your target next to HP's 8-12 %. SPREAD_PLACEHOLDER
 * **An oversize part no longer makes the build "scarce"** (also in the 6.1 zip of 2026-12-02).
+* **The learning model learns from every adjustment in the editors** (the owner's request of 2026-12-03: "learn from
+  every adjustment made in the sand box"). Until now only *Save* taught anything. Now every check of the training
+  box and of the Result step's *Edit layout* (for a run in the learning data) whose layout is valid and changed is
+  recorded as a step of the session, saved or not. A move you keep teaches that the layout after it is better, a
+  move you take back (undo, moving the part back, saving the packed layout again) teaches the opposite; a reset ends
+  a segment, so the moves before it are not all counted as taken back. A part turned beyond a Z spin also teaches
+  the orientation weights, rated like an orientation label. These lessons weigh half (kept) or a quarter (taken back)
+  of a saved edit, which still counts in full. The editor says how many adjustments it recorded; the Learning view
+  counts them with the other labels. They stay on this computer (never in a shared submission), at most 300 per
+  session and 10 000 in all. Kind `adjustment` in `labels.jsonl`, table `adjustments`
+  ([docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)).
 
 ## What is new in 6.1
 

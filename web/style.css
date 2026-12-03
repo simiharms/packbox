@@ -863,6 +863,7 @@ a.lbtn:hover { color: var(--ink); }
 .ed-status { border-radius: var(--radius); padding: 8px 12px; font-size: 13px; font-weight: 500; }
 .ed-status.ok { background: var(--ok-soft); color: var(--ok); }
 .ed-status.bad { background: var(--bad-soft); color: var(--bad); }
+.ed-adj { margin: 4px 0 0; color: var(--ok); }           /* every adjustment recorded as a lesson (knapsack 6.2) */
 .ed-sel { margin-top: 10px; font-size: 13px; }
 .ed-sel.bad > b { color: var(--bad); }
 .ed-why, .ed-note { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }

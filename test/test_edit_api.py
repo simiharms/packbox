@@ -434,5 +434,113 @@ class EditApiTest(unittest.TestCase):
             self.assertEqual(counted(), set())                                         # ... withdraws the turn's label
 
 
+class AdjustApiTest(unittest.TestCase):
+    """every adjustment in an editor as a lesson (6.2): the validate endpoints of the training box and of the Result
+    step's editor record each valid, changed layout as a step of the editor session (knapsack_learn kind
+    'adjustment'), answer with the count, skip invalid and unchanged layouts, rate a turn beyond a Z spin, derive a
+    session when the client sends none, and the Result step records only for a job in the learning data. No packing:
+    a hand-made learning record (two blocks) and a Result-step job made from its layout.
+
+        python -m unittest test.test_edit_api.AdjustApiTest
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import knapsack_edit as ke
+        cls.tmp = Path(tempfile.mkdtemp(prefix="knapsack_adjust_api_"))
+        ka.LEARN_DIR = str(cls.tmp / "learn")
+        st = cls.st = kl.Store(ka.LEARN_DIR).ensure()
+        h = st.save_mesh(trimesh.creation.box((40.0, 30.0, 20.0)))
+        eye = np.eye(3).tolist()
+        cls.jid = "20261203-120000-adjapi"
+        st.log_job(dict(
+            id=cls.jid, schema=kl.SCHEMA, time="2026-12-03T12:00:00", name="adjust", rulebook="6.2", learned=None,
+            settings=dict(box=[220.0, 180.0, 130.0], gap=5.0, quality=0.5, priority="balanced", material="PA12",
+                          print_profile="balanced"),
+            parts=[dict(key="block", name="block", mesh=h, qty=2, classes=[], dims=[40.0, 30.0, 20.0],
+                        weights={k: 0.5 for k in kl.ORIENT_TERMS}, quality=0.5, rules=dict(orientation="auto"),
+                        candidates=[dict(i=0, R=eye, terms={}, pen=0.0)],
+                        copies=[dict(copy=1, i=0, lo=[30.0, 35.0, 15.0], hi=[70.0, 65.0, 35.0], R=eye, t=[50.0, 50.0, 25.0]),
+                                dict(copy=2, i=0, lo=[110.0, 35.0, 15.0], hi=[150.0, 65.0, 35.0], R=eye,
+                                     t=[130.0, 50.0, 25.0])])],
+            build=dict(requested=2, placed=2)))
+        cls.srv, cls.port = ka.serve(cls.tmp / "work", port=0)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        # a Result-step job: the layout of the record (no packing), its learning job the record - and one without
+        lay = ke.training_layout(st, cls.jid)
+        for jid, key in ((cls.jid, "res_in"), ("20261203-120000-nolearn", "res_out")):
+            ka.STATE.jobs[key] = ka.new_job(name="adjust", status="done", edit_layout=lay, export_lock=threading.Lock(),
+                                            summary=dict(learning_job=jid, placed=2, requested=2))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        ka.stop_share_worker()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    call = EditApiTest.__dict__["call"]
+
+    def V(self, path, moves, **meta):
+        return self.call("POST", path, dict(moves=moves, **meta))[0]
+
+    def steps(self, session):
+        self.assertTrue(ka.wait_adjustments(60.0))
+        return [r for r in self.st.labels("adjustment") if r["session"] == session]
+
+    def test_training_box_records_every_valid_change(self):
+        path = f"/api/learn/job/{self.jid}/edit/validate"
+        r = self.V(path, [], session="tb-1", seq=1)
+        self.assertTrue(r["ok"])
+        self.assertEqual((r["adjust"]["session"], r["adjust"]["steps"]), ("tb-1", 0))    # the opening layout
+        m1 = [dict(op="move", part="block_1", d=[0.0, 5.0, 0.0])]
+        self.assertEqual(self.V(path, m1, session="tb-1", seq=2)["adjust"]["steps"], 1)
+        self.assertEqual(self.V(path, m1, session="tb-1", seq=3)["adjust"]["steps"], 1)  # unchanged: nothing
+        bad = [dict(op="move", part="block_1", d=[80.0, 0.0, 0.0])]                      # into block_2
+        r = self.V(path, bad, session="tb-1", seq=4)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["adjust"]["steps"], 1)                                         # invalid: not recorded
+        tilt = m1 + [dict(op="rotate", part="block_2", axis="x", deg=90)]
+        r = self.V(path, tilt, session="tb-1", seq=5)
+        self.assertTrue(r["ok"], r.get("invalid"))
+        self.assertEqual(r["adjust"]["steps"], 2)
+        self.assertEqual(self.V(path, [], session="tb-1", seq=4)["adjust"]["steps"], 2)  # an older request: skipped
+        got = self.steps("tb-1")
+        self.assertEqual([(s["step"], s["n_moves"], s["source"]) for s in got], [(0, 0, "training"), (1, 1, "training"),
+                                                                                 (2, 2, "training")])
+        self.assertEqual(got[1]["move"], m1[0])
+        self.assertEqual(set(got[1]["objective"]), {"J", "tiers", "terms_raw"})
+        turn = got[2]["turn"]                                       # rated on the server, as an orient_edit label
+        self.assertEqual((turn["part"], turn["copy"]), ("block", 2))
+        lab = kl.label_orient_edit(self.st, self.jid, "block", turn["R_from"], turn["R_to"], copy=2, full=True)
+        self.assertEqual((turn["terms_from"], turn["terms_to"]), (lab["terms_from"], lab["terms_to"]))
+        self.assertNotIn("turn", got[1])
+        # saved: the layout_edit comes after the steps in labels.jsonl (the final state of the session)
+        out, _ = self.call("POST", f"/api/learn/job/{self.jid}/edit", dict(moves=tilt, note="kept"))
+        ids = [r["id"] for r in self.st.labels()]
+        self.assertGreater(ids.index(out["id"]), ids.index(got[-1]["id"]))
+        self.assertEqual(kl._adjustments(self.st, self.st.labels())["steps"][got[1]["id"]]["judged"], "kept")
+        # no session from the client: one derived per editor and job
+        r = self.V(path, [dict(op="move", part="block_2", d=[0.0, 3.0, 0.0])])
+        self.assertTrue(r["adjust"]["session"].startswith("auto-"))
+        self.assertEqual(self.V(path, [])["adjust"]["session"], r["adjust"]["session"])
+        status, _ = self.call("GET", "/api/learn/status")
+        self.assertGreaterEqual(status["adjustments"], 2)
+        self.assertIn("adjustment_pairs", status)
+
+    def test_result_step_records_for_a_logged_job_only(self):
+        r = self.V("/api/job/res_in/edit/validate", [], session="res-1", seq=1)
+        self.assertEqual(r["adjust"]["steps"], 0)
+        r = self.V("/api/job/res_in/edit/validate", [dict(op="move", part="block_2", d=[0.0, 0.0, 4.0])],
+                   session="res-1", seq=2)
+        self.assertEqual(r["adjust"]["steps"], 1)
+        self.assertEqual([s["source"] for s in self.steps("res-1")], ["result", "result"])
+        r = self.V("/api/job/res_out/edit/validate", [dict(op="move", part="block_2", d=[0.0, 0.0, 4.0])],
+                   session="res-2", seq=1)
+        self.assertTrue(r["ok"])
+        self.assertIsNone(r["adjust"])                              # not in the learning data: nothing recorded
+        self.assertEqual(self.steps("res-2"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

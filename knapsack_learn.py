@@ -15,7 +15,8 @@ Data (one folder; default ~/.knapsack/learning, environment variable KNAPSACK_LE
                     multipliers the job was packed with are kept apart under 'learned' (with the model version), so a
                     model trained on jobs it packed itself does not fit its own output.
   parts/<hash>.stl  the part meshes of the logged jobs (deduplicated), so they can be labelled later
-  labels.jsonl      human labels, one JSON object per line:
+  labels.jsonl      human labels, one JSON object per line (the adjustment steps too: export, merge, the dataset and
+                    the order against the saved layout edits come with the file; knapsack_share leaves them out):
                       orient_pair  two orientations of one part, which one is better (a / b / tie / both_bad)
                       print        a printed copy: ok, or the defects seen (DEFECTS)
                       build        a printed build: rating 1-5 and build-level defects
@@ -23,6 +24,11 @@ Data (one folder; default ~/.knapsack/learning, environment variable KNAPSACK_LE
                       layout_edit  a layout the user improved by hand (Result step or training box): edited > original
                       orient_edit  an orientation the user turned a part to (Label tab, training box, Result step):
                                    'to' better / worse than 'from', both rated again from the stored mesh
+                      adjustment   one step of an editor session's trail (training box, Result step; 6.2): every
+                                   validated, valid layout that differs from the step before - its moves as a
+                                   difference to that step, its objective, a turn beyond a Z spin rated as an
+                                   orient_edit is. Recorded as the user works, saved or not; never shared
+                                   (record_adjustment, _adjustments)
   models/<n>.json   every trained model (multipliers, data counts, metrics, the plugin that made it); model.json = the
                     newest; models/<n>.card.json its model card (data, evaluation, what it may change)
   active            present = the packer may use model.json (Settings.use_learned "auto")
@@ -39,8 +45,14 @@ that printed well beats a copy in another orientation that showed defects the or
 pairs of layouts for multipliers on the build-score terms BUILD_TERMS: two printed builds rated by the user (higher
 rating beats lower), two runs rated in the Result step (the same within the rated runs), and a layout edit (the edited
 layout beats the one the packer made) - always only between layouts with the same J0 and J1; the other terms of J
-count unscaled. What learning may change follows the hierarchy: L0 constraints and L1 part requirements (face roles,
-load axis, holes critical, grouping) are never touched, 'unplaced' never.
+count unscaled. Every adjustment in an editor teaches too (6.2, the owner: "learn from every adjustment made in the
+sand box"): a step of a session's trail that adds a move is a build pair between the layouts before and after it -
+and for a turn an orientation pair of its rated terms - judged against the session's final state (a reset ends a
+segment; a newer saved layout_edit is the final state): a move still there was kept (after beats before), a move
+taken back was not (before beats after). The fit has no row weights: x and the offset of such a pair are scaled by
+ADJ_W = 0.5 (kept) / ADJ_UNDO_W = 0.25 (taken back), so it pulls less than a saved layout edit (_adjustments). What
+learning may change follows the hierarchy: L0 constraints and L1 part requirements (face roles, load axis, holes
+critical, grouping) are never touched, 'unplaced' never.
 
 Model plugins (LearnModel): any class with fit(data) and predict() that returns multipliers per term; the framework
 bounds them to BOUNDS and the packer reads nothing else. BradleyTerryModel is the default, RuleBookModel the baseline.
@@ -67,8 +79,10 @@ import os
 import random
 import re
 import shutil
+import threading
 import time
 import zipfile
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -116,7 +130,15 @@ ORIENT_SOURCES = ("label", "training", "result")   # an orientation edit: Label 
 ORIENT_WINNERS = ("to", "from", "tie")             # the user's orientation (to) or the one it started from is better
 NOTE_CAP, COMMENT_CAP = 500, 1000
 LABEL_KIND = dict(pair="orient_pair", print="print", build="build", flag="run_flag", edit="layout_edit",
-                  orient_edit="orient_edit")
+                  orient_edit="orient_edit", adjust="adjustment", adjust_turn="adjustment")
+# every adjustment in an editor (the owner's request of 2026-12-03: "learn from every adjustment made in the sand box"):
+# a step of a session's trail (record_adjustment), pairs from the trail (_adjustments)
+ADJ_CAP = 300                    # steps recorded per editor session (step 0, the layout the editor opened with, apart)
+ADJ_STORE_CAP = 10000            # adjustment steps per store (about 0.4 kB each, 1.5 kB with a turn; 10 000 steps of 300
+#                                  moves: Store.stats about 0.6 s): past it nothing more is recorded
+ADJ_W, ADJ_UNDO_W = 0.5, 0.25    # an adjustment pair's x and offset scaled by this: kept / taken back (undone)
+ADJ_TURN_MM = 1000.0             # a turn of a part, as a distance in mm when a step is judged against the final state
+SESSION_RE = re.compile(r"[\w-]{1,64}")   # an editor session id (the client's, or the app's own)
 ID_RE = re.compile(r"[\w-]+")    # job ids and mesh hashes are file names inside the store, never paths
 # the job settings a record keeps: the build, the goals, the fused-area limits, and (schema 4) what the part analysis
 # and the clearances read (dense_wall, thin_wall_mm, big_part_mm: knapsack_rules.analyze / reclassify; the walls)
@@ -285,7 +307,10 @@ class Store:
         f = self._p("labels.jsonl")
         out = []
         if f.exists():
+            skip = '{"kind":"adjustment",' if kind is not None and kind != "adjustment" else None
             for line in f.read_text().splitlines():
+                if skip is not None and line.startswith(skip):    # the many adjustment steps (record_adjustment
+                    continue                                       # writes the kind first): not parsed for others
                 try:
                     r = json.loads(line)
                 except Exception:
@@ -343,8 +368,10 @@ class Store:
         for r in lab:
             kinds[r.get("kind", "?")] = kinds.get(r.get("kind", "?"), 0) + 1
         m = self.model()
-        rows = _orient_rows(self, lab)
-        brows, bc = _build_rows(self, lab)
+        recs = {}
+        adj = _adjustments(self, lab, recs)
+        rows = _orient_rows(self, lab, adj=adj, recs=recs)
+        brows, bc = _build_rows(self, lab, adj=adj, recs=recs)
         flags = [r for r in lab if r.get("kind") == "run_flag"]
         return dict(dir=str(self.root), jobs=self.n_jobs(), labels=kinds,
                     pairs_decisive=sum(1 for r in rows if r["kind"] == "pair"),
@@ -352,6 +379,9 @@ class Store:
                     pairs_orient_edit=sum(1 for r in rows if r["kind"] == "orient_edit"), pairs_train=len(rows),
                     rated_builds=bc["rated_builds"], rated_runs=bc["rated_runs"], edits=bc["edits"],
                     pairs_edit=bc["edit_pairs"], pairs_build=len(brows), build_units=bc["units"],
+                    adjustments=bc["adjustments"], adjustment_sessions=bc["adjustment_sessions"],
+                    adjustment_pairs=bc["adjustment_pairs"], pairs_adjust=bc["adjust_pairs"],
+                    pairs_adjust_turn=bc["adjust_turn_pairs"],
                     flags=len(flags), flagged_jobs=len({r.get("job") for r in flags}),
                     model=m and dict(version=m.get("version"), time=m.get("time"), orient=_learnable(m)[0],
                                      build=_learnable(m)[1], metrics=m.get("metrics"),
@@ -760,6 +790,36 @@ def _small(v, depth=0):
     return None
 
 
+def _move_copy(m):
+    """an editor move (knapsack_edit.clean_moves: {op: move, part, d} | {op: rotate, part, deg, axis x / y} | {op:
+    orient, part, R}) as a small exact JSON copy - an orient's 3 x 3 R whole (_small would cut it at depth 3); None for
+    anything else"""
+    if not isinstance(m, dict) or not isinstance(m.get("part"), str) or not m["part"]:
+        return None
+    op, part = m.get("op"), m["part"][:300]
+    try:
+        if op == "move":
+            d = [round(float(x), 4) for x in m["d"]]
+            return dict(op="move", part=part, d=d) if len(d) == 3 and all(map(math.isfinite, d)) else None
+        if op == "rotate":
+            deg = float(m["deg"])
+            if not math.isfinite(deg) or isinstance(m["deg"], bool):
+                return None
+            out = dict(op="rotate", part=part, deg=int(deg) if deg == int(deg) else round(deg, 4))
+            if m.get("axis") in ("x", "y"):
+                out["axis"] = m["axis"]
+            elif m.get("axis") not in (None, "z"):
+                return None
+            return out
+        if op == "orient":
+            R = np.asarray(m["R"], float)
+            return dict(op="orient", part=part, R=np.round(R, 6).tolist()) if R.shape == (3, 3) and \
+                np.isfinite(R).all() else None
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
 def _objective(o):
     """the part of summary.objective a layout-edit label keeps: J, the tiers, the terms and the raw terms"""
     if not isinstance(o, dict):
@@ -814,8 +874,9 @@ def label_layout_edit(store, job_id, original, edited, moves, note="", source="r
     "ty", "tz"}, ...], "objective": summary.objective}; moves = the editor's moves (kept small). For training the
     edited layout beats the original as a build pair over BUILD_TERMS (objective.terms_raw), when both have the same
     J0 and J1 - only the newest edit of a job and source counts: an edit saved again replaces the earlier one, and an
-    edit without moves (the Result step's reset to the packed layout) withdraws it. The job must be in the store.
-    Returns the label id."""
+    edit without moves (the Result step's reset to the packed layout) withdraws it. The job must be in the store. The
+    moves of the editor are kept exactly (_move_copy: an adjustment trail is judged against them, _adjustments), other
+    values small. Returns the label id."""
     store = as_store(store)
     rec = store.job(job_id) if _id_ok(job_id) else None
     if rec is None:
@@ -825,7 +886,7 @@ def label_layout_edit(store, job_id, original, edited, moves, note="", source="r
     o, e = _layout(original, "original"), _layout(edited, "edited")
     if moves is not None and not isinstance(moves, (list, tuple)):
         raise ValueError("moves: a list expected")
-    mv = [_small(m) for m in list(moves or [])[:5000]]
+    mv = [_move_copy(m) or _small(m) for m in list(moves or [])[:5000]]
     return store.add_label(dict(kind="layout_edit", job=rec["id"], source=source, original=o, edited=e, moves=mv,
                                 n_moves=len(mv), note=str(note or "")[:NOTE_CAP]))
 
@@ -874,6 +935,23 @@ def label_orient_edit(store, job_id, part_key, R_from, R_to, winner="to", copy=N
         raise ValueError("winner must be to, from or tie")
     if source not in ORIENT_SOURCES:
         raise ValueError("source must be label, training or result")
+    turn, rec = _rate_turn(store, job_id, part_key, R_from, R_to, copy, seen)
+    why = turn.pop("why", "")
+    lab = dict(kind="orient_edit", job=rec["id"], part=turn.pop("part"), mesh=turn.pop("mesh"), copy=turn.pop("copy"),
+               source=source, winner=winner, **turn)
+    lab.update(note=str(note or "")[:NOTE_CAP], defects=[x for x in defects or () if x in DEFECTS])
+    if why:
+        lab["why"] = why
+    lid = store.add_label(lab)
+    return dict(lab, id=lid) if full else lid
+
+
+def _rate_turn(store, job_id, part_key, R_from, R_to, copy=None, seen=None):
+    """a part of a logged job turned from R_from to R_to, rated as label_orient_edit rates it (orient_ratings: the
+    stored mesh, the record's rules and settings, the rule book): (dict(part, mesh, copy, R_from, R_to, weights,
+    terms_from, terms_to, pen_from, pen_to, d, learnable, why), record). learnable: d >= MIN_DIFF and the L1 offset is
+    the one the user saw ('why' says when it is not: faces_lost, or seen differs by more than L1_SEEN_TOL).
+    ValueError for an unknown job / part / copy or a bad rotation."""
     (ra, rb), prio, rec, part, cp = orient_ratings(store, job_id, part_key, (R_from, R_to))
     copies = {int(c["copy"]) for c in part.get("copies") or [] if _id_int(c.get("copy"))}
     if copy is None:
@@ -895,17 +973,176 @@ def label_orient_edit(store, job_id, part_key, R_from, R_to, winner="to", copy=N
                   for sv, tv in zip(seen, (tf, tt)) for k in L1_TERMS)
         if off > L1_SEEN_TOL:
             why = f"the stored part rates its face roles / load axis / holes apart from the job ({off:.2f})"
-    lab = dict(kind="orient_edit", job=rec["id"], part=part["key"], mesh=part["mesh"], copy=copy, source=source,
-               winner=winner, R_from=np.round(np.asarray(ra["R"]), 6).tolist(),
+    out = dict(part=part["key"], mesh=part["mesh"], copy=copy, R_from=np.round(np.asarray(ra["R"]), 6).tolist(),
                R_to=np.round(np.asarray(rb["R"]), 6).tolist(),
                weights={k: round(float(prio.get(k, 0.0)), 4) for k in ORIENT_TERMS}, terms_from=tf, terms_to=tt,
                pen_from=round(float(ra["penalty"]), 4), pen_to=round(float(rb["penalty"]), 4), d=round(float(d), 4),
-               learnable=bool(d >= MIN_DIFF and not why), note=str(note or "")[:NOTE_CAP],
-               defects=[x for x in defects or () if x in DEFECTS])
+               learnable=bool(d >= MIN_DIFF and not why))
     if why:
-        lab["why"] = why
-    lid = store.add_label(lab)
-    return dict(lab, id=lid) if full else lid
+        out["why"] = why
+    return out, rec
+
+
+# =========================================================================== adjustments: every step in an editor
+# The owner's request of 2026-12-03 ("learn from every adjustment made in the sand box"): each validation of an editor
+# (the training box, the Result step's Edit layout) whose layout is valid and differs from the session's last recorded
+# one appends a step to the session's trail - one label line of kind 'adjustment' (labels.jsonl: the export zip, the
+# merge of stores, the dataset and the job / source rules of layout_edit work on it as on every label; it is never
+# shared, knapsack_share leaves it out). A step keeps the moves as a difference to the step before (keep, add, move:
+# the moves list after it is the first `keep` moves of the one before, then `add`, then `move`), the layout's
+# objective (J, tiers, raw terms) and, for a turn beyond a Z spin, both orientations rated as an orient_edit label is.
+_ADJ_SESS = OrderedDict()        # (learning folder, session) -> dict(job, source, moves, step, seq): the last step
+_ADJ_COUNT = {}                  # learning folder -> adjustment steps in its labels.jsonl (counted once, then kept)
+_ADJ_LOCK = threading.Lock()
+
+
+def _session_ok(s):
+    return isinstance(s, str) and SESSION_RE.fullmatch(s) is not None
+
+
+def _adj_count(store):
+    """the adjustment steps of a store (labels.jsonl read once per process and folder, then counted here)"""
+    root = str(store.root)
+    n = _ADJ_COUNT.get(root)
+    if n is None:
+        f = store._p("labels.jsonl")
+        try:
+            n = f.read_bytes().count(b'"kind":"adjustment"') if f.exists() else 0
+        except OSError:
+            n = 0
+        _ADJ_COUNT[root] = n
+    return n
+
+
+def _session_tail(store, session):
+    """the last recorded step of a session in the store (after a restart of the app): dict(job, source, moves, step,
+    seq) - moves None when the trail cannot be rebuilt (the next step stores its whole list) - or None"""
+    f = store._p("labels.jsonl")
+    if not f.exists():
+        return None
+    needle = json.dumps(session)
+    steps = []
+    for line in f.read_text().splitlines():
+        if needle not in line or '"adjustment"' not in line:
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("kind") == "adjustment" and r.get("session") == session:
+            steps.append(r)
+    if not steps:
+        return None
+    steps.sort(key=lambda r: r.get("step") if _id_int(r.get("step")) else -1)
+    last = steps[-1]
+    return dict(job=str(last.get("job")), source=str(last.get("source")), moves=_trail_states(steps)[-1],
+                step=last.get("step") if _id_int(last.get("step")) else len(steps) - 1, seq=None)
+
+
+def adjustment_plan(store, job_id, source, session, moves, seq=None):
+    """the next step of an editing session (call it after a validation whose layout is valid): (plan, info). plan:
+    the step to record (record_adjustment; it holds prev / moves, the lists before and after, which are not stored) or
+    None - the moves are the session's last recorded ones, an older request answered late (seq: the client's request
+    number, not above the last one), the session holds ADJ_CAP steps or the store ADJ_STORE_CAP. info: dict(session,
+    steps = the adjustments recorded in the session so far, capped). The plan reserves its step at once (cheap, no
+    file is written): a validation does not wait for the rating of a turn. The first validation of a session is its
+    step 0, the layout the editor opened with. ValueError for a bad job id, source, session or move."""
+    store = as_store(store)
+    if not _id_ok(job_id):
+        raise ValueError("unknown job")
+    if source not in EDIT_SOURCES:
+        raise ValueError("source must be 'result' or 'training'")
+    if not _session_ok(session):
+        raise ValueError("session: 1-64 letters, digits, _ or - expected")
+    mv = [_move_copy(m) for m in moves or []]
+    if any(m is None for m in mv):
+        raise ValueError("moves: the editor's moves expected")
+    seq = seq if _id_int(seq) else None
+    key = (str(store.root), session)
+    with _ADJ_LOCK:
+        s = _ADJ_SESS.get(key)
+        if s is None:
+            s = _session_tail(store, session) or dict(job=job_id, source=source, moves=None, step=-1, seq=None)
+            _ADJ_SESS[key] = s
+            while len(_ADJ_SESS) > 256:
+                _ADJ_SESS.popitem(last=False)
+        else:
+            _ADJ_SESS.move_to_end(key)
+        if s["job"] != job_id or s["source"] != source:
+            raise ValueError("session: of another job or editor")
+        info = dict(session=session, steps=max(0, s["step"]), capped=False)
+        if seq is not None and s["seq"] is not None and seq <= s["seq"]:
+            return None, info
+        if seq is not None:
+            s["seq"] = seq
+        if s["moves"] is not None and mv == s["moves"]:
+            return None, info
+        n = _adj_count(store)
+        if s["step"] >= ADJ_CAP or n >= ADJ_STORE_CAP:
+            info["capped"] = True
+            return None, info
+        prev = s["moves"]
+        keep = 0
+        if prev is not None:
+            while keep < min(len(prev), len(mv)) and prev[keep] == mv[keep]:
+                keep += 1
+        tail = mv[keep:]
+        plan = dict(job=job_id, source=source, session=session, step=s["step"] + 1, keep=keep, n_moves=len(mv),
+                    add=tail[:-1], move=tail[-1] if tail else None, prev=list(prev or []), moves=mv)
+        s.update(moves=mv, step=plan["step"])
+        _ADJ_COUNT[str(store.root)] = n + 1
+        info["steps"] = plan["step"]
+        return plan, info
+
+
+def _adj_objective(o):
+    """the objective an adjustment step keeps: J, the numbers of the tiers and the raw terms, rounded (what a build
+    pair reads; layout_edit's 'objective' without the compressed terms and J1_terms)"""
+    ob = _objective(o) or {}
+    out = {}
+    if "J" in ob:
+        out["J"] = round(ob["J"], 4)
+    tr = {k: round(v, 4) for k, v in (ob.get("tiers") or {}).items() if k != "J1_terms"}
+    if tr:
+        out["tiers"] = tr
+    if ob.get("terms_raw"):
+        out["terms_raw"] = {k: round(v, 4) for k, v in ob["terms_raw"].items()}
+    return out
+
+
+def adjustment_turn(store, job_id, part_key, R_from, R_to, copy=None, seen=None):
+    """the turn of an adjustment step that turned a part beyond a Z spin: both orientations rated as an orient_edit
+    label rates them (_rate_turn: the stored mesh, the rule book; seen = the terms the editor showed, for the L1
+    check) - rated when the step is recorded, so training reads terms only. ValueError as label_orient_edit."""
+    store = as_store(store)
+    if not _id_ok(job_id) or store.job(job_id) is None:
+        raise ValueError("unknown job")
+    return _rate_turn(store, job_id, part_key, R_from, R_to, copy, seen)[0]
+
+
+def record_adjustment(store, plan, objective, turn=None):
+    """append the step of adjustment_plan to the store: label kind 'adjustment' with job, source, session, step,
+    keep / add / move (the moves list after the step: the first keep moves of the step before, add, move), n_moves,
+    objective (_adj_objective of summary.objective) and turn (adjustment_turn, a turn beyond a Z spin). No mesh and
+    no layout. Returns the label id."""
+    store = as_store(store)
+    rec = dict(kind="adjustment", job=plan["job"], source=plan["source"], session=plan["session"], step=plan["step"],
+               keep=plan["keep"], n_moves=plan["n_moves"])
+    if plan.get("add"):
+        rec["add"] = plan["add"]
+    if plan.get("move") is not None:
+        rec["move"] = plan["move"]
+    rec["objective"] = _adj_objective(objective)
+    if turn:
+        rec["turn"] = turn
+    return store.add_label(rec)
+
+
+def adjustment_info(store, session):
+    """dict(session, steps, capped) of a session this process records (None when it has none)"""
+    with _ADJ_LOCK:
+        s = _ADJ_SESS.get((str(as_store(store).root), session))
+        return None if s is None else dict(session=session, steps=max(0, s["step"]), capped=s["step"] >= ADJ_CAP)
 
 
 # =========================================================================== training rows
@@ -950,13 +1187,14 @@ def _label_weights(store, r, recs):
     return _unscale(r.get("weights"), ((recs[jid] or {}).get("learned") or {}).get("orient"))
 
 
-def _orient_rows(store, labels=None):
+def _orient_rows(store, labels=None, adj=None, recs=None):
     """the orientation model's training rows: dict(x over ORIENT_TERMS (_pair_x), y = 1 if a is better, kind 'pair' |
-    'print', o = the fixed L1 offset, group = the part's mesh (cross-validation keeps a part together), label = the
+    'orient_edit' | 'print' | 'adjust_turn' (a turn of an adjustment trail, _adjustments; adj: computed here when not
+    given), o = the fixed L1 offset, group = the part's mesh (cross-validation keeps a part together), label = the
     label id(s), job, part, d = the term difference). Pairs without a learnable difference teach nothing and are left
     out (of training, the counts and the agreement)."""
     lab = store.labels() if labels is None else labels
-    rows, recs = [], {}
+    rows, recs = [], ({} if recs is None else recs)
     for r in lab:
         if r.get("kind") != "orient_pair" or r.get("winner") not in ("a", "b"):
             continue
@@ -1043,6 +1281,8 @@ def _orient_rows(store, labels=None):
                 x, o = _pair_x(part["weights"], ta, tb)
                 rows.append(dict(x=x, y=1.0, kind="print", o=o, group=str(part.get("mesh") or f"{jid}/{key}"),
                                  label=" ".join(ids[g][:3] + ids[b][:3]), job=jid, part=key, d=_diff(ta, tb)))
+    # the turns of the editors' adjustment trails (a kept turn: 'to' beats 'from'; one taken back: 'from' beats 'to')
+    rows += [dict(r) for r in (_adjustments(store, lab, recs) if adj is None else adj)["orient"]]
     return _finite_rows(rows)
 
 
@@ -1059,6 +1299,267 @@ def _finite_rows(rows):
 def _pairs_from_labels(store):
     """(x, y, kind, offset) rows for the orientation model (v4 interface of _orient_rows)"""
     return [(r["x"], r["y"], r["kind"], r["o"]) for r in _orient_rows(store)]
+
+
+# --------------------------------------------------------------------------- adjustment trails -> training pairs
+def _trail_states(steps):
+    """the moves list after every step of one session's trail (its adjustment labels in step order): the first `keep`
+    moves of the step before, then `add`, then `move`. None where it cannot be rebuilt - a step missing, a count
+    (n_moves) that does not match; a later step that stores its whole list (keep 0) is known again."""
+    out, cur, last = [], None, None
+    for r in steps:
+        k, keep, n = r.get("step"), r.get("keep"), r.get("n_moves")
+        add = r.get("add") if isinstance(r.get("add"), list) else []
+        tail = list(add) + ([r["move"]] if isinstance(r.get("move"), dict) else [])
+        if not (_id_int(k) and _id_int(keep) and keep >= 0):
+            cur = None
+        elif keep == 0:
+            cur = tail
+        elif cur is not None and last is not None and k == last + 1 and keep <= len(cur):
+            cur = cur[:keep] + tail
+        else:
+            cur = None
+        if cur is not None and (not _id_int(n) or len(cur) != n):
+            cur = None
+        out.append(cur)
+        last = k if _id_int(k) else None
+    return out
+
+
+def _axis_rot(ax, deg):
+    """the rotation by deg about the box axis x, y or z (as knapsack_edit turns a part: R_new = this @ R)"""
+    t = math.radians(float(deg))
+    c, s = round(math.cos(t), 12), round(math.sin(t), 12)
+    if ax == "x":
+        return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+    if ax == "y":
+        return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _pose0(part, R0):
+    """a part's pose as packed: no shift, its packed rotation (absolute when the job record knows the copy, else the
+    identity relative to it)"""
+    R = (R0 or {}).get(part)
+    return (0.0, 0.0, 0.0), (("abs", R) if R is not None else ("rel", _EYE3))
+
+
+_EYE3 = np.eye(3)
+_NAN3 = (math.nan, math.nan, math.nan)
+
+
+def _move_poses(moves, R0=None):
+    """{part: (shift, rotation)} after an editor moves list (from the packed layout): shift = the sum of the part's
+    move vectors, (x, y, z) in mm (a turn keeps the part's XY centre and bottom, so this is where its box went),
+    rotation = ('abs', R) from the packed R0[part] or an orient move, or ('rel', Q) relative to the packed one when R0
+    does not know the part; the rotation None when a turn of the part cannot be read (an orient move without its R),
+    the shift NaN when a move of it cannot"""
+    out = {}
+    for m in moves or ():
+        if not isinstance(m, dict) or not isinstance(m.get("part"), str):
+            continue
+        p = m["part"]
+        sh, rot = out.get(p) or _pose0(p, R0)
+        op = m.get("op") or ("rotate" if "deg" in m else "orient" if "R" in m else "move")
+        try:
+            if op == "move":
+                dx, dy, dz = (float(v) for v in m.get("d"))
+                sh = (sh[0] + dx, sh[1] + dy, sh[2] + dz)
+            elif op == "rotate":
+                Rr = _axis_rot(m.get("axis") or "z", m.get("deg", 90))
+                rot = None if rot is None else (rot[0], Rr @ rot[1])
+            elif op == "orient":
+                R = np.asarray(m.get("R"), float)
+                rot = ("abs", R) if R.shape == (3, 3) and np.isfinite(R).all() else None
+            else:
+                rot = None
+        except (TypeError, ValueError):
+            sh, rot = _NAN3, None
+        out[p] = (sh, rot)
+    return out
+
+
+def _same_rot(a, b):
+    """True / False: two rotations of a part are the same / not; None when it cannot be told (one unknown, or one
+    absolute and one relative to an unknown packed rotation)"""
+    if a is None or b is None or a[0] != b[0]:
+        return None
+    return bool(np.abs(np.asarray(a[1]) - np.asarray(b[1])).max() < 1e-3)
+
+
+def _judge(a, b, f):
+    """where a part's final pose f lies between its pose a before a step and b after it: D(f, b) - D(f, a), with D =
+    the distance of the shifts in mm + ADJ_TURN_MM when the rotations differ. < 0: nearer the step's result (kept),
+    > 0: nearer its start (taken back); None when it cannot be told"""
+    ds = math.dist(f[0], b[0]) - math.dist(f[0], a[0])
+    ab = _same_rot(a[1], b[1])
+    if not math.isfinite(ds) or ab is None:
+        return None
+    if ab:
+        return ds
+    fb, fa = _same_rot(f[1], b[1]), _same_rot(f[1], a[1])
+    if fb is None or fa is None:
+        return None
+    return ds + ADJ_TURN_MM * (float(not fb) - float(not fa))
+
+
+def _changed(pa, pb, R0):
+    """the parts whose pose differs between two pose maps (_move_poses)"""
+    out = []
+    for p in sorted(set(pa) | set(pb)):
+        a, b = pa.get(p) or _pose0(p, R0), pb.get(p) or _pose0(p, R0)
+        if not all(abs(x - y) <= 1e-6 for x, y in zip(a[0], b[0])) or _same_rot(a[1], b[1]) is not True:
+            out.append(p)
+    return out
+
+
+def _record_R0(rec):
+    """{copy name '<part name>_<copy>' (the editors' part names): its packed rotation} of a job record"""
+    out = {}
+    for p in _dict(rec).get("parts") or []:
+        for c in (p.get("copies") or []) if isinstance(p, dict) else []:
+            if not isinstance(c, dict):
+                continue
+            try:
+                R = np.asarray(c.get("R"), float)
+            except (TypeError, ValueError):
+                continue
+            if R.shape == (3, 3) and np.isfinite(R).all():
+                out[f"{p.get('name')}_{c.get('copy')}"] = R
+    return out
+
+
+def _row_ok(r):
+    return bool(np.isfinite(r["x"]).all() and math.isfinite(float(r["o"])) and math.isfinite(r["d"]))
+
+
+def _adjustments(store, labels, recs=None):
+    """the training pairs of the editors' adjustment trails (record_adjustment): dict(build = rows of kind 'adjust',
+    orient = rows of kind 'adjust_turn', counts = dict(adjustments (steps after the opening one), sessions, kept,
+    undone, open), steps = {label id: dict(judged, build, turn, reset)}).
+
+    The steps of a session (job, source, session) are put back in order and their moves lists rebuilt (_trail_states).
+    A reset - the moves back to none from two or more - ends a segment: the moves before it are judged against the
+    state just before it, never all counted as taken back. A step that adds a move (it appends or changes one, and its
+    layout was not seen before in its segment: an undo, a redo or a layout repeated teaches nothing new) gives a pair
+    between the layout before it (the session's step before) and after it, judged against the segment's final state:
+    the last state before the reset that ends it, or for the last segment the session's last recorded state - or the
+    newest saved layout_edit of the job and source when that is newer (later in labels.jsonl). Over the parts the step
+    moved (_judge: their shifts in mm, a turn ADJ_TURN_MM): when the final state is nearer the layout after the step,
+    the move is still in it (kept) and the layout after the step beats the one before; nearer the one before, it was
+    taken back (undone) and the layout before beats the one after; neither: no pair ('open').
+
+    The pairs are made as their siblings: a build pair over BUILD_TERMS between the two steps' objectives (_obj_pair:
+    the same J0 and J1 only, the other terms of J as the offset; group = the job) and, for a step that turned a part
+    beyond a Z spin, an orientation pair of its rated turn as an orient_edit row (ORIENT_TERMS with the part's weights
+    of the job record, the L1 terms as the offset; group = the part's mesh; not when the turn is not learnable): a kept
+    turn says 'to' beats 'from' (y = 1), one taken back the opposite (y = 0). The fit has no row weights: x and the
+    offset of an adjustment pair are scaled by ADJ_W (kept) or ADJ_UNDO_W (undone), as _leverage scales a pair - it
+    still says which side is better and agrees or disagrees with any multipliers as before, but pulls less than a
+    saved layout_edit, which stays a full-weight pair (and the row keeps the factor as 'w')."""
+    recs = {} if recs is None else recs
+    trails, edits = {}, {}
+    for n, r in enumerate(labels):
+        k = r.get("kind")
+        if k == "adjustment":
+            trails.setdefault((str(r.get("job")), str(r.get("source")), str(r.get("session"))), []).append((n, r))
+        elif k == "layout_edit":
+            edits.setdefault((str(r.get("job")), str(r.get("source"))), []).append((n, r))
+    build, orient, steps = [], [], {}
+    counts = dict(adjustments=0, sessions=len(trails), kept=0, undone=0, open=0)
+    for (jid, src, _), trail in trails.items():
+        trail.sort(key=lambda e: (e[1]["step"] if _id_int(e[1].get("step")) else -1, e[0]))
+        labs = [r for _, r in trail]
+        counts["adjustments"] += sum(1 for r in labs if _id_int(r.get("step")) and r["step"] >= 1)
+        states = _trail_states(labs)
+        if jid not in recs:
+            recs[jid] = store.job(jid) if _id_ok(jid) else None
+        rec = recs[jid]
+        R0 = _record_R0(rec)
+        nm = [r.get("n_moves") if _id_int(r.get("n_moves")) else None for r in labs]
+        segs, cur = [], [0]
+        for i in range(1, len(labs)):
+            if nm[i] == 0 and nm[i - 1] is not None and nm[i - 1] >= 2:     # a reset: a new segment from here
+                segs.append(cur)
+                cur = [i]
+            else:
+                cur.append(i)
+        segs.append(cur)
+        end = max(n for n, _ in trail)
+        newer = [r for n, r in edits.get((jid, src), []) if n > end]       # saved after the session's last step
+        for si, seg in enumerate(segs):
+            for i in seg:
+                steps[str(labs[i].get("id"))] = dict(judged="", build=False, turn=False, reset=si > 0 and i == seg[0])
+            F = states[seg[-1]]
+            if si == len(segs) - 1 and newer:
+                F = newer[-1].get("moves") if isinstance(newer[-1].get("moves"), list) else None
+            if F is None:
+                continue
+            pf = _move_poses(F, R0)
+            seen, mkey = set(), {}                           # a state's key: its moves' JSON (a move's once)
+            for pos, i in enumerate(seg):
+                S, r = states[i], labs[i]
+                key = None if S is None else tuple(
+                    mkey.get(id(m)) or mkey.setdefault(id(m), json.dumps(m, sort_keys=True, default=str)) for m in S)
+                fresh = key is not None and key not in seen
+                if key is not None:
+                    seen.add(key)
+                if pos == 0 or not fresh or not isinstance(r.get("move"), dict):
+                    continue
+                rp, prev = labs[seg[pos - 1]], states[seg[pos - 1]]
+                if prev is None or not _id_int(r.get("step")) or rp.get("step") != r["step"] - 1:
+                    continue
+                # the parts the step touched (the moves after the kept ones); the others have the same pose before
+                touched = {m.get("part") for m in prev[r["keep"]:] + S[r["keep"]:] if isinstance(m, dict)}
+                mine = lambda mvs: [m for m in mvs if isinstance(m, dict) and m.get("part") in touched]
+                pa, pb = _move_poses(mine(prev), R0), _move_poses(mine(S), R0)
+                moved = _changed(pa, pb, R0)
+                score = 0.0 if moved else None
+                for p in moved:
+                    j = _judge(pa.get(p) or _pose0(p, R0), pb.get(p) or _pose0(p, R0), pf.get(p) or _pose0(p, R0))
+                    if j is None:
+                        score = None
+                        break
+                    score += j
+                info = steps[str(r.get("id"))]
+                if score is None:
+                    continue
+                if abs(score) <= 1e-6:
+                    info["judged"] = "open"
+                    counts["open"] += 1
+                    continue
+                kept = score < 0
+                info["judged"] = "kept" if kept else "undone"
+                counts[info["judged"]] += 1
+                w = ADJ_W if kept else ADJ_UNDO_W
+                after, before = r.get("objective"), rp.get("objective")
+                bp = _obj_pair(after, before) if kept else _obj_pair(before, after)
+                if bp is not None:
+                    x, o = bp
+                    row = dict(x=x * w, y=1.0, kind="adjust", o=o * w, w=w, group=jid, label=str(r.get("id")), job=jid,
+                               job_b=jid, part="", d=float(np.abs(x).sum()))
+                    if _row_ok(row):
+                        build.append(row)
+                        info["build"] = True
+                t = r.get("turn")
+                if not isinstance(t, dict) or t.get("learnable") is False or not isinstance(t.get("terms_to"), dict) \
+                        or not isinstance(t.get("terms_from"), dict):
+                    continue
+                part = _part(rec, t.get("part")) or {}
+                try:
+                    d = _diff(t["terms_to"], t["terms_from"])
+                    if d < MIN_DIFF:
+                        continue
+                    x, o = _pair_x(part.get("weights") or t.get("weights") or {}, t["terms_to"], t["terms_from"])
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                row = dict(x=x * w, y=1.0 if kept else 0.0, kind="adjust_turn", o=o * w, w=w,
+                           group=str(t.get("mesh") or part.get("mesh") or f"{jid}/{t.get('part')}"),
+                           label=str(r.get("id")), job=jid, part=str(t.get("part")), d=d)
+                if _row_ok(row):
+                    orient.append(row)
+                    info["turn"] = True
+    return dict(build=build, orient=orient, counts=counts, steps=steps)
 
 
 def _tier(b):
@@ -1109,21 +1610,33 @@ def _rated_rows(store, ratings, kind, recs):
     return rows, n
 
 
-def _edit_pair(r):
-    """the build pair of a layout-edit label (edited beats original), or None when it teaches nothing: the raw terms
-    or the tiers missing, a different J0 / J1, or no difference in BUILD_TERMS"""
-    a = (r.get("edited") or {}).get("objective") or {}
-    b = (r.get("original") or {}).get("objective") or {}
+def _obj_pair(a, b):
+    """(x, o) of the build pair 'layout a beats layout b' from their objectives (terms_raw and tiers), or None when it
+    teaches nothing: the raw terms or the tiers missing, a different J0 / J1, or no difference in BUILD_TERMS"""
+    a, b = _dict(a), _dict(b)
     ta, tb = a.get("terms_raw"), b.get("terms_raw")
-    if not ta or not tb or not a.get("tiers") or not b.get("tiers"):
+    if not isinstance(ta, dict) or not isinstance(tb, dict) or not ta or not tb or not a.get("tiers") \
+            or not b.get("tiers") or not isinstance(a["tiers"], dict) or not isinstance(b["tiers"], dict):
         return None
     tier = lambda o: (float(o["tiers"].get("J0") or 0.0), float(o["tiers"].get("J1_raw", o["tiers"].get("J1")) or 0.0))
-    if not _same_tier(tier(a), tier(b)):
+    try:
+        if not _same_tier(tier(a), tier(b)):
+            return None
+        x = np.array([float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in BUILD_TERMS])
+        if np.abs(x).sum() <= 1e-9:
+            return None
+        o = sum(float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in set(ta) | set(tb) if k not in BUILD_TERMS)
+    except (TypeError, ValueError):
         return None
-    x = np.array([float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in BUILD_TERMS])
-    if np.abs(x).sum() <= 1e-9:
+    return x, o
+
+
+def _edit_pair(r):
+    """the build pair of a layout-edit label (edited beats original), or None when it teaches nothing (_obj_pair)"""
+    p = _obj_pair((r.get("edited") or {}).get("objective"), (r.get("original") or {}).get("objective"))
+    if p is None:
         return None
-    o = sum(float(tb.get(k, 0.0)) - float(ta.get(k, 0.0)) for k in set(ta) | set(tb) if k not in BUILD_TERMS)
+    x, o = p
     return dict(x=x, y=1.0, kind="edit", o=o, group=str(r.get("job")), label=str(r.get("id")), job=str(r.get("job")),
                 job_b=str(r.get("job")), part="", d=float(np.abs(x).sum()))
 
@@ -1148,20 +1661,28 @@ def _newest(labels, kind, rated=False):
     return out
 
 
-def _build_rows(store, labels=None):
+def _build_rows(store, labels=None, adj=None, recs=None):
     """the build-score model's training rows (kind 'build': printed builds rated in the print feedback; 'flag': runs
-    rated in the Result step - pairs only within each kind, the two scales differ; 'edit': layout edits) and the
-    counts dict(rated_builds, rated_runs, edits, edit_pairs, units = rated builds + rated runs + edit pairs)"""
+    rated in the Result step - pairs only within each kind, the two scales differ; 'edit': layout edits; 'adjust':
+    the steps of the editors' adjustment trails, _adjustments) and the counts dict(rated_builds, rated_runs, edits,
+    edit_pairs, adjustments, adjustment_sessions, adjust_pairs, adjust_turn_pairs, adjustment_pairs, units = rated
+    builds + rated runs + edit pairs + adjustment build pairs). adj: _adjustments of the same labels (computed here
+    when not given)"""
     lab = store.labels() if labels is None else labels
-    recs = {}
+    recs = {} if recs is None else recs
     r1, n1 = _rated_rows(store, _newest(lab, "build"), "build", recs)
     r2, n2 = _rated_rows(store, _newest(lab, "run_flag", rated=True), "flag", recs)
     edits = [r for r in lab if r.get("kind") == "layout_edit"]
     r3 = _finite_rows([p for p in map(_edit_pair, _newest_edits(edits).values()) if p is not None])
     r1, r2 = _finite_rows(r1), _finite_rows(r2)
-    _job_groups(r1 + r2 + r3)
-    return r1 + r2 + r3, dict(rated_builds=n1, rated_runs=n2, edits=len(edits), edit_pairs=len(r3),
-                              units=n1 + n2 + len(r3))
+    adj = _adjustments(store, lab, recs) if adj is None else adj
+    r4 = [dict(r) for r in adj["build"]]
+    _job_groups(r1 + r2 + r3 + r4)
+    ac = adj["counts"]
+    return r1 + r2 + r3 + r4, dict(rated_builds=n1, rated_runs=n2, edits=len(edits), edit_pairs=len(r3),
+                                   adjustments=ac["adjustments"], adjustment_sessions=ac["sessions"],
+                                   adjust_pairs=len(r4), adjust_turn_pairs=len(adj["orient"]),
+                                   adjustment_pairs=len(r4) + len(adj["orient"]), units=n1 + n2 + len(r3) + len(r4))
 
 
 def _job_groups(rows):
@@ -1270,12 +1791,12 @@ def fit_bt(rows, names, l2=L2_PRIOR, bounds=BOUNDS, beta_min=BETA_MIN["orient"])
 class TrainingData:
     """the training pairs of a store per model kind: 'orient' (features over ORIENT_TERMS: w_k (term_b,k -
     term_a,k)) and 'build' (over BUILD_TERMS: term_b,k - term_a,k); a pair says 'a is better than b' when y = 1. Each
-    row is a dict: x (numpy array), y, kind (pair, print, orient_edit | build, flag, edit), o (the fixed, unscaled
-    part of the score
-    difference), group (cross-validation group: the part's mesh / the jobs linked by build pairs), label (label
-    ids), job,
-    part, d. A score difference is s = x . m + o with the multipliers m (1 = the rule book): s > 0 means a scores
-    better. store: the Store, for plugins that want more features (dataset(data.store))."""
+    row is a dict: x (numpy array), y, kind (pair, print, orient_edit, adjust_turn | build, flag, edit, adjust), o (the
+    fixed, unscaled part of the score difference), group (cross-validation group: the part's mesh / the jobs linked by
+    build pairs), label (label ids), job, part, d; an adjustment row also w, the factor its x and o are scaled by
+    (ADJ_W / ADJ_UNDO_W, _adjustments). A score difference is s = x . m + o with the multipliers m (1 = the rule
+    book): s > 0 means a scores better. store: the Store, for plugins that want more features
+    (dataset(data.store))."""
     KINDS = ("orient", "build")
     TERMS = dict(orient=ORIENT_TERMS, build=BUILD_TERMS)
 
@@ -1288,8 +1809,10 @@ class TrainingData:
     @classmethod
     def from_store(cls, store, labels=None):
         lab = store.labels() if labels is None else labels
-        brows, counts = _build_rows(store, lab)
-        return cls(dict(orient=_orient_rows(store, lab), build=brows), store, counts)
+        recs = {}
+        adj = _adjustments(store, lab, recs)
+        brows, counts = _build_rows(store, lab, adj, recs)
+        return cls(dict(orient=_orient_rows(store, lab, adj, recs), build=brows), store, counts)
 
     def n(self, kind):
         return len(self.rows[kind])
@@ -1522,9 +2045,10 @@ def _module_of(obj):
 
 
 def train(store, log=print, model=None):
-    """trains the orientation multipliers (from MIN_PAIRS pairs) and the build-score multipliers (from MIN_BUILDS
-    rated builds, rated runs and layout-edit pairs) with a model plugin (default BradleyTerryModel); saves a new model
-    version with its evaluation and model card. Returns the model, or None when there is not enough data."""
+    """trains the orientation multipliers (from MIN_PAIRS pairs, adjustment turns included) and the build-score
+    multipliers (from MIN_BUILDS rated builds, rated runs, layout-edit pairs and adjustment pairs) with a model plugin
+    (default BradleyTerryModel); saves a new model version with its evaluation and model card. Returns the model, or
+    None when there is not enough data."""
     store = as_store(store)
     make = model_factory(model)
     data = TrainingData.from_store(store)
@@ -1535,11 +2059,13 @@ def train(store, log=print, model=None):
                    data=dict(pairs=src_n("orient", "pair"), print_pairs=src_n("orient", "print"),
                              orient_edit_pairs=src_n("orient", "orient_edit"),
                              rated_builds=c.get("rated_builds", 0), rated_runs=c.get("rated_runs", 0),
-                             edits=c.get("edits", 0), edit_pairs=c.get("edit_pairs", 0), build_pairs=data.n("build")),
+                             edits=c.get("edits", 0), edit_pairs=c.get("edit_pairs", 0), build_pairs=data.n("build"),
+                             adjustments=c.get("adjustments", 0), adjust_pairs=src_n("build", "adjust"),
+                             adjust_turn_pairs=src_n("orient", "adjust_turn")),
                    metrics={})
     if n_o < MIN_PAIRS and units < MIN_BUILDS:
-        log(f"learn: {n_o} orientation pairs ({MIN_PAIRS} needed), {units} rated builds, rated runs and layout edits "
-            f"({MIN_BUILDS} needed) - no model trained")
+        log(f"learn: {n_o} orientation pairs ({MIN_PAIRS} needed), {units} rated builds, rated runs, layout edits and "
+            f"adjustment pairs ({MIN_BUILDS} needed) - no model trained")
         return None
     kinds = [k for k, ok in (("orient", n_o >= MIN_PAIRS), ("build", units >= MIN_BUILDS and data.n("build"))) if ok]
     sub = data.only(*kinds)
@@ -1565,7 +2091,8 @@ def train(store, log=print, model=None):
                                             else " (too few pairs for cross-validation)"))
         else:
             model_d["metrics"][kind]["builds"] = units
-            log(f"learn: build-score model from {units} rated builds, rated runs and layout edits ({e['n']} pairs) - "
+            log(f"learn: build-score model from {units} rated builds, rated runs, layout edits and adjustment pairs "
+                f"({e['n']} pairs) - "
                 f"agreement {e['agreement_rulebook']:.0%} -> {fit_acc:.0%}")
     info = mdl.describe() if hasattr(mdl, "describe") else {}
     model_d["plugin"] = dict(name=getattr(mdl, "name", type(mdl).__name__), version=str(getattr(mdl, "version", "")),
@@ -1616,7 +2143,7 @@ def export_zip(store, path):
 
 
 # =========================================================================== dataset API (data scientist)
-TABLES = ("jobs", "parts", "candidates", "copies", "labels", "orient_edits", "pairs", "flags", "edits")
+TABLES = ("jobs", "parts", "candidates", "copies", "labels", "orient_edits", "pairs", "flags", "edits", "adjustments")
 # column, type, unit, meaning. '<term>' columns repeat for every term of the list named in the meaning.
 TABLE_DOC = {
     "jobs": [
@@ -1670,7 +2197,9 @@ TABLE_DOC = {
         ("relaxed_parts", "int", "parts", "parts with copies in a relaxed orientation"),
         ("learned_version", "int", "", "model version the job was packed with (None = the rule book)"),
         ("n_parts", "int", "parts", "part types in the record"), ("n_copies", "int", "copies", "copies placed (records)"),
-        ("n_labels", "int", "labels", "labels of the job (every kind)"),
+        ("n_labels", "int", "labels", "labels of the job (every kind but the adjustment steps)"),
+        ("n_adjustments", "int", "steps", "adjustment steps of the job (the editors' trails, step 0 of a session "
+                                          "included)"),
         ("flagged", "bool", "", "the run has a run_flag label"),
         ("flag_rating", "int", "1-5", "newest rating of the run in the Result step (run_flag)"),
         ("print_rating", "int", "1-5", "newest rating of the printed build (print feedback)"),
@@ -1721,7 +2250,7 @@ TABLE_DOC = {
     ],
     "labels": [
         ("label_id", "str", "", "label id"),
-        ("kind", "str", "", "orient_pair, print, build, run_flag, layout_edit, orient_edit"),
+        ("kind", "str", "", "orient_pair, print, build, run_flag, layout_edit, orient_edit, adjustment"),
         ("time", "str", "ISO 8601", "when it was given"), ("job_id", "str", "", "the job it is about"),
         ("install", "str", "", "provenance"), ("schema", "int", "", "schema when it was written"),
         ("part", "str", "", "part key (orient_pair, print, orient_edit)"),
@@ -1730,8 +2259,8 @@ TABLE_DOC = {
         ("rating", "int", "1-5", "build / run_flag rating"), ("ok", "bool", "", "print: the copy printed well"),
         ("defects", "str", "", "defect tags, space separated (DEFECTS, BUILD_DEFECTS)"),
         ("reasons", "str", "", "run_flag reasons, space separated (FLAG_REASONS)"),
-        ("source", "str", "", "layout_edit: result or training; orient_edit: label, training or result"),
-        ("n_moves", "int", "", "layout_edit: moves"),
+        ("source", "str", "", "layout_edit, adjustment: result or training; orient_edit: label, training or result"),
+        ("n_moves", "int", "", "layout_edit: moves; adjustment: moves after the step"),
         ("note", "str", "", "note or comment"), ("data", "str", "JSON", "the whole label"),
     ],
     "orient_edits": [
@@ -1763,7 +2292,7 @@ TABLE_DOC = {
     "pairs": [
         ("model", "str", "", "orient (orientation multipliers) or build (build-score multipliers)"),
         ("source", "str", "", "the label kind behind the pair: orient_pair, print, orient_edit, build, run_flag, "
-                              "layout_edit"),
+                              "layout_edit, adjustment"),
         ("label_id", "str", "", "label id(s), space separated"),
         ("job_a", "str", "", "job of the better side"), ("job_b", "str", "", "job of the worse side"),
         ("part", "str", "", "part key (orientation pairs)"),
@@ -1772,6 +2301,8 @@ TABLE_DOC = {
         ("y", "float", "", "1 = a is better (orientation labels can say b: 0)"),
         ("offset", "float", "", "fixed part of the score difference (L1 terms, unscaled J terms)"),
         ("d", "float", "", "sum of |term differences|"),
+        ("weight", "float", "", "the factor x and the offset are scaled by: 1, an adjustment pair ADJ_W (0.5, kept) or "
+                                "ADJ_UNDO_W (0.25, taken back)"),
         ("xo_<term>", "float", "", "orientation pairs: w_k (term_b,k - term_a,k), for every term of ORIENT_TERMS"),
         ("xb_<term>", "float", "J units", "build pairs: term_b,k - term_a,k, for every term of BUILD_TERMS"),
     ],
@@ -1797,6 +2328,40 @@ TABLE_DOC = {
         ("pair", "bool", "", "a build pair in training: the newest edit of its job and source (a later one, or a reset "
                              "without moves, replaces it), raw terms, the same J0 and J1, a difference in BUILD_TERMS"),
         ("dterm_<k>", "float", "J units", "raw build-score term k, edited - original (objective.terms_raw)"),
+    ],
+    "adjustments": [
+        ("label_id", "str", "", "adjustment label: one step of an editor session's trail (a validated, valid layout "
+                                "that differs from the session's step before)"),
+        ("time", "str", "ISO 8601", "when"), ("job_id", "str", "", "job"), ("install", "str", "", "provenance"),
+        ("source", "str", "", "result (Result step) or training (training box)"),
+        ("session", "str", "", "the editor opening the step belongs to"),
+        ("step", "int", "", "step number in the session (0 = the layout the editor opened with, not an adjustment)"),
+        ("n_moves", "int", "", "moves from the packed layout after the step"),
+        ("keep", "int", "", "moves of the step before kept by this one: the moves after it are those, then add, then "
+                            "the move"),
+        ("op", "str", "", "the step's move: move, rotate or orient ('' = the step only took moves back)"),
+        ("part", "str", "", "the copy (or the small-parts cage) of the move"),
+        ("dx", "float", "mm", "move: shift X (the editor merges a part's consecutive shifts into one move: the shift so "
+                              "far)"),
+        ("dy", "float", "mm", "move: shift Y"), ("dz", "float", "mm", "move: shift Z"),
+        ("axis", "str", "", "rotate: the axis x, y or z"), ("deg", "float", "deg", "rotate: the angle"),
+        ("J", "float", "J units", "J of the layout after the step"),
+        ("J0", "float", "J units", "J0 after the step"), ("J1", "float", "J units", "J1 after the step"),
+        ("reset", "bool", "", "the moves went back to none from two or more (the editor's reset): a new segment starts"),
+        ("judged", "str", "", "kept (the final state is nearer the layout after the step: it beats the one before), "
+                              "undone (taken back: the layout before beats it), open (neither), '' (no step that adds "
+                              "a move: the opening layout, an undo / redo, a reset, a repeated layout, a trail that "
+                              "cannot be rebuilt)"),
+        ("build_pair", "bool", "", "a build pair in training (judged, raw terms, the same J0 and J1, a difference in "
+                                   "BUILD_TERMS)"),
+        ("turned", "bool", "", "the move turned a part beyond a Z spin (rated as an orient_edit label: turn_*)"),
+        ("turn_part", "str", "", "part key of the turned part"),
+        ("turn_pen_from", "float", "penalty", "rule-book penalty before the turn (the stored mesh)"),
+        ("turn_pen_to", "float", "penalty", "rule-book penalty after the turn"),
+        ("turn_d", "float", "", "sum of |learnable term differences| of the turn"),
+        ("turn_learnable", "bool", "", "the turn's learnable flag (as an orient_edit label's)"),
+        ("turn_pair", "bool", "", "an orientation pair in training"),
+        ("term_<k>", "float", "J units", "raw build-score term k after the step (objective.terms_raw)"),
     ],
 }
 
@@ -1949,7 +2514,9 @@ class Dataset:
                        jump_cost=_f(jm.get("cost")), jumps_ok=jm.get("ok") if isinstance(jm.get("ok"), bool) else None,
                        relaxed_parts=len(_l(b.get("relaxed"))),
                        learned_version=_i((rec.get("learned") or {}).get("version")) if isinstance(rec.get("learned"), dict) else None,
-                       n_parts=len(parts), n_copies=n_cp, n_labels=len(lab), flagged=bool(fl),
+                       n_parts=len(parts), n_copies=n_cp,
+                       n_labels=sum(1 for r in lab if r.get("kind") != "adjustment"),
+                       n_adjustments=sum(1 for r in lab if r.get("kind") == "adjustment"), flagged=bool(fl),
                        flag_rating=_i(fr[-1].get("rating")) if fr else None,
                        print_rating=_i(br[-1].get("rating")) if br else None)
             rows.append(row)
@@ -2066,7 +2633,8 @@ class Dataset:
             for r in self.data.rows[model]:
                 row = dict(model=model, source=LABEL_KIND.get(r["kind"], r["kind"]), label_id=r.get("label"),
                            job_a=r.get("job"), job_b=r.get("job_b", r.get("job")), part=r.get("part") or "",
-                           group=str(r.get("group")), y=float(r["y"]), offset=float(r["o"]), d=float(r.get("d") or 0.0))
+                           group=str(r.get("group")), y=float(r["y"]), offset=float(r["o"]), d=float(r.get("d") or 0.0),
+                           weight=float(r.get("w", 1.0)))
                 for k, v in zip(names, r["x"]):
                     row[prefix + k] = float(v)
                 rows.append(row)
@@ -2112,6 +2680,34 @@ class Dataset:
                        pair=id(r) in newest and _edit_pair(r) is not None)
             for k in sorted(set(ta) | set(tb)):
                 row[f"dterm_{k}"] = _f(float(ta.get(k, 0.0)) - float(tb.get(k, 0.0)))
+            rows.append(row)
+        return rows
+
+    def _adjustments(self):
+        steps = _adjustments(self.store, self.labels, {r["id"]: r for r in self.recs})["steps"]
+        rows = []
+        for r in self.labels:
+            if r.get("kind") != "adjustment":
+                continue
+            m, ob, t = _d(r.get("move")), _d(r.get("objective")), r.get("turn")
+            tr, info = _d(ob.get("tiers")), steps.get(str(r.get("id"))) or {}
+            d = _l(m.get("d")) + [None] * 3
+            row = dict(label_id=r.get("id"), time=r.get("time"), job_id=r.get("job"), install=r.get("install") or "",
+                       source=r.get("source"), session=r.get("session"), step=_i(r.get("step")),
+                       n_moves=_i(r.get("n_moves")), keep=_i(r.get("keep")), op=str(m.get("op") or ""),
+                       part=m.get("part") if isinstance(m.get("part"), str) else None,
+                       dx=_f(d[0]), dy=_f(d[1]), dz=_f(d[2]),
+                       axis=(m.get("axis") or "z") if m.get("op") == "rotate" else None,
+                       deg=_f(m.get("deg")) if m.get("op") == "rotate" else None,
+                       J=_f(ob.get("J")), J0=_f(tr.get("J0")), J1=_f(tr.get("J1")), reset=bool(info.get("reset")),
+                       judged=info.get("judged", ""), build_pair=bool(info.get("build")), turned=isinstance(t, dict))
+            t = _d(t)
+            row.update(turn_part=t.get("part") if isinstance(t.get("part"), str) else None,
+                       turn_pen_from=_f(t.get("pen_from")), turn_pen_to=_f(t.get("pen_to")), turn_d=_f(t.get("d")),
+                       turn_learnable=t.get("learnable") if isinstance(t.get("learnable"), bool) else None,
+                       turn_pair=bool(info.get("turn")))
+            for k, v in _d(ob.get("terms_raw")).items():
+                row[f"term_{k}"] = _f(v)
             rows.append(row)
         return rows
 
@@ -2411,6 +3007,62 @@ def demo_store(root, seed=0, jobs=16, truth=None, overwrite=False):
                  copy=None if src == "label" else cp["copy"], source=src, winner=win, R_from=a["R"], R_to=b["R"],
                  weights=p["weights"], terms_from=a["terms"], terms_to=b["terms"], pen_from=a["pen"], pen_to=b["pen"],
                  d=round(d, 4), learnable=d >= MIN_DIFF, note="turned by hand", defects=[]), rec["install"])
+    # adjustment trails (6.2): an editor session on every third job - the user lifts and lowers copies and turns one,
+    # keeps a step when the hidden truth scores the layout better and takes it back (undo) otherwise; every second
+    # session ends with a reset and one more step. A random stream of its own: the labels above stay what they were.
+    rng3 = np.random.default_rng(seed + 104729)
+    jobj = lambda t: dict(J=round(150 * sum(t.values()) / (150 + sum(t.values())), 4),
+                          tiers=dict(J0=0.0, J1=0.0, soft_cap=150.0), terms_raw=dict(t))
+    for k, rec in enumerate(recs):
+        if k % 3 != 1:
+            continue
+        sid, src, n = f"demo{seed:02d}-{k:02d}", ("result", "training")[k % 2], [0]
+
+        def step(moves, keep, t, turn=None):
+            tail = moves[keep:]
+            d = dict(kind="adjustment", job=rec["id"], source=src, session=sid, step=n[0], keep=keep,
+                     n_moves=len(moves))
+            if tail[:-1]:
+                d["add"] = tail[:-1]
+            if tail:
+                d["move"] = tail[-1]
+            d["objective"] = jobj(t)
+            if turn:
+                d["turn"] = turn
+            lab(d, rec["install"])
+            n[0] += 1
+        names = [f"{p['name']}_{c['copy']}" for p in rec["parts"] for c in p["copies"]]
+        t0 = dict(rec["build"]["terms"])
+        moves, t = [], t0
+        step(moves, 0, t)                                        # step 0: the layout the editor opened with
+        for i in range(6):
+            new = moves + [dict(op="move", part=names[i % len(names)], d=[0.0, 0.0, float(rng3.choice((-6, 4, 8)))])]
+            t2 = dict(t, jumps=round(t["jumps"] * float(rng3.uniform(0.7, 1.3)), 4),
+                      height=round(t["height"] * float(rng3.uniform(0.97, 1.04)), 4))
+            turn = None
+            if i == 3:                                           # a copy turned to another candidate
+                p = rec["parts"][0]
+                cp = p["copies"][0]
+                a = next(c for c in p["candidates"] if c["i"] == cp["i"])
+                b = next((c for c in p["candidates"] if _diff(a["terms"], c["terms"]) >= MIN_DIFF), None)
+                if b is not None:
+                    new[-1] = dict(op="rotate", part=f"{p['name']}_{cp['copy']}", axis="x", deg=90)
+                    d = _diff(a["terms"], b["terms"])
+                    turn = dict(part=p["key"], mesh=p["mesh"], copy=cp["copy"], R_from=a["R"], R_to=b["R"],
+                                weights=p["weights"], terms_from=a["terms"], terms_to=b["terms"], pen_from=a["pen"],
+                                pen_to=b["pen"], d=round(d, 4), learnable=True)
+                    dq = tm_true(p["weights"], b["terms"]) - tm_true(p["weights"], a["terms"])
+                    t2 = dict(t, quality=round(max(0.0, t["quality"] + dq), 4))
+            step(new, len(moves), t2, turn)
+            if bscore(t2) + t2["quality"] < bscore(t) + t["quality"]:    # better by the hidden truth: kept
+                moves, t = new, t2
+            else:                                                # taken back (undo)
+                step(moves, len(moves), t)
+        if k % 6 == 1 and len(moves) >= 2:                       # reset, and one more step
+            moves, t = [], t0
+            step(moves, 0, t)
+            new = [dict(op="move", part=names[0], d=[0.0, 0.0, 5.0])]
+            step(new, 0, dict(t, jumps=round(t["jumps"] * 0.8, 4)))
     return st
 
 

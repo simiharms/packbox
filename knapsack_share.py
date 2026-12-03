@@ -54,6 +54,7 @@ REFUSED = (400, 411, 413, 415, 422)   # the server refused the submission itself
 #                                       Other answers (401 / 403 a wrong token, 404 a wrong address, 429, 5xx) and
 #                                       network errors are retried: a fixed setting sends what waited
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+LOCAL_KINDS = ("adjustment",)    # label kinds never sent: the editors' adjustment trails stay on this computer
 NOT_MERGED = ("jobs_conflict", "labels_unknown_job", "labels_foreign_job", "labels_bad_part")   # merge counts of the
 #                                       server's answer: records it received but did not merge (a sent submission keeps
 #                                       them as 'not_merged', status() counts such submissions as 'partial')
@@ -189,7 +190,9 @@ def _labels(root):
 def build_submission(root, jobs=None, all_unsent=False, consent=False, app=None):
     """write a consented submission zip into the outbox: the given jobs (learning job ids) with their labels not sent
     yet, or (all_unsent) every label not sent yet with its job. Job records and meshes already sent are left out, and
-    so are private labels (a flag saved while sharing was offered without consent: knapsack_learn.flag_run private).
+    so are private labels (a flag saved while sharing was offered without consent: knapsack_learn.flag_run private)
+    and the adjustment steps of the layout editors (kind 'adjustment', knapsack_learn.record_adjustment: recorded as
+    the user works, without asking - they stay on this computer, of the Result step and of the training box alike).
     The zip passes knapsack_collect's checks before it is queued. Returns the outbox entry; ShareError when there is
     no consent or nothing new to send."""
     if consent is not True:
@@ -198,7 +201,8 @@ def build_submission(root, jobs=None, all_unsent=False, consent=False, app=None)
     s_lab, s_job, s_mesh = sent_sets(root)
     q_lab, q_job = _queued_sets(root)
     done_lab = s_lab | q_lab
-    labels = [r for r in _labels(root) if r["id"] not in done_lab and r.get("private") is not True]
+    labels = [r for r in _labels(root) if r["id"] not in done_lab and r.get("private") is not True
+              and r.get("kind") not in LOCAL_KINDS]
     if all_unsent:
         want = {str(r.get("job")) for r in labels}
     else:

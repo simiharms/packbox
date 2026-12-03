@@ -941,7 +941,9 @@ async function renderModel() {
       ${tile(s.rated_builds, `rated build${s.rated_builds === 1 ? '' : 's'}`, `${s.min_builds} needed for build weights`)}
     </div>
     ${s.flags != null ? `<p class="muted small" id="md-runs">Runs rated or flagged in the Result step: <b>${s.flagged_jobs}</b> (${s.rated_runs} rated${s.flags > s.flagged_jobs ? `; ${s.flags} ratings and flags` : ''}) ·
-      layout edits: <b>${s.edits}</b> (${pl(s.pairs_edit, 'training pair')}) · build weights from ${s.build_units} of ${s.min_builds} rated builds, runs and edits${
+      layout edits: <b>${s.edits}</b> (${pl(s.pairs_edit, 'training pair')})${s.adjustments != null ? ` ·
+      <span id="md-adj">adjustments in the editors: <b>${s.adjustments}</b> (${pl(s.adjustment_pairs, 'training pair')}${s.pairs_adjust_turn ? `, ${s.pairs_adjust_turn} of them turns` : ''})</span>` : ''}
+      · build weights from ${s.build_units} of ${s.min_builds} rated builds, runs, edits and adjustments${
       sh && (sh.configured || sh.sent) ? ` · shared with the knapsack team: ${pl(sh.sent, 'submission')}${sh.waiting ? `, ${sh.waiting} waiting` : ''}` : ''}</p>` : ''}
     <div class="lmcols">
       <section class="card"><h3>Training</h3>

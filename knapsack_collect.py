@@ -52,11 +52,12 @@ from pathlib import Path
 
 FORMAT = "knapsack-submission"   # manifest.json 'format' of a submission zip (knapsack_share)
 FORMAT_VERSION = 1
-LABEL_KINDS = ("orient_pair", "print", "build", "run_flag", "layout_edit", "orient_edit")
+LABEL_KINDS = ("orient_pair", "print", "build", "run_flag", "layout_edit", "orient_edit", "adjustment")
 WINNERS = ("a", "b", "tie", "both_bad")
 EDIT_SOURCES = ("result", "training")
 ORIENT_WINNERS = ("to", "from", "tie")              # orient_edit: the turned orientation (to) or its start is better
 ORIENT_SOURCES = ("label", "training", "result")
+SESSION_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")      # an editor session of an adjustment label
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")          # job ids (file names inside a store, never paths)
 LABEL_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MESH_RE = re.compile(r"[0-9a-f]{16}")               # parts/<first 16 hex digits of the SHA-1 of the STL>.stl
@@ -91,6 +92,7 @@ LIMITS = dict(
     depth=12,                   # JSON nesting
     str_len=20_000,             # one JSON string
     parts=5_000, candidates=5_000, copies=100_000, edit_parts=20_000, moves=5_000,
+    adjust_steps=10_000,        # step number of an adjustment label (knapsack records at most 300 per session)
 )
 # the term names of knapsack_rules (ORIENT_TERMS, L1_TERMS) and of J (knapsack_core.OBJ_W): this module is standard
 # library only, so they are copied here (a unit test keeps them in step). A term dict of a record may hold only these.
@@ -292,9 +294,42 @@ def check_job(rec, file_id=None):
     return rec
 
 
+def _move(m):
+    """an editor move (knapsack_edit.clean_moves): {op: move, part, d} | {op: rotate, part, deg, axis?} | {op: orient,
+    part, R}"""
+    if not isinstance(m, dict) or not _str(m.get("part")) or not m["part"] or len(m) > 4:
+        return False
+    op = m.get("op")
+    if op == "move":
+        return _numlist(m.get("d"), 3) and all(abs(x) <= 1e5 for x in m["d"])
+    if op == "rotate":
+        return _num(m.get("deg")) and m.get("axis", "z") in ("x", "y", "z")
+    return op == "orient" and _mat3(m.get("R"))
+
+
+def _objective_ok(ob):
+    """the objective of a layout (layout_edit, adjustment): J, the raw and compressed terms, the tiers"""
+    return ob is None or (isinstance(ob, dict) and (ob.get("J") is None or _jval(ob["J"]))
+                          and all(ob.get(x) is None or _ranged(ob[x], J_TERMS, "J") for x in ("terms", "terms_raw"))
+                          and _opt(ob, "tiers", _tiers))
+
+
+def _turn_ok(t):
+    """a turn rated on the server (orient_edit; the turn of an adjustment): the part with its mesh, both rotations,
+    the weights and terms within their ranges, the penalties, learnable and why"""
+    return (isinstance(t, dict) and _str(t.get("part")) and isinstance(t.get("mesh"), str) and MESH_RE.fullmatch(t["mesh"])
+            and (t.get("copy") is None or _int(t["copy"])) and _mat3(t.get("R_from")) and _mat3(t.get("R_to"))
+            and (t.get("weights") is None or _ranged(t["weights"], ORIENT_TERMS, "weight"))
+            and all(isinstance(t.get(x), dict) and _ranged(t[x], ORIENT_TERMS + L1_TERMS, "term")
+                    for x in ("terms_from", "terms_to"))
+            and all(t.get(x) is None or (_num(t[x]) and RANGES["pen"][0] <= t[x] <= RANGES["pen"][1])
+                    for x in ("pen_from", "pen_to", "d"))
+            and (t.get("learnable") is None or isinstance(t["learnable"], bool)) and _str(t.get("why"), 300, opt=True))
+
+
 def check_label(r):
     """one label line of labels.jsonl (knapsack_learn: orient_pair, print, build, run_flag, layout_edit,
-    orient_edit)"""
+    orient_edit, adjustment)"""
     _need(isinstance(r, dict), "label: object expected")
     _need(r.get("kind") in LABEL_KINDS, "label: unknown kind")
     _need(isinstance(r.get("id"), str) and LABEL_ID_RE.fullmatch(r["id"]), "label: bad id")
@@ -331,10 +366,7 @@ def check_label(r):
                 _need(isinstance(p, dict) and _str(p.get("name")) and _str(p.get("template"), opt=True)
                       and all(_num(p.get(x)) for x in ("rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz")),
                       f"label: bad {side} part")
-            ob = lay.get("objective")
-            _need(ob is None or (isinstance(ob, dict) and (ob.get("J") is None or _jval(ob["J"]))
-                                 and all(ob.get(x) is None or _ranged(ob[x], J_TERMS, "J") for x in ("terms", "terms_raw"))
-                                 and _opt(ob, "tiers", _tiers)), f"label: bad {side} objective")
+            _need(_objective_ok(lay.get("objective")), f"label: bad {side} objective")
         _need(isinstance(r.get("moves", []), list) and len(r.get("moves", [])) <= LIMITS["moves"], "label: bad moves")
         _need(_opt(r, "n_moves", _int), "label: bad move count")
     elif k == "orient_edit":
@@ -349,6 +381,16 @@ def check_label(r):
                   for x in ("pen_from", "pen_to", "d")), "label: bad penalty")
         _need(r.get("learnable") is None or isinstance(r["learnable"], bool), "label: bad learnable flag")
         _need(_str(r.get("why"), 300, opt=True), "label: bad reason")
+    elif k == "adjustment":                           # a step of an editor session's trail (knapsack 6.2)
+        _need(r.get("source") in EDIT_SOURCES and isinstance(r.get("session"), str) and SESSION_RE.fullmatch(r["session"])
+              and _int(r.get("step")) and 0 <= r["step"] <= LIMITS["adjust_steps"] and _int(r.get("keep"))
+              and 0 <= r["keep"] <= LIMITS["moves"] and _int(r.get("n_moves")) and 0 <= r["n_moves"] <= LIMITS["moves"],
+              "label: bad adjustment")
+        _need(r.get("add") is None or (isinstance(r["add"], list) and len(r["add"]) <= LIMITS["moves"]
+                                       and all(_move(m) for m in r["add"])), "label: bad adjustment moves")
+        _need(r.get("move") is None or _move(r["move"]), "label: bad adjustment move")
+        _need(_objective_ok(r.get("objective")), "label: bad adjustment objective")
+        _need(r.get("turn") is None or _turn_ok(r["turn"]), "label: bad adjustment turn")
     return r
 
 
@@ -779,6 +821,14 @@ def merge_loaded(root, src, install=None, submission=False):
                     parts[r["job"]] = _parts_of(jf)
                 pm = parts[r["job"]].get(r["part"])
                 if pm is None or pm[0] != r.get("mesh") or (r.get("copy") is not None and r["copy"] not in pm[1]):
+                    rep["labels_bad_part"] += 1
+                    continue
+            elif r["kind"] == "adjustment" and r.get("turn") is not None:   # its turned part: as an orient_edit's
+                if r["job"] not in parts:
+                    parts[r["job"]] = _parts_of(jf)
+                t = r["turn"]
+                pm = parts[r["job"]].get(t["part"])
+                if pm is None or pm[0] != t.get("mesh") or (t.get("copy") is not None and t["copy"] not in pm[1]):
                     rep["labels_bad_part"] += 1
                     continue
             r = dict(r)

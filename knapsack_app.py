@@ -11,7 +11,10 @@ move is checked like the final check, the summary follows, export waits while a 
 the edited outputs. The same editor opens a logged job of the Learning view as a training box. knapsack 6: parts turn
 about X / Y / Z or to any orientation; GET /api/part/<uid>/rate, /api/job/<id>/rate and /api/learn/rate rate any
 rotation (knapsack_rules.rate_orientation: the issue bar while a part is turned), and a part turned beyond a Z spin
-becomes an orientation label (orient_edit) when the edit is saved.
+becomes an orientation label (orient_edit) when the edit is saved. knapsack 6.2: every validation of either editor
+whose layout is valid and differs from the step before is recorded as a step of the editor session's adjustment trail
+(knapsack_learn kind 'adjustment', note_adjustment; the Result step only for a job in the learning data) - kept or
+taken-back moves train the model even when the edit is never saved.
 
 Step flow: drop STEP / STL / 3MF files (each part opens its settings popup), set up the build, press Execute. While the
 engine packs, the build room shows the parts moving (live frames); the result has the downloads incl. the PDF report.
@@ -25,7 +28,7 @@ knapsack team from an outbox that retries in the background.
 from __future__ import annotations
 
 import argparse, base64, bisect, copy, dataclasses, errno, importlib, importlib.util, inspect, ipaddress, json, math, mimetypes, \
-    os, re, shutil, tempfile, threading, time, traceback, uuid, webbrowser
+    os, queue, re, shutil, tempfile, threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -881,6 +884,17 @@ def edit_validate(job, moves):
     return res
 
 
+def result_adjustment(job, res, d):
+    """the 'adjust' of a validation of the Result step's editor (note_adjustment): recorded only when the job is in
+    the learning store (logged_job, as the save's label); None otherwise"""
+    try:
+        st = learn_store()
+        return note_adjustment(st, job_layout(job), res, logged_job(job, st), "result", d, job["log"].append)
+    except Exception as ex:                                       # learning not available: the editor goes on
+        job["log"].append(f"knapsack: adjustment not recorded ({type(ex).__name__}: {ex})")
+        return None
+
+
 def edit_close(job):
     """the editor of the Result step closed (Close, another result, the page left or loaded again): its unsaved draft
     is dropped, so an invalid draft no longer blocks the exports of the saved layout"""
@@ -890,6 +904,127 @@ def edit_close(job):
     return dict(ok=True)
 
 
+# ---------- every adjustment in an editor as a lesson (the owner's request of 2026-12-03: "learn from every adjustment
+# made in the sand box"; knapsack_learn.adjustment_plan / record_adjustment). A validation of the training box or of
+# the Result step's editor whose layout is valid and differs from its session's last recorded one becomes a step of
+# the session's trail: planned here (cheap), recorded by one worker thread - the rating of a turn beyond a Z spin, the
+# slow part, never holds up the editor. A failure only reaches the job's log (the training box: the console).
+ADJ_AUTO: dict = {}              # (learning folder, editor, job) -> [session id, last use]: requests without a session
+ADJ_IDLE = 1800.0                # s: such a derived session ends after this long without a validation
+ADJ_QUEUE_MAX = 64               # steps waiting for the worker; past this a step is not recorded (the editor goes on)
+ADJ_QUEUE: queue.Queue = queue.Queue()
+ADJ_LOCK = threading.Lock()
+ADJ_WORKER = None
+
+
+def logged_job(job, st):
+    """the learning record of an app job when it is in the app's learning folder (summary.learning_job: packed with
+    its learn log on, or logged since by a rating), else None - what the Result step's save labels and its
+    adjustments are recorded into; nothing is logged here. The check that the record exists is kept per job."""
+    jid = _job_id((job.get("summary") or {}).get("learning_job"))
+    if not jid:
+        return None
+    key = (str(st.root), jid)
+    if job.get("learn_rec") != key:
+        if st.job(jid) is None:
+            return None
+        job["learn_rec"] = key
+    return jid
+
+
+def adjust_session(sid, st, source, jid):
+    """the editor session of a validation: the client's (one per editor opening, web/editor.js), else one derived per
+    learning folder, editor and job that ends after ADJ_IDLE s without a validation"""
+    if isinstance(sid, str) and re.fullmatch(r"[\w-]{1,64}", sid):
+        return sid
+    key, now = (str(st.root), source, jid), time.time()
+    with ADJ_LOCK:
+        e = ADJ_AUTO.get(key)
+        if e is None or now - e[1] > ADJ_IDLE:
+            e = ADJ_AUTO[key] = [f"auto-{time.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}", now]
+            while len(ADJ_AUTO) > 64:
+                ADJ_AUTO.pop(next(iter(ADJ_AUTO)))
+        e[1] = now
+        return e[0]
+
+
+def note_adjustment(st, lay, res, jid, source, d, log):
+    """after a validation (res) of an editor: the step of its session planned (knapsack_learn.adjustment_plan) and
+    queued for the worker. Returns the response's 'adjust' - dict(session, steps = the adjustments recorded in the
+    session, capped) - or None when nothing is recorded (no learning job, a learning module without trails). Never
+    raises: a failure goes to log."""
+    if not jid:
+        return None
+    try:
+        pl = _learn()
+        if not hasattr(pl, "adjustment_plan"):
+            return None
+        sid = adjust_session(d.get("session"), st, source, jid)
+        if not res.get("ok") or ADJ_QUEUE.qsize() >= ADJ_QUEUE_MAX:          # an invalid layout teaches nothing
+            return pl.adjustment_info(st, sid) or dict(session=sid, steps=0, capped=False)
+        seq = d.get("seq") if isinstance(d.get("seq"), int) and not isinstance(d.get("seq"), bool) else None
+        plan, info = pl.adjustment_plan(st, jid, source, sid, res.get("moves") or [], seq)
+        if plan is not None:
+            ADJ_QUEUE.put((st, lay, plan, (res.get("summary") or {}).get("objective"), log))
+            start_adjust_worker()
+        return info
+    except Exception as ex:                                       # learning must never break the editor
+        log(f"knapsack: adjustment not recorded ({type(ex).__name__}: {ex})")
+        return None
+
+
+def record_step(st, lay, plan, objective, log):
+    """the worker's part of an adjustment step: a turn beyond a Z spin rated as an orientation label rates it (the
+    stored mesh, the rule book; the terms the editor showed for the L1 check), then the step appended"""
+    pl = _learn()
+    turn, m = None, plan.get("move") or {}
+    if m.get("op") == "orient" or (m.get("op") == "rotate" and m.get("axis") in ("x", "y")):
+        tr = lay.turn_between(plan["prev"], plan["moves"], m["part"]) if hasattr(lay, "turn_between") else None
+        if tr is not None:
+            try:
+                _edit().record_template_cached(st, plan["job"], tr["key"])   # the analysis outside the lock
+                turn = pl.adjustment_turn(st, plan["job"], tr["key"], tr["R_from"], tr["R_to"], tr["copy"], tr["seen"])
+            except (LookupError, ValueError) as ex:
+                log(f"knapsack: the turn of {tr['name']} not rated for learning ({ex})")
+    with LEARN_LOCK:
+        pl.record_adjustment(st, plan, objective, turn)
+
+
+def adjust_worker():
+    while True:
+        item = ADJ_QUEUE.get()
+        try:
+            record_step(*item)
+        except Exception as ex:                                   # never let the worker die
+            try:
+                item[-1](f"knapsack: adjustment not recorded ({type(ex).__name__}: {ex})")
+            except Exception:
+                pass
+        finally:
+            ADJ_QUEUE.task_done()
+
+
+def start_adjust_worker():
+    global ADJ_WORKER
+    with ADJ_LOCK:
+        if ADJ_WORKER is None or not ADJ_WORKER.is_alive():
+            ADJ_WORKER = threading.Thread(target=adjust_worker, daemon=True, name="knapsack-adjust")
+            ADJ_WORKER.start()
+
+
+def wait_adjustments(timeout=5.0):
+    """wait until the queued adjustment steps are recorded (a save writes its layout_edit after them, so the order of
+    labels.jsonl is the order things happened in; tests). False when they are not after timeout s."""
+    end = time.time() + timeout
+    with ADJ_QUEUE.all_tasks_done:
+        while ADJ_QUEUE.unfinished_tasks:
+            rem = end - time.time()
+            if rem <= 0:
+                return False
+            ADJ_QUEUE.all_tasks_done.wait(rem)
+    return True
+
+
 def edit_save(job, moves, note="", orient_labels=True):
     """write the layout after the moves as the job's result: the viewer GLB, the CSV / JSON report with
     summary.manual_edits now; STEP / 3MF / PNG / PDF are made again from it when their download is pressed. No moves:
@@ -897,7 +1032,8 @@ def edit_save(job, moves, note="", orient_labels=True):
     packed, knapsack_learn.label_layout_edit, source 'result') is stored when the learning module has it and the job
     is logged; a reset after a saved edit stores one without moves, which withdraws the earlier (only the newest edit
     of a run counts). Each part turned beyond a Z spin also gives an orientation label (orient_edit_labels: 'the
-    edited orientation prints better') unless orient_labels is false. Returns (http code, response)."""
+    edited orientation prints better') unless orient_labels is false. The label is written after the session's
+    adjustment steps still queued (wait_adjustments). Returns (http code, response)."""
     lay = job_layout(job)
     had_edit = bool(job["summary"].get("manual_edits"))
     with job["export_lock"]:
@@ -945,12 +1081,13 @@ def edit_save(job, moves, note="", orient_labels=True):
     if moves or had_edit:
         try:
             pl = _learn()
-            jid = S.get("learning_job")
             st = learn_store()
+            jid = logged_job(job, st)
             if not hasattr(pl, "label_layout_edit"):
                 label_note = "not stored as a learning example: this knapsack_learn has no label_layout_edit"
-            elif jid and st.job(jid) is not None:
+            elif jid:
                 orig = lay.label_layout([])
+                wait_adjustments(2.0)                             # the session's steps first: the save is newer
                 with LEARN_LOCK:
                     label = pl.label_layout_edit(st, jid, orig, lay.label_layout(moves, S) if moves else orig, moves,
                                                  str(note or "")[:NOTE_CAP], source="result")
@@ -1434,8 +1571,8 @@ class Handler(BaseHTTPRequestHandler):
             jid, moves = m.group(1), _moves(d)
             lay = training_box(jid)
             res = checked(lay, moves)
-            if m.group(2):
-                return self._json(res)
+            if m.group(2):                                      # every valid adjustment: a step of the session's trail
+                return self._json(dict(res, adjust=note_adjustment(st, lay, res, jid, "training", d, print)))
             if not moves:
                 return self._json({"error": "nothing moved yet: the label needs an edited layout"}, 400)
             if not res["ok"]:
@@ -1444,6 +1581,7 @@ class Handler(BaseHTTPRequestHandler):
             if not hasattr(pl, "label_layout_edit"):
                 return self._json({"error": "not stored: this knapsack_learn has no label_layout_edit (the learning "
                                             "module of knapsack 5 adds it)"}, 501)
+            wait_adjustments(2.0)                               # the session's steps first: the save is newer
             with LEARN_LOCK:
                 try:
                     lid = pl.label_layout_edit(st, jid, lay.label_layout([]), lay.label_layout(moves, res["summary"]),
@@ -1653,7 +1791,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(edit_close(job))
             moves = _moves(d)
             if m.group(2) == "validate":
-                return self._json(edit_validate(job, moves))
+                res = edit_validate(job, moves)
+                return self._json(dict(res, adjust=result_adjustment(job, res, d)))
             code, res = edit_save(job, moves, d.get("note"), orient_labels=d.get("orient_labels") is not False)
             return self._json(res, code)
         m = re.match(r"^/api/part/([\w-]+)/rules$", p)

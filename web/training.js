@@ -2,7 +2,9 @@
    Learning view opened in the layout editor (web/editor.js). The user improves the layout by hand - every move checked
    on the server like the final check (knapsack_edit.training_layout) - and saves it as a learning label: the edited
    layout counts as better than the packed one (knapsack_learn.label_layout_edit, source 'training'; it stays local).
-   Entry: Learning > Print feedback > a build > "Open as training box". */
+   knapsack 6.2: every adjustment is a lesson as it is made - each valid layout that differs from the step before is
+   recorded (knapsack_learn kind 'adjustment', local too); a move kept teaches that it helped, a move taken back that it
+   did not, saved or not. Entry: Learning > Print feedback > a build > "Open as training box". */
 import { Viewer, VIEWS } from './viewer.js';
 import { LayoutEditor } from './editor.js';
 import { $, esc, fmt, api } from './util.js';
@@ -16,14 +18,17 @@ let view = null, editor = null, cur = null, base = null, onSaved = null, leaveAr
 
 /* moves not stored as a learning example yet (the page asks before it is left: web/app.js) */
 export const trainingDirty = () => !!(editor?.active && editor.dirty && editor.moves.length);
-/* close / Escape with unsaved moves: the first one says so, a second one (the moves unchanged) drops them */
+/* close / Escape with unsaved moves: the first one says so, a second one (the moves unchanged) closes. The adjustments
+   are recorded as lessons already (the server says so in res.adjust); only the whole edit as an example needs Save */
 function mayClose() {
   const sig = JSON.stringify(editor?.payload() || []);
   if (!trainingDirty() || leaveArmed === sig) return true;
   leaveArmed = sig;
-  const n = editor.payload().length;
+  const n = editor.payload().length, s = n > 1 ? 's' : '', adj = editor.res?.adjust;
   $('train-msg').className = 'small warn';
-  $('train-msg').textContent = `⚠ ${n} unsaved move${n > 1 ? 's' : ''}: Save as learning example keeps ${n > 1 ? 'them' : 'it'}; close (or Esc) again drops ${n > 1 ? 'them' : 'it'}.`;
+  $('train-msg').textContent = adj
+    ? `⚠ ${n} move${s} not saved as a learning example. Your adjustments are kept as lessons already (${adj.steps} recorded); Save as learning example also keeps the whole edit. Close (or Esc) again closes without it.`
+    : `⚠ ${n} unsaved move${s}: Save as learning example keeps ${n > 1 ? 'them' : 'it'}; close (or Esc) again drops ${n > 1 ? 'them' : 'it'}.`;
   return false;
 }
 
@@ -41,7 +46,8 @@ function ensure() {
   });
   editor = new LayoutEditor({
     view, pad: $('train-pad'), panel: $('train-panel'), blockText: 'saving blocked', kind: 'training',
-    validate: (moves) => api(`/api/learn/job/${encodeURIComponent(cur)}/edit/validate`, { body: { moves } }),
+    // every valid adjustment becomes a lesson on the server (the session's trail); the answer says how many
+    validate: (moves, meta) => api(`/api/learn/job/${encodeURIComponent(cur)}/edit/validate`, { body: { moves, ...meta } }),
     // v6: the live issue bar of the selected copy, on the template of the logged part (the stored mesh, the record)
     rateUrl: (part, R, full) => `/api/learn/rate?job=${encodeURIComponent(cur)}&part=${encodeURIComponent(part)}&${rateQuery(R, full)}`,
     legend: $('train-legend'), openRule: (rid) => openRules('catalogue', rid),
