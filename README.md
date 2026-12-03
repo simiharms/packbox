@@ -64,15 +64,51 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   the floor, their locked orientations first); kept when every part has a place again. It gets its own time, past
   the run-time target. The 16-part example job, which left one copy out in every earlier version (its 16 parts are
   open shells whose boxes add up to 2.4x the usable box; no place in 2070 orientations of the finished layout), now
-  places all 16 (3 tries, 6-7 s), the audit without a FAIL and the closest pair 6.4 mm apart.
+  places all 16 (3 tries, 5.6 s), the audit without a FAIL and the closest pair 5.9 mm apart.
 * **Flat parts stand upright or tilt 30° / 60°, never a few degrees.** A small tilt of a flat face stair-steps, so
   flat parts get no 2-10° tilts; upright (on edge) and 30° / 60° are their loosened orientations, in a band 4x as
   wide, the tilts at twice the price - only for a drastic cross-section gain.
+* **A big flat part no longer makes one huge layer: reshape.** The owner's run of 2026-12-03 (47 parts, floor mode
+  *always*): a 188 x 182 mm base plate that the rule book rates best lying flat (its holes vertical) lay on the floor
+  and made one layer of 238 cm² - 4.5x the reference - and the cross-section pass could not help: it moves one part
+  into free space, and with the floor full a tilted plate fits only high up. Now a copy that alone makes a layer above
+  the peak limit is put back in one of its loosened orientations (a flat part tilted 30° / 60° or upright; its own
+  largest layer at most the limit or half of its own) as low as it goes, with the parts around and above it taken out
+  first and put back around it, before the cross-section pass; the build score decides. On a job made like the owner's
+  (a ribbed 188 x 182 x 7 mm plate with holes, a louver, phone shells, long strips, dense arms, 30 small bodies; floor
+  *always*, Normal): the plate stands at 30° on the floor; largest jump of the fused area
+  319 -> 67 cm², busiest layer 332 -> 89 cm², the cross-section pass's jump cost 8.3 -> 0.16; the build 30 mm taller
+  (201 -> 231 mm), which the build score weighed against the smoother fade; the same run time (125 / 124 s). With floor
+  mode *auto* likewise (324 -> 75 cm², 326 -> 87 cm², 198 -> 232 mm).
+* **The cross-section pass's second tries run.** Its loosened second try (6.2) and its safe-spacing retry for spots
+  that failed the exact gap check (6.0) never ran: the radius was overwritten before the check. Both run now.
+* **Rated once per shape.** Identical bodies - a STEP assembly split into many copies of a few parts, the small
+  bodies of a cage - share one orientation rating (the first one's: the Parts step shows the same), and running the
+  same job again in the app rates nothing. The scarcity pre-pack packs with the job's own ratings instead of rating
+  every part again. In the owner's log 815 s went by before the packing began (orientations 440 s, scarcity 200 s,
+  cage 176 s): the scarcity stage's re-rating is gone, the cage rates its 30 bodies of three shapes three times, and a
+  second run of the job skips the 440 s. On the stand-ins of that job (coarser
+  meshes than the owner's): orientations 10.6 -> 7.2 s, scarcity 5.8 -> 2.2 s, cage 13.8 -> 7.9 s.
+* **Floor mode *always* says what it does.** It presses every part down at the end, also in a roomy box, and does
+  not spread: the Build step's hint says so, and the advice names it when the build had room.
+* **Fixes from an independent review of the 6.2 code** (four review lanes, every finding verified): make room keeps
+  the turn records right (a copy in a loosened orientation is loosened, one in a relaxed orientation has the record
+  of its locked search), takes no relaxed orientation with *relaxed orientation* off and gives up at once on a part
+  too large for the box; the audit judges a loosened copy from the engine's lock (O-RAMP's K32 can widen it), finds
+  the leftover copies by index and checks the spreading allowance with the engine's volume (a cage counts as packed);
+  an oversize part no longer inflates the spreading height and the reference area; the layout editor recomputes the
+  loosened copies of an edited layout; the learning records keep the loosening setting and a flat part's price
+  factor; a template packed twice starts without stale loosened orientations; *spread density* '1 8' is 1-8 %;
+  evaluation mode (reproducible) runs the full budgets.
 * **A roomy build spreads its parts over the height** (Build step *Spread a roomy build*, density target 5-8 %;
   `--spread-density 5 8`). With room in the box, the reference area of the fused area per layer becomes the area
   per layer at the target density, so layers crowded with parts count as peaks and the parts leave the floor; the
   build may grow up to the height of the target's lower end, weighed against the cross-section in the build score.
-  A full box keeps the floor first. The advice names your target next to HP's 8-12 %. SPREAD_PLACEHOLDER
+  A full box keeps the floor first. The advice names your target next to HP's 8-12 %. Measured on a 40-part job in
+  the standard box (Quick, 60 evaluations, seed 0): without spreading height 189 mm, density 11.1 %, half the parts
+  below 79 mm, busiest layer 230 cm²; with it 298 mm, 7.1 %, half the parts above 113 mm, busiest layer 106 cm² - in
+  the same run time (67 / 68 s), the audit clean both times. A 12-part job already at 5.5 % is unchanged. Floor mode
+  *always* keeps every part low: no spreading there.
 * **An oversize part no longer makes the build "scarce"** (also in the 6.1 zip of 2026-12-02).
 * **The learning model learns from every adjustment in the editors** (the owner's request of 2026-12-03: "learn from
   every adjustment made in the sand box"). Until now only *Save* taught anything. Now every check of the training

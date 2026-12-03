@@ -79,7 +79,57 @@ also for a much better cross-section.
   density target of 5-8 %). P-HOMOG's rule already said X, Y and Z, but only XY was measured, and the fused-area
   reference was the compact pre-pack's mean area, so a build pressed to the floor looked normal. With room in the box
   (sc < 1) the reference moves by 1 - sc towards the area per layer of the target's middle density, and the
-  cross-section allowance reaches the height of its lower end. SPREAD_NOTES_PLACEHOLDER
+  cross-section allowance reaches the height of its lower end. Not with floor mode 'always' (floor first whatever
+  the room) or a scarce build (sc = 1). mix40 (bracket 16, tube 10, block 6, rod 8; Quick, 60 evaluations, seed 0,
+  2 workers): off H 189.0 mm, density 11.1 %, median bottom 79.2 mm, 4 on the floor, peak 230.1 cm2, 67 s; on
+  H 297.9 mm, 7.1 %, median bottom 112.7 mm, 2 on the floor, peak 106.5 cm2, 68 s; audit clean both. J is not
+  comparable between the two (the reference area differs). small12 (5.5 %, in the band already): identical.
+
+* **Reshape** (`FloorCompactor.reshape_candidates / reshape / _reshape_try`, `RESHAPE_TIME`, `RESHAPE_N`,
+  `RESHAPE_XY`; summary `reshape`; USER 2026-12-03, the 47-part log and report build_202612030059: "the parts were
+  all pushed to the floor and the global optimizer failed to make a smooth fade"). The report's profile showed one
+  238 cm² layer at 8-10 mm - the BigBox base plate (188 x 182 x 7 mm, plate / flat_panel / thin_walls) flat on the
+  floor, rated best that way (O-SMALL 0.41, O-RAMP 0.34, O-CAPIL 0.25 at 1.25); everything else stayed below 70 cm².
+  Reproduced with CadQuery stand-ins of the job (`test/rules/base_plate_188x182.step`: a 2 mm sheet with a rim, ribs,
+  six holes and two cut-outs - also rated best flat, 1.81; upright +2.0 over its lock: holes horizontal, a thin
+  vertical wall, warp - outside every band; 30 deg +0.09). Why nothing helped: (1) the cross-section pass's loosened
+  second try never ran (`relocate` overwrote `r` before `r is None`; the safe-spacing retry of 9bd3d69, 2026-11-23,
+  was dead the same way); (2) with it running, all 203 spots for the tilted plate lay above the lowest quarter (P-LOW
+  of plates) - the floor was full; (3) the 30 deg tilts were built on a lock turned 45 deg about Z (259 x 227 mm) and
+  could crowd out the other kinds. Fixes: `_box_spin` (the footprint-smallest turn, also for the reserve), one place
+  per pose, the flat kinds round robin; `_evaluate`'s P-LOW by the bottom (as the audit's P-LOW); and reshape: the
+  copy whose own layer peak exceeds `peak_x` x A_ref, its loosened orientations with an own peak <= max(limit, half),
+  every non-critical part over its footprint (+20 mm, below the top of its tallest loosened pose) taken out - 8 or 12
+  were not enough on the stand-in job (spots from 134 mm up), all (40 at most) were - the copy placed first with its
+  bottom in the lowest quarter, then anywhere, the parts put back (locked, loosened, relaxed tiers); kept when every
+  part is back and J falls by J_tol. Before the cross-section pass, which then smooths around it. Reproduction job (`scratchpad` CadQuery stand-ins, Normal, seed 0, 2 workers), committed 6.2 -> now:
+  'always' plate flat -> 30 deg on the floor, largest jump 318.7 -> 66.8 cm2, peak 331.9 -> 88.9 cm2, cross-section
+  cost 8.34 -> 8.29 vs 1.57 -> 0.16, H 200.8 -> 231.1 mm, 125 / 124 s; 'auto' 323.7 -> 75.5 cm2, 326.0 -> 86.9 cm2,
+  H 198.3 -> 232.1 mm, 90 / 95 s. The audit of the 'always' run FAILed FLOOR once: the cross-section pass had lifted
+  a 15 mm body to 208 mm and settle kept it there (lowering it raised the start of the fused area above its limit) -
+  settle now lists such parts (summary settle.kept_up) and the audit makes that a WARN with the reason.
+* **Rating cache** (`RATE_CACHE_N`, `RATE_SKIP`, `rating_key`, `_rating_copy`, `clear_rating_cache`; in
+  `Packer.rulebook_candidates`). Keyed by the mesh moved to its own corner (crc32 of vertices to 0.1 um and faces), the
+  rules, the public classification, the quantity, the settings without run controls, and delta. Not exactly a pure
+  speed-up for moved copies: the rating is not translation-invariant to the last digit (the slicing's planes meet
+  faces of a moved copy on the other side - ~1e-13 mm of float noise; penalties differ by 0.002-0.03 and the Monte
+  Carlo refinement walks elsewhere). Tried and dropped: a translation-free refinement seed and slice heights rounded
+  to 1 nm (still not identical). So copies of a body share the first one's rating - in the Parts step's preview too,
+  which reads the same entry, so what it shows stays what the packer uses. Scarcity: the pre-pack clones share the
+  job's ratings (copies of the lists); before, it rated every part again at the fast level. Side effect: the pre-pack
+  now packs with the job's quality-filtered orientations - on the stand-in job sc 0.10 -> 0.27 (H_min larger: the fast
+  level's own best list packed tighter). The cage: identical bodies share within each box size. Stand-in job: orientations 10.6 -> 7.2 s (11 hits), scarcity
+  5.8 -> 2.2 s, cage 13.8 -> 7.9 s; the stand-ins are coarse (hundreds to a few thousand faces), the owner's meshes
+  much finer, where the rating dominates more.
+* **Floor mode 'always'**: the hint and an advice line (P-FLOOR, K34) when sc < 1.
+* **Review of the 6.2 diff** (workflow, four lanes, adversarial verification; 22 confirmed, 1 refuted - make room in
+  evaluation mode has its cap): see README. Test: `test/test_reshape.py` (7 tests).
+* **A measurement flaw of mine**: the scratch scripts that ran pack() with workers=2 had no `__main__` guard, so the
+  optimizer's spawned workers re-imported them, re-ran the job and the optimizer never started ("no optimizer chain
+  started"). The spreading and make-room numbers first written here came from such runs; re-measured with guarded
+  scripts: SPREAD above; make room on example16: 16 / 16 placed (3 tries, 5.6 s; the run 176 s),
+  audit without a FAIL, closest pair 5.94 mm. The run-time numbers (prof.py) and LoosenJobTest (workers 1) were not
+  affected.
 
 ## What 6.1 changed (2026-12-02)
 
