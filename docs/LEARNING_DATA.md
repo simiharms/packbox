@@ -351,6 +351,7 @@ code in step.
 | `rz_deg` | float | deg | ... |
 | `R` | str | JSON 3x3 | rotation (schema &gt;= 3: of the copy; schema 2: of its candidate) |
 | `loose` | bool |  | the packer loosened the copy's orientation for the build (knapsack 6.1, LOOSEN) |
+| `loose_mult` | float |  | a loosened copy's price factor when not 1 (a flat part tilted 30 / 60 deg: 2; knapsack 6.2) |
 
 ### labels
 

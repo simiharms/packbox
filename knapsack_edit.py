@@ -976,7 +976,8 @@ class EditLayout:
                     t = e["t"]
                     if t.source == pc.CAGE_SRC or (t.info or {}).get("in_cage"):
                         continue
-                    if pc.in_lock(t, e["oi"]) and not pc.in_lock(t, OI[j]):
+                    lz = getattr(t, "loose_idx", None) or ()
+                    if (pc.in_lock(t, e["oi"]) or e["oi"] in lz) and not pc.in_lock(t, OI[j]) and OI[j] not in lz:
                         out_lock[i] = True
                         dp = float(t.penalty[OI[j]]) - float(t.penalty[e["oi"]])
                         notes[i].append(f"turned out of the orientation lock (HP penalty {float(t.penalty[e['oi']]):.2f}"
@@ -1158,6 +1159,13 @@ class EditLayout:
                        objective=dict(ob0, J=round(J, 3), terms=J_terms, terms_raw=J_raw, tiers=J_tiers, stages=stages),
                        jumps=pc.jumps_summary(A, ctx.L1, **ctx.jt_kw) if view else None,
                        conflicts_applied=pc.conflicts_applied(placed, s, advice), parts=rows)
+            # LOOSEN: the edited layout's loosened copies (a loosened copy turned by hand into its lock or into a relaxed
+            # orientation is no longer one; the packed moves only of the copies still loosened)
+            if S0.get("loosened") is not None:
+                lz0 = S0.get("loosened") or {}
+                led = type("Ledger", (), {})()
+                led.loose_log, led.timing = list(lz0.get("moves") or []), {}
+                out["loosened"] = pc.loosened_summary(view, ctx, led, density.get("used"), self.templates)
             # the relaxed copies' turns (strict D5, the audit's ORI-lock): unmoved only while the copy and every copy
             # placed before it still stand where they stood at its turn
             rs = S0.get("relaxed_search")
@@ -1465,6 +1473,8 @@ def training_layout(store, job_id):
             g = pc.part_gap(t, s)
             if c.get("loose") and not pc.in_lock(t, i):   # LOOSEN: a copy the packer loosened for the build
                 t.loose_idx = set(getattr(t, "loose_idx", None) or ()) | {i}
+                if c.get("loose_mult"):                   # its price factor (a flat part tilted 30 / 60 deg)
+                    t.loose_mult = dict(getattr(t, "loose_mult", None) or {}, **{i: float(c["loose_mult"])})
             placed.append(pc.Placement(t, int(c["copy"]), R, tr, float("inf"), None, i, elo + tr, ehi + tr, g))
             done.add(int(c["copy"]))
         for cp in range(1, t.qty + 1):

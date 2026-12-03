@@ -292,7 +292,10 @@ def hand_turned(summary):
     spun = {str(x) for x in (me.get("spun_out_of_lock") or []) if isinstance(x, str)}
     rs = summary.get("relaxed_search")
     turns = rs.get("turns") if isinstance(rs, dict) and isinstance(rs.get("turns"), dict) else None
-    return lambda name: str(name) in spun or (turns is not None and str(name) not in turns)
+    # a copy the engine loosened (summary loosened: no turn record, it never was relaxed) is no hand turn
+    lz = summary.get("loosened") if isinstance(summary.get("loosened"), dict) else {}
+    loose = {str(c.get("copy")) for c in (lz.get("copies") or []) if isinstance(c, dict)}
+    return lambda name: str(name) in spun or (turns is not None and str(name) not in turns and str(name) not in loose)
 
 
 def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
@@ -967,9 +970,12 @@ class _Audit:
         """copy k was placed by the engine's leftover refill (knapsack_core.pack, stage 'leftover'): copies left over
         at the end try the part's best rejected orientations (t.reserve), appended after the others in that order -
         no tolerance bounds them, so ORI-optimal judges such a copy by its listing in relaxed_orientation"""
-        if "leftover" not in self.stages:
+        if "leftover" not in self.stages and "make room" not in self.stages:
             return False
         t = self.placed[k].template
+        li = getattr(t, "leftover_idx", None)
+        if li is not None:                                   # knapsack 6.2: the engine records them by index (loosened
+            return int(getattr(self.placed[k], "orient_index", -1)) in li   # orientations may follow them)
         res, ors = list(getattr(t, "reserve", None) or []), list(getattr(t, "orients", None) or [])
         n0, oi = len(ors) - len(res), int(getattr(self.placed[k], "orient_index", -1))
         if not res or n0 < 0 or not n0 <= oi < len(ors):
@@ -1036,7 +1042,10 @@ class _Audit:
                 # LOOSEN: the engine left the lock for the build (summary loosened); its band bounds the regret
                 band = self.loose_band.get(t.name, 0.0)
                 lk = [self.loosened[self.geo[k]["name"]] for k in ks]
-                if regret <= tol + band + 0.03:
+                # from the engine's lock, as ORI-lock measures it: K32 (O-RAMP) can set it above best + tolerance
+                pl = getattr(t, "pen_lock", None)
+                lock_up = max(tol, float(pl) - best) if pl is not None and np.isfinite(float(pl)) else tol
+                if regret <= lock_up + band + 0.03:
                     st, note = "WARN", (f"loosened for the build (summary loosened, setting '{getattr(s, 'loosen', '?')}'): "
                                         f"up to {band:.2f} above the lock, charged in J; risks: "
                                         + (", ".join(sorted({tm.get('risk') for c in lk for tm in c.get('terms') or [] if tm.get('risk')}))
@@ -1855,10 +1864,18 @@ class _Audit:
         return tuple(float(jr[k]) if isinstance(jr.get(k), (int, float)) else d
                      for k, d in zip(("limit_1mm", "limit_5mm", "limit_peak"), own))
 
+    def _oversize(self):
+        """the names of the parts the engine found too large for the empty box (scarcity 'oversize')"""
+        sc = self.summ.get("scarcity") if isinstance(self.summ.get("scarcity"), dict) else {}
+        return set(sc.get("oversize") or ())
+
     def _req_volume(self):
-        """mm3 of every requested copy (the engine's scarcity volume)"""
+        """mm3 of every requested copy that can be placed (the engine's scarcity volume: oversize parts excluded)"""
         vol = 0.0
+        big = self._oversize()
         for t in self.templates:
+            if t.name in big:
+                continue
             v = (t.info or {}).get("volume_cm3")
             vol += int(t.qty) * (1000.0 * float(v) if v else abs(float(t.mesh.volume)) if t.mesh.is_watertight
                                  else float(t.mesh.convex_hull.volume))
@@ -1947,11 +1964,7 @@ class _Audit:
         ex = sc.get("exact") if isinstance(sc.get("exact"), dict) else {}
         if isinstance(ex.get("H_min"), (int, float)):            # unrounded: H_min_mm is rounded to 0.1 mm, which is
             Hmin = float(ex["H_min"])                            # more than 1 % of a pre-pack a few mm high
-        vol = 0.0
-        for t in self.templates:
-            v = (t.info or {}).get("volume_cm3")
-            vol += int(t.qty) * (1000.0 * float(v) if v else abs(float(t.mesh.volume)) if t.mesh.is_watertight
-                                 else float(t.mesh.convex_hull.volume))
+        vol = self._req_volume()
         own = vol / max(float(Hmin), 1.0) / 100.0 if Hmin is not None else None
         sp = sc.get("spread") if isinstance(sc.get("spread"), dict) else None
         if own is not None and sp and sp.get("applied"):         # SPREAD: the target density's area, blended by 1 - sc
@@ -2555,8 +2568,15 @@ class _Audit:
                 exp += float(s.cs_extra_height or 0.0)
                 sp = sc_rep.get("spread") if isinstance(sc_rep.get("spread"), dict) else None
                 if sp and sp.get("applied") and scf < 1.0 and fm != "always":     # SPREAD: up to the target's lower end
-                    _, sp_allow = spread_ref(self._req_volume(), Hm, scf, s)
-                    exp = max(exp, sp_allow + float(s.cs_extra_height or 0.0))
+                    # the engine's volume when it reports it (a cage counts as packed: bars and contents); else the
+                    # audit's own, and none with a cage (its block is not the contents)
+                    v_e = ex_.get("vol")
+                    v_sp = float(v_e) if isinstance(v_e, (int, float)) else None if any(self.is_cage) else self._req_volume()
+                    if v_sp is not None:
+                        _, sp_allow = spread_ref(v_sp, Hm, scf, s)
+                        exp = max(exp, sp_allow + float(s.cs_extra_height or 0.0))
+                    else:
+                        exp = max(exp, float(sc_rep["allowance_mm"]))     # not checkable: the cage's volume unknown
                 if abs(float(sc_rep["allowance_mm"]) - exp) > 0.05 + 0.01 * exp:
                     bad.append(f"allowance {sc_rep['allowance_mm']} != {exp:.2f} mm")
             self.add("P-FLOOR", "-", "FAIL" if bad else "PASS",

@@ -59,7 +59,8 @@ FACE_ROLE_COLORS = pr.FACE_ROLE_COLORS
 FACE_ROLE_LABELS = pr.FACE_ROLE_LABELS
 # the report files a job can export (POST /api/job/<id>/export/<kind>); parts also writes the measurement sheet
 REPORT_KINDS = ("pdf", "parts", "measure")
-FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
+FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first (no spreading, "
+               "every part pressed down)",
                "off": "Off: no floor preference"}
 RUN_TIMES = {"normal": "Normal (up to ~5 min; less for a small job in a roomy box)", "quick": "Quick"}
 # which settings belong to which step / block of the browser flow (DESIGN 4.2). v4: grouping is set per part only

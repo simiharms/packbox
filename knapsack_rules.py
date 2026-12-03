@@ -570,7 +570,9 @@ CONFLICTS = [
                            "risks, and elephant skin / thermal bleed when the build ends up denser than HP's 8-12 %. "
                            "Flat parts (USER 2026-12-03) never take a small tilt (stair-stepping): upright, or 30 / 60 "
                            "deg in a band 4x as wide, the tilts at twice the price - only for a drastic cross-section "
-                           "gain."}),
+                           "gain. Reshape (USER 2026-12-03, a 188 x 182 mm plate flat on the floor made a 238 cm2 layer): "
+                           "a copy that alone makes a layer above the peak limit takes one of its loosened orientations "
+                           "as low as it goes, the parts around and above it put back around it; J decides."}),
     dict(id="K34", title="Parts low and the build short vs. spread over the height",
          hp="HP56 p5 / p16 / p19: packing density 8-12 % (dense and mechanical jobs 8-10 %); p15 / p19: short buckets when "
             "the volume is scarce; p5 / p6 / p9: parts distributed homogeneously, no layers crowded with large "

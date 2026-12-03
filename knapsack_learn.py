@@ -122,7 +122,7 @@ ID_RE = re.compile(r"[\w-]+")    # job ids and mesh hashes are file names inside
 # and the clearances read (dense_wall, thin_wall_mm, big_part_mm: knapsack_rules.analyze / reclassify; the walls)
 RECORD_SETTINGS = ("box", "gap", "quality", "priority", "emphasis", "material", "print_profile", "floor_mode",
                    "run_time", "jump_1mm", "jump_5mm", "peak_x", "dense_wall", "thin_wall_mm", "big_part_mm",
-                   "wall_xy", "wall_z", "wall_top")
+                   "wall_xy", "wall_z", "wall_top", "loosen", "spread_density")
 L1_SEEN_TOL = 0.02               # an L1 term of an orient_edit rated apart from what the user was shown (the job's
 #                                  own template) by more than this: the label does not say what the user saw
 
@@ -414,6 +414,12 @@ def _is_loose(p):
     return pc.is_loose(p)
 
 
+def _loose_mult(p):
+    """the price factor of a loosened copy's orientation (knapsack_core.loose_mult: a flat part tilted 30 / 60 deg)"""
+    import knapsack_core as pc
+    return float(pc.loose_mult(p.template, p.orient_index))
+
+
 def job_record(summary, placed, templates, settings, store, name=""):
     """the learning record of one packing job (see the module doc); part meshes go to the store. Weights, penalties
     and build terms are the rule book's: the learned multipliers of the job (in settings, and summary['learned'] for
@@ -472,7 +478,9 @@ def job_record(summary, placed, templates, settings, store, name=""):
             copies=[dict(copy=int(p.copy), i=int(p.orient_index), lo=np.round(p.lo, 2).tolist(),
                          hi=np.round(p.hi, 2).tolist(), R=np.round(np.asarray(p.R, float), 6).tolist(),
                          t=np.round(np.asarray(p.t, float), 3).tolist(),
-                         **(dict(loose=True) if _is_loose(p) else {})) for p in ps]))
+                         **(dict(loose=True) if _is_loose(p) else {}),
+                         **(dict(loose_mult=_loose_mult(p)) if _is_loose(p) and _loose_mult(p) != 1.0 else {}))
+                    for p in ps]))
     lb = (summary.get("learned") or {}).get("build") or {}
     ob = summary.get("objective") or {}
     if ob.get("terms_raw") and ob.get("tiers"):

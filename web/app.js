@@ -318,7 +318,7 @@ const PROFILE_HINT = { fast: 'Fast: the jump limit within 1 mm is 10 % higher (k
   balanced: 'Balanced: tall parts centred (HP56 p14-15); stair-stepping below 25° up / 15° down for PA12.' };
 const FLOOR_HINT = {
   auto: 'The floor-first rule and the build height count only when the build volume is scarce (a quick compact pre-pack decides); with free volume parts may use a bit more height for quality (P\u2011FLOOR, USER 2026\u201110\u201117, K7).',
-  always: 'Always fill the floor first and keep the build as low as possible (HP56 p18: minimise Z; p15 / p19: short buckets).',
+  always: 'Always fill the floor first and keep the build as low as possible (HP56 p18: minimise Z; p15 / p19: short buckets). Every part is pressed down at the end (settle), also in a roomy box: no spreading over the height. Auto spreads a roomy build towards your density target and keeps the floor first for a full one.',
   off: 'No floor preference: placement follows the part rules only (sensitive parts still low, P-LOW).',
 };
 const RUNTIME_HINT = {
