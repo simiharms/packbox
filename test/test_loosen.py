@@ -47,6 +47,37 @@ class EffortTest(unittest.TestCase):
         self.assertEqual(pc.cs_budget(1.0, big_full[0]), 15.0)
 
 
+class SpreadTest(unittest.TestCase):
+    def test_target_and_reference(self):
+        """SPREAD (USER 2026-12-03, density target 5-8 %): the setting's forms, the reference area and the height a roomy
+        build may grow to, the same in the engine and the audit; a scarce build and 'off' as before"""
+        import knapsack_audit as pa
+        self.assertEqual(pc.spread_target([5, 8]), (0.05, 0.08))
+        self.assertEqual(pc.spread_target((0.08, 0.05)), (0.05, 0.08))
+        for off in ([], (), None, "off", [0, 0], False):
+            self.assertEqual(pc.spread_target(off), (), off)
+        self.assertEqual(settings(spread_density=[]).spread_density, ())
+        self.assertEqual(settings().spread_density, (0.05, 0.08))
+        s = settings()                                                 # 380 x 284 x 380, walls 10
+        bx, by = s.box[0], s.box[1]
+        vol, H_min = 2.0e6, 100.0                                      # dense when compact: 2 L over 100 mm
+        A_c, A_t = vol / H_min, 0.065 * bx * by
+        ref, allow = pc.spread_ref(vol, H_min, 0.0, s)
+        self.assertAlmostEqual(ref, min(A_c, A_t), places=6)
+        H_lo = min(s.box[2] - s.wall_z - s.wall_top, vol / (0.05 * bx * by) - s.wall_z)
+        self.assertAlmostEqual(allow, H_lo - H_min, places=6)
+        ref1, allow1 = pc.spread_ref(vol, H_min, 1.0, s)                # scarce: the compact reference, no allowance
+        self.assertAlmostEqual(ref1, A_c, places=6)
+        self.assertEqual(allow1, 0.0)
+        self.assertEqual(pc.spread_ref(vol, H_min, 0.0, settings(spread_density=[])), (None, 0.0))
+        sparse = pc.spread_ref(1.0e5, 100.0, 0.0, s)                    # already below 5 %: nothing to spread
+        self.assertAlmostEqual(sparse[0], 1.0e5 / 100.0, places=6)
+        self.assertEqual(sparse[1], 0.0)
+        for args in ((vol, H_min, 0.0), (vol, H_min, 0.4), (1.0e5, 50.0, 0.0)):
+            self.assertEqual(tuple(round(x, 6) if x is not None else None for x in pc.spread_ref(*args, s)),
+                             tuple(round(x, 6) if x is not None else None for x in pa.spread_ref(*args, s)), args)
+
+
 class LoosenTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
