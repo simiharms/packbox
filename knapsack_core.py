@@ -4321,6 +4321,119 @@ class FloorCompactor(CountGrids):
             self.log(f"    compaction: {pl.name} now fits (bottom {vlo[2]:.1f} mm)")
         return added
 
+    def _score_corner(self, t, H, corner):
+        """make room: the insertion score (floor first) plus a pull towards a corner of the floor (corner: (sx, sy)
+        in -1 / 1), so the copies taken out and the new one pack together and leave the room in one piece"""
+        base = self._score_insert(t, H)
+        lo, hi = np.asarray(self.pk.in_lo, float), np.asarray(self.pk.in_hi, float)
+        span = np.maximum(hi[:2] - lo[:2], 1.0)
+
+        def f(t_, i, feas, K):
+            cen = self.pk.kernel(t_, i)[2]
+            u = [((feas[:, a] + cen[a] - lo[a]) / span[a]) if corner[a] < 0 else ((hi[a] - feas[:, a] - cen[a]) / span[a])
+                 for a in (0, 1)]
+            return base(t_, i, feas, K) + ROOM_CORNER_W * (u[0] + u[1])
+        return f
+
+    def _reinsert(self, t, c_or_p, others, H, stage, corner=None):
+        """put part t in (a placed copy p taken out, or a new copy number c): its locked orientations first, a relaxed
+        one only where no locked one fits (L0, D5 as Packer.run and refill); (result of _place, searched) or (None, _)"""
+        p = c_or_p if isinstance(c_or_p, Placement) else None
+        if p is not None and (self.ctx.part(t)["grouped"] or t.rules.get("orientation") == "fixed" or t.source == CAGE_SRC):
+            tiers = [self._insert_orients(t, p)]
+        else:
+            ois = self._insert_orients(t)
+            tiers = [[i for i in ois if in_lock(t, i)], [i for i in ois if not in_lock(t, i)]]
+        g = self.pk.part_gap(t); r = self.pk.dil_of(g)
+        searched = set()
+        score = self._score_corner(t, H, corner) if corner is not None else self._score_insert(t, H)
+        for tier in tiers:
+            if not tier:
+                continue
+            res = self._place(t, tier, r, g, others, score)
+            searched |= set(tier)
+            if res is not None:
+                return res, searched, r, g
+        return None, searched, r, g
+
+    def make_room(self, budget=None, max_tries=None):
+        """L0 (USER 2026-12-03: "not placing all parts is the absolute last resort"): for a copy that fits nowhere in
+        the layout, take out a placed part and 0-3 of its nearest neighbours (not critical, not the cage), put the
+        copy in first - in every orientation it has (locked, relaxed, its best rejected ones: the leftover stage's) -
+        then the parts taken out back in, floor first (locked orientations first); kept when every part has a place
+        again and J falls (a copy placed is worth 1000 of J0, a relaxed copy costs an L1 unit), else undone. Until
+        no copy is left over, the budget (s) or max_tries (evaluation mode: reproducible) is used up. Returns the
+        copies placed and the tries"""
+        t0, added, tries = time.time(), 0, 0
+        movable = [j for j, q in enumerate(self.placed) if not q.template.rules.get("critical") and q.template.source != CAGE_SRC]
+        while self.unplaced and movable:
+            if self.cancel():
+                raise Cancelled()
+            if (budget is not None and time.time() - t0 >= budget) or (max_tries is not None and tries >= max_tries):
+                break
+            tries += 1
+            t, c = self.unplaced[self.rng.randrange(len(self.unplaced))]
+            self.pk.prepare(t)
+            J0 = self.J()
+            k = self.rng.choice(movable)
+            c0 = (self.placed[k].lo + self.placed[k].hi) / 2
+            near = sorted((j for j in movable if j != k),
+                          key=lambda j: np.linalg.norm((self.placed[j].lo + self.placed[j].hi) / 2 - c0) + self.rng.uniform(0, 60))
+            ks = [k] + near[:self.rng.randint(0, 3)]
+            saved = {j: (self._state(self.placed[j]), self.placed[j].turn) for j in ks}
+            for j in ks:
+                self.stamp(self.placed[j], -1)
+            out = set(ks)
+            fixed = [q for j, q in enumerate(self.placed) if j not in out]
+            H = max((float(q.hi[2]) for q in fixed), default=0.0) / self.pk.pitch
+            corner = self.rng.choice(((-1, -1), (1, -1), (-1, 1), (1, 1)))
+            res, searched, r, g = self._reinsert(t, c, fixed, H, "make room", corner)
+            new = None
+            if res is not None:
+                (R, tr, d, obj, vlo, vhi, K), i, abc = res
+                new = Placement(t, c, R, tr, d, obj, i, vlo, vhi, g, tuple(abc), r)
+                if not in_lock(t, i):
+                    new.turn = self.pk._turn(t, searched, fixed, "make room", vlo)
+                self.stamp(new, +1)
+                fixed = fixed + [new]
+                for j in sorted(ks, key=lambda j: -self._v(self.placed[j].template) * self.rng.uniform(0.7, 1.3)):
+                    q = self.placed[j]
+                    res_q, srch, _, _ = self._reinsert(q.template, q, fixed, H, "make room", corner)
+                    if res_q is None:
+                        break
+                    (R, tr, d, obj, vlo, vhi, K), i, abc = res_q
+                    if not in_lock(q.template, i) and in_lock(q.template, q.orient_index):
+                        q.turn = self.pk._turn(q.template, srch, fixed, "make room", vlo)
+                    q.R, q.t, q.obj, q.lo, q.hi, q.orient_index, q.abc, q.gap = R, tr, obj, vlo, vhi, i, tuple(abc), d
+                    self.stamp(q, +1); out.discard(j); fixed.append(q)
+            if new is not None and not out:
+                self.placed.append(new)
+                self.unplaced.remove((t, c))
+                if self.J() < J0 - 1e-9:
+                    added += 1
+                    movable = [j for j, q in enumerate(self.placed) if not q.template.rules.get("critical")
+                               and q.template.source != CAGE_SRC]
+                    self.log(f"    make room: {new.name} placed (bottom {new.lo[2]:.1f} mm) after moving {len(ks)} part(s)")
+                    if self.on_move is not None:
+                        self.on_move(self.placed)
+                    continue
+                self.placed.pop(); self.unplaced.append((t, c))
+                out = set(ks)
+                for j in ks:
+                    self.stamp(self.placed[j], -1)
+            elif new is not None:
+                for j in ks:
+                    if j not in out:
+                        self.stamp(self.placed[j], -1)
+            if new is not None:
+                self.stamp(new, -1)
+            for j in ks:                                     # undo: every part back where it was, as it was
+                q = self.placed[j]
+                self._restore(q, saved[j][0])
+                q.turn = saved[j][1]
+                self.stamp(q, +1)
+        return added, tries
+
     def run(self, budget, refill_budget=True):
         """the search for budget s; refill_budget: the refills of left-over copies end with it too"""
         t0 = time.time()
@@ -5743,6 +5856,10 @@ def _restore_states(placed, states):
 
 # automatic time budgets (s) per run-time preset, from the greedy time t: (factor, min, max)
 RUN_TARGET = dict(quick=150.0, normal=300.0)    # s: relaxed searches only while the job stays below this
+ROOM_TIME = (30.0, 180.0)                       # s: make room's budget, 1.5x the greedy time within this, x sqrt(copies
+                                                # left over) - past the run-time target: fitting comes first (L0)
+ROOM_TRIES = 40                                 # evaluation mode: its tries per copy left over (reproducible)
+ROOM_CORNER_W = 0.5                             # make room: pull towards the try's corner (per the free span, x and y)
 RUN_SLACK = 5.0                                 # s: ... less this for the later stages' overruns (their last move,
                                                 # the final check and the summary)
 AUTO_BUDGET = dict(quick=dict(optimizer=(1.0, 20, 180), compaction=(0.3, 10, 60)),
@@ -6207,6 +6324,25 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                 placed, unplaced = fc.placed, fc.unplaced
                 log(f"  leftover copies: {len(placed) - n0} more placed in a rejected orientation")
                 stages.append(dict(stage="leftover", J=round(objective(placed, unplaced, ctx)[0], 3)))
+    # ---- make room (L0, USER 2026-12-03: not placing all parts is the absolute last resort): copies still left over
+    # take the place of a few placed parts, which are put back around them; its own budget, past the run-time target
+    room = None
+    if unplaced and placed:
+        fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel, seed=settings.seed + 77, ctx=ctx)
+        fc.extra = {id(t): [i for i in range(t.n_free or 0, len(t.orients)) if not in_lock(t, i)]
+                    for t in {id(t): t for t, _ in unplaced}.values() if t.orients}
+        tr = time.time()
+        n_left = len(unplaced)
+        b_r = None if settings.optimizer_evals else float(np.clip(1.5 * t_pack, ROOM_TIME[0], ROOM_TIME[1])) * n_left ** 0.5
+        added, tries = fc.make_room(b_r, max_tries=ROOM_TRIES * n_left if settings.optimizer_evals else None)
+        pk.timing["make_room"] = time.time() - tr
+        room = dict(left_before=n_left, placed=added, tries=tries, runtime_s=round(time.time() - tr, 1),
+                    budget_s=None if b_r is None else round(b_r, 1))
+        log(f"  make room: {added} of {n_left} left-over copies placed by moving others ({tries} tries in "
+            f"{room['runtime_s']} s)")
+        if added:
+            placed, unplaced = fc.placed, fc.unplaced
+            stages.append(dict(stage="make room", J=round(objective(placed, unplaced, ctx)[0], 3)))
     # ---- cross-section optimizer (P-JUMPS): jump cost only, height limit H0 + allowance
     cs = None
     if placed:
@@ -6386,7 +6522,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                    envelope_mm=[lo.tolist(), hi.tolist()] if placed else None,
                    used_height_mm=float(hi[2]) if placed else 0.0,
                    part_volume_cm3=vol / 1000, fill_ratio=vol / float(np.prod(settings.box)), density=density,
-                   compaction=comp_res, merge=merge, relaxed_orientation=relaxed,
+                   compaction=comp_res, merge=merge, make_room=room, relaxed_orientation=relaxed,
                    loosened=loosened_summary(placed, ctx, pk, density.get("used"), templates),
                    relaxed_search=dict(locked_unplaced=locked_unplaced, steps=relax_steps, turns=turns)
                    if relax_steps or relaxed else None,

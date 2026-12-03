@@ -120,6 +120,35 @@ class LoosenTest(unittest.TestCase):
         self.assertTrue(all(d > 0 and k in pr.ORIENT_TERMS for k, _, d, _ in terms))
 
 
+class MakeRoomTest(unittest.TestCase):
+    def test_left_over_copy_gets_room(self):
+        """L0 (USER 2026-12-03: not placing all parts is the absolute last resort): two 85 x 60 x 30 mm blocks fit side by
+        side in a 190 x 80 mm floor, but not when the first stands in the middle - make room moves it and places both"""
+        import trimesh
+        s = settings(box=(210.0, 100.0, 60.0), wall_xy=10.0, wall_z=10.0, wall_top=10.0, gap=5.0, loosen="off",
+                     cage_small=False)
+        pk = pc.Packer(s, log=None)
+        t = pc.Template(name="blk", source="blk.stl", mesh=trimesh.creation.box((85.0, 60.0, 30.0)), qty=2, uid="blk")
+        pc.analyze(t)
+        pk.prepare(t)
+        pk.ctx = ctx = pc.JobContext.default(s)
+        i = int(np.argmin(t.penalty[:t.n_free]))
+        K = pk.kernel(t, i)[0]
+        lo_v, hi_v = np.asarray(pk.in_lo), np.asarray(pk.in_hi)
+        abc = (int((lo_v[0] + hi_v[0] - K.shape[0]) // 2), int(lo_v[1]), int(lo_v[2]))     # in the middle of the floor
+        res = pk._try(t, i, abc, [], pk.lim_lo, pk.lim_hi, pk.part_gap(t))
+        self.assertIsNotNone(res)
+        R, tr, d, obj, vlo, vhi, _ = res
+        g = pk.part_gap(t)
+        first = pc.Placement(t, 1, R, tr, d, obj, i, vlo, vhi, g, tuple(abc), pk.dil_of(g))
+        fc = pc.FloorCompactor(pk, [t], [first], [(t, 2)], ctx=ctx)
+        self.assertEqual(fc.refill(), 0)                                    # no room as it stands
+        added, tries = fc.make_room(max_tries=20)
+        self.assertEqual((added, len(fc.placed), fc.unplaced), (1, 2, []))
+        a, b = fc.placed
+        self.assertTrue(a.hi[0] + 5.0 - 1e-6 <= b.lo[0] or b.hi[0] + 5.0 - 1e-6 <= a.lo[0])   # side by side, gap kept
+
+
 class LoosenJobTest(unittest.TestCase):
     """a box that the parts fill (scarce, everything fits), packed with loosening 'more' and a 40 s compaction (where a
     tube laid down one step below its best orientation lowered the build by ~13 mm in the owner's check): every loosened
