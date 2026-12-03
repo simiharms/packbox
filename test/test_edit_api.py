@@ -528,6 +528,49 @@ class AdjustApiTest(unittest.TestCase):
         self.assertGreaterEqual(status["adjustments"], 2)
         self.assertIn("adjustment_pairs", status)
 
+    def test_turns_resets_and_failures(self):
+        """a turn recorded together with the shift that frees it is rated; step 0 (an opening layout with a turn, as
+        a saved edit reopened) stores its whole list and rates nothing; the client's reset count is stored; a turn
+        that cannot be rated leaves the step recorded without it; a step that cannot be written makes the next one
+        store its whole list, so the steps before it still teach"""
+        path = f"/api/learn/job/{self.jid}/edit/validate"
+        tilt = dict(op="rotate", part="block_2", axis="x", deg=90)
+        shift = dict(op="move", part="block_2", d=[0.0, 3.0, 0.0])
+        self.assertTrue(self.V(path, [], session="tb-turn", seq=1, resets=0)["ok"])
+        r = self.V(path, [tilt, shift], session="tb-turn", seq=2, resets=0)      # one step: the turn, then a shift
+        self.assertTrue(r["ok"], r.get("invalid"))
+        got = self.steps("tb-turn")
+        self.assertEqual((got[1]["add"], got[1]["move"], got[1]["resets"]), ([tilt], shift, 0))
+        self.assertEqual((got[1]["turn"]["part"], got[1]["turn"]["copy"]), ("block", 2))
+        self.assertTrue(self.V(path, [], session="tb-turn", seq=3, resets=1)["ok"])                   # reset
+        self.assertEqual([s["resets"] for s in self.steps("tb-turn")], [0, 0, 1])
+        # the Result step opened on a saved edit whose last move is a turn: step 0, no move of its own, no turn
+        r = self.V("/api/job/res_in/edit/validate", [tilt], session="res-turn", seq=1)
+        self.assertTrue(r["ok"], r.get("invalid"))
+        s0 = self.steps("res-turn")[0]
+        self.assertEqual((s0["step"], s0["add"], "move" in s0, "turn" in s0), (0, [tilt], False, False))
+        # the rating of a turn fails: the step is still recorded, without its turn
+        self.V(path, [], session="tb-fail", seq=1)
+        with mock.patch.object(kl, "adjustment_turn", side_effect=RuntimeError("no mesh")):
+            self.assertEqual(self.V(path, [tilt], session="tb-fail", seq=2)["adjust"]["steps"], 1)
+            got = self.steps("tb-fail")
+        self.assertEqual((len(got), "turn" in got[1]), (2, False))
+        # writing a step fails: the next step stores its whole list - the trail is whole again
+        m1 = dict(op="move", part="block_1", d=[0.0, 4.0, 0.0])
+        m2 = dict(op="move", part="block_2", d=[0.0, -4.0, 0.0])
+        m3 = dict(op="move", part="block_1", d=[0.0, 0.0, 2.0])
+        self.V(path, [], session="tb-lost", seq=1)
+        self.V(path, [m1], session="tb-lost", seq=2)
+        self.assertEqual(len(self.steps("tb-lost")), 2)
+        with mock.patch.object(kl, "record_adjustment", side_effect=OSError("disk full")):
+            self.V(path, [m1, m2], session="tb-lost", seq=3)
+            self.assertTrue(ka.wait_adjustments(60.0))
+        self.V(path, [m1, m2, m3], session="tb-lost", seq=4)
+        got = self.steps("tb-lost")
+        self.assertEqual([(s["step"], s["keep"]) for s in got], [(0, 0), (1, 0), (3, 0)])
+        self.assertEqual(kl._trail_states(got)[-1], [m1, m2, m3])
+        self.assertEqual(kl._adjustments(self.st, self.st.labels())["steps"][got[1]["id"]]["judged"], "kept")
+
     def test_result_step_records_for_a_logged_job_only(self):
         r = self.V("/api/job/res_in/edit/validate", [], session="res-1", seq=1)
         self.assertEqual(r["adjust"]["steps"], 0)

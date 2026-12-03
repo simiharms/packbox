@@ -138,7 +138,7 @@ and in a central store `install`. Notes and comments are cut at 500 / 1000 chara
 | `run_flag` | Result step, *Rate / flag this run* | `rating` 1-5 or null, `reasons` (`FLAG_REASONS`: orientation, density, too_close, thermal, grouping, slow, other), `comment`, `private` (true: saved while the dialog offered sharing, without consent - never sent) | build pairs among the rated runs of one install (not mixed with printed builds: the scales differ); runs flagged for a bad orientation have their orientation pairs offered for labelling first |
 | `layout_edit` | Result step *Edit layout* (`source` "result") or a training box of the Learning view (`source` "training") | `original`, `edited` (`{"parts": [{"name", "template", "rx_deg", "ry_deg", "rz_deg", "tx", "ty", "tz", ...}], "objective": {"J", "terms", "terms_raw", "tiers"}}`), `moves`, `n_moves`, `note` | one build pair: the edited layout beats the packer's (the newest edit of a job and source; an edit without moves withdraws the earlier ones) |
 | `orient_edit` | Learning view *Label orientations* (*this orientation is better*, `source` "label"), a training box save (`source` "training") or the Result step's *Save layout* (`source` "result"; the save's *store the turned parts as orientation labels* box, on by default) - one label per part turned beyond a Z spin | `part`, `mesh`, `copy` (null in the Label tab), `source`, `winner` (`to`: the new orientation is better, `from`, `tie`), `R_from`, `R_to`, `weights`, `terms_from`, `terms_to`, `pen_from`, `pen_to`, `d`, `learnable`, `why` (when not learnable for another reason than `d`), `defects`, `note` | one orientation pair: `to` against `from` (`tie` and a difference `d` < 0.05 teach nothing; `learnable` says which); a saved layout's labels count while that save is the newest of its job and source |
-| `adjustment` | every validation of an editor - a training box (`source` "training") or the Result step's *Edit layout* (`source` "result", only for a run in the learning data) - whose layout is valid and differs from the session's step before; recorded as the user works, saved or not | `session` (one per editor opening), `step` (0 = the layout the editor opened with), `keep`, `add`, `move` (the moves list after the step: the first `keep` moves of the step before, then `add`, then `move` - the step's own move, `{op, part, d / deg / axis / R}`), `n_moves`, `objective` (`{"J", "tiers", "terms_raw"}` of the layout after the step), `turn` (a turn beyond a Z spin: `part`, `mesh`, `copy`, `R_from`, `R_to`, `weights`, `terms_from`, `terms_to`, `pen_from`, `pen_to`, `d`, `learnable`, `why` - rated on the server as an `orient_edit` label is) | a step that adds a move: a build pair (and for a turn an orientation pair) between the layouts before and after it, judged against the session's final state - kept: after beats before (weight 0.5), taken back: before beats after (0.25); see *Adjustment trails* |
+| `adjustment` | every validation of an editor - a training box (`source` "training") or the Result step's *Edit layout* (`source` "result", only for a run in the learning data) - whose layout is valid and differs from the session's step before; recorded as the user works, saved or not | `session` (one per editor opening), `step` (0 = the layout the editor opened with), `resets` (the editor's count of resets in the session so far), `keep`, `add`, `move` (the moves list after the step: the first `keep` moves of the step before, then `add`, then `move` - the step's own move, `{op, part, d / deg / axis / R}`; step 0, and a step after one that was not written, store their whole list as `add` and no `move`), `n_moves`, `objective` (`{"J", "tiers", "terms_raw"}` of the layout after the step), `turn` (a turn beyond a Z spin: `part`, `mesh`, `copy`, `R_from`, `R_to`, `weights`, `terms_from`, `terms_to`, `pen_from`, `pen_to`, `d`, `learnable`, `why` - rated on the server as an `orient_edit` label is) | a step that adds a move: a build pair (and for a turn an orientation pair) between the layouts before and after it, judged against the session's final state - kept: after beats before (weight 0.5), taken back: before beats after (0.25); see *Adjustment trails* |
 
 The newest rating of a job counts (a run rated again counts once; a later flag without a rating keeps the earlier
 rating), and so does the newest layout edit of a job and source: a run edited and saved again counts once, and saving
@@ -164,8 +164,12 @@ only a saved edit taught anything; every single adjustment, every adjustment tak
 saving were lost. Now each validation of an editor whose layout is valid and differs from the session's last recorded
 one appends one `adjustment` label (`adjustment_plan` + `record_adjustment`; the app plans the step at once and a
 worker thread rates a turn and writes it, so the editor never waits). The client sends a session id per editor
-opening and its request number (an older request answered late is not recorded); without them the app derives a
-session per editor and job that ends after 30 idle minutes. At most `ADJ_CAP` = 300 steps per session and
+opening, its request number (an older request answered late is not recorded) and its count of resets (reset to the
+packed layout, discard to the saved one); without them the app derives a session per editor and job that ends after
+30 idle minutes. A turn beyond a Z spin is rated when it is any move of the step (a turn that collides is recorded
+only with the shift that frees the part); a turn that cannot be rated is logged and the step recorded without it, and
+a step the worker could not write makes the session's next step store its whole moves list, so the trail stays
+whole. At most `ADJ_CAP` = 300 steps per session and
 `ADJ_STORE_CAP` = 10 000 per store are recorded; a step keeps no mesh and no layout, only the moves as a difference to
 the step before and the small objective (about 0.4 kB, 1.5 kB with a turn). **Where they live:** in `labels.jsonl`
 as their own kind, so the export zip, `merge_stores` (deduplicated by id, with provenance; the collector checks every field and that a
@@ -174,13 +178,18 @@ their own, and their order against the saved `layout_edit` labels is the file's 
 `knapsack_share` leaves the kind out of every submission (Result step and training box alike). Other readers of
 labels skip them by kind (`Store.labels(kind)` does not even parse them).
 
-Training (`_adjustments`): the steps of a session are put back in order and their moves lists rebuilt. A **reset** (the
-moves back to none from two or more) ends a segment: the moves before it are judged against the state just before
-it, never all counted as taken back. A step that **adds a move** (it appends or changes one, and its layout was not
-seen before in its segment: an undo, a redo or a repeated layout teaches nothing new) gives a pair between the layout
-before it and after it, judged against the segment's **final state** - the state before the reset that ends it, or
-for the last segment the session's last recorded state, or the newest saved `layout_edit` of the job and source when
-it is newer (later in the file; the packed layout saved again therefore takes the moves back). Over the parts the step
+Training (`_adjustments`): the steps of a session are put back in order and their moves lists rebuilt. A **reset**
+ends a segment: the moves before it are judged against the state just before it, never all counted as taken back. A
+step follows a reset when its `resets` count is higher than the step before's and it does not still hold all the
+moves of the step before (steps recorded without the count: the moves back to none from two or more); a reset whose
+next step is back at the layout before it (undone) ends nothing. Two undos across an invalid layout are therefore
+taken back, not a reset. A step that **adds a move** (it appends or changes one, and its layout - the parts' poses,
+shifts to 0.01 mm, rotations to 1e-3 - was not seen before in its segment: an undo, a redo, a turn and its opposite
+or a repeated layout teaches nothing new) gives a pair between the layout before it and after it, judged against the
+segment's **final state** - the state before the reset that ends it, or for the last segment the session's last
+recorded state, or the newest `layout_edit` of the job and source saved after the session's last step and before
+another session of that job and editor recorded a step (later in the file; the packed layout saved again therefore
+takes the moves back; a save from a later opening is not this session's). Over the parts the step
 moved, the distance to the final state counts the parts' shifts in mm and a turn as 1000 mm (`ADJ_TURN_MM`): nearer
 the layout after the step - the move is still there, **kept**: after beats before; nearer the one before - it was
 **taken back**: before beats after; neither: no pair (`open`). The pairs are made as their siblings: a build pair
@@ -189,9 +198,11 @@ job) and, for a step with a rated turn, an orientation pair as an `orient_edit` 
 weights, L1 terms as offset; group = the part's mesh; a kept turn: `to` beats `from`, y = 1; one taken back: y = 0).
 The fit has no row weights, so x and the offset of an adjustment pair are scaled by `ADJ_W` = 0.5 (kept) or
 `ADJ_UNDO_W` = 0.25 (taken back), as the leverage cap scales a pair: the pair still says which side is better, but
-pulls less than a saved `layout_edit`, which stays a full-weight pair. Adjustment build pairs count as units towards
-`MIN_BUILDS`, adjustment turns as orientation pairs towards `MIN_PAIRS`; a store without trails trains exactly as
-before (a unit test pins 6.1's numbers).
+pulls less than a saved `layout_edit`, which stays a full-weight pair; the leverage cap is taken from the full-weight
+pairs only (many small steps would lower it and cut the weight of the rated builds), and applied to every pair. A
+session with adjustment build pairs counts as one unit towards `MIN_BUILDS` (as a layout edit counts once),
+adjustment turns as orientation pairs towards `MIN_PAIRS`; cross-validation never splits a session's pairs into
+training and test folds. A store without trails trains exactly as before (a unit test pins 6.1's numbers).
 
 **Training pairs** (the `pairs` table, `TrainingData`): every pair says "a is better than b" (`y` = 1; an orientation
 label can also say b: `y` = 0) as features `x` and a fixed offset `o`. The score difference with multipliers `m`
@@ -512,7 +523,7 @@ code in step.
 | `step` | int |  | step number in the session (0 = the layout the editor opened with, not an adjustment) |
 | `n_moves` | int |  | moves from the packed layout after the step |
 | `keep` | int |  | moves of the step before kept by this one: the moves after it are those, then add, then the move |
-| `op` | str |  | the step's move: move, rotate or orient ('' = the step only took moves back) |
+| `op` | str |  | the step's move: move, rotate or orient ('' = the step only took moves back, or it is step 0 or follows a step that was not recorded: it stores its whole moves list, no move of its own) |
 | `part` | str |  | the copy (or the small-parts cage) of the move |
 | `dx` | float | mm | move: shift X (the editor merges a part's consecutive shifts into one move: the shift so far) |
 | `dy` | float | mm | move: shift Y |
@@ -522,10 +533,11 @@ code in step.
 | `J` | float | J units | J of the layout after the step |
 | `J0` | float | J units | J0 after the step |
 | `J1` | float | J units | J1 after the step |
-| `reset` | bool |  | the moves went back to none from two or more (the editor's reset): a new segment starts |
+| `resets` | int |  | the editor's count of resets (to the packed layout, or discard to the saved one) in the session so far (None: not sent) |
+| `reset` | bool |  | the step follows a reset (resets went up and the step does not hold all the moves of the step before; without the count: the moves went back to none from two or more), not undone at the next step: a new segment starts |
 | `judged` | str |  | kept (the final state is nearer the layout after the step: it beats the one before), undone (taken back: the layout before beats it), open (neither), '' (no step that adds a move: the opening layout, an undo / redo, a reset, a repeated layout, a trail that cannot be rebuilt) |
 | `build_pair` | bool |  | a build pair in training (judged, raw terms, the same J0 and J1, a difference in BUILD_TERMS) |
-| `turned` | bool |  | the move turned a part beyond a Z spin (rated as an orient_edit label: turn_*) |
+| `turned` | bool |  | the step turned a part beyond a Z spin (rated as an orient_edit label: turn_*) |
 | `turn_part` | str |  | part key of the turned part |
 | `turn_pen_from` | float | penalty | rule-book penalty before the turn (the stored mesh) |
 | `turn_pen_to` | float | penalty | rule-book penalty after the turn |
@@ -545,8 +557,8 @@ or numpy numbers). The framework keeps only learnable terms, finite and within `
 never switch a rule off or touch an L0 / L1 term — and the packer reads nothing but these multipliers; `train` logs a
 warning for a learnable term whose predicted value is no number. `BradleyTerryModel` is the default
 (the Bradley-Terry / logistic fit: first one scale with every multiplier 1, then the log multipliers with an L2 pull
-towards the rule book; a pair whose largest `|x_k|` exceeds twice the 90th percentile of all pairs' is scaled down to
-that, `x` and `o` together - `LEVERAGE` -, so that no single label outweighs the rest: in a logistic fit a pair pulls
+towards the rule book; a pair whose largest `|x_k|` exceeds twice the 90th percentile of the full-weight pairs' (all
+but the adjustment pairs) is scaled down to that, `x` and `o` together - `LEVERAGE` -, so that no single label outweighs the rest: in a logistic fit a pair pulls
 with `|x|`); `RuleBookModel` (every multiplier 1) is the baseline.
 
 ```python
@@ -584,7 +596,8 @@ From the command line a plugin is `--model module:Class` (imported from `sys.pat
 from a store or a submission).
 
 **train** (`kl.train(store, log=print, model=None)`) fits the orientation multipliers from `MIN_PAIRS` = 20 pairs and the
-build multipliers from `MIN_BUILDS` = 8 rated builds, rated runs and layout-edit pairs; below both it trains nothing.
+build multipliers from `MIN_BUILDS` = 8 rated builds, rated runs, layout-edit pairs and editor sessions with adjustment
+pairs (a session counts once); below both it trains nothing.
 Each model is saved as the next version `models/<n>.json` (and `model.json`) with `orient`, `build`, `data` (counts per
 source), `metrics`, `evaluation` and `plugin` (`name`, `version`, `cls`, `params`, `info`).
 
@@ -593,7 +606,8 @@ source), `metrics`, `evaluation` and `plugin` (`name`, `version`, `cls`, `params
 `agreement_fit` (the plugin fitted on all pairs), `agreement_cv` (cross-validated from 30 pairs; folds by group — a
 part's pairs stay together, and so do the build pairs of the jobs linked by build pairs, so no job of a test fold is in
 a training fold; in practice a group is one install's rated layouts or one job's edits — or by pair when there are
-fewer groups than folds: `grouped_by` says which), `by_source` and the bounded `multipliers`. Agreement is measured with the bounded multipliers, as the packer would use them; a tie counts
+fewer groups than folds, the pairs of the adjustment trails still in their group: `grouped_by` says which; no fold
+to test them against: no `agreement_cv`), `by_source` and the bounded `multipliers`. Agreement is measured with the bounded multipliers, as the packer would use them; a tie counts
 as a miss.
 
 **The model card** (`models/<n>.card.json`, `store.card(n)`, `python knapsack_learn.py card N`): the plugin, the rule

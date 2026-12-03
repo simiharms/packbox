@@ -79,11 +79,13 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   box and of the Result step's *Edit layout* (for a run in the learning data) whose layout is valid and changed is
   recorded as a step of the session, saved or not. A move you keep teaches that the layout after it is better, a
   move you take back (undo, moving the part back, saving the packed layout again) teaches the opposite; a reset ends
-  a segment, so the moves before it are not all counted as taken back. A part turned beyond a Z spin also teaches
-  the orientation weights, rated like an orientation label. These lessons weigh half (kept) or a quarter (taken back)
-  of a saved edit, which still counts in full. The editor says how many adjustments it recorded; the Learning view
-  counts them with the other labels. They stay on this computer (never in a shared submission), at most 300 per
-  session and 10 000 in all. Kind `adjustment` in `labels.jsonl`, table `adjustments`
+  a segment, so the moves before it are not all counted as taken back (the editor counts its resets, so two undos
+  are not mistaken for one), and a save from a later opening of the same run is not an earlier session's result. A
+  part turned beyond a Z spin also teaches the orientation weights, rated like an orientation label. These lessons
+  weigh half (kept) or a quarter (taken back) of a saved edit, which still counts in full; a session counts once
+  towards the 8 needed for build weights. The editor says how many adjustments it recorded; the Learning view counts
+  them with the other labels. They stay on this computer (never in a shared submission), at most 300 per session and
+  10 000 in all. Kind `adjustment` in `labels.jsonl`, table `adjustments`
   ([docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)).
 
 ## What is new in 6.1

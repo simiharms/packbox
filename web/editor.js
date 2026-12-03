@@ -23,8 +23,9 @@
    (a local prediction); the server's poses replace it when the validation answers (the newest request wins). While a
    ring is dragged only the rating is asked (light); the layout is checked on release.
    knapsack 6.2 (the owner: "learn from every adjustment made in the sand box"): every validation carries the editor
-   session (one per opening) and its request number; the server records each valid layout that differs from the step
-   before as an adjustment the model learns from (knapsack_learn, kind 'adjustment') and answers with the count. */
+   session (one per opening), its request number and the count of resets so far; the server records each valid layout
+   that differs from the step before as an adjustment the model learns from (knapsack_learn, kind 'adjustment') and
+   answers with the count. */
 import { THREE } from './viewer.js';
 import { esc, fmt, store, wayText, api } from './util.js';
 import { IssueLegend, issueGeometry, paint as paintIssues, decodeMask } from './issues.js';
@@ -70,10 +71,10 @@ export class LayoutEditor {
           content kind of the edited layout: clicks on other content are ignored), blockText,
           rateUrl(part, R, full) -> the rate endpoint of a copy (v6: live issue bar; none: the validation's rows only),
           legend (element for the issue legend of the selected part), openRule(rule id) } */
-  /* o.validate(moves, meta) -> Promise<result>: meta = { session, seq } of the request, for the body (the server
-     records the adjustments of a session, the newest request first) */
+  /* o.validate(moves, meta) -> Promise<result>: meta = { session, seq, resets } of the request, for the body (the
+     server records the adjustments of a session, the newest request first; a step after a reset starts a new segment) */
   constructor(o) {
-    this.o = o; this.view = o.view; this.session = '';
+    this.o = o; this.view = o.view; this.session = ''; this.resets = 0;
     this.active = false; this.moves = []; this.saved = []; this.undoS = []; this.redoS = [];
     this.sel = null; this.res = null; this.seq = 0; this.timer = null; this.waiting = false; this.err = '';
     this.step = store.get('edit-step', 5); this.custom = store.get('edit-custom', 2);
@@ -105,7 +106,7 @@ export class LayoutEditor {
 
   /* ---- life cycle */
   open(saved = []) {
-    this.active = true; this.session = newSession();
+    this.active = true; this.session = newSession(); this.resets = 0;
     this.saved = compactMoves(saved); this.moves = this.saved.map((m) => ({ ...m }));
     this.undoS = []; this.redoS = []; this.sel = null; this.res = null; this.err = '';
     this.live = null; this.initEst.clear(); this.rater.reset();
@@ -207,13 +208,15 @@ export class LayoutEditor {
   }
   undo() { if (!this.undoS.length) return; this.redoS.push(this.moves); this.moves = this.undoS.pop(); this.request(); }
   redo() { if (!this.redoS.length) return; this.undoS.push(this.moves); this.moves = this.redoS.pop(); this.request(); }
+  /* a reset / discard counts up this.resets: the server tells it from the moves going back (an undo across an invalid
+     layout looks the same), even when its request merges with the next one or is answered late */
   reset() {
     if (!this.moves.length) return;
-    this.undoS.push(this.moves); this.redoS = []; this.moves = []; this.request();
+    this.undoS.push(this.moves); this.redoS = []; this.moves = []; this.resets++; this.request();
   }
   discard() {
     if (!this.dirty) return;
-    this.undoS.push(this.moves); this.redoS = []; this.moves = this.saved.map((m) => ({ ...m })); this.request();
+    this.undoS.push(this.moves); this.redoS = []; this.moves = this.saved.map((m) => ({ ...m })); this.resets++; this.request();
   }
   stepMM() { return this.step === 'c' ? Math.max(0.01, +this.custom || 1) : +this.step; }
   /* the rotation of a unit as the view shows it (its first member, part -> build) */
@@ -247,7 +250,7 @@ export class LayoutEditor {
     this.waiting = true; this.renderPad(); this.o.onChange?.();
     this.timer = setTimeout(async () => {
       try {
-        const res = await this.o.validate(this.payload(), { session: this.session, seq: n });
+        const res = await this.o.validate(this.payload(), { session: this.session, seq: n, resets: this.resets });
         if (n !== this.seq || !this.active) return;
         this.waiting = false; this.err = ''; this.apply(res);
       } catch (e) {

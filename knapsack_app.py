@@ -962,8 +962,10 @@ def note_adjustment(st, lay, res, jid, source, d, log):
         sid = adjust_session(d.get("session"), st, source, jid)
         if not res.get("ok") or ADJ_QUEUE.qsize() >= ADJ_QUEUE_MAX:          # an invalid layout teaches nothing
             return pl.adjustment_info(st, sid) or dict(session=sid, steps=0, capped=False)
-        seq = d.get("seq") if isinstance(d.get("seq"), int) and not isinstance(d.get("seq"), bool) else None
-        plan, info = pl.adjustment_plan(st, jid, source, sid, res.get("moves") or [], seq)
+        num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else None
+        # seq: the client's request number; resets: its count of resets (the step after one starts a new segment)
+        plan, info = pl.adjustment_plan(st, jid, source, sid, res.get("moves") or [], num(d.get("seq")),
+                                        num(d.get("resets")))
         if plan is not None:
             ADJ_QUEUE.put((st, lay, plan, (res.get("summary") or {}).get("objective"), log))
             start_adjust_worker()
@@ -973,19 +975,32 @@ def note_adjustment(st, lay, res, jid, source, d, log):
         return None
 
 
+def turn_move(plan):
+    """the move of an adjustment step that may turn a part beyond a Z spin (an orientation, or a turn about X / Y):
+    the last such one among the step's moves (add, then move) - a turn that collides is recorded only together with
+    the shift that frees the part. None for a step without a move of its own (step 0: the opening layout)"""
+    if not isinstance(plan.get("move"), dict):
+        return None
+    for m in reversed(list(plan.get("add") or []) + [plan["move"]]):
+        if m.get("op") == "orient" or (m.get("op") == "rotate" and m.get("axis") in ("x", "y")):
+            return m
+    return None
+
+
 def record_step(st, lay, plan, objective, log):
     """the worker's part of an adjustment step: a turn beyond a Z spin rated as an orientation label rates it (the
-    stored mesh, the rule book; the terms the editor showed for the L1 check), then the step appended"""
+    stored mesh, the rule book; the terms the editor showed for the L1 check), then the step appended. A turn that
+    cannot be rated is logged and the step recorded without it (a step lost would leave the trail unrebuildable)"""
     pl = _learn()
-    turn, m = None, plan.get("move") or {}
-    if m.get("op") == "orient" or (m.get("op") == "rotate" and m.get("axis") in ("x", "y")):
-        tr = lay.turn_between(plan["prev"], plan["moves"], m["part"]) if hasattr(lay, "turn_between") else None
-        if tr is not None:
-            try:
+    turn, m = None, turn_move(plan)
+    if m is not None and hasattr(lay, "turn_between"):
+        try:
+            tr = lay.turn_between(plan["prev"], plan["moves"], m["part"])     # None: no turn beyond a Z spin
+            if tr is not None:
                 _edit().record_template_cached(st, plan["job"], tr["key"])   # the analysis outside the lock
                 turn = pl.adjustment_turn(st, plan["job"], tr["key"], tr["R_from"], tr["R_to"], tr["copy"], tr["seen"])
-            except (LookupError, ValueError) as ex:
-                log(f"knapsack: the turn of {tr['name']} not rated for learning ({ex})")
+        except Exception as ex:
+            log(f"knapsack: the turn of {m['part']} not rated for learning ({type(ex).__name__}: {ex})")
     with LEARN_LOCK:
         pl.record_adjustment(st, plan, objective, turn)
 
@@ -998,6 +1013,10 @@ def adjust_worker():
         except Exception as ex:                                   # never let the worker die
             try:
                 item[-1](f"knapsack: adjustment not recorded ({type(ex).__name__}: {ex})")
+            except Exception:
+                pass
+            try:                                                  # the session's next step stores its whole moves
+                _learn().adjustment_lost(item[0], item[2]["session"])
             except Exception:
                 pass
         finally:

@@ -384,7 +384,8 @@ def check_label(r):
     elif k == "adjustment":                           # a step of an editor session's trail (knapsack 6.2)
         _need(r.get("source") in EDIT_SOURCES and isinstance(r.get("session"), str) and SESSION_RE.fullmatch(r["session"])
               and _int(r.get("step")) and 0 <= r["step"] <= LIMITS["adjust_steps"] and _int(r.get("keep"))
-              and 0 <= r["keep"] <= LIMITS["moves"] and _int(r.get("n_moves")) and 0 <= r["n_moves"] <= LIMITS["moves"],
+              and 0 <= r["keep"] <= LIMITS["moves"] and _int(r.get("n_moves")) and 0 <= r["n_moves"] <= LIMITS["moves"]
+              and (r.get("resets") is None or (_int(r["resets"]) and 0 <= r["resets"] <= LIMITS["adjust_steps"])),
               "label: bad adjustment")
         _need(r.get("add") is None or (isinstance(r["add"], list) and len(r["add"]) <= LIMITS["moves"]
                                        and all(_move(m) for m in r["add"])), "label: bad adjustment moves")

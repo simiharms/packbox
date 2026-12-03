@@ -182,7 +182,7 @@ class TestEdit(Base):
         rows, c = kl._build_rows(st)
         self.assertIn(lid, [r_["label"] for r_ in rows if r_["kind"] == "edit"])
         self.assertGreaterEqual(c["edit_pairs"], 1)
-        self.assertEqual(c["units"], c["rated_builds"] + c["rated_runs"] + c["edit_pairs"] + c["adjust_pairs"])
+        self.assertEqual(c["units"], c["rated_builds"] + c["rated_runs"] + c["edit_pairs"] + c["adjust_units"])
 
     def test_newest_edit_counts(self):
         """a run edited and saved twice, then reset to the packed layout: only the newest edit of a job and source
@@ -815,11 +815,11 @@ class TestAdjustments(Base):
         return st, rec["id"], [f"{p['name']}_{c['copy']}" for p in rec["parts"] for c in p["copies"]]
 
     def trail(self, st, jid, sid, states, source="training", turns=None):
-        """record a session: states = [(moves, objective)], the first the layout the editor opened with; the label
-        id of every state (None: nothing recorded)"""
+        """record a session: states = [(moves, objective)] or [(moves, objective, resets: the client's reset count)],
+        the first the layout the editor opened with; the label id of every state (None: nothing recorded)"""
         ids = []
-        for k, (moves, ob) in enumerate(states):
-            plan, _ = kl.adjustment_plan(st, jid, source, sid, moves)
+        for k, (moves, ob, *rs) in enumerate(states):
+            plan, _ = kl.adjustment_plan(st, jid, source, sid, moves, resets=rs[0] if rs else None)
             ids.append(kl.record_adjustment(st, plan, ob, (turns or {}).get(k)) if plan else None)
         return ids
 
@@ -951,6 +951,174 @@ class TestAdjustments(Base):
         kl.label_layout_edit(st, jid, lay, dict(layout(5), objective=objective()), [mv(a, 5)], source="training")
         self.assertEqual(self.judged(st, ids), ["", "kept"])
 
+    def test_a_later_session_save_is_not_the_final_state(self):
+        """a layout_edit saved from a later opening of the same job and editor (after another session recorded a step)
+        is not an earlier session's final state - its own save is, also when a later session saved too"""
+        st, jid, (a, b, *_) = self.job_store("adj_later")
+        lay = dict(layout(), objective=objective())
+        s1 = self.trail(st, jid, "later-1", [([], objective()), ([mv(a, 5)], objective(jumps=4.0))])
+        s2 = self.trail(st, jid, "later-2", [([], objective()), ([mv(b, 3)], objective(jumps=4.5))])
+        kl.label_layout_edit(st, jid, lay, dict(layout(), objective=objective(jumps=4.5)), [mv(b, 3)], source="training")
+        self.assertEqual(self.judged(st, s1 + s2), ["", "kept", "", "kept"])    # s1 closed unsaved: its own last state
+        # each session saved its own layout: each is judged against its own save
+        s3 = self.trail(st, jid, "later-3", [([], objective()), ([mv(a, 7)], objective(jumps=4.0))])
+        kl.label_layout_edit(st, jid, lay, dict(layout(7), objective=objective(jumps=4.0)), [mv(a, 7)], source="training")
+        s4 = self.trail(st, jid, "later-4", [([], objective()), ([mv(b, 2)], objective(jumps=4.5))])
+        kl.label_layout_edit(st, jid, lay, lay, [], source="training")              # s4 saved the packed layout
+        self.assertEqual(self.judged(st, s3 + s4), ["", "kept", "", "undone"])
+
+    def test_counted_resets(self):
+        """the client counts its resets: the moves going back to none after an invalid layout in between (two undos)
+        is no reset, a reset merged with the next move still is; a reset undone at the next step ends nothing; steps
+        without the count keep the old rule"""
+        st, jid, (a, b, *_) = self.job_store("adj_counted")
+        rot = dict(op="rotate", part=a, axis="x", deg=90)
+        # T (invalid, not recorded), a shift that frees it, then Ctrl+Z twice: back to none - taken back, no reset
+        ids = self.trail(st, jid, "count-1", [([], objective(), 0), ([rot, mv(a, dx=30)], objective(jumps=7.0), 0),
+                                              ([], objective(), 0)])
+        self.assertEqual(self.judged(st, ids), ["", "undone", ""])
+        rows = [r for r in kl._build_rows(st)[0] if r["kind"] == "adjust"]
+        self.assertEqual([(r["label"], r["w"]) for r in rows], [(ids[1], kl.ADJ_UNDO_W)])
+        self.assertAlmostEqual(dict(zip(kl.BUILD_TERMS, rows[0]["x"]))["jumps"], kl.ADJ_UNDO_W * (7.0 - 5.0))
+        self.assertEqual([r["resets"] for r in st.labels("adjustment") if r["session"] == "count-1"], [0, 0, 0])
+        # without the count the same trail reads as a reset (the old rule, for steps recorded without it)
+        ids = self.trail(st, jid, "count-2", [([], objective()), ([rot, mv(a, dx=30)], objective(jumps=7.0)),
+                                              ([], objective())])
+        self.assertEqual(self.judged(st, ids), ["", "kept", ""])
+        # a reset (count up), its request merged with the next move: a new segment
+        ids = self.trail(st, jid, "count-3", [([], objective(), 0), ([mv(a, 5)], objective(jumps=4.0), 0),
+                                              ([mv(a, 5), mv(b, 3)], objective(jumps=3.5), 0),
+                                              ([mv(b, dx=4)], objective(jumps=4.5), 1)])
+        steps = kl._adjustments(st, st.labels())["steps"]
+        self.assertEqual([steps[i]["reset"] for i in ids], [False, False, False, True])
+        self.assertEqual(self.judged(st, ids), ["", "kept", "kept", ""])
+        # a reset undone before the next step was sent (the count up, all the moves still there): no reset
+        ids = self.trail(st, jid, "count-4", [([], objective(), 0), ([mv(a, 5)], objective(jumps=4.0), 0),
+                                              ([mv(a, 5), mv(b, 3)], objective(jumps=3.5), 1)])
+        self.assertEqual(self.judged(st, ids), ["", "kept", "kept"])
+        # reset, then Ctrl+Z: the reset is undone, the moves before it count once
+        ids = self.trail(st, jid, "count-5", [([], objective(), 0), ([mv(a, 5)], objective(jumps=4.0), 0),
+                                              ([mv(a, 5), mv(b, 3)], objective(jumps=3.5), 0), ([], objective(), 1),
+                                              ([mv(a, 5), mv(b, 3)], objective(jumps=3.5), 1)])
+        self.assertEqual(self.judged(st, ids), ["", "kept", "kept", "", ""])
+        steps = kl._adjustments(st, st.labels())["steps"]
+        self.assertFalse(any(steps[i]["reset"] for i in ids))
+        self.assertEqual(sum(steps[i]["build"] for i in ids), 2)
+        row = {r["label_id"]: r for r in kl.dataset(st).rows("adjustments")}[ids[3]]
+        self.assertEqual((row["resets"], row["reset"]), (1, False))
+
+    def test_the_same_layout_by_other_moves(self):
+        """a layout is known by the parts' poses, not by the moves list: a turn and its opposite (or an orientation back
+        to the packed one) is the layout seen before - taken back once, as Ctrl+Z on the turn"""
+        st, jid, (a, *_) = self.job_store("adj_poses")
+        r90, r270 = dict(op="rotate", part=a, axis="x", deg=90), dict(op="rotate", part=a, axis="x", deg=270)
+        ids = self.trail(st, jid, "poses-1", [([], objective()), ([r90], objective(jumps=7.0)), ([r90, r270], objective())])
+        undo = self.trail(st, jid, "poses-2", [([], objective()), ([r90], objective(jumps=7.0)), ([], objective())])
+        self.assertEqual(self.judged(st, ids), self.judged(st, undo))
+        self.assertEqual(self.judged(st, ids), ["", "undone", ""])
+        rows = [r for r in kl._build_rows(st)[0] if r["kind"] == "adjust"]
+        self.assertEqual(sorted(r["label"] for r in rows), sorted([ids[1], undo[1]]))
+        R0 = np.asarray(kl._record_R0(st.job(jid))[a])
+        back = dict(op="orient", part=a, R=R0.tolist())                         # 'back to the initial orientation'
+        ids = self.trail(st, jid, "poses-3", [([], objective()), ([mv(a, 4)], objective(jumps=4.0)),
+                                              ([mv(a, 4), r90], objective(jumps=7.0)),
+                                              ([mv(a, 4), back], objective(jumps=4.0))])
+        self.assertEqual(self.judged(st, ids), ["", "kept", "undone", ""])
+        keys = kl._layout_keys(*(lambda labs: (labs, kl._trail_states(labs)))(
+            [r for r in st.labels("adjustment") if r["session"] == "poses-3"]), kl._record_R0(st.job(jid)))
+        self.assertEqual((keys[0], keys[1] == keys[3], keys[2] == keys[1]), (frozenset(), True, False))
+
+    def test_step_zero_and_a_lost_step(self):
+        """step 0 (the layout the editor opened with, maybe a saved edit's moves) stores its whole list and no move of
+        its own; a step that was planned but not written (adjustment_lost) makes the next step store its whole list,
+        so the trail - and the pairs of the steps before - are kept"""
+        st, jid, (a, b, *_) = self.job_store("adj_lost")
+        rot = dict(op="rotate", part=b, axis="x", deg=90)
+        p0, _ = kl.adjustment_plan(st, jid, "result", "lost-0", [mv(a, 5), rot])
+        self.assertEqual((p0["step"], p0["keep"], p0["add"], p0["move"]), (0, 0, [mv(a, 5), rot], None))
+        kl.record_adjustment(st, p0, objective())
+        lab = st.labels("adjustment")[-1]
+        self.assertEqual((lab["add"], "move" in lab), ([mv(a, 5), rot], False))
+        self.assertEqual(kl._trail_states([lab]), [[mv(a, 5), rot]])
+        row = {r["label_id"]: r for r in kl.dataset(st).rows("adjustments")}[lab["id"]]
+        self.assertEqual((row["op"], row["turned"]), ("", False))
+        # step 2 planned, never written (the app's worker failed): step 3 stores its whole list
+        plan = lambda moves: kl.adjustment_plan(st, jid, "training", "lost-1", moves)[0]
+        kl.record_adjustment(st, plan([]), objective())
+        kl.record_adjustment(st, plan([mv(a, 5)]), objective(jumps=4.0))
+        lost = plan([mv(a, 5), mv(b, 3)])
+        kl.adjustment_lost(st, "lost-1")
+        p3 = plan([mv(a, 5), mv(b, 3), mv(a, dx=2)])
+        self.assertEqual((lost["step"], p3["step"], p3["keep"], p3["move"]), (2, 3, 0, None))
+        ids = [kl.record_adjustment(st, p3, objective(jumps=3.0))]
+        labs = [r for r in st.labels("adjustment") if r["session"] == "lost-1"]
+        self.assertEqual(kl._trail_states(labs)[-1], [mv(a, 5), mv(b, 3), mv(a, dx=2)])
+        self.assertEqual(self.judged(st, [labs[1]["id"]] + ids), ["kept", ""])     # step 1 still teaches
+        p4 = plan([mv(a, 5), mv(b, 3), mv(a, dx=2), mv(b, dx=-1)])
+        self.assertEqual((p4["keep"], p4["move"]), (3, mv(b, dx=-1)))              # a difference again
+
+    def test_leverage_cap_from_full_weight_rows(self):
+        """many small adjustment pairs do not lower the leverage cap of the rated builds, runs and saved edits: the
+        cap is taken from the full-weight rows (and still applied to every row)"""
+        st = self.fresh("adj_lev")
+        f = st.root / "labels.jsonl"
+        f.write_text("".join(line + "\n" for line in f.read_text().splitlines() if '"kind":"adjustment"' not in line))
+        jid = self.job_ids(st)[0]
+        rec = st.job(jid)
+        a = f"{rec['parts'][0]['name']}_{rec['parts'][0]['copies'][0]['copy']}"
+        t = dict(rec["build"]["terms"])
+        ob = lambda t: dict(J=sum(t.values()), terms_raw=dict(t), tiers=dict(J0=0.0, J1=0.0, soft_cap=150.0))
+        states = [([], ob(t))]
+        for k in range(1, 121):                                  # 120 kept 1 mm nudges, each a little better
+            t = dict(t, height=t["height"] - 0.01)
+            states.append(([mv(a, k)], ob(t)))
+        self.trail(st, jid, "lev-1", states)
+        data = kl.TrainingData.from_store(st)
+        rows = data.rows["build"]
+        X, y, o = data.arrays("build")
+        full = kl._full_weight(rows)
+        self.assertEqual(int((~full).sum()), sum(1 for r in rows if r["kind"] == "adjust"))
+        self.assertGreater(int((~full).sum()), 100)
+        Xs, _ = kl._leverage(X, o, ref=full)
+        np.testing.assert_allclose(Xs[full], X[full])            # no rated build / run / edit scaled down
+        Xa, _ = kl._leverage(X, o)                                # (the quantile over all rows would)
+        self.assertLess(float((np.abs(Xa[full]).max(1) / np.abs(X[full]).max(1)).min()), 0.5)
+        X2 = np.vstack([X, 1000 * X[:1]])                         # an outlier is still capped
+        self.assertLess(float(np.abs(kl._leverage(X2, np.append(o, 0.0), ref=np.append(full, True))[0][-1]).max()),
+                        float(np.abs(X2[-1]).max()) / 10)
+        with mock.patch.object(kl, "_leverage", wraps=kl._leverage) as lev:     # the model passes the mask
+            kl.BradleyTerryModel().fit(data.only("build"))
+        np.testing.assert_array_equal(lev.call_args.kwargs["ref"], full)
+
+    def test_one_session_counts_once_and_stays_together_in_cv(self):
+        """one editor session is one unit towards MIN_BUILDS however many steps it has, and cross-validation never
+        splits its pairs into training and test folds (with nothing else to test against: no agreement_cv)"""
+        st, jid, (a, *_) = self.job_store("adj_one")
+        states = [([], objective())] + [([mv(a, k)], objective(jumps=5.0 - 0.05 * k, height=40.0 + 0.02 * k))
+                                        for k in range(1, 41)]
+        self.trail(st, jid, "one-1", states)
+        s = st.stats()
+        self.assertEqual((s["pairs_adjust"], s["adjust_units"], s["build_units"]), (40, 1, 1))
+        self.assertIsNone(kl.train(st, log=lambda x: None))      # one session does not train the build weights
+        ev = kl.evaluate(st)["build"]
+        self.assertEqual((ev["n"], ev["agreement_cv"], ev["by_source"]["adjustment"]["agreement_cv"]), (40, None, None))
+        # with other pairs: those by pair, the session's together in one fold
+        data = kl.TrainingData.from_store(st)
+        extra = [dict(r, kind="flag", job=f"r{i}", job_b=f"r{i}", group=f"r{i}", label=f"x{i}", w=None)
+                 for i, r in enumerate(data.rows["build"][:3])]
+        for r in extra:
+            r.pop("w")
+        mixed = kl.TrainingData(dict(build=data.rows["build"] + extra), st, data.counts)
+        folds = []
+        orig = kl.TrainingData.take
+        with mock.patch.object(kl.TrainingData, "take", autospec=True,
+                               side_effect=lambda self_, kind, idx: folds.append(set(idx)) or orig(self_, kind, idx)):
+            ev = kl.evaluate(model="rulebook", data=mixed)["build"]
+        self.assertEqual((ev["grouped_by"], ev["groups"]), ("pair", 4))
+        adj = set(range(40))
+        self.assertTrue(all(adj <= tr or not (adj & tr) for tr in folds))   # never split between train and test
+        self.assertIsNotNone(ev["agreement_cv"])
+
     def test_turns_are_rated_and_become_orientation_pairs(self):
         """a step that turns a part beyond a Z spin keeps both orientations rated as an orient_edit label rates them;
         kept, it is an orientation pair 'to beats from' at ADJ_W, taken back 'from beats to' at ADJ_UNDO_W"""
@@ -997,7 +1165,9 @@ class TestAdjustments(Base):
         self.assertEqual(s["adjustment_pairs"], s["pairs_adjust"] + s["pairs_adjust_turn"])
         self.assertGreater(s["pairs_adjust"], 0)
         self.assertGreater(s["pairs_adjust_turn"], 0)
-        self.assertEqual(s["build_units"], s["rated_builds"] + s["rated_runs"] + s["pairs_edit"] + s["pairs_adjust"])
+        self.assertEqual(s["build_units"], s["rated_builds"] + s["rated_runs"] + s["pairs_edit"] + s["adjust_units"])
+        self.assertEqual(s["adjust_units"], len({r["session"] for r in st.labels("adjustment")
+                                                 if kl._adjustments(st, st.labels())["steps"][r["id"]]["build"]}))
         self.assertEqual(s["labels"]["adjustment"], len(st.labels("adjustment")))
         data = kl.TrainingData.from_store(st)
         self.assertEqual(data.sources("build").count("adjust"), s["pairs_adjust"])
@@ -1006,7 +1176,7 @@ class TestAdjustments(Base):
         self.assertEqual((m["data"]["adjustments"], m["data"]["adjust_pairs"], m["data"]["adjust_turn_pairs"]),
                          (n, s["pairs_adjust"], s["pairs_adjust_turn"]))
         self.assertIn("adjustment", m["metrics"]["build"]["by_source"])
-        # the training counts adjustment pairs as units for the build model (MIN_BUILDS)
+        # the training counts every session with an adjustment pair as one unit for the build model (MIN_BUILDS)
         only, jid, (a, *_) = self.job_store("adj_units")
         for k in range(kl.MIN_BUILDS):
             self.trail(only, jid, f"units-{k}", [([], objective()), ([mv(a, k + 1)], objective(jumps=4.0 - 0.1 * k))])
@@ -1055,7 +1225,9 @@ class TestAdjustments(Base):
         self.assertEqual(sum(r["labels_new"] for r in kl.merge_stores(c, z, log=None)), 0)   # merged once
         lab = next(r for r in st.labels("adjustment") if r.get("turn"))
         kc.check_label(lab)
+        kc.check_label(dict(lab, resets=3))                              # the editor's reset count
         for k, v in (("session", "../x"), ("step", -1), ("keep", "1"), ("source", "label"), ("add", [dict(op="x")]),
+                     ("resets", -1), ("resets", True),
                      ("move", dict(op="move", part="a_1", d=[1, 2])), ("objective", dict(J="x")),
                      ("turn", dict(lab["turn"], R_to=[[1, 0], [0, 1]]))):
             with self.assertRaises(kc.Bad, msg=k):

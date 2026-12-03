@@ -108,7 +108,7 @@ function renderCount() {
   const left = Math.max(0, need - n);
   $('lb-count').innerHTML = `<div><b>${all}</b> orientation label${all === 1 ? '' : 's'}${oe ? ` · <b>${oe}</b> shown by turning` : ''} · <b>${n}</b> of ${need} decisive pairs for training`
     + `${left ? ` · <b>${left}</b> still needed` : ' · <span class="ok">enough to train (Model)</span>'}`
-    + `<span class="muted"> (${ST.pairs_decisive} A / B labels${ST.pairs_orient_edit ? `, ${ST.pairs_orient_edit} turned by you` : ''}${ST.pairs_print ? `, ${ST.pairs_print} from print feedback` : ''}; equal and both bad are kept but do not train)</span></div>`
+    + `<span class="muted"> (${ST.pairs_decisive} A / B labels${ST.pairs_orient_edit ? `, ${ST.pairs_orient_edit} turned by you` : ''}${ST.pairs_adjust_turn ? `, ${ST.pairs_adjust_turn} from turns in the editors` : ''}${ST.pairs_print ? `, ${ST.pairs_print} from print feedback` : ''}; equal and both bad are kept but do not train)</span></div>`
     + `<div class="meter" role="meter" aria-label="pairs for training" aria-valuemin="0" aria-valuemax="${need}" aria-valuenow="${Math.min(n, need)}"><i style="width:${Math.min(100, (100 * n) / need).toFixed(1)}%"></i></div>`;
 }
 
@@ -943,7 +943,7 @@ async function renderModel() {
     ${s.flags != null ? `<p class="muted small" id="md-runs">Runs rated or flagged in the Result step: <b>${s.flagged_jobs}</b> (${s.rated_runs} rated${s.flags > s.flagged_jobs ? `; ${s.flags} ratings and flags` : ''}) ·
       layout edits: <b>${s.edits}</b> (${pl(s.pairs_edit, 'training pair')})${s.adjustments != null ? ` ·
       <span id="md-adj">adjustments in the editors: <b>${s.adjustments}</b> (${pl(s.adjustment_pairs, 'training pair')}${s.pairs_adjust_turn ? `, ${s.pairs_adjust_turn} of them turns` : ''})</span>` : ''}
-      · build weights from ${s.build_units} of ${s.min_builds} rated builds, runs, edits and adjustments${
+      · build weights from ${s.build_units} of ${s.min_builds} rated builds, runs, edits and editor sessions${
       sh && (sh.configured || sh.sent) ? ` · shared with the knapsack team: ${pl(sh.sent, 'submission')}${sh.waiting ? `, ${sh.waiting} waiting` : ''}` : ''}</p>` : ''}
     <div class="lmcols">
       <section class="card"><h3>Training</h3>
