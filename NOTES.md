@@ -14,14 +14,19 @@ are to be packed, should check how bad a small change of orientation is for the 
 compression, and may loosen the rules when the whole build gains enough (accepting risks such as elephant skin),
 also for a much better cross-section.
 
-* **Effort** (`job_effort`, `auto_budget`, `cs_budget`, `run_target`, `stall_evals`, `EFFORT_*`): the automatic
-  budgets were fixed bounds (optimizer 60-240 s, compaction 20-90 s, cross-section 15-120 s, run-time target 300 s in
-  Normal) for every job. They are now multiplied by the job's effort = size x need: size = sqrt(copies / 40) within
-  0.3-2.5, need = 0.25 + 0.75 x scarcity (the cross-section pass: size only, the fused area per layer matters in a
-  roomy box too; the run-time target: x the effort when it is above 1). The optimizer's patience is 6 evaluations per
-  copy x the need (96-2400) and half of all so far, instead of 12 rounds - for a job of 70 copies a round was 8
-  evaluations, so it stopped after ~100. A job of effort below 0.2 runs the optimizer's chains in the main process
-  (a spawned worker costs seconds, more on Windows; a small job's decode milliseconds). RUNTIME_PLACEHOLDER
+* **Effort** (`job_effort`, `auto_budget`, `cs_budget`, `EFFORT_*`): the automatic budgets were fixed bounds
+  (optimizer 60-240 s, compaction 20-90 s, cross-section 15-120 s in Normal) for every job. They are now multiplied
+  by the job's effort = size x need, at most 1: size = sqrt(copies / 40) within 0.3-1, need = 0.25 + 0.75 x scarcity
+  (the cross-section pass: size only - the fused area per layer matters in a roomy box too).
+  * "Work harder when many parts must fit" was tried and dropped: a first version let the size factor go up to 2.5
+    (budgets and the run-time target up to 2.5x), gave the optimizer a patience of 6 evaluations per copy instead of
+    12 rounds (a round of a 70-copy job is 8 evaluations, so it stopped after ~100) and ran small jobs in one
+    process. Normal run time, seed 0, 4 cores, one run each: 12 parts in the default box 31 -> 25 s but J 16.6 vs 16.0
+    (the single process made 100 optimizer evaluations instead of 868); 70 parts (sc 0.62) 81 -> 121 s, J 58.8 vs
+    57.8 (404 evaluations instead of 180, its coarse gains did not survive the full-resolution decode); 150 parts in
+    a box that holds ~114 of them 243 -> 580 s and 112 placed instead of 114. More time is not what the big jobs lack:
+    the coarse grid's search finds layouts its full-resolution decode does not keep (the optimizer's finish), and
+    over-full jobs are decided by the relaxed searches. That is the place to work on next for big jobs. RUNTIME_PLACEHOLDER
 * **LOOSEN** (`loose_band`, `loose_price`, `is_loose`, `Packer.add_loose`, `FloorCompactor.try_loosen`,
   `CrossSectionOptimizer.relocate(loose=True)`, `objective`, summary `loosened`, rule book K33). Decisions:
   * Only after the searches. The greedy placement decides per copy and would take a loosened orientation for a

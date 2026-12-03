@@ -322,8 +322,8 @@ const FLOOR_HINT = {
   off: 'No floor preference: placement follows the part rules only (sensitive parts still low, P-LOW).',
 };
 const RUNTIME_HINT = {
-  normal: 'Automatic budgets: the global optimizer gets about twice the time of the first placement, compaction half of it, scaled to the job - a few parts in a roomy box get a fraction of the 60–240 s, a full box of many parts up to 2.5× (and up to about 12 min in total instead of 5).',
-  quick: 'The shorter budgets: the global optimizer gets about the time of the first placement (20–180 s), compaction a third of it (10–60 s), scaled to the job like Normal.',
+  normal: 'Automatic budgets: the global optimizer gets about twice the time of the first placement (60–240 s), compaction half of it (20–90 s); a few parts in a roomy box get a fraction of them. Up to about 5 min in total.',
+  quick: 'The shorter budgets: the global optimizer gets about the time of the first placement (20–180 s), compaction a third of it (10–60 s); a few parts in a roomy box get a fraction of them.',
 };
 
 /* the three goal bars are one mix (shares add up to 100 %): moving one rebalances the other two (util.rebalanceGoals) */

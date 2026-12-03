@@ -36,12 +36,12 @@ rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and le
 The owner's request of 2026-12-03: pack quickly when the box has room, work harder when many parts must fit, check
 how bad a small change of orientation is, and loosen the rules where the whole build gains enough.
 
-* **Run time scaled to the job.** The automatic budgets of the optimizer, the compaction and the cross-section pass
-  scale with the number of copies (square root, 40 copies = the old budgets) and with how full the box is (a box with
-  room: a quarter of them). A few parts in a roomy box get a fraction of the old minimum budgets; a full box of many
-  parts gets up to 2.5x (and up to ~12 min instead of 5). The optimizer's patience counts evaluations per copy
-  instead of rounds, so a big job no longer stops after a handful of tries. About 10-15 s stay whatever the job
-  (rating the orientations, the scarcity pre-pack, the first placement). RESULTS_PLACEHOLDER
+* **Shorter runs for small jobs in a roomy box.** The automatic budgets of the optimizer, the compaction and the
+  cross-section pass scale with the number of copies (square root, 40 copies or more = the old budgets) and with how
+  full the box is (a box with room: a quarter of them). A full box of many parts keeps the old budgets: a version that
+  gave it up to 2.5x the time (and the optimizer more patience) made no better layouts on 70 and 150 parts - see
+  NOTES, *What 6.2 changed*. About 10-15 s stay whatever the job (rating the orientations, the scarcity pre-pack, the
+  first placement). RESULTS_PLACEHOLDER
 * **Loosened orientations for the build** (setting *Loosen orientations for the build*: when the build gains
   clearly / more freely / off; `--loosen`). After the searches a part the rule book orients may take one of its
   next-best orientations or a 2°, 5° or 10° tilt. The rule book rates each of them first - how bad the small change
@@ -191,7 +191,7 @@ tool of 4.0.
   orientation, a relaxed orientation), and they outweigh every soft term together (Js, always below 150: height,
   orientation quality, thermal profile, centre, low, the rest of grouping). Every selection of a layout compares
   (copies not placed, J), so fitting every part comes first.
-* **Run time** Normal or Quick, each scaled to the job (6.2): short for a few parts in a roomy box, longer for a full box of many parts.
+* **Run time** Normal (up to ~5 min) or Quick; a few parts in a roomy box get shorter budgets (6.2).
 * **Learning** (menu ▸ Learning, apart from the packing flow): every job is logged as learning data; you can label
   orientations and record print results; a trained model adjusts the weights of the HP orientation rules and of five
   build-score terms (height, thermal profile, homogeneity, centre, low) within 0.5-2x, only when you activate it -
@@ -390,7 +390,7 @@ app once first.
 | `--gap` | 5 | minimum distance between parts, mm (at least 3; dense parts `--dense-gap` 15) |
 | `--wall-xy` / `--wall-z` / `--wall-top` | 10 / 10 / 10 | distance to the side walls (HP56 p39) / floor (10-20 mm from the walls, HP 2019 guidance) / maximum height (knapsack default) |
 | `--material` / `--profile` | PA12 / balanced | material and print profile: stair-stepping limits, capillarity, porosity and advice |
-| `--run-time normal/quick` | normal | automatic time budgets (scaled to the copies and how full the box is), or v3's shorter ones |
+| `--run-time normal/quick` | normal | automatic time budgets: up to ~5 min (less for a small job in a roomy box), or v3's shorter ones |
 | `--loosen auto/more/off` | auto | orientations loosened for the build where the whole build gains more than their price (6.2) |
 | `--jump-limits 1MM 5MM PEAK` | 0.40 0.25 1.5 | fused-area limits (knapsack defaults; HP gives no number) |
 | `--priority` / `--emphasis L A M` | balanced | goal preset or custom mix of look & feel, accuracy and mechanical (normalised to shares that add up to 100 %; each share is the factor of that goal's rule weights) |
@@ -641,8 +641,8 @@ that also fitted locked.
 
 With the default run time Normal the automatic budgets give the optimizer twice the greedy packing time, clipped
 to 60-240 s, and the compaction half of it (20-90 s); Quick gives 1x (20-180 s, v3's budget) and 0.3x (10-60 s).
-6.2 scales those bounds by the job's effort: sqrt(copies / 40) (0.3-2.5) x (0.25 + 0.75 x scarcity); the
-cross-section pass by the size factor alone, and the run-time target below by the effort when it is above 1.
+6.2 scales those bounds down by the job's effort: sqrt(copies / 40) (0.3-1) x (0.25 + 0.75 x scarcity); the
+cross-section pass by the size factor alone.
 Relaxed orientation searches run only while the job stays below ~300 s (Normal) or ~150 s (Quick); each gets at least
 0.4x the optimizer budget, and with the automatic budgets (no `--optimizer-time`) together they use the time up to
 that target less the later stages' budgets, so a job with copies left over takes about 5 minutes (2.5 in Quick).

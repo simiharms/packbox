@@ -1703,7 +1703,10 @@ LOOSE_TILTS = (2.0, 5.0, 10.0)      # deg: tilts of a part's two best locked ori
                                     # one the rule book rates within the lock is free (an equally good small change)
 LOOSE_N = 6                         # loosened orientations per part (the lowest penalties)
 LOOSE_QMIN = 0.2                    # the price's quality factor is at least this
-LOOSE_MOVE = 0.25                   # compaction: share of the moves that try a top copy in a loosened orientation
+LOOSE_MOVE = 0.25                   # compaction: share of the failed moves after which the top copy tries a loosened
+                                    # orientation
+LOOSE_CS_MIN = 4                    # cross-section pass: at least this many (a quarter of the copies) second tries in a
+                                    # loosened orientation per run
 # what a term that rose risks in print (the defects of knapsack_learn.DEFECTS, read the other way)
 LOOSE_RISK = dict(stair="stair-stepping", top="rough top surfaces", last="rough last layers / sink marks",
                   first="rough first layers / down-skin", bleed="thermal bleed", warp="warpage", long="warpage (long part)",
@@ -3592,6 +3595,7 @@ class CrossSectionOptimizer(CountGrids):
         for p in placed:
             self.stamp(p, +1)
         self.unplaced, self.per_move = unplaced, bool(per_move)
+        self.loose_tries = max(LOOSE_CS_MIN, len(placed) // 4)   # LOOSEN: second tries of relocate per run
         self.J = objective(placed, unplaced, self.ctx)[0] if unplaced is not None else None
         self.refused_J = 0
         # per_move False: the lowest J along the path (J, poses, contributions, tops); the start to begin with
@@ -3882,8 +3886,9 @@ class CrossSectionOptimizer(CountGrids):
         rs = self._safe_r(k) if r is None else None
         if rs is not None and self.relocate(k, cur, rs, loose):
             return True
-        if (not loose and r is None and self.s.loosen != "off" and p.turn is None
+        if (not loose and r is None and self.s.loosen != "off" and p.turn is None and self.loose_tries > 0
                 and (in_lock(t, p.orient_index) or is_loose(p)) and self.pk.add_loose(t)):
+            self.loose_tries -= 1                        # a few per run: each searches the box in several orientations
             return self.relocate(k, cur, None, loose=True)
         return False
 
@@ -5669,32 +5674,25 @@ AUTO_BUDGET = dict(quick=dict(optimizer=(1.0, 20, 180), compaction=(0.3, 10, 60)
                    normal=dict(optimizer=(2.0, 60, 240), compaction=(0.5, 20, 90)))
 
 
-# knapsack 6.1 (USER 2026-12-02: "the packing shouldn't take that long when space is not scarce; the algorithm should
+# knapsack 6.2 (USER 2026-12-03: "the packing shouldn't take that long when space is not scarce; the algorithm should
 # work harder when a lot of parts are there to pack"): the automatic budgets scale with the job's effort - its size (the
 # copies to place, square root, against EFFORT_REF) times its need (EFFORT_FREE of the budgets in a volume that is not
-# scarce, all of them when it is): a few parts in a roomy box get a fraction of AUTO_BUDGET's bounds, a full box of
-# many parts up to EFFORT_SIZE[1] x. The optimizer's patience (stagnation, in evaluations) scales with them too.
+# scarce, all of them when it is), at most 1: a few parts in a roomy box get a fraction of AUTO_BUDGET's bounds. Never
+# more than them: a first version gave a full box of many parts up to 2.5x the budgets and the optimizer patience per
+# copy - on 70 and 150 parts the layouts were no better (70: J 58.8 vs 57.8 in 121 s instead of 81; 150, over-full:
+# 112 placed instead of 114 in 580 s instead of 243): the coarse search's further gains do not survive the
+# full-resolution decode (NOTES, What 6.2 changed).
 EFFORT_REF = 40.0                   # copies: a job of this size, scarce, gets AUTO_BUDGET's bounds as they were
-EFFORT_SIZE = (0.3, 2.5)            # bounds of the size factor sqrt(copies / EFFORT_REF)
+EFFORT_SIZE = (0.3, 1.0)            # bounds of the size factor sqrt(copies / EFFORT_REF)
 EFFORT_FREE = 0.25                  # the need factor of a volume that is not scarce (sc = 0); 1 when scarce
-EFFORT_SOLO = 0.2                   # effort below this: the optimizer runs its chains in the main process (no worker
-                                    # start-up: a spawned process costs seconds, a small job's decode milliseconds)
-STALL_PER_COPY = 6                  # time mode: the optimizer stops when this many evaluations per copy (x the need,
-STALL_EVALS = (96, 2400)            # within STALL_EVALS) and half of all so far brought no better coarse layout
 
 
 def job_effort(n, sc):
-    """(size, need, effort) of a job of n copies at scarcity sc: size = sqrt(n / EFFORT_REF) within EFFORT_SIZE, need =
-    EFFORT_FREE + (1 - EFFORT_FREE) x sc, effort = size x need (1: AUTO_BUDGET's bounds)"""
+    """(size, need, effort) of a job of n copies at scarcity sc: size = sqrt(n / EFFORT_REF) within EFFORT_SIZE (at
+    most 1), need = EFFORT_FREE + (1 - EFFORT_FREE) x sc, effort = size x need (1: AUTO_BUDGET's bounds)"""
     size = float(np.clip(math.sqrt(max(1.0, float(n)) / EFFORT_REF), *EFFORT_SIZE))
     need = EFFORT_FREE + (1.0 - EFFORT_FREE) * float(np.clip(sc, 0.0, 1.0))
     return size, need, size * need
-
-
-def stall_evals(n, need):
-    """time mode: the optimizer's patience in evaluations without a better coarse layout (STALL_PER_COPY per copy x
-    the need, within STALL_EVALS)"""
-    return int(np.clip(STALL_PER_COPY * max(1, int(n)) * float(need), *STALL_EVALS))
 
 
 def auto_budget(stage, t, settings, effort=1.0):
@@ -5711,8 +5709,8 @@ def cs_budget(t, size=1.0):
 
 
 def run_target(settings, effort=1.0):
-    """s: the relaxed searches run only while the job stays below this (RUN_TARGET; more for a job of more effort)"""
-    return RUN_TARGET[settings.run_time] * max(1.0, float(effort))
+    """s: the relaxed searches run only while the job stays below this (RUN_TARGET, whatever the effort)"""
+    return RUN_TARGET[settings.run_time]
 
 
 def pack(templates, settings: Settings, out, mesh_in_step="tessellated", preview=True, log=print, progress=None, cancel=None,
@@ -5939,15 +5937,10 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                 import knapsack_optimizer as po
                 # evaluation mode: the budget scales the evaluations as well (a relaxed search: 0.4 x)
                 evals = max(1, int(round(scale * settings.optimizer_evals))) if settings.optimizer_evals else 0
-                # time mode: patience by the job's size and need; a small job in a roomy box runs its chains in this
-                # process (no worker start-up) unless the workers are set
-                solo = timed and E < EFFORT_SOLO and not settings.workers
                 placed, unplaced, opt_res = po.optimize(pk, work, ctx, orders[0], placed, unplaced, budget, log=log,
                                                         progress=progress, cancel=cancel, frames=fr, seed=seed,
                                                         evals=evals, t_full=t_full,
-                                                        init=init[4] if init is not None else None,
-                                                        workers=1 if solo else None,
-                                                        stall=stall_evals(n_copies, E_need) if timed else None)
+                                                        init=init[4] if init is not None else None)
             except Cancelled:
                 raise
             except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it

@@ -61,7 +61,7 @@ FACE_ROLE_LABELS = pr.FACE_ROLE_LABELS
 REPORT_KINDS = ("pdf", "parts", "measure")
 FLOOR_MODES = {"auto": "Auto: floor first only when the volume is scarce", "always": "Always floor first",
                "off": "Off: no floor preference"}
-RUN_TIMES = {"normal": "Normal (scaled to the job)", "quick": "Quick"}
+RUN_TIMES = {"normal": "Normal (up to ~5 min; less for a small job in a roomy box)", "quick": "Quick"}
 # which settings belong to which step / block of the browser flow (DESIGN 4.2). v4: grouping is set per part only
 SETTINGS_GROUPS = {
     "build": ["box", "material", "print_profile", "gap", "wall_xy", "wall_z", "wall_top", "dense_gap", "priority",

@@ -1,4 +1,4 @@
-"""knapsack 6.1, USER 2026-12-02: the run time scales with the job (effort: copies x scarcity), and orientations may be
+"""knapsack 6.2, USER 2026-12-03: the run time scales down for a small job in a roomy box (effort: copies x scarcity), and orientations may be
 loosened for the build (LOOSEN): a part's next-best orientations and small tilts, above its lock by at most a band,
 charged in J at a price so that a move keeps one only when the whole build gains more. Your own requirements never
 loosen; a relaxed copy (fit first) stays relaxed.
@@ -27,25 +27,24 @@ def settings(**kw):
 
 
 class EffortTest(unittest.TestCase):
-    def test_effort_scales_with_copies_and_scarcity(self):
+    def test_effort_scales_down_only(self):
+        """a few copies in a roomy box get a fraction of the automatic budgets; a full box of many copies keeps them (6.2:
+        more time gave no better layouts on 70 and 150 parts)"""
         small_free, small_full = pc.job_effort(12, 0.0), pc.job_effort(12, 1.0)
-        big_full = pc.job_effort(150, 1.0)
+        big_full, big_free = pc.job_effort(150, 1.0), pc.job_effort(150, 0.0)
         self.assertLess(small_free[2], small_full[2])
         self.assertLess(small_full[2], big_full[2])
+        self.assertLess(big_free[2], big_full[2])
+        self.assertEqual(big_full[2], 1.0)
         self.assertAlmostEqual(pc.job_effort(pc.EFFORT_REF, 1.0)[2], 1.0)
-        self.assertLessEqual(pc.job_effort(10_000, 1.0)[0], pc.EFFORT_SIZE[1])
         s = settings()
-        # a roomy small job gets a fraction of the optimizer's bounds, a full big job more than them
         lo, hi = pc.AUTO_BUDGET["normal"]["optimizer"][1:]
         self.assertLess(pc.auto_budget("optimizer", 0.1, s, small_free[2]), lo)
-        self.assertGreater(pc.auto_budget("optimizer", 1e4, s, big_full[2]), hi)
+        self.assertEqual(pc.auto_budget("optimizer", 1e4, s, big_full[2]), hi)
         self.assertEqual(pc.auto_budget("optimizer", 1.0, s), lo)            # effort 1: as before
-        self.assertGreater(pc.run_target(s, big_full[2]), pc.RUN_TARGET["normal"])
-        self.assertEqual(pc.run_target(s, small_free[2]), pc.RUN_TARGET["normal"])
-        # the optimizer's patience grows with the job, within its bounds
-        self.assertLess(pc.stall_evals(12, small_free[1]), pc.stall_evals(150, big_full[1]))
-        self.assertGreaterEqual(pc.stall_evals(1, 0.35), pc.STALL_EVALS[0])
-        self.assertLessEqual(pc.stall_evals(10_000, 1.0), pc.STALL_EVALS[1])
+        self.assertEqual(pc.run_target(s, big_full[2]), pc.RUN_TARGET["normal"])
+        self.assertLess(pc.cs_budget(1.0, small_free[0]), pc.cs_budget(1.0, big_full[0]))
+        self.assertEqual(pc.cs_budget(1.0, big_full[0]), 15.0)
 
 
 class LoosenTest(unittest.TestCase):

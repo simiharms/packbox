@@ -52,7 +52,7 @@ def main(argv=None):
     ap.add_argument("--attempts", type=int, help="chains of the global optimizer (with --optimizer off: part orders to try)")
     ap.add_argument("--optimizer", choices=("on", "off"), help="global optimizer: parallel tempering over order and orientations (default on)")
     ap.add_argument("--optimizer-time", type=float, help="time budget of the global optimizer in s (default 0 = automatic)")
-    ap.add_argument("--run-time", choices=["normal", "quick"], help="automatic time budgets: normal (default; scaled to the number of copies and how full the box is) or quick")
+    ap.add_argument("--run-time", choices=["normal", "quick"], help="automatic time budgets: normal (default, up to ~5 min; less for a small job in a roomy box) or quick")
     ap.add_argument("--loosen", choices=("auto", "more", "off"), help="orientations loosened for the build where the whole build "
                     "gains more than the price the objective charges (default auto; off: every copy keeps its lock)")
     ap.add_argument("--optimizer-evals", type=int, help="stop the global optimizer after this many evaluations instead of the "

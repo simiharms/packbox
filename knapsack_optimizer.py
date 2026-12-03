@@ -580,7 +580,7 @@ def _initial(prob, templates, settings, order0, placed, seed, C):
 
 
 def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, progress=None, cancel=None, frames=None,
-             seed=0, max_rounds=None, workers=None, evals=0, t_full=None, init=None, stall=None):
+             seed=0, max_rounds=None, workers=None, evals=0, t_full=None, init=None):
     """Parallel tempering from the greedy layout (placed, unplaced; decoded from order0). Returns (placed, unplaced,
     info) at full resolution - the greedy layout itself if nothing better was found.
     budget   s for the whole stage; the search stops early enough to leave t_full (the expected time of one
@@ -593,9 +593,6 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
              search's best). info['best_solution'] is the solution of the returned layout, its genes as rotation
              matrices (a relaxed step re-indexes the orientations), with t_decode, the longest full-resolution decode
              of the finish (None if none ran); engine-internal, pack() pops it before the summary
-    stall    time mode: the search stops when this many evaluations and half of all so far brought no better coarse
-             layout (knapsack_core.stall_evals: by the job's size and scarcity); None: STALL_ROUNDS rounds and half of
-             the rounds so far
     evals    > 0: the search stops after this many decoder evaluations (whole rounds) instead of the time budget, and
              every best candidate is decoded at full resolution - the result is then the same for a seed on any machine,
              under any load and for any number of worker processes. The wall clock is only a safety cap (EVALS_CAP x
@@ -620,7 +617,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     info = dict(method="parallel tempering", chains=C, processes=nproc, evaluations=0, rounds=0, runtime_s=0.0,
                 J_greedy=round(J_greedy, 3), J_optimizer=round(J_greedy, 3), J_final=round(J_greedy, 3),
                 improved=False, trace=[], trace_coarse=[], moves_accepted={}, budget_s=round(budget, 1), seed=int(seed),
-                evaluations_budget=evals or None, stopped_by=None, stall_evals=int(stall) if stall and not evals else None)
+                evaluations_budget=evals or None, stopped_by=None)
     H_g = max((float(p.hi[2]) for p in placed), default=0.0)
     n_g = sum(ctx.part(p.template)["count"] for p in placed)
     info["trace"].append([0.0, round(J_greedy, 3), round(H_g, 1), n_g])
@@ -820,7 +817,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             info["trace_coarse"].append([round(time.time() - t0, 2), round(reports[0]["J"], 3), round(reports[0]["height"], 1),
                                          reports[0]["placed"]])
         take(reports)
-        t_round, n_first, last_imp, ev_imp = 0.0, steps, 0, 0
+        t_round, n_first, last_imp = 0.0, steps, 0
         if not evals:                                    # time mode: the first round ends in time too - its length
             per_step = max((sum(r.get("t_eval", 0.0) / max(1, r["evals"]) for c, r in last.items() if owner[c] == w)
                             for w in range(nproc) if w not in dead), default=0.0)    # from the start-up decodes
@@ -846,8 +843,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             elif el + t_round > t_search or (rnd_n == 0 and n_first < 1):   # the next round would end too late
                 info["stopped_by"] = "time"
                 break
-            elif (rnd_n - last_imp >= max(STALL_ROUNDS, rnd_n // 2) if stall is None
-                  else rnd_n > 0 and ev - ev_imp >= max(int(stall), ev // 2)):   # converged: the rest of the budget is saved
+            elif rnd_n - last_imp >= max(STALL_ROUNDS, rnd_n // 2):   # converged: the rest of the budget is saved
                 info["stopped_by"] = "stagnation"
                 break
             n_steps = n_first if rnd_n == 0 else steps
@@ -879,7 +875,6 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             improved = take(reports)
             if improved:
                 last_imp = rnd_n
-                ev_imp = sum(r["evals"] for r in last.values())
             # replica exchange: neighbouring temperatures swap their chains with the Metropolis criterion, fitting
             # first as in Chain.step: the chain that places more copies always takes the colder temperature
             ordr = sorted(reports, key=lambda c: temps[c])
