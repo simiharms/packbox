@@ -26,7 +26,11 @@ also for a much better cross-section.
     57.8 (404 evaluations instead of 180, its coarse gains did not survive the full-resolution decode); 150 parts in
     a box that holds ~114 of them 243 -> 580 s and 112 placed instead of 114. More time is not what the big jobs lack:
     the coarse grid's search finds layouts its full-resolution decode does not keep (the optimizer's finish), and
-    over-full jobs are decided by the relaxed searches. That is the place to work on next for big jobs. RUNTIME_PLACEHOLDER
+    over-full jobs are decided by the relaxed searches. That is the place to work on next for big jobs.
+  * The version kept (budgets scaled down only), against 6.1 back to back: 12 parts 42 -> 27 s (J 16.0 -> 16.6),
+    19 parts 48 -> 37 s (J 21.9 -> 21.5); 70 parts 94 s, J 57.85 (6.1: 57.84); 150 parts 302 s, 115 placed (6.1: 114
+    in 243 s on a faster run of the machine). About 10-15 s of a small job stay whatever its budgets: rating the
+    orientations, the scarcity pre-pack, the first placement and its exact checks.
 * **LOOSEN** (`loose_band`, `loose_price`, `is_loose`, `Packer.add_loose`, `FloorCompactor.try_loosen`,
   `CrossSectionOptimizer.relocate(loose=True)`, `objective`, summary `loosened`, rule book K33). Decisions:
   * Only after the searches. The greedy placement decides per copy and would take a loosened orientation for a
@@ -45,7 +49,10 @@ also for a much better cross-section.
   * The price: 25 x quality per unit of penalty above the lock (auto), so a quality-0.5 copy 0.1 worse must buy about
     1.25 units of the soft terms - 4-5 mm of a scarce 360 mm build, or most of the fused-area jump cost. In the check
     above a loosen move laid a tube down one step below its best orientation (+0.062: holes not vertical, a bigger
-    cross-section) and lowered the build from 202.8 to 190.1 mm. LOOSEN_PLACEHOLDER
+    cross-section) and lowered the build from 202.8 to 190.1 mm. With loosening only as a second try, the same box: off J 63.19, auto 62.98, more
+    62.98, all at 187.6 mm (a bracket in a free tilt), and no copy above its lock in either final layout. On the
+    over-full test job (19 parts in 220 x 180 x 160 mm) it changed nothing: fitting the copies left over is the relaxed
+    searches' work (L0).
   * Never loosened: orientation rules of the user (fixed / upright), grouped families (U-GROUP keeps one orientation),
     critical parts, the cage and its contents, relaxed copies (L0, they stay relaxed); a loosened orientation is never
     worse in the L1 terms (face roles, load axis, critical holes) than the part's best locked one. The gaps (L0) do not

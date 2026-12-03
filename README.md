@@ -41,7 +41,9 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   full the box is (a box with room: a quarter of them). A full box of many parts keeps the old budgets: a version that
   gave it up to 2.5x the time (and the optimizer more patience) made no better layouts on 70 and 150 parts - see
   NOTES, *What 6.2 changed*. About 10-15 s stay whatever the job (rating the orientations, the scarcity pre-pack, the
-  first placement). RESULTS_PLACEHOLDER
+  first placement). Measured (Normal, 4 cores, seed 0, each pair back to back - this test machine's speed varied by
+  up to a third between runs): 12 parts in the default box 42 -> 27 s, 19 parts 48 -> 37 s, the layouts about the
+  same (J 16.0 -> 16.6 and 21.9 -> 21.5); 70 and 150 parts take about as long as before.
 * **Loosened orientations for the build** (setting *Loosen orientations for the build*: when the build gains
   clearly / more freely / off; `--loosen`). After the searches a part the rule book orients may take one of its
   next-best orientations or a 2°, 5° or 10° tilt. The rule book rates each of them first - how bad the small change
@@ -53,7 +55,10 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   smoother. Your own requirements (fixed / upright orientation, face roles, load axis, critical holes, grouped and
   critical parts), relaxed copies and the gaps never loosen. The Result step, the audit and the PDF report name every
   loosened copy, what it bought and what it risks (stair-stepping, rough surfaces, holes out of round, ...; elephant
-  skin and thermal bleed when the build ends up denser than HP's 8-12 %). Rule book 6.2, conflict K33. LOOSEN_PLACEHOLDER
+  skin and thermal bleed when the build ends up denser than HP's 8-12 %). Rule book 6.2, conflict K33. On a full box
+  of 19 parts (220 x 180 x 220 mm) the layout with loosening came out a little better than without (J 63.0 vs 63.2,
+  the same height), from free small tilts; one loosening move laid a tube down one step and lowered the build by
+  12.7 mm at that point, but no copy above its lock stayed in the final layouts - the price is meant to be steep.
 * **An oversize part no longer makes the build "scarce"** (also in the 6.1 zip of 2026-12-02).
 
 ## What is new in 6.1
@@ -69,7 +74,8 @@ of 2026-12-02: more and better angles, and a smooth fused area per layer for the
   largest jump falls by 92 %, 29 % and 49 % on the first three and rises by 22 % on the long parts (their first
   layer). The 70 small parts need 14 % more build height (their rods now lie at the bottom) and knapsack's own
   thermal score of them is worse (the same volume over a taller build has a higher peak); the others need the same
-  height or less. Details: NOTES.md, *What 6.1 changed*. A token tilt of a flat face (inside its stair-stepping band) earns nothing; long parts
+  height or less. Details: NOTES.md, *What 6.1 changed*. A token tilt of a flat face (inside its stair-stepping
+  band) earns nothing; long parts
   earn it only by a roll about their own axis. Each part keeps both its best orientation with and without this
   rule, so the build's own score picks per copy: the tilt where it smooths the build, the low pose where it only
   adds height. New corner-down candidates for every part.
@@ -108,7 +114,8 @@ of 2026-12-02: more and better angles, and a smooth fused area per layer for the
 * **Turn a part to show a better orientation.** In the layout editor of the Result step, in the training box and in
   the Label tab of the Learning view a part turns ±90° about X, Y or Z (buttons; keys T, Y, R), freely with the rings
   of a rotate gizmo (G; snap 15°) or by laying a picked face on the plate (L), and back to its initial orientation. A
-  translucent ghost keeps the initial pose in view. The part popup has the same controls: there Confirm keeps the orientation you turned the part to (the packer then places every copy that way).
+  translucent ghost keeps the initial pose in view. The part popup has the same controls: there Confirm keeps the
+  orientation you turned the part to (the packer then places every copy that way).
 * **The issue bar follows the part.** The bar of the rating's factors - largest first, initial against now, with the
   total and "better / worse by x" - updates while a ring is dragged (an estimate without the slow cross-section term)
   and exactly on release, when the faces take their issue colours. *Save: this orientation is better* stores the turn
