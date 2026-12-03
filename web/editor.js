@@ -21,7 +21,11 @@
    check (box clearances, gaps to the neighbours, nesting extraction - knapsack_edit): a part that breaks one is
    shown red with its reasons, and the host blocks export / save while any part is invalid. The view moves at once
    (a local prediction); the server's poses replace it when the validation answers (the newest request wins). While a
-   ring is dragged only the rating is asked (light); the layout is checked on release. */
+   ring is dragged only the rating is asked (light); the layout is checked on release.
+   knapsack 6.2 (the owner: "learn from every adjustment made in the sand box"): every validation carries the editor
+   session (one per opening), its request number and the count of resets so far; the server records each valid layout
+   that differs from the step before as an adjustment the model learns from (knapsack_learn, kind 'adjustment') and
+   answers with the count. */
 import { THREE } from './viewer.js';
 import { esc, fmt, store, wayText, api } from './util.js';
 import { IssueLegend, issueGeometry, paint as paintIssues, decodeMask } from './issues.js';
@@ -39,6 +43,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const r4 = (x) => Math.round(x * 1e4) / 1e4;
 const sgn = (x) => (x > 0 ? '+' : x < 0 ? '−' : '');
 const isTurn = (m) => m.op === 'rotate' || m.op === 'orient';
+/* an editor session: one per opening, so the server keeps the adjustments of one opening together */
+const newSession = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /* consecutive moves of one part merge into one; zero moves drop out. An orientation (absolute) replaces the turns of the
    same part right before it: every turn keeps the part's XY centre and bottom, so only the last one counts */
@@ -65,8 +71,10 @@ export class LayoutEditor {
           content kind of the edited layout: clicks on other content are ignored), blockText,
           rateUrl(part, R, full) -> the rate endpoint of a copy (v6: live issue bar; none: the validation's rows only),
           legend (element for the issue legend of the selected part), openRule(rule id) } */
+  /* o.validate(moves, meta) -> Promise<result>: meta = { session, seq, resets } of the request, for the body (the
+     server records the adjustments of a session, the newest request first; a step after a reset starts a new segment) */
   constructor(o) {
-    this.o = o; this.view = o.view;
+    this.o = o; this.view = o.view; this.session = ''; this.resets = 0;
     this.active = false; this.moves = []; this.saved = []; this.undoS = []; this.redoS = [];
     this.sel = null; this.res = null; this.seq = 0; this.timer = null; this.waiting = false; this.err = '';
     this.step = store.get('edit-step', 5); this.custom = store.get('edit-custom', 2);
@@ -98,7 +106,8 @@ export class LayoutEditor {
 
   /* ---- life cycle */
   open(saved = []) {
-    this.active = true; this.saved = compactMoves(saved); this.moves = this.saved.map((m) => ({ ...m }));
+    this.active = true; this.session = newSession(); this.resets = 0;
+    this.saved = compactMoves(saved); this.moves = this.saved.map((m) => ({ ...m }));
     this.undoS = []; this.redoS = []; this.sel = null; this.res = null; this.err = '';
     this.live = null; this.initEst.clear(); this.rater.reset();
     this._opt = { onClick: this.view.opt.onClick, hoverHighlight: this.view.opt.hoverHighlight };
@@ -199,13 +208,15 @@ export class LayoutEditor {
   }
   undo() { if (!this.undoS.length) return; this.redoS.push(this.moves); this.moves = this.undoS.pop(); this.request(); }
   redo() { if (!this.redoS.length) return; this.undoS.push(this.moves); this.moves = this.redoS.pop(); this.request(); }
+  /* a reset / discard counts up this.resets: the server tells it from the moves going back (an undo across an invalid
+     layout looks the same), even when its request merges with the next one or is answered late */
   reset() {
     if (!this.moves.length) return;
-    this.undoS.push(this.moves); this.redoS = []; this.moves = []; this.request();
+    this.undoS.push(this.moves); this.redoS = []; this.moves = []; this.resets++; this.request();
   }
   discard() {
     if (!this.dirty) return;
-    this.undoS.push(this.moves); this.redoS = []; this.moves = this.saved.map((m) => ({ ...m })); this.request();
+    this.undoS.push(this.moves); this.redoS = []; this.moves = this.saved.map((m) => ({ ...m })); this.resets++; this.request();
   }
   stepMM() { return this.step === 'c' ? Math.max(0.01, +this.custom || 1) : +this.step; }
   /* the rotation of a unit as the view shows it (its first member, part -> build) */
@@ -239,7 +250,7 @@ export class LayoutEditor {
     this.waiting = true; this.renderPad(); this.o.onChange?.();
     this.timer = setTimeout(async () => {
       try {
-        const res = await this.o.validate(this.payload());
+        const res = await this.o.validate(this.payload(), { session: this.session, seq: n, resets: this.resets });
         if (n !== this.seq || !this.active) return;
         this.waiting = false; this.err = ''; this.apply(res);
       } catch (e) {
@@ -567,10 +578,13 @@ export class LayoutEditor {
         <span class="ed-m muted">${p.moved ? esc(shift(p)) : ''}</span>
         ${p.ok ? '' : `<span class="ed-r">${esc(p.reasons[0] || '')}${p.reasons.length > 1 ? ` (+${p.reasons.length - 1})` : ''}</span>`}</li>`).join('');
     const note = res.checks?.nesting === false && res.checks?.nesting_note ? `<p class="muted small">${esc(res.checks.nesting_note)}</p>` : '';
+    // every valid adjustment is a lesson for the model (recorded by the server; none when the run is not in the learning data)
+    const adj = res.adjust, na = adj?.steps ?? 0;
+    const lesson = adj ? `<p class="small ed-adj" data-steps="${na}">${na} adjustment${na === 1 ? '' : 's'} recorded – each one teaches the model${adj.capped ? ' (this session records no more)' : ''}; Save also keeps the whole edit as an example</p>` : '';
     Object.assign(this.o.panel.dataset, { invalid: res.invalid.join(','), moves: String(res.n_moves), ms: String(res.timing?.total_ms ?? '') });
     this.o.panel.innerHTML = `${status}${this.err ? `<p class="${this.err.startsWith('click') || this.err.startsWith('lay') ? 'warn' : 'bad'} small">${this.err.startsWith('click') ? '' : '⚠ '}${esc(this.err)}</p>` : ''}${selHtml}
       <ul class="ed-list" aria-label="parts">${rows}</ul>${note}
-      <p class="muted small">${res.n_moves} move${res.n_moves === 1 ? '' : 's'} from the packed layout · checked in ${fmt(res.timing?.total_ms, 0)} ms</p>`;
+      <p class="muted small">${res.n_moves} move${res.n_moves === 1 ? '' : 's'} from the packed layout · checked in ${fmt(res.timing?.total_ms, 0)} ms</p>${lesson}`;
     this.renderBar();
   }
   /* the issue bar of the selected part: initial (packed) vs now; while a ring is dragged both as estimates (no O-XSEC),

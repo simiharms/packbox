@@ -61,7 +61,8 @@ const thumbs = new Thumbnailer();
 let editJob = null;
 const editor = new LayoutEditor({
   view, pad: $('edit-pad'), panel: $('edit-panel'), blockText: 'export and save blocked', kind: 'result',
-  validate: (moves) => api(`/api/job/${editJob}/edit/validate`, { body: { moves } }),
+  // every valid adjustment becomes a lesson on the server when the run is in the learning data (the answer's adjust)
+  validate: (moves, meta) => api(`/api/job/${editJob}/edit/validate`, { body: { moves, ...meta } }),
   // v6: the live issue bar of the selected copy (the job's template and settings, knapsack_rules.rate_orientation)
   rateUrl: (part, R, full) => `/api/job/${editJob}/rate?part=${encodeURIComponent(part)}&${rateQuery(R, full)}`,
   legend: $('edit-legend'), openRule: (rid) => openRules('catalogue', rid),

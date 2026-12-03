@@ -236,8 +236,10 @@ class TestSubmission(Env):
     def test_all_unsent(self):
         st = self.store("sub2")
         m = ks.build_submission(st.root, all_unsent=True, consent=True)
-        self.assertEqual(len(m["labels"]), len(st.labels()))
-        self.assertEqual(set(m["job_records"]), {r["job"] for r in st.labels()})
+        sent = [r for r in st.labels() if r["kind"] != "adjustment"]     # the editors' adjustment steps stay local
+        self.assertTrue(len(sent) < len(st.labels()))
+        self.assertEqual(sorted(m["labels"]), sorted(r["id"] for r in sent))
+        self.assertEqual(set(m["job_records"]), {r["job"] for r in sent})
 
     def test_unknown_job_is_nothing(self):
         st = self.store("sub3")
@@ -854,7 +856,8 @@ class TestAppEndpoints(Env):
         self.assertFalse((self.st.root / "outbox").exists())
         declined = d["id"]                                           # offered and not consented: never sent
         self.assertIs([r for r in self.st.labels() if r["id"] == declined][0].get("private"), True)
-        shareable = lambda job=None: [r for r in self.st.labels() if not r.get("private") and job in (None, r["job"])]
+        shareable = lambda job=None: [r for r in self.st.labels() if not r.get("private") and job in (None, r["job"])
+                                      and r["kind"] != "adjustment"]       # adjustment steps stay local
         code, d = self.call("POST", "/api/job/run1/flag", dict(rating=1, reasons=["thermal"], share=True, consent=True))
         self.assertEqual((code, d["share"]["state"]), (200, "queued"))
         code, d = self.call("POST", "/api/share/send", {})          # the worker's job, here at once

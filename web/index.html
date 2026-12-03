@@ -232,7 +232,7 @@
              Rate / flag dialog (web/feedback.js, knapsack_learn.flag_run) stores a judgement as learning data -->
         <section class="card" id="edit-card">
           <div class="row between"><h3>Review this run</h3><span class="muted">edit layout · rate / flag</span></div>
-          <p id="edit-intro" class="hint small">Move parts by hand with X / Y / Z arrows before you export. Every move is checked like the final check (box clearances, gaps to the neighbours, detangling); a part that breaks one turns red, and export waits until the layout is valid and saved. Rate the run or flag what is wrong: it is kept as learning data on this computer.</p>
+          <p id="edit-intro" class="hint small">Move parts by hand with X / Y / Z arrows before you export. Every move is checked like the final check (box clearances, gaps to the neighbours, detangling); a part that breaks one turns red, and export waits until the layout is valid and saved. When the run is in the learning data, every adjustment you make is recorded as a lesson for the model (kept or taken back), saved or not. Rate the run or flag what is wrong: it is kept as learning data on this computer.</p>
           <div id="edit-panel" class="edit-panel"></div>
           <div class="row edit-acts">
             <button id="edit-btn" class="accent-btn" type="button">Edit layout</button>
@@ -496,7 +496,7 @@
       <div id="train-legend" class="issue-legend hidden" aria-label="issue map legend of the selected part"></div>
     </div>
     <aside class="tside">
-      <p class="hint small">Arrange the logged build by hand until it is better than the packer's layout, then save it as a learning example: the edited layout counts as better than the packed one (a layout-edit label; it stays on this computer).</p>
+      <p class="hint small">Arrange the logged build by hand until it is better than the packer's layout, then save it as a learning example: the edited layout counts as better than the packed one (a layout-edit label; it stays on this computer). Every adjustment on the way is a lesson too: a move you keep counts as better, a move you take back as worse.</p>
       <div id="train-panel" class="edit-panel"></div>
       <div id="train-figs" class="tfigs"></div>
       <input id="train-note" type="text" maxlength="500" placeholder="what makes your layout better? (optional)" aria-label="note">
