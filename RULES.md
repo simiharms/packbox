@@ -254,8 +254,9 @@ HP56 (the guide for the 5600) wins over the other HP and partner documents; they
 **P-HOMOG — Homogeneous distribution in X, Y and Z** (L4)  
 *Sources:* HP56 p5 (more noticeable in Y); HP56 p6 Fig 2; HP56 p9  
 *Rule:* Distribute the parts homogeneously; no dense concentration of large parts in one zone; large cross-sections not adjacent at the same height.  
-*knapsack:* Holistic cost: variance of the fused area over an XY grid (Y weighted 1.5x).  
-*Terms:* homog
+*knapsack:* Holistic cost: variance of the fused area over an XY grid (Y weighted 1.5x). In Z (knapsack 6.2, SPREAD): a roomy build spreads its parts over the height towards the packing density target (spread_density, default 5-8 %): the reference area of the fused area per layer becomes that density's, so crowded layers count as peaks (P-JUMPS) and the parts leave the floor, up to the height of the target's lower end.  
+*Terms:* homog  
+*Conflicts:* K34
 
 **P-JUMPS — Smooth fused area per layer; start and finish small** (L4)  
 *Sources:* HP56 p6 Fig 2 (avoid drastic changes of the printed area per layer; rotate parts so the last layers are small); HP17 (start with a small area to fuse and finish with a small area; excerpt); PB (thresholds: HP gives no number)  
@@ -478,7 +479,12 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 **K33 — Orientation lock vs. the whole build**  
 *HP56:* HP56 p11-18: the orientation rules of each part; p6 / p10: an even fused area per layer; p15 / p19: short buckets (minimise Z) when the volume is scarce. HP17: dense packing and elephant skin.  
 *Other HP / partner documents:* USER 2026-12-02: check how bad a small change in orientation is; loosen the rules where the whole build gains enough - a lower build, a much smoother cross-section - accepting risks such as elephant skin.  
-*knapsack:* LOOSEN (setting loosen, default auto): after the searches a part the rule book orients may leave its lock by a band (0.15 + 0.25 x (1 - quality); 'more': twice that) for one of its next-best orientations or a 2-10 deg tilt, each rated by the rule book (a tilt within the lock is free). J charges the excess at a price (25 x quality; 'more': 10): the compaction and the cross-section pass keep such a move only when the build gains more. Your requirements (orientation fixed / upright, face roles, load axis, critical holes, grouping, critical parts), relaxed copies and the gaps never loosen; the report names each loosened copy's print risks, and elephant skin / thermal bleed when the build ends up denser than HP's 8-12 %.
+*knapsack:* LOOSEN (setting loosen, default auto): after the searches a part the rule book orients may leave its lock by a band (0.15 + 0.25 x (1 - quality); 'more': twice that) for one of its next-best orientations or a 2-10 deg tilt, each rated by the rule book (a tilt within the lock is free). J charges the excess at a price (25 x quality; 'more': 10): the compaction and the cross-section pass keep such a move only when the build gains more. Your requirements (orientation fixed / upright, face roles, load axis, critical holes, grouping, critical parts), relaxed copies and the gaps never loosen; the report names each loosened copy's print risks, and elephant skin / thermal bleed when the build ends up denser than HP's 8-12 %. Flat parts (USER 2026-12-03) never take a small tilt (stair-stepping): upright, or 30 / 60 deg in a band 4x as wide, the tilts at twice the price - only for a drastic cross-section gain.
+
+**K34 — Parts low and the build short vs. spread over the height**  
+*HP56:* HP56 p5 / p16 / p19: packing density 8-12 % (dense and mechanical jobs 8-10 %); p15 / p19: short buckets when the volume is scarce; p5 / p6 / p9: parts distributed homogeneously, no layers crowded with large cross-sections.  
+*Other HP / partner documents:* USER 2026-12-03: most parts were pressed to the floor while the global optimisation should spread them out - weighing the cross-section improvement against a density target of 5-8 %.  
+*knapsack:* SPREAD (setting spread_density, default 5-8 %): in a scarce volume the floor comes first (P-FLOOR, unchanged). With room (scarcity sc < 1) the reference area of the fused area per layer moves, by 1 - sc, to the area of the target's middle density, and the cross-section allowance reaches the height of its lower end: J and the cross-section pass weigh a smoother, less crowded profile against the (relaxed) height cost. The advice names HP's target and the owner's.
 
 ## Terms the guides do not define, and how knapsack quantifies them
 

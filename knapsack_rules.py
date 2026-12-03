@@ -345,7 +345,11 @@ RULES = [
          sources=["HP56 p5 (more noticeable in Y)", "HP56 p6 Fig 2", "HP56 p9"],
          rule="Distribute the parts homogeneously; no dense concentration of large parts in one zone; large "
               "cross-sections not adjacent at the same height.",
-         impl="Holistic cost: variance of the fused area over an XY grid (Y weighted 1.5x).", terms=["homog"], conflicts=[]),
+         impl="Holistic cost: variance of the fused area over an XY grid (Y weighted 1.5x). In Z (knapsack 6.2, SPREAD): "
+              "a roomy build spreads its parts over the height towards the packing density target (spread_density, "
+              "default 5-8 %): the reference area of the fused area per layer becomes that density's, so crowded "
+              "layers count as peaks (P-JUMPS) and the parts leave the floor, up to the height of the target's lower "
+              "end.", terms=["homog"], conflicts=["K34"]),
     dict(id="P-JUMPS", level=4, scope="build", title="Smooth fused area per layer; start and finish small",
          sources=["HP56 p6 Fig 2 (avoid drastic changes of the printed area per layer; rotate parts so the last layers "
                   "are small)", "HP17 (start with a small area to fuse and finish with a small area)",
@@ -563,7 +567,22 @@ CONFLICTS = [
                            "the cross-section pass keep such a move only when the build gains more. Your requirements "
                            "(orientation fixed / upright, face roles, load axis, critical holes, grouping, critical "
                            "parts), relaxed copies and the gaps never loosen; the report names each loosened copy's print "
-                           "risks, and elephant skin / thermal bleed when the build ends up denser than HP's 8-12 %."}),
+                           "risks, and elephant skin / thermal bleed when the build ends up denser than HP's 8-12 %. "
+                           "Flat parts (USER 2026-12-03) never take a small tilt (stair-stepping): upright, or 30 / 60 "
+                           "deg in a band 4x as wide, the tilts at twice the price - only for a drastic cross-section "
+                           "gain."}),
+    dict(id="K34", title="Parts low and the build short vs. spread over the height",
+         hp="HP56 p5 / p16 / p19: packing density 8-12 % (dense and mechanical jobs 8-10 %); p15 / p19: short buckets when "
+            "the volume is scarce; p5 / p6 / p9: parts distributed homogeneously, no layers crowded with large "
+            "cross-sections.",
+         other="USER 2026-12-03: most parts were pressed to the floor while the global optimisation should spread them "
+               "out - weighing the cross-section improvement against a density target of 5-8 %.",
+         resolution={"hp": "SPREAD (setting spread_density, default 5-8 %): in a scarce volume the floor comes first "
+                           "(P-FLOOR, unchanged). With room (scarcity sc < 1) the reference area of the fused area per "
+                           "layer moves, by 1 - sc, to the area of the target's middle density, and the cross-section "
+                           "allowance reaches the height of its lower end: J and the cross-section pass weigh a smoother, "
+                           "less crowded profile against the (relaxed) height cost. The advice names HP's target and "
+                           "the owner's."}),
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
@@ -2093,6 +2112,12 @@ def process_advice(templates, placed, settings, density=None):
             adv.append(f"Packing density {100 * d:.1f} % is above the target {100 * lo:.0f}-{100 * hi:.0f} %. [{src}]")
         else:
             adv.append(f"Packing density {100 * d:.1f} % is within the target {100 * lo:.0f}-{100 * hi:.0f} %. [{src}]")
+        band = _sget(settings, "spread_density", None)
+        if band and len(band) == 2:                          # SPREAD: the owner's target for roomy builds
+            a, b = float(band[0]), float(band[1])
+            where = "below" if d < a - 1e-9 else "above" if d > b + 1e-9 else "within"
+            adv.append(f"Your spread target {100 * a:.0f}-{100 * b:.0f} % (a roomy build spreads its parts over the height "
+                       f"towards it, weighed against the fused area per layer): {100 * d:.1f} % is {where} it. [USER 2026-12-03]")
     if dense:
         adv.append(f"Dense parts ({short(dense)}): >= {_sget(settings, 'dense_gap', 15.0):g} mm apart, centred, consider hollowing "
                    f"(2 mm walls, two 5 mm drain holes) or lattices. [HP56 p5, p15, p21]")

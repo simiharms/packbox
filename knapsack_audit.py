@@ -75,6 +75,22 @@ def orient_tol(q):
     return 0.05 + 1.5 * max(0.0, 1.0 - 2.0 * float(q)) ** 2
 
 
+def spread_ref(vol, H_min, sc, s):
+    """SPREAD (USER 2026-12-03), the audit's own reading of knapsack_core.spread_ref: (reference area in mm2, height
+    allowance in mm) of a roomy build spread towards the target density band settings.spread_density (lo, hi): the
+    compact reference vol / H_min blended by 1 - sc with the area per layer of the band's middle (the smaller of the
+    two), and the allowance up to the height of density lo; (None, 0) when off"""
+    band = tuple(getattr(s, "spread_density", None) or ())
+    if len(band) != 2 or vol <= 0:
+        return None, 0.0
+    bx, by = float(s.box[0]), float(s.box[1])
+    A_c = vol / max(H_min, 1.0)
+    A_t = 0.5 * (float(band[0]) + float(band[1])) * bx * by
+    Hu = max(1.0, float(s.box[2]) - s.wall_z - s.wall_top)
+    H_lo = min(Hu, vol / (float(band[0]) * bx * by) - s.wall_z)
+    return sc * A_c + (1.0 - sc) * min(A_c, A_t), max(0.0, H_lo - H_min) * (1.0 - sc)
+
+
 def packer_spacing(gap, pitch, kind="pack"):
     """the voxel packer's spacing for a gap (voxels of dilation): knapsack_core.packer_spacing, the one definition the
     engine's level quota and placement use (imported here so the audit's counts follow the engine's spacing)"""
@@ -1839,6 +1855,15 @@ class _Audit:
         return tuple(float(jr[k]) if isinstance(jr.get(k), (int, float)) else d
                      for k, d in zip(("limit_1mm", "limit_5mm", "limit_peak"), own))
 
+    def _req_volume(self):
+        """mm3 of every requested copy (the engine's scarcity volume)"""
+        vol = 0.0
+        for t in self.templates:
+            v = (t.info or {}).get("volume_cm3")
+            vol += int(t.qty) * (1000.0 * float(v) if v else abs(float(t.mesh.volume)) if t.mesh.is_watertight
+                                 else float(t.mesh.convex_hull.volume))
+        return vol
+
     def area_ref(self):
         """(A_ref in mm2 or None, source): the engine's reference area (the parts' volume over the compact height of
         its pre-pack, summary jumps / scarcity area_ref_cm2); None = the mean of the profile (jump_terms' fallback)"""
@@ -1928,6 +1953,10 @@ class _Audit:
             vol += int(t.qty) * (1000.0 * float(v) if v else abs(float(t.mesh.volume)) if t.mesh.is_watertight
                                  else float(t.mesh.convex_hull.volume))
         own = vol / max(float(Hmin), 1.0) / 100.0 if Hmin is not None else None
+        sp = sc.get("spread") if isinstance(sc.get("spread"), dict) else None
+        if own is not None and sp and sp.get("applied"):         # SPREAD: the target density's area, blended by 1 - sc
+            ref = spread_ref(vol, float(Hmin), float(ex.get("sc", sc.get("sc", 1.0))), self.s)[0]
+            own = ref / 100.0 if ref is not None else own
         bad = []
         if ej is not None and es is not None and abs(float(ej) - float(es)) > 0.011:
             bad.append(f"jumps {ej} != scarcity {es} cm2")
@@ -1936,7 +1965,8 @@ class _Audit:
             bad.append(f"{ej} cm2 != requested volume {vol / 1000:.1f} cm3 / H_min {float(Hmin):g} mm = {own:.2f} cm2")
         self.add("JUMPS", "reference", "FAIL" if bad else ("PASS" if ej is not None else "INFO"),
                  f"area_ref {ej} cm2 (scarcity {es}), audit {own:.2f} cm2" if own is not None else f"area_ref {ej} cm2",
-                 "parts' volume / compact height of the pre-pack (the same for every layout of the job)",
+                 "parts' volume / compact height of the pre-pack (the same for every layout of the job); a roomy build "
+                 "with SPREAD: blended with the area per layer of the target density",
                  "; ".join(bad) or ("the cage replaces its contents in the pre-pack: volume not compared" if caged else ""))
         # the figures: interior maxima, peak, start, finish (engine: slice centres of its per-part profiles; audit: slice
         # means of its own - small differences are expected)
@@ -2518,9 +2548,15 @@ class _Audit:
                     bad.append(f"floor weight {sc_rep['floor_weight']} != {exp:.3f} ({fm})")
             if sc is not None and Hmin is not None and sc_rep.get("allowance_mm") is not None:
                 Hm, scf = float(Hmin), float(sc)
+                ex_ = sc_rep.get("exact") if isinstance(sc_rep.get("exact"), dict) else {}
+                Hm = float(ex_.get("H_min", Hm))
                 # floor mode 'always' = floor first whatever the scarcity: no allowance (as J counts it scarce)
                 exp = 0.0 if (scf >= 1.0 or fm == "always") else min(self.H_usable - Hm, max(10.0, 0.25 * Hm)) * (1 - scf)
                 exp += float(s.cs_extra_height or 0.0)
+                sp = sc_rep.get("spread") if isinstance(sc_rep.get("spread"), dict) else None
+                if sp and sp.get("applied") and scf < 1.0 and fm != "always":     # SPREAD: up to the target's lower end
+                    _, sp_allow = spread_ref(self._req_volume(), Hm, scf, s)
+                    exp = max(exp, sp_allow + float(s.cs_extra_height or 0.0))
                 if abs(float(sc_rep["allowance_mm"]) - exp) > 0.05 + 0.01 * exp:
                     bad.append(f"allowance {sc_rep['allowance_mm']} != {exp:.2f} mm")
             self.add("P-FLOOR", "-", "FAIL" if bad else "PASS",

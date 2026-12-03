@@ -288,8 +288,8 @@ document.querySelectorAll('[data-goto-step]').forEach((b) => (b.onclick = () => 
 /* ================================================================== settings: build and run */
 const SETTINGS_IDS = ['bx', 'by', 'bz', 'material', 'profile', 'gap', 'wxy', 'wz', 'wtop', 'dense-gap', 'priority', 'g-look', 'g-accuracy',
   'g-mechanical', 'quality', 'cage-vol', 'cage-bar', 'cage-gap', 'dense-wall', 'big-part', 'thin-wall', 'nest-min',
-  'orient', 'search', 'opt', 'attempts', 'workers', 'compact-time', 'csx', 'j1', 'j5', 'peakx', 'meshstep', 'loosen'];
-const CHECK_IDS = ['dense', 'cage', 'relax', 'compact', 'cs', 'nest'];
+  'orient', 'search', 'opt', 'attempts', 'workers', 'compact-time', 'csx', 'j1', 'j5', 'peakx', 'meshstep', 'loosen', 'spread-lo', 'spread-hi'];
+const CHECK_IDS = ['dense', 'cage', 'relax', 'compact', 'cs', 'nest', 'spread'];
 const SEG_IDS = ['floormode', 'runtime'];
 const segVal = (id) => document.querySelector(`#${id} .on`)?.dataset.v;
 const setSegVal = (id, v) => document.querySelectorAll(`#${id} button`).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
@@ -378,6 +378,7 @@ function gatherSettings() {
     big_part_mm: +$('big-part').value, thin_wall_mm: +$('thin-wall').value,
     cage_small: $('cage').checked, cage_volume: +$('cage-vol').value, cage_bar: +$('cage-bar').value, cage_gap: +$('cage-gap').value,
     nest_cavities: $('nest').checked, nest_min_cavity_mm: Math.max(0, +$('nest-min').value || 0),
+    spread_density: $('spread').checked ? [Math.max(1, +$('spread-lo').value || 5) / 100, Math.max(1, +$('spread-hi').value || 8) / 100] : [],
     run_time: segVal('runtime') || 'normal', relax_orientation: $('relax').checked, loosen: $('loosen').value || 'auto',
     orient_level: $('orient').value, search: $('search').value, optimizer_time: +$('opt').value,
     attempts: Math.max(1, +$('attempts').value || 1), workers: Math.max(0, +$('workers').value || 0),
@@ -1203,6 +1204,8 @@ async function init() {
     'g-mechanical': e0.mechanical, quality: Math.round(d.quality * 100), cage: d.cage_small, 'cage-vol': d.cage_volume, 'cage-bar': d.cage_bar,
     'cage-gap': d.cage_gap, 'dense-wall': d.dense_wall, 'big-part': d.big_part_mm, 'thin-wall': d.thin_wall_mm, orient: d.orient_level,
     nest: d.nest_cavities ?? true, 'nest-min': d.nest_min_cavity_mm ?? 15,
+    spread: (d.spread_density || [0.05, 0.08]).length === 2, 'spread-lo': Math.round(1000 * ((d.spread_density || [0.05])[0] || 0.05)) / 10,
+    'spread-hi': Math.round(1000 * ((d.spread_density || [0, 0.08])[1] || 0.08)) / 10,
     search: d.search, opt: d.optimizer_time, attempts: d.attempts, workers: d.workers, compact: d.compact, 'compact-time': d.compact_time,
     cs: d.cross_section, csx: d.cs_extra_height, j1: Math.round(100 * (d.jump_1mm ?? 0.4)), j5: Math.round(100 * (d.jump_5mm ?? 0.25)),
     peakx: d.peak_x ?? 1.5, relax: d.relax_orientation ?? true, runtime: d.run_time || 'normal', meshstep: 'tessellated', floormode: d.floor_mode,

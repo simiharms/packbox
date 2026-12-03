@@ -136,6 +136,12 @@
         <label class="check" id="nest-min-wrap" title="a cavity behind an opening narrower than this counts as closed (0 = any opening)">smallest opening <input id="nest-min" type="number" min="0" max="200" step="1" class="tiny"> mm <span class="muted">(narrower: closed)</span></label>
       </section>
 
+      <section class="card">
+        <div class="row between"><h3>Spread a roomy build</h3><label class="switch" title="on / off"><input id="spread" type="checkbox" aria-label="spread a roomy build over the height"><span></span></label></div>
+        <p class="hint">When the box has room, the parts are spread over the height instead of pressed to the floor: the build may grow towards your packing density target, weighed against the fused area per layer. A full box keeps the floor first.</p>
+        <div class="row"><label>density target <input id="spread-lo" type="number" min="1" max="30" step="0.5" class="tiny"> – <input id="spread-hi" type="number" min="1" max="30" step="0.5" class="tiny"> %</label></div>
+      </section>
+
       <details class="card adv-card">
         <summary><h3>Class thresholds</h3></summary>
         <div class="row three">

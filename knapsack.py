@@ -76,6 +76,8 @@ def main(argv=None):
     ap.add_argument("--compact-time", type=float, help="time budget of the compaction in s (default automatic)")
     ap.add_argument("--nest", choices=("on", "off"), help="smaller parts in the open cavities of larger ones, only where "
                     "they can be taken out after unpacking (P-NEST, default on); off = every cavity closed")
+    ap.add_argument("--spread-density", type=float, nargs=2, metavar=("LO", "HI"), help="a roomy build spreads its parts over "
+                    "the height towards this packing density in %% (default 5 8; 0 0 = off: the parts stay low)")
     ap.add_argument("--nest-min-cavity", type=float, metavar="MM", help="a cavity behind an opening narrower than this "
                     f"counts as closed (default {d.nest_min_cavity_mm:g} mm, 0 = any opening)")
     ap.add_argument("--formats", default="step,3mf,png", help="output files besides GLB/CSV/JSON, e.g. 3mf or step,3mf (default step,3mf,png)")
@@ -117,6 +119,8 @@ def main(argv=None):
         cfg["floor_mode"] = "always" if a.floor == "on" else a.floor
     if a.nest_min_cavity is not None:
         cfg["nest_min_cavity_mm"] = a.nest_min_cavity
+    if a.spread_density is not None:
+        cfg["spread_density"] = [] if max(a.spread_density) <= 0 else list(a.spread_density)
     for flag, key in ((a.compact, "compact"), (a.optimizer, "optimize"), (a.nest, "nest_cavities")):
         if flag:
             cfg[key] = flag == "on"

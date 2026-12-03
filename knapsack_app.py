@@ -66,7 +66,7 @@ RUN_TIMES = {"normal": "Normal (up to ~5 min; less for a small job in a roomy bo
 SETTINGS_GROUPS = {
     "build": ["box", "material", "print_profile", "gap", "wall_xy", "wall_z", "wall_top", "dense_gap", "priority",
               "emphasis", "floor_mode", "quality", "cage_small", "cage_volume", "cage_bar", "cage_gap", "dense_wall",
-              "big_part_mm", "thin_wall_mm", "nest_cavities", "nest_min_cavity_mm"],
+              "big_part_mm", "thin_wall_mm", "nest_cavities", "nest_min_cavity_mm", "spread_density"],
     "run": ["run_time", "relax_orientation", "loosen", "orient_level", "search", "attempts", "optimizer_time", "compact",
             "compact_time", "cross_section", "cs_extra_height", "cs_time", "jump_1mm", "jump_5mm", "peak_x", "workers",
             "mesh_in_step"],

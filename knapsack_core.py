@@ -98,6 +98,8 @@ class Settings:
     run_time: str = "normal"          # automatic budgets: normal (about 2x the greedy time, up to ~5 min) | quick
     relax_orientation: bool = True    # copies that fit in no allowed orientation: search again (RELAX_STEPS)
     loosen: str = "auto"              # orientations loosened for the build (LOOSEN): off | auto | more
+    spread_density: tuple = (0.05, 0.08)   # SPREAD: a roomy build spreads its parts over the height towards this
+                                           # packing density (lo, hi; the owner's target); () = off
     learn_log: bool = True            # write the job as learning data (knapsack_learn; local folder learn_dir)
     learn_dir: str = ""               # learning folder ("" = ~/.knapsack/learning or KNAPSACK_LEARN_DIR)
     use_learned: str = "auto"         # learned weight multipliers: auto (if activated in the Learning page) | on | off
@@ -144,6 +146,7 @@ class Settings:
         s.optimizer_time = float(s.optimizer_time or 0)
         s.run_time = "quick" if str(s.run_time).lower() == "quick" else "normal"
         s.loosen = str(s.loosen).lower() if str(s.loosen).lower() in ("off", "auto", "more") else "auto"
+        s.spread_density = spread_target(s.spread_density)
         s.use_learned = str(s.use_learned).lower() if str(s.use_learned).lower() in ("auto", "on", "off") else "auto"
         if s.use_learned == "off":                                  # switched off: no multipliers, whatever was carried in
             s.learned_weights = None
@@ -1614,7 +1617,7 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
             if in_lock(t, i):                                    # a Z spin of a locked candidate: its small excess
                 raw["quality"] += OBJ_W["quality"] * RELAX_J * ex
             elif is_loose(p) and ex <= ctx_band(ctx, t) + 1e-6:  # loosened for the build (LOOSEN): a soft price
-                raw["quality"] += OBJ_W["quality"] * loose_price(s) * max(ctx.part(t)["q"], LOOSE_QMIN) * ex
+                raw["quality"] += OBJ_W["quality"] * loose_price(s) * loose_mult(t, i) * max(ctx.part(t)["q"], LOOSE_QMIN) * ex
             else:                                                # D5: a relaxed copy is an L1 unit
                 hq += L1_UNIT["relaxed"] + RELAX_J * ex
         raw["jumps"] = OBJ_W["jumps"] * jump_terms(build_profile(placed, ctx.nz), ctx.L1, **ctx.jt_kw)["cost"]
@@ -1702,6 +1705,13 @@ LOOSEN = dict(auto=dict(band=(0.15, 0.25), price=25.0), more=dict(band=(0.3, 0.5
 LOOSE_TILTS = (2.0, 5.0, 10.0)      # deg: tilts of a part's two best locked orientations (different up directions);
                                     # one the rule book rates within the lock is free (an equally good small change)
 LOOSE_N = 6                         # loosened orientations per part (the lowest penalties)
+# flat parts (USER 2026-12-03: "flat parts may be upright for global optimization or angled at either 30 or 60 deg to
+# avoid stair-stepping - only tilted if it drastically improves the cross-section"): no small tilts (a face a few
+# degrees off flat stair-steps); upright (90 deg) or 30 / 60 deg instead, in a band LOOSE_FLAT_BAND x as wide, the
+# 30 / 60 deg tilts at LOOSE_FLAT_TILT x the price
+LOOSE_FLAT_TILTS = (30.0, 60.0, 90.0)
+LOOSE_FLAT_BAND = 4.0
+LOOSE_FLAT_TILT = 2.0
 LOOSE_QMIN = 0.2                    # the price's quality factor is at least this
 LOOSE_MOVE = 0.25                   # compaction: share of the failed moves after which the top copy tries a loosened
                                     # orientation
@@ -1742,12 +1752,18 @@ def loose_band(t, s):
     r = t.rules or {}
     if r.get("orientation", r.get("orientations", "auto")) != "auto" or r.get("critical") or part_grouping(t, s) == "grouped":
         return 0.0
-    return float(m["band"][0] + m["band"][1] * (1.0 - float(part_quality(t, s))))
+    b = float(m["band"][0] + m["band"][1] * (1.0 - float(part_quality(t, s))))
+    return b * (LOOSE_FLAT_BAND if (t.info or {}).get("plate") else 1.0)
 
 
 def loose_price(s):
     """J's price per unit of penalty above the lock of a loosened copy (x its quality, at least LOOSE_QMIN)"""
     return float((LOOSEN.get(str(getattr(s, "loosen", "off"))) or {}).get("price", 0.0))
+
+
+def loose_mult(t, i):
+    """the price factor of t's loosened orientation i: LOOSE_FLAT_TILT for a flat part tilted 30 / 60 deg, else 1"""
+    return float((getattr(t, "loose_mult", None) or {}).get(i, 1.0))
 
 
 def is_loose(p):
@@ -2069,6 +2085,9 @@ class Packer:
         l1 = lambda tm: sum(float((tm or {}).get(k, 0.0)) for k in L1_TERMS)
         l1_best = min(l1(t.terms[i]) for i in lock_i)
         Rs = [np.asarray(R, float) for R, _, _ in (t.reserve or [])]
+        flat = bool((t.info or {}).get("plate"))
+        tilts = LOOSE_FLAT_TILTS if flat else LOOSE_TILTS
+        n_res = len(Rs)
         ups = []
         for i in lock_i:                                       # the two best locked up directions
             z = np.asarray(t.orients[i][2], float)
@@ -2077,29 +2096,45 @@ class Packer:
             ups.append(z)
             R0 = np.asarray(t.orients[i], float)
             Rs += [Rot.from_euler(ax, sg * a, degrees=True).as_matrix() @ R0
-                   for ax in ("x", "y") for a in LOOSE_TILTS for sg in (1, -1)]
+                   for ax in ("x", "y") for a in tilts for sg in (1, -1)]
             if len(ups) >= 2:
                 break
         hi = t.pen_lock + band
         out = []
-        for R in Rs:
+        for j, R in enumerate(Rs):
             if not allowed_orientation(R, t.rules) or not self._fits(t, R):
                 continue
             pen, tm = hp_penalty(t, R, prio, with_xsec=True)
             if pen <= hi and l1(tm) <= l1_best + 1e-6:
-                out.append((float(pen), R, tm))
+                # a flat part tilted - its thin axis neither vertical (flat) nor horizontal (upright): only for a
+                # drastic gain (LOOSE_FLAT_TILT x the price)
+                tilted = False
+                if flat and (t.info or {}).get("_thin_axis") is not None:
+                    z = abs(float(np.asarray(R, float)[2] @ np.asarray(t.info["_thin_axis"], float)))
+                    tilted = 0.02 < z < 0.98
+                out.append((float(pen), R, tm, tilted))
         # the free ones (within the lock) take at most half of the places: the others are the real loosening
         out.sort(key=lambda c: c[0])
+        per_up, varied = {}, []                          # at most two per up direction (the rest are turns about Z)
+        for c in out:
+            key = tuple(np.round(np.asarray(c[1], float)[2], 2).tolist())
+            if per_up.get(key, 0) < 2:
+                per_up[key] = per_up.get(key, 0) + 1
+                varied.append(c)
+        out = varied
         free = [c for c in out if c[0] <= t.pen_lock + 1e-6][:LOOSE_N // 2]
         above = [c for c in out if c[0] > t.pen_lock + 1e-6]
         pick = free + above[:LOOSE_N - len(free)]
         have = np.asarray(t.orients, float)
-        for pen, R, tm in pick:
+        t.loose_mult = {}
+        for pen, R, tm, tilted in pick:
             if float(np.abs(have - R).max(axis=(1, 2)).min()) < 1e-6:
                 continue
             t.orients.append(R); t.penalty = np.r_[np.asarray(t.penalty, float), pen]; t.terms.append(tm)
             have = np.asarray(t.orients, float)
             t.loose_idx.add(len(t.orients) - 1)
+            if tilted:
+                t.loose_mult[len(t.orients) - 1] = LOOSE_FLAT_TILT
         return t.loose_idx
 
     def reorient(self, t, delta):
@@ -4918,6 +4953,41 @@ def slide_pass(pk, placed, unplaced, ctx, log=None, cancel=None, deadline=None, 
     return res
 
 
+def spread_target(v):
+    """SPREAD: the packing density band (lo, hi) as fractions, sorted and within 1-30 %; () when off (None, 0, 'off',
+    a band whose upper end is 0). Percent values (5, 8) are read as such."""
+    if v is None or (isinstance(v, str) and v.strip().lower() in ("", "off", "none", "0")):
+        return ()
+    try:
+        lo, hi = (float(x) for x in (v if isinstance(v, (list, tuple)) else str(v).replace("-", " ").split()))
+    except (TypeError, ValueError):
+        return (0.05, 0.08)
+    if hi <= 0:
+        return ()
+    lo, hi = (x / 100.0 if x > 1.0 else x for x in (lo, hi))
+    lo, hi = sorted((float(np.clip(lo, 0.01, 0.30)), float(np.clip(hi, 0.01, 0.30))))
+    return (lo, hi)
+
+
+def spread_ref(vol, H_min, sc, s):
+    """SPREAD (USER 2026-12-03: "most parts are pressed to the floor while global optimisation should spread them out
+    ... weighing the cross-section improvement against a density target of 5-8 %"): (reference area A_ref of the fused
+    area per layer in mm2, height allowance in mm above the compact height). The compact reference vol / H_min while
+    the volume is scarce; in a roomy one, blended by 1 - sc, the area per layer of the target density's middle
+    (P-JUMPS then counts the layers more crowded than 1.5 x that as peaks, so the cross-section pass and J lift parts
+    off the floor), and the build may grow (at the relaxed height cost) up to the height of the target's lower end.
+    (None, 0) when spreading is off."""
+    band = spread_target(getattr(s, "spread_density", ()))
+    if not band or vol <= 0:
+        return None, 0.0
+    bx, by = float(s.box[0]), float(s.box[1])
+    A_c = vol / max(H_min, 1.0)
+    A_t = 0.5 * (band[0] + band[1]) * bx * by
+    Hu = max(1.0, float(s.box[2]) - s.wall_z - s.wall_top)
+    H_lo = min(Hu, vol / (band[0] * bx * by) - s.wall_z)             # height above the floor clearance at density lo
+    return sc * A_c + (1.0 - sc) * min(A_c, A_t), max(0.0, H_lo - H_min) * (1.0 - sc)
+
+
 def scarcity(work, settings, log=None, cancel=None):
     """P-FLOOR (USER 2026-10-17, DESIGN 3.3): how scarce the build volume is, from a quick compact pre-pack (pitch x2,
     one attempt, floor first always, fast orientation search, voxel check only, no optimizers). Compact: the
@@ -4960,11 +5030,16 @@ def scarcity(work, settings, log=None, cancel=None):
                        else abs(float(t.mesh.volume)) if t.mesh.is_watertight else float(t.mesh.convex_hull.volume))
               for t in work)
     A_ref = vol / max(H_min, 1.0)                            # mean fused area per mm of the compact pack
+    sp_ref, sp_allow = spread_ref(vol, H_min, sc, s) if (sc < 1.0 and s.floor_mode != "always") else (None, 0.0)
+    if sp_ref is not None:                                   # SPREAD: a roomy build towards the target density
+        A_ref = sp_ref
+        allow = max(allow, sp_allow + float(s.cs_extra_height or 0))
     ctx = JobContext(s, sc=sc, s=ratio, H_min=H_min, pre_unplaced=len(unplaced), floor_weight=fw, allowance=allow,
                      A_ref=A_ref)
     info = dict(s=round(ratio, 3), sc=round(sc, 3), mode=s.floor_mode, H_min_mm=round(H_min, 1), H_usable_mm=round(Hu, 1),
                 floor_weight=round(fw, 3), allowance_mm=round(allow, 1), pre_unplaced=len(unplaced),
                 oversize=sorted({t.name for t in oversize}), area_ref_cm2=round(A_ref / 100.0, 2),
+                spread=dict(density=list(s.spread_density), applied=sp_ref is not None) if s.spread_density else None,
                 runtime_s=round(time.time() - t0, 1),
                 # the job context unrounded: the layout editor (knapsack_edit) recomputes J of an edited layout with it
                 exact=dict(s=float(ratio), sc=sc, H_min=float(H_min), floor_weight=float(fw), allowance=float(allow),
