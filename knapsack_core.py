@@ -5069,7 +5069,8 @@ def slide_pass(pk, placed, unplaced, ctx, log=None, cancel=None, deadline=None, 
 def spread_target(v):
     """SPREAD: the packing density band (lo, hi) as fractions, sorted and within 1-30 %; () when off (None, 0, 'off',
     a band whose upper end is 0). Percent values (5, 8) are read as such."""
-    if v is None or (isinstance(v, str) and v.strip().lower() in ("", "off", "none", "0")):
+    if v is None or (isinstance(v, str) and v.strip().lower() in ("", "off", "none", "0")) \
+            or (isinstance(v, (list, tuple)) and len(v) == 0) or v is False:
         return ()
     try:
         lo, hi = (float(x) for x in (v if isinstance(v, (list, tuple)) else str(v).replace("-", " ").split()))
