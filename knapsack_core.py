@@ -3834,26 +3834,26 @@ class CrossSectionOptimizer(CountGrids):
             return self.family_vertical(ks, cur, safe=True)
         return False
 
-    def relocate(self, k, cur, r=None):
+    def relocate(self, k, cur, r=None, loose=False):
+        """part k anywhere in the box, in its orientation or an equally good one (loose: in one of its loosened ones,
+        LOOSEN - tried only when no locked spot lowers the cost; J per move charges their price)"""
         p = self.placed[k]; t = p.template
         lim = swap_limit(t, p.orient_index, 0.02)
         wall = self.pk.in_hi - self.pk.in_lo
         free = [i for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]) if i != p.orient_index and t.penalty[i] <= lim]
         if t.source == CAGE_SRC or t.rules.get("orientation") == "fixed":
             free = []                                    # the cage keeps its contents' orientations (as compaction)
-        # LOOSEN: the part's loosened orientations after those (J per move charges their price)
-        loose = []
-        if self.s.loosen != "off" and p.turn is None and (in_lock(t, p.orient_index) or is_loose(p)):
-            loose = sorted((i for i in self.pk.add_loose(t) if i != p.orient_index), key=lambda i: float(t.penalty[i]))
+        idx = [p.orient_index] + free
+        if loose:                                        # LOOSEN: the part's loosened orientations only (second try)
+            idx = sorted((i for i in self.pk.add_loose(t) if i != p.orient_index), key=lambda i: float(t.penalty[i]))
         seen, ois = set(), []
-        for group, cap in (([p.orient_index] + free, 4), (loose, 4 + LOOSE_N)):
-            for i in group:
-                if len(ois) >= cap:
-                    break
-                K, o, cen, h, prof = self.pk.kernel(t, int(i))
-                if h in seen or np.any(np.array(K.shape) > wall):
-                    continue
-                seen.add(h); ois.append(int(i))
+        for i in idx:
+            K, o, cen, h, prof = self.pk.kernel(t, int(i))
+            if h in seen or np.any(np.array(K.shape) > wall):
+                continue
+            seen.add(h); ois.append(int(i))
+            if len(ois) >= (LOOSE_N if loose else 4):
+                break
         if not ois:
             return False
         r = p.r if r is None else r
@@ -3880,7 +3880,12 @@ class CrossSectionOptimizer(CountGrids):
         if self._commit(k, self._evaluate(k, cands), cur):
             return True
         rs = self._safe_r(k) if r is None else None
-        return rs is not None and self.relocate(k, cur, rs)
+        if rs is not None and self.relocate(k, cur, rs, loose):
+            return True
+        if (not loose and r is None and self.s.loosen != "off" and p.turn is None
+                and (in_lock(t, p.orient_index) or is_loose(p)) and self.pk.add_loose(t)):
+            return self.relocate(k, cur, None, loose=True)
+        return False
 
     # ---- main loop
     def run(self, budget, on_move=None):
@@ -3980,6 +3985,7 @@ class FloorCompactor(CountGrids):
         self.cancel = cancel or (lambda: False)
         self.on_move = on_move
         self.rng = random.Random(seed)
+        self.rng_lz = random.Random(seed + 7919)        # LOOSEN's own: the other moves draw as without it
         s, N = self.s, self.N
         self.lim_lo, self.lim_hi = pk.lim_lo, pk.lim_hi
         self._grids(pk)                                  # occupancy as counts (CountGrids)
@@ -4165,6 +4171,37 @@ class FloorCompactor(CountGrids):
             ois = ois + list(getattr(self, "extra", {}).get(id(t), []))
         return ois
 
+    def try_loosen(self, k, cur, tol, H, moves, rdl):
+        """LOOSEN, after a move of the top copy k failed (the layout as before it): k re-placed as low as possible in
+        its own or one of its part's loosened orientations (LOOSE_MOVE of the times); kept when J falls by more than
+        tol - the price of a loosened orientation included. So a run in which no loosening pays off is the run without
+        it. True when kept"""
+        if self.s.loosen == "off" or self.rng_lz.random() >= LOOSE_MOVE:
+            return False
+        p = self.placed[k]
+        ois = self.loose_orients(p)
+        if len(ois) < 2:
+            return False
+        was = is_loose(p)
+        st = self._state(p)
+        d0 = self.loose_detail() if not was else None
+        self.stamp(p, -1)
+        moved = self._move(k, self._score_drop(k), ois=ois)
+        self.stamp(p, +1)
+        if not (moved and self.J() < cur - tol):
+            self.stamp(p, -1); self._restore(p, st); self.stamp(p, +1)
+            return False
+        moves["loosen"] += 1
+        if is_loose(p) and not was:
+            self.pk.loose_log.append(loose_entry("compaction", p, d0, self.loose_detail(), self.s))
+        self.log(f"    compaction: loosen {p.name:27s} -> bottom {p.lo[2]:6.1f} mm, penalty "
+                 f"{float(p.template.penalty[p.orient_index]):.2f}   build height {H:.1f} -> {self.height():.1f} mm")
+        if self.unplaced:
+            moves["refill"] += self.refill(rdl)
+        if self.on_move is not None:
+            self.on_move(self.placed)
+        return True
+
     def loose_orients(self, p):
         """the orientations a 'loosen' move tries for copy p: its own and its part's loosened ones (LOOSEN; none for a
         relaxed copy or a part that may not loosen)"""
@@ -4271,29 +4308,6 @@ class FloorCompactor(CountGrids):
             kind = "drop" if u < 0.25 else ("shake" if u < 0.45 else "rr")
             saved = {k: self._state(self.placed[k])}
             shaken = []
-            lo_ois = self.loose_orients(self.placed[k]) if self.s.loosen != "off" and self.rng.random() < LOOSE_MOVE else []
-            if len(lo_ois) > 1:                               # LOOSEN: the top copy in a loosened orientation
-                p_k = self.placed[k]
-                was = is_loose(p_k)
-                d0 = self.loose_detail() if not was else None
-                self.stamp(p_k, -1)
-                moved = self._move(k, self._score_drop(k), ois=lo_ois)
-                self.stamp(p_k, +1)
-                new = self.J(); tried += 1
-                if moved and new < cur - tol:
-                    moves["loosen"] += 1; fails = 0
-                    if is_loose(p_k) and not was:
-                        self.pk.loose_log.append(loose_entry("compaction", p_k, d0, self.loose_detail(), self.s))
-                    self.log(f"    compaction: loosen {p_k.name:27s} -> bottom {p_k.lo[2]:6.1f} mm, penalty "
-                             f"{float(p_k.template.penalty[p_k.orient_index]):.2f}   build height {H:.1f} -> {self.height():.1f} mm")
-                    if self.unplaced:
-                        moves["refill"] += self.refill(rdl)
-                    if self.on_move is not None:
-                        self.on_move(self.placed)
-                else:
-                    fails += 1
-                    self.stamp(p_k, -1); self._restore(p_k, saved[k]); self.stamp(p_k, +1)
-                continue
             if kind == "rr":
                 saved, ok = self.ruin_recreate(k)
                 new = self.J(); tried += 1
@@ -4310,6 +4324,8 @@ class FloorCompactor(CountGrids):
                     for j, st in saved.items():
                         q = self.placed[j]
                         self.stamp(q, -1); self._restore(q, st); self.stamp(q, +1)
+                    if self.try_loosen(k, cur, tol, H, moves, rdl):
+                        fails = 0; tried += 1
                 continue
             if kind == "shake":
                 d = np.array(self.rng.choice([(-1, -1), (1, -1), (-1, 1), (1, 1), (-1, 0), (1, 0), (0, -1), (0, 1)]), float)
@@ -4342,6 +4358,8 @@ class FloorCompactor(CountGrids):
                 for j, st in saved.items():          # undo everything of this move
                     q = self.placed[j]
                     self.stamp(q, -1); self._restore(q, st); self.stamp(q, +1)
+                if self.try_loosen(k, cur, tol, H, moves, rdl):
+                    fails = 0; tried += 1
         stopped = "converged" if fails >= limit else ("time" if time.time() - t0 >= budget else "nothing to move")
         return dict(enabled=True, height_before_mm=round(H0, 1), height_after_mm=round(self.height(), 1),
                     placed_before=n0, placed_after=len(self.placed), moves=moves, tried=tried,

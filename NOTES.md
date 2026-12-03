@@ -7,6 +7,47 @@ and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
 changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
 
+## What 6.2 changed (2026-12-03)
+
+The owner: the packing should not take that long when the space is not scarce, should work harder when many parts
+are to be packed, should check how bad a small change of orientation is for the global optimisation and the
+compression, and may loosen the rules when the whole build gains enough (accepting risks such as elephant skin),
+also for a much better cross-section.
+
+* **Effort** (`job_effort`, `auto_budget`, `cs_budget`, `run_target`, `stall_evals`, `EFFORT_*`): the automatic
+  budgets were fixed bounds (optimizer 60-240 s, compaction 20-90 s, cross-section 15-120 s, run-time target 300 s in
+  Normal) for every job. They are now multiplied by the job's effort = size x need: size = sqrt(copies / 40) within
+  0.3-2.5, need = 0.25 + 0.75 x scarcity (the cross-section pass: size only, the fused area per layer matters in a
+  roomy box too; the run-time target: x the effort when it is above 1). The optimizer's patience is 6 evaluations per
+  copy x the need (96-2400) and half of all so far, instead of 12 rounds - for a job of 70 copies a round was 8
+  evaluations, so it stopped after ~100. A job of effort below 0.2 runs the optimizer's chains in the main process
+  (a spawned worker costs seconds, more on Windows; a small job's decode milliseconds). RUNTIME_PLACEHOLDER
+* **LOOSEN** (`loose_band`, `loose_price`, `is_loose`, `Packer.add_loose`, `FloorCompactor.try_loosen`,
+  `CrossSectionOptimizer.relocate(loose=True)`, `objective`, summary `loosened`, rule book K33). Decisions:
+  * Only after the searches. The greedy placement decides per copy and would take a loosened orientation for a
+    local gain the build never repays, and the optimizer's genes would need them too; the compaction and the
+    cross-section pass judge every move by J of the whole build.
+  * Only as a second try: after a compaction move of the top copy failed (with its own random numbers), and in the
+    cross-section pass when no locked spot lowers the cost. A first version let the loosen move replace a normal
+    move and draw from the compaction's random numbers: on a full box (19 parts, 220 x 180 x 220 mm) it ended at a
+    worse J than without loosening (64.42 vs 63.19, the build 1.3 mm lower) although every loosening it kept had
+    lowered J - the search simply took another path.
+  * How bad a small change is: the rule book rates every candidate (O-XSEC included). On the test parts at quality
+    0.5, 2-5 deg tilts of the block, rod (about its long axis), tube and bracket rate within or just above their lock;
+    the bracket's lock is wide enough for 10 deg; the flat plate is +0.07 at 2 deg, +0.18 at 5 deg and +0.28 at
+    10 deg about X (warpage, height); the rod tilted about its short axis +0.17 at 2 deg (O-LONG). Tilts within the
+    lock are free and taken mostly by the cross-section pass; at most half of a part's LOOSE_N places go to them.
+  * The price: 25 x quality per unit of penalty above the lock (auto), so a quality-0.5 copy 0.1 worse must buy about
+    1.25 units of the soft terms - 4-5 mm of a scarce 360 mm build, or most of the fused-area jump cost. In the check
+    above a loosen move laid a tube down one step below its best orientation (+0.062: holes not vertical, a bigger
+    cross-section) and lowered the build from 202.8 to 190.1 mm. LOOSEN_PLACEHOLDER
+  * Never loosened: orientation rules of the user (fixed / upright), grouped families (U-GROUP keeps one orientation),
+    critical parts, the cage and its contents, relaxed copies (L0, they stay relaxed); a loosened orientation is never
+    worse in the L1 terms (face roles, load axis, critical holes) than the part's best locked one. The gaps (L0) do not
+    loosen: elephant skin is named as a risk when the build ends up denser than HP's 8-12 %, not traded for.
+  * Open: the price and the band are first calibrations; tell me where a loosened copy printed worse than it was
+    worth, or where you would have accepted more.
+
 ## What 6.1 changed (2026-12-02)
 
 The owner asked for more and better angles - every part starting and ending with a small cross-section, so that
