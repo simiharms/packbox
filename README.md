@@ -64,7 +64,7 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   the floor, their locked orientations first); kept when every part has a place again. It gets its own time, past
   the run-time target. The 16-part example job, which left one copy out in every earlier version (its 16 parts are
   open shells whose boxes add up to 2.4x the usable box; no place in 2070 orientations of the finished layout), now
-  places all 16 (3 tries, 7 s). AUDIT_PLACEHOLDER
+  places all 16 (3 tries, 6-7 s), the audit without a FAIL and the closest pair 6.4 mm apart.
 * **Flat parts stand upright or tilt 30° / 60°, never a few degrees.** A small tilt of a flat face stair-steps, so
   flat parts get no 2-10° tilts; upright (on edge) and 30° / 60° are their loosened orientations, in a band 4x as
   wide, the tilts at twice the price - only for a drastic cross-section gain.
