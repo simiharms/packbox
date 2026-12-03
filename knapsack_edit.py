@@ -1493,7 +1493,8 @@ def training_layout(store, job_id):
             if c.get("loose") and not pc.in_lock(t, i):   # LOOSEN: a copy the packer loosened for the build
                 t.loose_idx = set(getattr(t, "loose_idx", None) or ()) | {i}
                 if c.get("loose_mult"):                   # its price factor (a flat part tilted 30 / 60 deg)
-                    t.loose_mult = dict(getattr(t, "loose_mult", None) or {}, **{i: float(c["loose_mult"])})
+                    t.loose_mult = dict(getattr(t, "loose_mult", None) or {})
+                    t.loose_mult[i] = float(c["loose_mult"])
             placed.append(pc.Placement(t, int(c["copy"]), R, tr, float("inf"), None, i, elo + tr, ehi + tr, g))
             done.add(int(c["copy"]))
         for cp in range(1, t.qty + 1):

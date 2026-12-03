@@ -23,7 +23,7 @@ from __future__ import annotations
 
 __version__ = "6.2"
 
-import heapq, json, math, os, random, tempfile, threading, time, warnings, zlib
+import hashlib, heapq, json, math, os, random, tempfile, threading, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -260,12 +260,12 @@ def clone_template(t, share=True):
 
 
 # The orientation rating of a part (Packer.rulebook_candidates: the rule-book candidates, their refinement and their
-# penalties) once per shape and tolerance: identical bodies - a STEP assembly split into many copies of a few parts, the small parts of a
-# cage, the same job run again in the app - share it. The key holds what the rating reads: the mesh moved to its own
-# corner (copies at other places of an assembly match; a turned copy does not), the part's rules, its public
-# classification and quantity, and the settings without the run controls. The owner's 47-part job of 2026-12-03 spent
-# 440 s rating orientations, 200 s rating them again for the scarcity pre-pack and most of 176 s rating its 30 small
-# bodies (three shapes) for the cage, once per body and box size.
+# penalties) memoised: the same part rated again with the same inputs - the same job run again in the app, the Parts
+# step's preview and the packer - reads the stored result. The key holds everything the rating reads: the mesh where it
+# is (the refinement's seed and the part analysis depend on the position: a copy elsewhere in an assembly is rated on
+# its own - sharing one rating between moved copies gave a copy penalties its own rule book does not give, review of
+# 2026-12-03), the part's rules, its whole analysis and quantity, and the settings without the run controls. The owner's
+# 47-part job of 2026-12-03 spent 440 s rating orientations: a second run of it skips them.
 RATE_CACHE_N = 256                                  # entries (each a few dozen 3x3 matrices and term dicts)
 RATE_SKIP = ("seed", "workers", "run_time", "optimizer_time", "optimizer_evals", "learn_log", "learn_dir", "attempts",
              "optimize", "compact", "compact_time", "cross_section", "cs_time", "cs_extra_height", "spread_density",
@@ -279,12 +279,13 @@ def rating_key(t, s):
     contents)"""
     if t.source == CAGE_SRC or t.mesh is None:
         return None
-    v = np.asarray(t.mesh.vertices, float)
-    v = np.round(v - v.min(0), 4) + 0.0                             # + 0.0: no -0.0 bytes
-    g = zlib.crc32(np.ascontiguousarray(np.asarray(t.mesh.faces, np.int64)).tobytes(), zlib.crc32(v.tobytes()))
-    info = {k: x for k, x in (t.info or {}).items() if not str(k).startswith("_")}
+    g = geometry_seed(t.mesh)                                       # the refinement's own seed: the mesh where it is
+    v = np.asarray(t.mesh.vertices)
+    info = dict(t.info or {})                                       # the whole analysis ('_' axes, cylinders, ...)
     st = {k: x for k, x in asdict(s).items() if k not in RATE_SKIP}
-    js = lambda x: json.dumps(x, sort_keys=True, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+    # digests, not the texts: the analysis holds arrays as long as the mesh (thin faces)
+    js = lambda x: hashlib.blake2b(json.dumps(x, sort_keys=True, default=lambda o: o.tolist() if hasattr(o, "tolist")
+                                              else str(o)).encode(), digest_size=16).hexdigest()
     return (g, len(v), len(t.mesh.faces), int(t.qty), js(t.rules or {}), js(info), js(st))
 
 
@@ -3731,7 +3732,7 @@ class CrossSectionOptimizer(CountGrids):
         self.J = objective(placed, unplaced, self.ctx)[0] if unplaced is not None else None
         self.refused_J = 0
         # per_move False: the lowest J along the path (J, poses, contributions, tops); the start to begin with
-        self.best = (self.J, _states(placed), self.C.copy(), self.tops.copy()) \
+        self.best = (self.J, _states(placed), self.C.copy(), self.tops.copy(), len(pk.loose_log)) \
             if self.J is not None and not self.per_move else None
 
     def _moved(self):
@@ -3740,7 +3741,7 @@ class CrossSectionOptimizer(CountGrids):
             return
         self.J = objective(self.placed, self.unplaced, self.ctx)[0]
         if self.J < self.best[0] - 1e-9:
-            self.best = (self.J, _states(self.placed), self.C.copy(), self.tops.copy())
+            self.best = (self.J, _states(self.placed), self.C.copy(), self.tops.copy(), len(self.pk.loose_log))
 
     def _J_with(self, moves):
         """J with the parts moved to the given poses {k: (R, t, lo, hi, orientation)} (unplaced given; J reads only the
@@ -4087,7 +4088,8 @@ class CrossSectionOptimizer(CountGrids):
         stopped = "time" if time.time() - t0 > budget else ("converged" if not improved else "passes")
         back = 0
         if self.best is not None and self.J > self.best[0] + 1e-9:     # without J per move: back to its lowest J
-            self.J, st, C, tops = self.best
+            self.J, st, C, tops, n_lz = self.best
+            del self.pk.loose_log[n_lz:]                             # the ledger of the moves undone goes too
             back = sum(1 for p, x in zip(self.placed, st) if p.t is not x[1])
             moves = best_moves                                      # the moves undone are not counted
             _restore_states(self.placed, st)
@@ -4447,9 +4449,14 @@ class FloorCompactor(CountGrids):
             # locked first, then its loosened orientations (LOOSEN: a soft price), then relaxed ones - those only with
             # relax_orientation on (with it off the lock holds, as everywhere else)
             ois = self._insert_orients(t)
-            lz = (getattr(t, "loose_idx", None) or set()) if loose_band(t, self.s) > 0 else set()
-            tiers = [[i for i in ois if in_lock(t, i)], [i for i in ois if not in_lock(t, i) and i in lz],
-                     [i for i in ois if not in_lock(t, i) and i not in lz] if self.s.relax_orientation else []]
+            lz = sorted((i for i in (getattr(t, "loose_idx", None) or ()) if not in_lock(t, i)),
+                        key=lambda i: float(t.penalty[i])) if loose_band(t, self.s) > 0 else []
+            locked = [i for i in ois if in_lock(t, i)]
+            relaxed = [i for i in ois if not in_lock(t, i) and i not in lz] if self.s.relax_orientation else []
+            if p is not None and is_loose(p):            # a loosened copy taken out goes back loosened first (a reshaped
+                tiers = [[p.orient_index] + [i for i in lz if i != p.orient_index], locked, relaxed]   # plate stays so)
+            else:
+                tiers = [locked, lz, relaxed]
         g = self.pk.part_gap(t); r = self.pk.dil_of(g)
         searched = set()
         score = self._score_corner(t, H, corner) if corner is not None else self._score_insert(t, H)
@@ -4627,7 +4634,8 @@ class FloorCompactor(CountGrids):
                     self.on_move(self.placed)
             else:
                 done.add(id(p))                              # tried: the next candidate
-        return kept, tries, names
+        names = [q.name for q in self.placed if q.name in set(names) and is_loose(q)]   # still loosened at the end
+        return len(names), tries, names
 
     def _reshape_try(self, k, ois, a, zmax):
         """one reshape move of copy k into one of ois (its bottom at most zmax voxels when given); True when kept"""
@@ -5394,8 +5402,11 @@ def scarcity(work, settings, log=None, cancel=None):
     inner = np.array([float(s.box[0]) - 2 * s.wall_xy, float(s.box[1]) - 2 * s.wall_xy, Hu]) + 1e-3
 
     def fits_empty(t):
+        """in one of the orientations the pre-pack packs with (the job's) or the candidates of the job's level (the
+        audit tests the same set)"""
         hv = np.asarray(t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices, float)
-        return any(np.all(np.ptp(hv @ np.asarray(R, float).T, axis=0) <= inner) for R in allowed_candidates(t, "fast"))
+        Rs = list(t.orients or []) + list(allowed_candidates(t, s.orient_level))
+        return any(np.all(np.ptp(hv @ np.asarray(R, float).T, axis=0) <= inner) for R in Rs)
 
     oversize = [t for t, _ in unplaced if not fits_empty(t)]
     short = [t for t, _ in unplaced if not any(t is o for o in oversize)]
@@ -5408,7 +5419,7 @@ def scarcity(work, settings, log=None, cancel=None):
     # spreading height); the cage as the engine packs it (bars and contents)
     vol = sum(t.qty * (1000.0 * float(t.info["volume_cm3"]) if (t.info or {}).get("volume_cm3")
                        else abs(float(t.mesh.volume)) if t.mesh.is_watertight else float(t.mesh.convex_hull.volume))
-              for t in work if not any(t is o for o in oversize))
+              for t in work if t.name not in {o.name for o in oversize})     # clones: by name
     A_ref = vol / max(H_min, 1.0)                            # mean fused area per mm of the compact pack
     sp_ref, sp_allow = spread_ref(vol, H_min, sc, s) if (sc < 1.0 and s.floor_mode != "always") else (None, 0.0)
     if sp_ref is not None:                                   # SPREAD: a roomy build towards the target density

@@ -50,13 +50,13 @@ class SpreadParseTest(unittest.TestCase):
 
 
 class RatingCacheTest(unittest.TestCase):
-    def test_same_shape_rated_once(self):
-        """a body moved elsewhere (a split assembly) gets the rating of the first one; what a caller gets is a copy;
-        other settings or rules are another entry"""
+    def test_same_part_rated_once(self):
+        """the same part rated again (a job run again, the Parts step and the packer) reads the stored rating; what a
+        caller gets is a copy; a copy elsewhere in an assembly, other settings or rules are rated on their own (the
+        rating and the analysis depend on the position: review of 2026-12-03)"""
         s = settings()
         a = pc.load_file(R_ / "bracket_holes.step", 1)[0]
         b = pc.load_file(R_ / "bracket_holes.step", 1)[0]
-        b.mesh = b.mesh.copy(); b.mesh.apply_translation((123.4, -55.5, 7.25))
         for t in (a, b):
             pc.reclassify(t, s)
         pc.clear_rating_cache()
@@ -71,6 +71,9 @@ class RatingCacheTest(unittest.TestCase):
         c = pc.load_file(R_ / "bracket_holes.step", 1)[0]; pc.reclassify(c, s)
         pk.prepare(c)
         self.assertTrue(np.allclose(c.penalty, b.penalty))
+        m = pc.load_file(R_ / "bracket_holes.step", 1)[0]
+        m.mesh = m.mesh.copy(); m.mesh.apply_translation((123.4, -55.5, 7.25)); pc.reclassify(m, s)
+        self.assertNotEqual(pc.rating_key(m, s), pc.rating_key(c, s))       # moved: rated on its own
         s2 = settings(quality=0.2)
         d = pc.load_file(R_ / "bracket_holes.step", 1)[0]; pc.reclassify(d, s2)
         self.assertNotEqual(pc.rating_key(d, s2), pc.rating_key(c, s))
@@ -178,6 +181,57 @@ class ReshapeTest(unittest.TestCase):
         self.assertLess(fc.J(), J0)
         self.assertEqual(len(fc.placed), 5)                               # every part back (each by the exact gap check)
         self.assertLess(float(p.lo[2]), fc.s.wall_z + 0.25 * (fc.height() - fc.s.wall_z) + 1e-6)   # P-LOW: low
+
+
+class TwoPlatesTest(unittest.TestCase):
+    def test_both_plates_tilt(self):
+        """two of the base plates flat side by side: reshape tilts the first, and the second's move takes the first out
+        and puts it back loosened (it used to go back flat: the second stayed flat)"""
+        s = settings(box=(394.0, 240.0, 250.0), wall_xy=10.0, wall_z=5.0, wall_top=10.0, gap=5.0, cage_small=False,
+                     orient_level="normal")
+        pk = pc.Packer(s, log=None)
+        plate = pc.load_file(PLATE, 2)[0]
+        pc.reclassify(plate, s)
+        pk.prepare(plate)
+        pk.ctx = ctx = pc.JobContext.default(s)
+        ctx.A_ref = 4000.0
+        hv = plate.mesh.convex_hull.vertices
+        ext = lambda i: np.ptp(hv @ np.asarray(plate.orients[i], float).T, axis=0)
+        flat = [i for i in range(plate.n_free) if pc.in_lock(plate, i) and thin_tilt(plate, plate.orients[i]) < 1.0]
+        i0 = min(flat, key=lambda i: (ext(i)[0], ext(i)[0] * ext(i)[1]))
+        placed = []
+
+        def put(c, abc):
+            res = pk._try(plate, i0, abc, placed, pk.lim_lo, pk.lim_hi, pk.part_gap(plate))
+            self.assertIsNotNone(res)
+            R, tr, d, obj, vlo, vhi, _ = res
+            g = pk.part_gap(plate)
+            placed.append(pc.Placement(plate, c, R, tr, d, obj, i0, vlo, vhi, g, tuple(abc), pk.dil_of(g)))
+        lo = np.asarray(pk.in_lo)
+        put(1, (int(lo[0]), int(lo[1]), int(lo[2])))
+        put(2, (int(np.ceil((float(placed[0].hi[0]) + pk.part_gap(plate) + 1.0) / pk.pitch)), int(lo[1]), int(lo[2])))
+        fc = pc.FloorCompactor(pk, [plate], placed, [], ctx=ctx)
+        J0 = fc.J()
+        kept, tries, names = fc.reshape(max_tries=8)
+        self.assertEqual(kept, 2, (kept, tries, names))
+        self.assertTrue(all(pc.is_loose(q) and thin_tilt(plate, q.R) > 20.0 for q in fc.placed))
+        self.assertLess(fc.J(), J0)
+
+
+class ScarcityOversizeTest(unittest.TestCase):
+    def test_oversize_out_of_the_volume(self):
+        """an oversize part (it fits the empty box in no orientation) is out of the scarcity volume: the pre-pack's
+        clones are compared by name (by identity it was never excluded)"""
+        import trimesh
+        s = settings(box=(200.0, 200.0, 200.0), cage_small=False)
+        blk = pc.Template(name="blk", source="blk.stl", mesh=trimesh.creation.box((40.0, 40.0, 40.0)), qty=2, uid="blk")
+        big = pc.Template(name="big", source="big.stl", mesh=trimesh.creation.box((700.0, 40.0, 40.0)), qty=1, uid="big")
+        pk = pc.Packer(s, log=None)
+        for t in (blk, big):
+            pc.analyze(t); pc.reclassify(t, s); pk.prepare(t)
+        ctx, info = pc.scarcity([blk, big], s)
+        self.assertEqual(info["oversize"], ["big"])
+        self.assertAlmostEqual(info["exact"]["vol"], 2 * 40.0 ** 3, delta=1.0)
 
 
 class MakeRoomTurnTest(unittest.TestCase):

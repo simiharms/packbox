@@ -82,13 +82,12 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   mode *auto* likewise (324 -> 75 cm², 326 -> 87 cm², 198 -> 232 mm).
 * **The cross-section pass's second tries run.** Its loosened second try (6.2) and its safe-spacing retry for spots
   that failed the exact gap check (6.0) never ran: the radius was overwritten before the check. Both run now.
-* **Rated once per shape.** Identical bodies - a STEP assembly split into many copies of a few parts, the small
-  bodies of a cage - share one orientation rating (the first one's: the Parts step shows the same), and running the
-  same job again in the app rates nothing. The scarcity pre-pack packs with the job's own ratings instead of rating
-  every part again. In the owner's log 815 s went by before the packing began (orientations 440 s, scarcity 200 s,
-  cage 176 s): the scarcity stage's re-rating is gone, the cage rates its 30 bodies of three shapes three times, and a
-  second run of the job skips the 440 s. On the stand-ins of that job (coarser
-  meshes than the owner's): orientations 10.6 -> 7.2 s, scarcity 5.8 -> 2.2 s, cage 13.8 -> 7.9 s.
+* **Less rating before the packing begins.** The scarcity pre-pack packs with the job's own orientation ratings
+  instead of rating every part again (200 s of the owner's 47-part log), and a part rated before with the same inputs -
+  the same job run again in the app, the Parts step's preview and the packer - reads the stored rating (the log's 440 s
+  of rating: once per app session and job). Copies at other places of a split assembly are each rated on their own:
+  sharing one rating between them gave a copy penalties its own rule book does not give (the second review found it),
+  so the cage still rates each of its bodies. On the stand-ins of that job: scarcity 5.8 -> 2.2 s.
 * **Floor mode *always* says what it does.** It presses every part down at the end, also in a roomy box, and does
   not spread: the Build step's hint says so, and the advice names it when the build had room.
 * **Fixes from an independent review of the 6.2 code** (four review lanes, every finding verified): make room keeps
@@ -100,6 +99,11 @@ how bad a small change of orientation is, and loosen the rules where the whole b
   loosened copies of an edited layout; the learning records keep the loosening setting and a flat part's price
   factor; a template packed twice starts without stale loosened orientations; *spread density* '1 8' is 1-8 %;
   evaluation mode (reproducible) runs the full budgets.
+  A second review of these changes found more, fixed as well: a loosened copy that reshape or make room takes out
+  goes back loosened (two of the base plates side by side: the second stayed flat before), oversize parts really are
+  out of the scarcity volume (the audit's JUMPS check would have failed on every job with one), the training box no
+  longer stops on a logged flat part tilted for the build, and the cross-section pass forgets the loosening of moves
+  it undid.
 * **A roomy build spreads its parts over the height** (Build step *Spread a roomy build*, density target 5-8 %;
   `--spread-density 5 8`). With room in the box, the reference area of the fused area per layer becomes the area
   per layer at the target density, so layers crowded with parts count as peaks and the parts leave the floor; the

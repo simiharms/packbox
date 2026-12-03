@@ -109,19 +109,28 @@ also for a much better cross-section.
   a 15 mm body to 208 mm and settle kept it there (lowering it raised the start of the fused area above its limit) -
   settle now lists such parts (summary settle.kept_up) and the audit makes that a WARN with the reason.
 * **Rating cache** (`RATE_CACHE_N`, `RATE_SKIP`, `rating_key`, `_rating_copy`, `clear_rating_cache`; in
-  `Packer.rulebook_candidates`). Keyed by the mesh moved to its own corner (crc32 of vertices to 0.1 um and faces), the
-  rules, the public classification, the quantity, the settings without run controls, and delta. Not exactly a pure
-  speed-up for moved copies: the rating is not translation-invariant to the last digit (the slicing's planes meet
-  faces of a moved copy on the other side - ~1e-13 mm of float noise; penalties differ by 0.002-0.03 and the Monte
-  Carlo refinement walks elsewhere). Tried and dropped: a translation-free refinement seed and slice heights rounded
-  to 1 nm (still not identical). So copies of a body share the first one's rating - in the Parts step's preview too,
-  which reads the same entry, so what it shows stays what the packer uses. Scarcity: the pre-pack clones share the
-  job's ratings (copies of the lists); before, it rated every part again at the fast level. Side effect: the pre-pack
-  now packs with the job's quality-filtered orientations - on the stand-in job sc 0.10 -> 0.27 (H_min larger: the fast
-  level's own best list packed tighter). The cage: identical bodies share within each box size. Stand-in job: orientations 10.6 -> 7.2 s (11 hits), scarcity
-  5.8 -> 2.2 s, cage 13.8 -> 7.9 s; the stand-ins are coarse (hundreds to a few thousand faces), the owner's meshes
-  much finer, where the rating dominates more.
+  `Packer.rulebook_candidates`): plain memoisation. Keyed by the refinement's own seed (`geometry_seed`, the mesh where
+  it is), digests of the rules, the whole analysis ('_' axes, cylinders, thin faces) and the settings without run
+  controls, the quantity and delta. A first version moved the mesh to its own corner and dropped the '_' keys, so
+  translated copies of a split assembly would share one rating. The second review showed why that is wrong: trimesh's
+  oriented bounding box picks other axes for a symmetric part elsewhere (a 100 x 100 x 5 plate: _long_axis (-1, 0, 0)
+  vs (0, -1, 0)), so a copy got penalties its own rule book does not give (audit ORI-optimal FAIL, penalty 0.718 vs
+  2.018), and the seed from absolute vertices made a job's result depend on what the process had rated before. Also
+  tried and dropped earlier: a translation-free seed and slice heights rounded to 1 nm - the rating still differed
+  (0.002-0.03) for moved copies. Scarcity: the pre-pack clones share the job's ratings (copies of the lists); before,
+  it rated every part again at the fast level; the oversize test now uses the same orientations (and the level's
+  candidates; the audit's too). Side effect: the pre-pack packs with the job's quality-filtered orientations - on the
+  stand-in job sc 0.10 -> 0.27 (H_min larger: the fast level's own best list packed tighter). Stand-in job: scarcity
+  5.8 -> 2.2 s; its small bodies came from one file per shape (the same position), so they shared ratings there - a
+  real split assembly's bodies do not.
 * **Floor mode 'always'**: the hint and an advice line (P-FLOOR, K34) when sc < 1.
+* **Second review** (reshape, cache, fixes, cross-section; 9 confirmed, 3 refuted): the cache key above; _reinsert's
+  loosened tier was empty (it filtered _insert_orients, which never lists loose indices) and a loosened copy taken
+  out went back into its lock - two plates side by side: the second stayed flat; now a loosened copy goes back
+  loosened first (test TwoPlatesTest); scarcity compared the pre-pack's clones with the oversize list by identity,
+  so oversize parts were never out of the volume while the audit excluded them by name (JUMPS reference FAIL);
+  training_layout crashed on loose_mult (dict(**{int: ...})); the cross-section run without J per move kept the
+  loosening ledger of the moves it undid.
 * **Review of the 6.2 diff** (workflow, four lanes, adversarial verification; 22 confirmed, 1 refuted - make room in
   evaluation mode has its cap): see README. Test: `test/test_reshape.py` (7 tests).
 * **A measurement flaw of mine**: the scratch scripts that ran pack() with workers=2 had no `__main__` guard, so the

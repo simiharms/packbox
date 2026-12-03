@@ -2626,11 +2626,13 @@ class _Audit:
         return None
 
     def _fits_empty(self, t):
-        """the part fits the empty usable box in at least one allowed candidate orientation"""
+        """the part fits the empty usable box in at least one of its orientations (the engine's, when the template has
+        them) or of the allowed candidates of the job's level - the set the engine's scarcity tests"""
         if id(t) not in self._fit:
             inner = np.array([self.box[0] - 2 * self.s.wall_xy, self.box[1] - 2 * self.s.wall_xy, self.H_usable]) + 1e-3
             hv = t.mesh.convex_hull.vertices if len(t.mesh.vertices) > 64 else t.mesh.vertices
-            Rs = pr.allowed_candidates(t, "fast")
+            Rs = [np.asarray(R, float) for R in (getattr(t, "orients", None) or [])] + \
+                list(pr.allowed_candidates(t, getattr(self.s, "orient_level", "normal")))
             self._fit[id(t)] = any(np.all(np.ptp(hv @ R.T, axis=0) <= inner) for R in Rs)
         return self._fit[id(t)]
 
