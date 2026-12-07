@@ -72,7 +72,7 @@ SETTINGS_GROUPS = {
               "emphasis", "floor_mode", "quality", "cage_small", "cage_volume", "cage_bar", "cage_gap", "dense_wall",
               "big_part_mm", "thin_wall_mm", "nest_cavities", "nest_min_cavity_mm", "spread_density"],
     "run": ["run_time", "relax_orientation", "loosen", "orient_level", "search", "attempts", "optimizer_time", "compact",
-            "compact_time", "cross_section", "cs_extra_height", "cs_time", "jump_1mm", "jump_5mm", "peak_x", "workers",
+            "compact_time", "cross_section", "cs_extra_height", "cs_time", "jump_1mm", "jump_5mm", "peak_x", "group_stagger", "workers",
             "mesh_in_step"],
     "part": ["qty", "priority", "emphasis", "quality", "gap", "orientation", "grouping", "critical", "holes_critical",
              "load_axis", "faces"],

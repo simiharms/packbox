@@ -396,7 +396,7 @@ def family_levels(placed, templates, settings, name):
     ks = [k for k in a.parts if a.placed[k].template.name == name and not a.in_cage[k]]
     if len(ks) < 2:
         return None
-    lab, lv = a.levels([a.geo[k]["lo"][2] for k in ks])
+    lab, lv = a.levels([a.geo[k]["lo"][2] for k in ks], a.fam_band(ks))
     q, need, Rs, _ = a._level_need(a.placed[ks[0]].template, ks)
     return dict(levels=lv, per_level=np.bincount(lab).tolist(), quota=q, needed=need, spins=len(Rs))
 
@@ -411,6 +411,8 @@ def _settings_ns(settings):
         d = {}
     if isinstance(settings, dict):
         d.update({k: v for k, v in settings.items() if v is not None})
+        if "group_stagger" not in settings:          # a job packed before the stagger (6.2 of 2026-12-07): one plane
+            d["group_stagger"] = 0.0
     elif settings is not None:
         d.update({k: v for k, v in vars(settings).items() if v is not None})
     d.setdefault("box", (380.0, 284.0, 380.0))
@@ -498,7 +500,8 @@ def _solid_points(mesh, pitch):
 class _Audit:
     def __init__(self, summary, placed, unplaced, templates, settings):
         self.summ = dict(summary or {})
-        self.s = s = _settings_ns(settings)
+        # no settings: the summary's (a job packed before the stagger then reads as one plane, _settings_ns)
+        self.s = s = _settings_ns(settings if settings is not None else (dict(summary or {}).get("settings") or None))
         self.placed = [p for p in (placed or [])]
         self.unplaced = list(unplaced or [])
         self.templates = [t for t in (templates or []) if getattr(t, "source", "") != CAGE_SOURCE]
@@ -1559,6 +1562,24 @@ class _Audit:
                         hk = {k for _, _, k in hand}
                         above = [a for a, k in zip(above, above_k) if k not in hk]
                         above_k = [k for k in above_k if k not in hk]
+                    # a grouped family's copy in a Z spin of a locked orientation (U-GROUP: the same orientation up to
+                    # a rotation about Z, HP56 p9): the engine counts it by its candidate (in_lock: spin_base) and J
+                    # charges the spin's small excess - its own penalty can be higher (spin-dependent terms: long parts
+                    # along Y, tiger stripes). Said as such, not a broken lock (a copy turned to stay on its level)
+                    sb_ = getattr(t, "spin_base", None) or {}
+                    spun = [(nm, d, k) for (nm, d), k in zip(above, above_k)
+                            if pr.part_grouping(t, self.s) == "grouped"
+                            and sb_.get(int(self.placed[k].orient_index), int(self.placed[k].orient_index)) != int(self.placed[k].orient_index)
+                            and float(pen[sb_[int(self.placed[k].orient_index)]]) <= lock + 1e-6]
+                    if spun:
+                        self.add("ORI-lock", label, "WARN", val + f"; {len(spun)} in a Z spin of a locked orientation, up to "
+                                 f"+{max(d for _, d, _ in spun):.2f}", "every copy <= pen_lock, or a Z spin of a locked one",
+                                 "U-GROUP (HP56 p9: rotation about Z): the copy's orientation is a Z spin of a locked "
+                                 "candidate; the spin's own penalty is higher (spin-dependent rule terms) and J charges the "
+                                 "excess: " + ", ".join(nm for nm, _, _ in spun[:4]), copies=self.names([k for _, _, k in spun]))
+                        sk = {k for _, _, k in spun}
+                        above = [a for a, k in zip(above, above_k) if k not in sk]
+                        above_k = [k for k in above_k if k not in sk]
                     # LOOSEN: copies the engine loosened for the build (summary loosened), within the part's band
                     lz = [(nm, d, k) for (nm, d), k in zip(above, above_k) if nm in self.loosened]
                     if lz:
@@ -1579,7 +1600,7 @@ class _Audit:
                         above = [a for a, k in zip(above, above_k) if k not in lk]
                         above_k = [k for k in above_k if k not in lk]
                     if not above:
-                        if not hand and not lz:         # else every copy out of the lock is the user's / loosened (above)
+                        if not hand and not lz and not spun:     # else every copy out of the lock is named above
                             self.add("ORI-lock", label, "PASS", val, "every copy <= pen_lock",
                                      "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
                                      ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5
@@ -2111,30 +2132,36 @@ class _Audit:
             self.add("U-GROUP", f"{t.name}: neighbourhood", "PASS" if comp == 1 else "WARN",
                      f"{comp} cluster(s) of neighbouring copies", "1 (side by side in one neighbourhood)",
                      "neighbour = XY footprints closer than their own size (UNDEFINED_TERMS)")
-            # one base plane (LEVEL_TOL); a further level only when the levels below are full, similar counts (HP56 p17)
+            # one base plane (LEVEL_TOL) or band (group_stagger); a further level only when the levels below are full,
+            # similar counts (HP56 p17)
             bot = np.array([g["lo"][2] for g in G])
-            lab, lv = self.levels(bot)
+            band = self.fam_band(ks)
+            lab, lv = self.levels(bot, band)
             cnt = np.bincount(lab).tolist()
             span = max(float(np.ptp(bot[lab == j])) for j in range(len(lv)))
+            plane = band <= LEVEL_TOL + 1e-9
+            within = (f"one plane: bottoms within {LEVEL_TOL:g} mm" if plane else
+                      f"one band: bottoms within {band:g} mm (stagger, USER 2026-12-07)")
             quota, need, Rs, gap = self._level_need(t, ks)
             val = (f"{len(lv)} level(s) at {', '.join(f'{z:.1f}' for z in lv)} mm, copies per level {cnt}, "
                    f"bottoms within a level {span:.2f} mm")
             if len(lv) == 1:
-                st = "PASS" if span <= LEVEL_TOL + 1e-6 else "WARN"
-                self.add("U-GROUP", f"{t.name}: level", st, val, f"one plane: bottoms within {LEVEL_TOL:g} mm",
-                         "K6 (USER 2026-10-17, HP56 p17)" + ("" if st == "PASS" else "; the bottoms drift along a chain"))
+                st = "PASS" if span <= band + 1e-6 else "WARN"
+                self.add("U-GROUP", f"{t.name}: level", st, val, within,
+                         ("K6 (USER 2026-10-17, HP56 p17)" if plane else "K6 (USER 2026-10-17 / 2026-12-07, HP56 p17)")
+                         + ("" if st == "PASS" else "; the bottoms drift along a chain"))
             else:
                 # 'similar' alone accepts [2, 2, 1, 1]: the count of levels is judged against the audit's needed count
                 diff = max(cnt) - min(cnt)
                 similar = diff <= max(1, round(0.25 * max(cnt)))
-                st = "PASS" if len(lv) <= need and similar and span <= LEVEL_TOL + 1e-6 else "WARN"
+                st = "PASS" if len(lv) <= need and similar and span <= band + 1e-6 else "WARN"
                 why = []
                 if len(lv) > need:
                     why.append(f"{len(lv)} levels where {need} are needed ({quota} per level; see 'levels vs needed')")
                 if not similar:
                     why.append(f"copies per level {cnt}: not a similar number")
-                if span > LEVEL_TOL + 1e-6:
-                    why.append(f"bottoms within a level span {span:.2f} mm")
+                if span > band + 1e-6:
+                    why.append(f"bottoms within a level span {span:.2f} mm ({within})")
                 self.add("U-GROUP", f"{t.name}: level", st, val, "a further level only when the levels below are full, a "
                          "similar number per level", ("; ".join(why) or f"further levels needed: {quota} per level side by "
                                                       f"side") + "; K6 (HP56 p17)")
@@ -2175,15 +2202,41 @@ class _Audit:
         if not any_grouped:
             self.add("GROUP", "-", "INFO", "not applicable", "", "no grouped family (all scattered)")
 
-    @staticmethod
-    def levels(bot, tol=LEVEL_TOL):
-        """base levels of a family: the copies' bottoms sorted and split where two neighbours differ by more than tol
-        (UNDEFINED_TERMS 'level': bottoms within 1 mm share one plane). (level of every copy, median height of each)"""
+    @property
+    def band(self):
+        """mm: what one level of a grouped family spans - the audit's own reading of the setting group_stagger (USER
+        2026-12-07: side by side in one orientation, bottoms a few mm apart; 0 = one plane within LEVEL_TOL, USER
+        2026-10-17)"""
+        return max(LEVEL_TOL, float(getattr(self.s, "group_stagger", 0.0) or 0.0))
+
+    def fam_band(self, ks):
+        """the band of a family (placements ks): at most its lowest copy height - a copy never sits above another copy
+        of its own level (knapsack_core.family_band)"""
+        if not ks:
+            return self.band
+        ups = [np.asarray(self.geo[k]["R"], float)[2] for k in ks]          # the family's up axis: the one most share
+        z0 = max(ups, key=lambda u: sum(1 for v in ups if np.abs(v - u).max() <= 1e-3))
+        hs = [float(self.geo[k]["hi"][2] - self.geo[k]["lo"][2]) for k, u in zip(ks, ups) if np.abs(u - z0).max() <= 1e-3]
+        return max(LEVEL_TOL, min(self.band, min(hs)))
+
+    def levels(self, bot, tol=None):
+        """base levels of a family. One plane (tol up to LEVEL_TOL, UNDEFINED_TERMS 'level': bottoms within 1 mm): the
+        copies' bottoms sorted and split where two neighbours differ by more than tol, heights the medians. A stagger
+        band (tol wider, the setting group_stagger): a level starts at its lowest bottom and holds every bottom up to
+        tol above it, heights the lowest bottoms. (level of every copy, height of each level)"""
+        tol = self.band if tol is None else float(tol)
         bot = np.asarray(bot, float)
         o = np.argsort(bot)
         lab = np.zeros(len(bot), int)
-        lab[o] = np.r_[0, np.cumsum(np.diff(bot[o]) > tol)]
-        return lab, [float(np.median(bot[lab == j])) for j in range(int(lab.max()) + 1)]
+        if tol <= LEVEL_TOL + 1e-9:
+            lab[o] = np.r_[0, np.cumsum(np.diff(bot[o]) > tol)]
+            return lab, [float(np.median(bot[lab == j])) for j in range(int(lab.max()) + 1)]
+        k, base = -1, None
+        for j in o:
+            if base is None or bot[j] > base + tol + 1e-6:
+                k, base = k + 1, float(bot[j])
+            lab[j] = k
+        return lab, [float(bot[lab == j].min()) for j in range(k + 1)]
 
     # ---- U-GROUP: levels vs needed (the audit's own count and the joint exact test)
     def _family_spins(self, t, ks):
@@ -2750,7 +2803,7 @@ class _Audit:
                      + note + ("; U-GROUP: a level moves as a whole" if kind == "level" else ""))
 
     def _family_level(self, k):
-        """the placements on placement k's level of its grouped family (bottoms within LEVEL_TOL, levels), or None if
+        """the placements on placement k's level of its grouped family (bottoms within the band, levels), or None if
         k is no copy of a grouped family with two or more placed copies outside the cage"""
         t = self.placed[k].template
         if self.in_cage[k] or pr.part_grouping(t, self.s) != "grouped":
@@ -2758,7 +2811,7 @@ class _Audit:
         ks = [j for j in self.parts if self.placed[j].template is t and not self.in_cage[j]]
         if len(ks) < 2:
             return None
-        lab, _ = self.levels([self.geo[j]["lo"][2] for j in ks])
+        lab, _ = self.levels([self.geo[j]["lo"][2] for j in ks], self.fam_band(ks))
         return [j for j, l in zip(ks, lab) if l == lab[ks.index(k)]]
 
     def _vertical_drop(self, ks, others):

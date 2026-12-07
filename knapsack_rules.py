@@ -90,7 +90,7 @@ FACE_ROLES = {
 FACE_ROLE_COLORS = {"cosmetic": "#d55181", "datum": "#008300", "text_embossed": "#c98500", "text_debossed": "#3987e5"}
 FACE_ROLE_LABELS = {"cosmetic": "Cosmetic face (down)", "datum": "Datum / sealing face (down)",
                     "text_embossed": "Embossed text (down)", "text_debossed": "Debossed text (up)"}
-GROUPING = {"grouped": "Grouped (side by side, one plane)", "scattered": "Scattered (fill gaps)"}
+GROUPING = {"grouped": "Grouped (side by side, one level)", "scattered": "Scattered (fill gaps)"}
 
 # =========================================================================== rule catalogue
 # id, level, scope, title, sources, rule (what the guide says), impl (what knapsack does), terms (penalty terms that
@@ -190,20 +190,24 @@ RULES = [
               "per 100 mm in the placement and in J, not per box height; never moved by the optimizers.",
          terms=["center", "low"], conflicts=[]),
     dict(id="U-GROUP", level=1, scope="placement", title="Grouped or scattered, per part",
-         sources=["USER 2026-10-17", "HP56 p17 (a similar number of parts at each level; shuffle so they do not line up "
+         sources=["USER 2026-10-17", "USER 2026-12-07 (the bottoms of a level staggered a few mm)", "HP56 p17 (a similar number of parts at each level; shuffle so they do not line up "
                   "along the same XY coordinates)", "HP56 p11 (keep the orientation constant)", "HP56 p9 (rotation "
                   "about Z)"],
-         rule="Grouped: identical parts side by side in one neighbourhood, with their bottoms in one plane, in the same "
-              "orientation up to a rotation about Z, shuffled so they do not line up along the same XY coordinates. "
-              "If one level is full, the next level holds a similar number. Scattered: copies fill gaps anywhere.",
+         rule="Grouped: identical parts side by side in one neighbourhood, with their bottoms in one plane - or "
+              "staggered within a band of a few mm (setting, default 10 mm), so their start is a ramp, not one step of "
+              "the fused area - in the same orientation up to a rotation about Z, shuffled so they do not line up along "
+              "the same XY coordinates. If one level is full, the next level holds a similar number. Scattered: copies "
+              "fill gaps anywhere.",
          impl="Per part setting grouped / scattered. Grouped copies: neighbourhood pull; while placing, a position off a "
               "level that still has room costs a fixed step, and a room look-ahead keeps a copy from taking the space the "
               "next copy of its level needs; a level holds a grid of copies side by side (best locked Z spin). In J each "
               "base level beyond the needed ones costs 500 and each copy outside the family's up axis 200 (J1: above "
               "every soft term); spread and balance are soft terms. After compaction a level merge re-places two "
               "under-filled levels together on one layer (a plate or long thin part no higher than the higher of the two, "
-              "unless it stays in the lowest quarter); later passes move a family only as a whole.",
-         terms=["group"], conflicts=["K6", "K19"]),
+              "unless it stays in the lowest quarter); later passes move a family only as a whole. A level is a plane "
+              "(bottoms within 1 mm) or, with the stagger band, every bottom up to the band above the level's lowest; "
+              "while placing a copy may join a level anywhere in its band and the fused-area term picks the height.",
+         terms=["group"], conflicts=["K6", "K19", "K36"]),
     # ---- L2 / L3 orientation
     dict(id="O-STAIR", level=2, scope="orientation", title="Stair-stepping on shallow surfaces",
          sources=["HP56 p7", "HP56 p24 (25 deg up / 15 deg down in Balanced / Standard profiles)", "HP17 (> 20 deg)"],
@@ -459,7 +463,8 @@ CONFLICTS = [
          other="-",
          resolution={"hp": "USER 2026-10-17: grouped copies lie side by side in one neighbourhood with their bottoms in "
                            "one plane; a further level only when one is full, with a similar number of copies; "
-                           "no common x / y lines, no copy straight above another."}),
+                           "no common x / y lines, no copy straight above another. USER 2026-12-07: the bottoms of a "
+                           "level may be staggered a few mm (K36)."}),
     dict(id="K7", title="Build height first or part quality first",
          hp="HP56 p15 / p19: short buckets for dense, warpage-prone and mechanical jobs; p18: minimise Z dimension.",
          other="-",
@@ -604,17 +609,32 @@ CONFLICTS = [
                "be smart enough to see that the respective [part] shall be tilted by 25-35 degree if possible ... "
                "within the bounds of the penalty of the part'; 'it used extra z axis space for not much benefit'.",
          resolution={"hp": "The placement weighs each candidate orientation and height by what it does to the build's "
-                           "fused area per layer for every part, a quality-0 part too while the height is not scarce "
+                           "fused area per layer for every part, a quality-0 part too while the volume is not scarce "
                            "(quality sets the orientation lock and its price, not whether the build's profile counts; "
                            "a scarce build keeps quality-0 parts dense). Within the lock a part may turn - a flat part "
                            "stand up or tilt - and the parts' bottoms stagger. A grouped family's level (U-GROUP, L1: "
-                           "its copies' bottoms in one plane) is chosen with all its copies: the copy that opens a level "
+                           "its copies' bottoms in one plane or the stagger band, K36) is chosen with all its copies: the copy that opens a level "
                            "is judged by the copies that will join it, so 30 clips do not start on the layer where one "
-                           "clip looked harmless. The term never lifts the build more than 10 mm above the compact "
-                           "height + allowance, nor a P-LOW / U-CRIT part out of its band. The cross-section pass may "
-                           "use the allowance over the compact height only (not over a layout an earlier stage raised), "
-                           "and a move that raises the build top must lower its cost by twice the share of height it "
-                           "adds."}),
+                           "clip looked harmless. The term lifts the build at most about 10 mm above the compact "
+                           "height + allowance, and no P-LOW / U-CRIT part out of its band. The cross-section pass may "
+                           "use the allowance over the compact height only (not again over a layout an earlier stage "
+                           "raised; your own extra height for the pass counts over the top as set), and a move that "
+                           "raises the build top must lower its cost by twice the share of height it adds."}),
+    dict(id="K36", title="Identical copies on one plane vs. a smooth start of the fused area",
+         hp="HP56 p17: identical parts at each level, a similar number; p11: keep the orientation constant (repeatable "
+            "parts); p6 Fig 2: avoid drastic changes of the printed area per layer.",
+         other="USER 2026-10-17: grouped copies side by side, their bottoms in one plane. USER 2026-12-07: 'wouldnt it "
+               "help much more to place identical parts (duplicates) next to each other because they fit together most "
+               "of the time with a little z axis discrepancy to minimize errors across all duplicates and to optimize z "
+               "cross section' - 30 clips starting on one layer made a 73 % jump.",
+         resolution={"hp": "Setting group_stagger (default 10 mm; 0 = one plane as before): a grouped family keeps one "
+                           "orientation (up to a rotation about Z) and one neighbourhood, and a level holds every copy "
+                           "whose bottom lies up to the band (at most the copy's own height, so no copy stacks on one of "
+                           "its own level) above the level's lowest. The copy that opens a level judges it with the "
+                           "copies that will join it on its own layer and opens it only where the family has room on that "
+                           "level (a split level is an L1 unit); the copies that join pick their heights in the band - "
+                           "the one that smooths the fused area most. J counts levels by the band; the audit checks it; "
+                           "a level merge staggers the merged copies in the band again where J gains."}),
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 
@@ -737,7 +757,9 @@ UNDEFINED_TERMS = {
     "scarce volume": "Height needed by a compact pre-pack / usable box height (>= 0.8 scarce, <= 0.4 relaxed).",
     "tall in Z (Balanced)": f"Height in the chosen orientation > {TALL_MM:g} mm (knapsack default, PB: HP56 p14-15 "
                             "gives no number) and larger than its XY size.",
-    "level (similar number of parts per level)": "Copies of one family whose bottoms lie within 1 mm (one plane).",
+    "level (similar number of parts per level)": "Copies of one family whose bottoms lie within 1 mm (one plane) - "
+                                                 "or, with the stagger band (setting group_stagger, default 10 mm, USER "
+                                                 "2026-12-07), up to the band above the level's lowest bottom.",
     "neighbour": "Copies of one family whose XY footprints are closer than their own size.",
     "not detectable": "Gears, O-ring grooves, snap fits, threads without cylinders, cups and text are not recognised "
                       "automatically: mark them with face roles, a load axis or 'holes critical'.",

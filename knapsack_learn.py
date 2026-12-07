@@ -145,7 +145,7 @@ ID_RE = re.compile(r"[\w-]+")    # job ids and mesh hashes are file names inside
 # and the clearances read (dense_wall, thin_wall_mm, big_part_mm: knapsack_rules.analyze / reclassify; the walls)
 RECORD_SETTINGS = ("box", "gap", "quality", "priority", "emphasis", "material", "print_profile", "floor_mode",
                    "run_time", "jump_1mm", "jump_5mm", "peak_x", "dense_wall", "thin_wall_mm", "big_part_mm",
-                   "wall_xy", "wall_z", "wall_top", "loosen")
+                   "wall_xy", "wall_z", "wall_top", "loosen", "group_stagger")
 L1_SEEN_TOL = 0.02               # an L1 term of an orient_edit rated apart from what the user was shown (the job's
 #                                  own template) by more than this: the label does not say what the user saw
 

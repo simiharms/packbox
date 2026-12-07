@@ -16,7 +16,7 @@ let issuesOn = store.get('pdIssues', true);
 let turner = null, rater = null, pRing = store.get('pdRing', false), pSnap = store.get('pdSnap', true);   // rings: off until asked (G)
 const geoCache = new Map();          // uid -> promise of the prepared geometry of mesh.glb (part coordinates)
 const AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
-const GROUPED_HINT = 'Copies side by side in one neighbourhood, bottoms in one plane, same orientation up to a Z rotation, '
+const GROUPED_HINT = 'Copies side by side in one neighbourhood, bottoms in one plane or staggered a few mm (the run setting), same orientation up to a Z rotation, '
   + 'shuffled so they do not line up on the same XY coordinates (U-GROUP, HP56 p17).';
 const SCATTERED_HINT = 'Copies go wherever they fit best and fill the gaps (default).';
 

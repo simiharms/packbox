@@ -40,6 +40,8 @@ def main(argv=None):
                     help="custom goal emphasis 0..100 each (sets --priority custom), e.g. --emphasis 70 30 0")
     ap.add_argument("--cross-section", choices=("on", "off"), help="cross-section optimizer, HP p10 (default on)")
     ap.add_argument("--cs-extra-height", type=float, help="mm the cross-section optimizer may add to the build height (default 0)")
+    ap.add_argument("--group-stagger", type=float, help="mm the bottoms of a grouped family's level may differ - its "
+                    "copies side by side, their starts a ramp (default 10; 0 = one plane)")
     ap.add_argument("--cs-time", type=float, help="time budget of the cross-section optimizer in s (default automatic)")
     ap.add_argument("--grouping", choices=("scattered", "grouped", "mixed"),
                     help="build default for parts without their own grouping rule: scattered (fill gaps) or grouped")
@@ -106,7 +108,7 @@ def main(argv=None):
                floor_weight=a.floor_weight, compact_time=a.compact_time, wall_top=a.wall_top, material=a.material,
                print_profile=a.profile, big_part_mm=a.big_part,
                thin_wall_mm=a.thin_wall, optimizer_time=a.optimizer_time, optimizer_evals=a.optimizer_evals, seed=a.seed,
-               run_time=a.run_time, loosen=a.loosen,
+               run_time=a.run_time, loosen=a.loosen, group_stagger=a.group_stagger,
                wall_xy=a.wall_xy if a.wall_xy is not None else a.wall, wall_z=a.wall_z if a.wall_z is not None else a.wall)
     cfg.update({k: v for k, v in cli.items() if v is not None})
     if a.emphasis:

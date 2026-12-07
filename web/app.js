@@ -289,7 +289,8 @@ document.querySelectorAll('[data-goto-step]').forEach((b) => (b.onclick = () => 
 /* ================================================================== settings: build and run */
 const SETTINGS_IDS = ['bx', 'by', 'bz', 'material', 'profile', 'gap', 'wxy', 'wz', 'wtop', 'dense-gap', 'priority', 'g-look', 'g-accuracy',
   'g-mechanical', 'quality', 'cage-vol', 'cage-bar', 'cage-gap', 'dense-wall', 'big-part', 'thin-wall', 'nest-min',
-  'orient', 'search', 'opt', 'attempts', 'workers', 'compact-time', 'csx', 'j1', 'j5', 'peakx', 'meshstep', 'loosen', 'spread-lo', 'spread-hi'];
+  'orient', 'search', 'opt', 'attempts', 'workers', 'compact-time', 'csx', 'j1', 'j5', 'peakx', 'meshstep', 'loosen', 'spread-lo', 'spread-hi',
+  'gstag'];
 const CHECK_IDS = ['dense', 'cage', 'relax', 'compact', 'cs', 'nest', 'spread'];
 const SEG_IDS = ['floormode', 'runtime'];
 const segVal = (id) => document.querySelector(`#${id} .on`)?.dataset.v;
@@ -386,6 +387,7 @@ function gatherSettings() {
     compact: $('compact').checked, compact_time: Math.max(0, +$('compact-time').value || 0),
     cross_section: $('cs').checked, cs_extra_height: +$('csx').value,
     jump_1mm: (+$('j1').value || 40) / 100, jump_5mm: (+$('j5').value || 25) / 100, peak_x: +$('peakx').value || 1.5,
+    group_stagger: Math.max(0, +$('gstag').value || 0),
   };
 }
 let prevTimer = null;
@@ -1098,7 +1100,8 @@ function renderGroups(s) {
     const lv = x.levels_mm || (x.base_mm != null ? [x.base_mm] : []);
     // levels_needed: the levels the family's grid quota needs (level_quota); each level beyond them is a J1 unit (500)
     const need = x.levels_needed, extra = need != null && lv.length > need;
-    return lv.length ? `<span class="nowrap${extra ? ' bad' : ''}">${lv.length === 1 ? '✓ one plane' : `${lv.length} levels`}${need != null && lv.length > 1 ? ` (${need} needed)` : ''}</span>`
+    const band = +(s.settings?.group_stagger ?? 0) > 1;      // a stagger band (USER 2026-12-07) or one plane
+    return lv.length ? `<span class="nowrap${extra ? ' bad' : ''}">${lv.length === 1 ? (band ? '✓ one level' : '✓ one plane') : `${lv.length} levels`}${need != null && lv.length > 1 ? ` (${need} needed)` : ''}</span>`
       + ` <span class="nowrap">· ${lv.map((z) => fmt(z, 0)).join(' / ')} mm</span>` : '–';
   };
   $('groups').innerHTML = `<table class="tbl"><tr><th>part</th><th>copies</th><th>same orientation</th><th>bottoms</th><th>per level</th><th>shuffled</th></tr>${g.map((x) => `<tr>
@@ -1106,7 +1109,7 @@ function renderGroups(s) {
     <td>${x.orientation_same ? `✓${x.z_spins_deg?.length > 1 ? ` · ${x.z_spins_deg.length} Z spins` : ''}` : '<span class="bad">no</span>'}</td>
     <td>${levels(x)}</td><td>${(x.per_level || []).join(' / ') || '–'}</td>
     <td>${x.aligned == null ? '–' : x.aligned ? `<span class="bad">${x.aligned} lined up</span>` : '✓'}</td></tr>`).join('')}</table>
-    <p class="muted small">Copies side by side, bottoms in one plane, same orientation up to a Z rotation, not lined up on the same XY coordinates (U-GROUP, P-NOARRAY, HP56 p17).
+    <p class="muted small">Copies side by side, bottoms ${+(s.settings?.group_stagger ?? 0) > 1 ? `staggered within ${fmt(+s.settings.group_stagger, 0)} mm` : 'in one plane'}, same orientation up to a Z rotation, not lined up on the same XY coordinates (U-GROUP, P-NOARRAY, HP56 p17).
       A further level only when one is full: each level beyond the needed ones costs a J1 unit of the objective.</p>`;
 }
 /* P-NEST: the copies in the open cavity of a larger part (summary.nesting: host, way out, distance kept on the way) -
@@ -1210,7 +1213,7 @@ async function init() {
     search: d.search, opt: d.optimizer_time, attempts: d.attempts, workers: d.workers, compact: d.compact, 'compact-time': d.compact_time,
     cs: d.cross_section, csx: d.cs_extra_height, j1: Math.round(100 * (d.jump_1mm ?? 0.4)), j5: Math.round(100 * (d.jump_5mm ?? 0.25)),
     peakx: d.peak_x ?? 1.5, relax: d.relax_orientation ?? true, runtime: d.run_time || 'normal', meshstep: 'tessellated', floormode: d.floor_mode,
-    loosen: d.loosen || 'auto' };
+    loosen: d.loosen || 'auto', gstag: d.group_stagger ?? 10 };
   const s = { ...def, ...(store.get('settings3', null) || {}) };
   if (!CFG.priorities[s.priority]) s.priority = 'balanced';
   SETTINGS_IDS.forEach((id) => { if (s[id] !== undefined && s[id] !== null) $(id).value = s[id]; });

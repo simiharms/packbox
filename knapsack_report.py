@@ -1230,7 +1230,7 @@ def page_cover(doc, job, views):
         ("Relaxed orientation", ("on" if relax else "off") + (f": {_short_list(rel, 3)}" if rel else (
             ", searched, no copy fitted in a relaxed orientation" if searched else ", none needed") if relax else "")),
         ("Loosened for the build", _loosen_text(job.s)),
-        ("Grouping (default)", str(job.cfg.get("grouping", "scattered"))),
+        ("Grouping (default)", str(job.cfg.get("grouping", "scattered")) + _stagger_text(job.cfg)),
         ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + _scarcity_text(sc, job.cfg)),
         ("Gaps", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
         ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
@@ -1601,17 +1601,30 @@ def _families(job):
         except Exception:
             grouping = "-"
         same = all(np.allclose(np.asarray(q.R)[2], np.asarray(cps[0].R)[2], atol=1e-3) for q in cps)
-        # base levels: bottoms sorted and split where two neighbours differ by more than 1 mm (UNDEFINED_TERMS 'level')
+        # base levels (UNDEFINED_TERMS 'level'): one plane - bottoms split where two neighbours differ by more than 1 mm;
+        # with a stagger band (setting group_stagger; a job without it: one plane) a level holds the bottoms up to the
+        # band - at most the copy height - above its lowest
         base = np.array([float(q.lo[2]) for q in cps])
+        g = job.cfg.get("group_stagger")
+        g = float(g) if isinstance(g, (int, float)) and not isinstance(g, bool) else 0.0
+        band = max(1.0, min(g, min(float(q.hi[2] - q.lo[2]) for q in cps)))
         o = np.argsort(base)
         lab = np.zeros(len(base), int)
-        lab[o] = np.r_[0, np.cumsum(np.diff(base[o]) > 1.0)]
+        if band <= 1.0 + 1e-9:
+            lab[o] = np.r_[0, np.cumsum(np.diff(base[o]) > 1.0)]
+        else:
+            k, b0 = -1, None
+            for j in o:
+                if b0 is None or base[j] > b0 + band + 1e-6:
+                    k, b0 = k + 1, float(base[j])
+                lab[j] = k
         mid = np.array([(np.asarray(q.lo, float) + np.asarray(q.hi, float)) / 2.0 for q in cps])
         iu = np.triu_indices(len(cps), 1)
         dm = np.abs(mid[:, None, :2] - mid[None, :, :2])[iu]
         out.append(dict(template=t.name, grouping=grouping, members=len(cps), orientation_same=same,
                         base_mm=round(float(base.min()), 1),
-                        levels_mm=[round(float(np.median(base[lab == k])), 1) for k in range(int(lab.max()) + 1)],
+                        levels_mm=[round(float(base[lab == k].min() if band > 1.0 + 1e-9 else np.median(base[lab == k])), 1)
+                                   for k in range(int(lab.max()) + 1)],
                         per_level=np.bincount(lab).tolist(), aligned=int((dm < 3.0).sum())))
     return out, "report"
 
@@ -1647,7 +1660,11 @@ def page_groups(doc, job):
         return
     doc.need(52)
     doc.cur.h2("Families of identical parts", "U-GROUP, P-NOARRAY" + ("" if src == "engine" else "  ·  measured by the report"))
-    doc.cur.intro("Grouped copies lie side by side with their bottoms in one plane (within 1 mm) and share the orientation "
+    g = job.cfg.get("group_stagger")
+    g = float(g) if isinstance(g, (int, float)) and not isinstance(g, bool) else 0.0
+    plane = (f"with their bottoms staggered within {g:g} mm (one level: up to {g:g} mm above its lowest bottom; USER "
+             "2026-12-07)" if g > 1.0 else "with their bottoms in one plane (within 1 mm)")
+    doc.cur.intro(f"Grouped copies lie side by side {plane} and share the orientation "
                   "up to a rotation about Z; a further level only when the copies fit on no lower level (the rule audit's "
                   "U-GROUP row), with a similar number of copies per level, and no two copies on a common x or y line "
                   "(aligned: pairs x axes with centres within 3 mm; HP56 p17, USER 2026-10-17). Scattered copies fill gaps "
@@ -2049,7 +2066,8 @@ def _relevant_conflicts(job):
         "K17": small_plate + [n for n in thin if n not in small_plate], "K18": cyl, "K19": grouped,
         "K20": [n for n in info("long_thin") if n in cyl or (next((t for t in used if t.name == n), None).rules or {}).get("load_axis")],
         "K21": every, "K23": look if material == "PA12W" else [], "K24": every, "K25": every, "K27": every,
-        "K30": info("dense"), "K31": every if material == "TPU" else [],
+        "K30": info("dense"), "K31": every if material == "TPU" else [], "K35": every,
+        "K36": grouped if float(job.cfg.get("group_stagger") or 0) > 1.0 else [],
     }
     return {k: v for k, v in rel.items() if v and k in rb.CONFLICT_BY_ID}
 
@@ -2265,8 +2283,9 @@ def page_optimizer(doc, job):
     elif obj and _num(obj.get("J")) is not None:
         p.text(MX, p.y + 4.0, f"J = {_f(obj.get('J'), 2)}", 9, "bold")
         p.y += 8.0
-    # ---- optimizer convergence
-    doc.need(60)
+    # ---- optimizer convergence (+ the finish line: up to three lines of 6.8 pt)
+    fin = _finish_text(opt) if opt else ""
+    doc.need(70 + (12.0 if fin else 0.0))
     p = doc.cur
     p.h2("Optimizer convergence", None if opt else "the global optimizer did not run or was not reported")
     if opt:
@@ -2279,7 +2298,6 @@ def page_optimizer(doc, job):
             p.text(x, p.y + 7.4, v, 8.2, doc.ty.semibold, INK)
             x += CW / len(info)
         p.y += 11.0
-        fin = _finish_text(opt)
         if fin:
             p.y = p.para(MX, p.y + 3.0, CW, fin, 6.8, color=MUTED) + 1.0
         tr = [r for r in (opt.get("trace") or []) if isinstance(r, (list, tuple)) and len(r) >= 2
@@ -2898,22 +2916,34 @@ def _finish_text(opt):
     judges them on twice the voxel pitch) - which ones, their J, and those the budget cut (knapsack 6.2: the owner's
     build of 2026-12-07 16:46 kept the greedy layout after 380 s and the report could not say why)"""
     f = opt.get("finish") if isinstance(opt.get("finish"), dict) else {}
-    rows = [r for r in (f.get("rows") or []) if isinstance(r, (list, tuple)) and len(r) >= 5]
+    rows0 = f.get("rows")
+    rows = [r for r in (rows0 if isinstance(rows0, (list, tuple)) else []) if isinstance(r, (list, tuple)) and len(r) >= 5]
     if not rows:
         return ""
     dec = [r for r in rows if r[4] == "decoded" and _num(r[2]) is not None]
     parts = [f"#{r[0]} {_f(r[1], 1)} -> {_f(r[2], 1)} ({_f(r[3], 0)} s)" for r in dec[:4]]
     stop = [f"#{r[0]}" for r in rows if r[4] == "stopped"]
     skip = [f"#{r[0]}" for r in rows if r[4] == "skipped"]
+    fail = [f"#{r[0]}" for r in rows if r[4] == "failed"]
     txt = (f"Finish: {len(dec)} of {len(rows)} best layouts of the search decoded at full resolution (coarse J -> J): "
            + ("; ".join(parts) if parts else "none"))
     if stop:
         txt += f"; cut by the budget: {', '.join(stop)}"
     if skip:
         txt += f"; not started (budget): {', '.join(skip)}"
+    if fail:
+        txt += f"; lost with a failed worker: {', '.join(fail)}"
     if _num(f.get("reserve_s")) is not None:
         txt += f". Time kept for the finish: {_f(f.get('reserve_s'), 0)} s"
     return txt + "."
+
+
+def _stagger_text(cfg):
+    """the grouped families' levels: one plane, or bottoms staggered within a band (setting group_stagger, USER
+    2026-12-07; a job packed before it: one plane)"""
+    g = cfg.get("group_stagger")
+    g = float(g) if isinstance(g, (int, float)) and not isinstance(g, bool) else 0.0
+    return f"; grouped copies: bottoms staggered up to {g:g} mm" if g > 1.0 else "; grouped copies: one plane"
 
 
 def _budgets_text(cfg):

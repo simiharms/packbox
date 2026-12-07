@@ -60,6 +60,43 @@ fixed orientations and quality 1 where the report shows them. Runs on this conta
   build top must lower the pass's cost by CS_RAISE_GAIN (2) x the share of height it adds: the jump cost alone never
   charges a thin tail on top (its windows reach into empty powder and count as the finish), so the owner's 16:46
   build grew 27 mm for three part tips of 5 cm2.
+* **Grouped copies staggered** (USER 2026-12-07, K36; setting `group_stagger`, default 10 mm, 0 = one plane as
+  before). A family keeps one orientation (up to Z spins) and one neighbourhood; a level holds every copy whose bottom
+  lies up to the band above the level's lowest (`family_levels(zb, band)`, no chain), the band at most the copies' own
+  height (`family_band`: a level of 4 mm plates could otherwise hold two layers of them). While placing, a copy joins
+  its level anywhere in the band (`Packer._level_of`, as `family_levels` assigns) and the thermal term picks the
+  height; the copy that opens a level is judged with the copies that will join it on its own layer (a ramp over the
+  band looked less crowded and put levels where the family had no room: 7 split levels instead of 4) and opens it only
+  where `_level_room` - a greedy fill of the band's layers in its orientation - holds the family's share (LEVEL_ROOM:
+  the first layout of the 150-part stand-in went from 4 extra levels to 0). J counts levels by the band, the level
+  snap shifts a split level as a whole by whole voxel layers into the target's band, a level merge staggers the merged
+  copies in the band again where J gains (`restagger`), the audit checks the band (a job packed before it, without
+  the key: one plane). Measured: see README (first layout 1 mm 32 -> 20 %, 5 mm 57 -> 50 %, J 554 -> 59; finished,
+  seeds 0 / 1, 85 / 16 % and 85 / 33 %, J 70 / 546). The runs vary with the time-budgeted optimizer: the code before the
+  second review's fixes gave 15 / 16 % and 27 / 33 % on the same seeds, J 47 / 546; seed 0 now keeps a layout with no
+  split family but five families within 15 mm (a 2.4x peak), which J prefers over a split (L1 over L4). A first trial
+  that only widened the plane tolerance to 6 mm (it chains: bottoms drift further) gave 10 % / 25 % on one run. Open:
+  a decode with the strategy gene's thermal multiplier 0 ignores the profile; whether the optimizer's winners come
+  from such decodes is not logged yet.
+  A grouped copy may take a Z spin of its family orientation whose own penalty is above the lock (spin-dependent
+  terms: long parts along Y) - the engine counts it by its candidate and J charges the excess; the audit's ORI-lock
+  called that a broken lock (FAIL), now a WARN naming the excess (the room check made such turns more frequent: a
+  copy turns to stay on its level).
+* **Reviews.** Two review workflows (four lanes, then the fixes; every finding checked by two skeptics), 26 + 7
+  findings, all fixed but one (below): the quality-0 gate on the volume's scarcity (not the height's: the 15:44 stand-in now tilts a
+  frame 30 deg, 6 mm higher (inside the 10 mm bound), 5 mm change 52 -> 31 %, peak 1.12 -> 0.78x, J 29.9 -> 29.7), the guards as strong as the term's swing
+  and the growth guard measured from the cap, the cross-section limit never above the old one and the owner's extra
+  height kept, compaction's stall only in time mode (reproducible runs), failed workers in the finish record, the
+  report's layout and malformed summaries, the room check's reach, the level snap and merge keeping the stagger,
+  K35 / K36 in the conflicts applied, the rating cache not re-rating for the stagger, old summaries read as one
+  plane, the wording of the families table, the app and the popup; the guards with one swing per copy (across its
+  orientations) and the growth guard per raise with a capped step; a relaxed copy no longer narrows its family's
+  band; restagger keeps a merged plate in its P-LOW limit; a finish worker lost in the grace window is 'failed'.
+  Not taken: the reviewers' cap of a level's share at what the greedy fill puts on an empty layer (where it stays
+  below the bounding-box quota, the room check fails every layer it checks and the opening copy goes up to 8 layers
+  higher) - measured, the cap and a skip of the check both split families on the stand-in (J 59 -> 550 / 1058), the
+  full share does not; a search over all layers found no room because the decoder's free space lists only the
+  lowest anchors of each column and a few above. Known limit.
 * **Budgets set by hand; compaction; the optimizer's finish.** The owner's 16:46 run spent 380 s optimizing and 300 s
   compacting for nothing (J 3094.5 -> 3094.5 -> 3094.0). Two investigations (read-only agents): the automatic budgets
   of that job are about 60 s and 6-23 s, so the app had kept hand-set times of 300 s (the browser stores them); 380.0 s
@@ -75,7 +112,7 @@ fixed orientations and quality 1 where the report shows them. Runs on this conta
 * **Answers to the owner's questions, measured.** Does the orientation relaxation help to compress? On these builds
   no: in no run did a copy loosen or relax (the owner's report: "none needed", "no copy"); the box had room (s 0.32),
   so the height came from the allowance and the families' levels, not from fitting. Identical copies side by side
-  with a small z offset: next (the families' synchronized starts were the largest jumps).
+  with a small z offset: yes for the cross-section (above) - the families' synchronized starts were the largest jumps.
 
 ## What 6.2 changed (2026-12-03)
 

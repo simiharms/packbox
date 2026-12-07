@@ -184,6 +184,7 @@
           <label title="largest relative change of the fused area within 5 mm">jump / 5 mm (%) <input id="j5" type="number" min="5" max="100" step="5"></label>
           <label title="a layer above this multiple of the reference area is a peak">peak (× ref. area) <input id="peakx" type="number" min="1.05" max="5" step="0.05"></label>
         </div>
+        <label class="check" title="identical copies of a grouped part lie side by side in one orientation; their bottoms may differ by up to this, so their start ramps up instead of making one step of the fused area (your decision of 2026-12-07). 0 = one plane (bottoms within 1 mm, as before)">grouped copies: bottoms staggered up to <input id="gstag" type="number" min="0" max="30" step="1" class="tiny"> mm <span class="muted">(0 = one plane)</span></label>
       </section>
       <section class="card">
         <div class="row between"><h3>Compaction</h3><label class="switch"><input id="compact" type="checkbox" aria-label="compaction"><span></span></label></div>

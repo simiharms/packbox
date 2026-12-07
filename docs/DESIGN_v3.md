@@ -94,8 +94,10 @@ A grouped family:
   the printhead load — conflict K19); long warpage-prone parts keep their long axis along Y; another orientation only
   if none of these fits — log it;
 * copies in one neighbourhood (attraction to the family centroid);
-* nearly the same base level: copies prefer the family's base height ± `zstagger_mm`;
-* **Z-stagger**: (shop-handbook reference removed in v4; v4 has no Z-stagger);
+* one base level: a plane (bottoms within 1 mm), or - knapsack 6.2, USER 2026-12-07, setting `group_stagger`
+  (default 10 mm; 0 = one plane) - a band: a level holds every copy whose bottom lies up to the band (at most the
+  copy's own height) above the level's lowest, the copies' starts staggered so the fused area ramps; the summary's
+  `levels_mm` are then the levels' lowest bottoms (`zstagger_mm` of v3 is ignored);
 * XY positions not aligned on the same X or Y lines (HP56 p17): small cost when a copy's centre x or y is within
   3 mm of another copy's; copies stacked above each other are offset in XY (HP56 p17).
 Scattered copies have none of these terms and fill gaps.

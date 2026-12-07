@@ -64,6 +64,9 @@ class Settings:
     emphasis: dict = None             # custom goal mix {look, accuracy, mechanical} in % of one mix (priority = custom;
                                       # any non-negative numbers are normalised to shares, as the app's dependent bars)
     grouping: str = "scattered"       # default of parts without their own setting (v4: grouping is set per part)
+    group_stagger: float = 10.0       # mm: the bottoms of a grouped family's level may differ by up to this (USER
+                                      # 2026-12-07: side by side in one orientation, starts a few mm apart - a ramp
+                                      # instead of a step of the fused area); 0 = one plane (USER 2026-10-17)
     orient_level: str = "normal"      # fast | normal | thorough
     attempts: int = 4                 # chains of the global optimizer (v2: Monte Carlo restarts), parallel on all cores
     pitch: float | None = None        # voxel size, default box/150
@@ -131,6 +134,8 @@ class Settings:
             s.wall_top = max(float(s.wall_z), 0.0)
         s.cross_section = bool(s.cross_section)
         s.cs_extra_height = max(0.0, float(s.cs_extra_height or 0))
+        g = float(s.group_stagger or 0)
+        s.group_stagger = min(max(0.0, g), STAGGER_MAX) if math.isfinite(g) else 0.0
         fm = str(s.floor_mode).lower()
         fm = {"on": "always", "true": "always", "false": "off", "none": "off"}.get(fm, fm)
         if d.get("floor_first") is False and "floor_mode" not in d:  # v2 job files: floor first switched off
@@ -268,6 +273,7 @@ def clone_template(t, share=True):
 # 47-part job of 2026-12-03 spent 440 s rating orientations: a second run of it skips them.
 RATE_CACHE_N = 256                                  # entries (each a few dozen 3x3 matrices and term dicts)
 RATE_SKIP = ("seed", "workers", "run_time", "optimizer_time", "optimizer_evals", "learn_log", "learn_dir", "attempts",
+             "group_stagger",
              "optimize", "compact", "compact_time", "cross_section", "cs_time", "cs_extra_height", "spread_density",
              "loosen", "floor_mode", "floor_first", "floor_weight", "search", "nest_cavities", "nest_min_cavity_mm")
 _RATE_CACHE: "dict" = {}
@@ -1083,6 +1089,7 @@ L1_UNIT = dict(level=500.0, orient=200.0, relaxed=200.0)     # J1 units (see abo
 # level, centres on common x / y lines, stacked copies without XY offset
 GROUP_W = dict(spread=1.0, over=100.0, balance=0.5, align=0.25, stack=0.5)
 LEVEL_TOL = 1.0                     # mm: grouped copies whose bottoms differ by less share one level (plane)
+STAGGER_MAX = 50.0                  # mm: the largest stagger band (Settings.group_stagger) taken
 GROUP_SPLIT = False                 # True: split grouped families into levels of a similar number of copies so that
                                     # no level makes a fused-area peak (HP56 p17 Fig 13: 10 plates, 2 per level).
                                     # Off: grouping is an explicit part requirement (L1) and outranks the thermal
@@ -1425,13 +1432,43 @@ def stagger_cost(placed, ctx):
 
 
 def family_levels(zb, tol=LEVEL_TOL):
-    """base levels of a grouped family: the copies' bottoms, sorted and split where they differ by more than tol.
-    Returns the level index of every copy and the level heights (mm)."""
+    """base levels of a grouped family. tol up to LEVEL_TOL (one plane, USER 2026-10-17): the copies' bottoms sorted
+    and split where they differ by more than tol; level heights the medians. A wider tol is a stagger band
+    (stagger_band, USER 2026-12-07): a level starts at its lowest bottom and holds every bottom up to tol above it, the
+    next level starts at the next bottom; level heights the lowest bottoms. Returns the level index of every copy and
+    the level heights (mm)."""
     zb = np.asarray(zb, float)
     o = np.argsort(zb)
     lab = np.zeros(len(zb), int)
-    lab[o] = np.r_[0, np.cumsum(np.diff(zb[o]) > tol)] if len(zb) else []
-    return lab, [float(np.median(zb[lab == k])) for k in range(int(lab.max()) + 1 if len(zb) else 0)]
+    if tol <= LEVEL_TOL + 1e-9:
+        lab[o] = np.r_[0, np.cumsum(np.diff(zb[o]) > tol)] if len(zb) else []
+        return lab, [float(np.median(zb[lab == k])) for k in range(int(lab.max()) + 1 if len(zb) else 0)]
+    k, base = -1, None
+    for j in o:
+        if base is None or zb[j] > base + tol + 1e-6:
+            k, base = k + 1, float(zb[j])
+        lab[j] = k
+    return lab, [float(zb[lab == m].min()) for m in range(k + 1)]
+
+
+def stagger_band(s, h=None):
+    """mm: what a grouped family's level spans (Settings.group_stagger; at least LEVEL_TOL, one plane) - at most the
+    copies' own height h, so a copy can never sit above another copy of its own level (a level of 4 mm plates with a
+    10 mm band would have held two layers of them: review of 2026-12-07)"""
+    b = max(LEVEL_TOL, float(getattr(s, "group_stagger", 0.0) or 0.0))
+    return max(LEVEL_TOL, min(b, float(h))) if h is not None else b
+
+
+def family_band(s, ps):
+    """stagger_band of a family (placements ps): bounded by the lowest height of the copies in the family's up axis
+    (family_ref; its Z spins share it) - a relaxed copy in another orientation does not shrink it; the audit reads
+    the same"""
+    if not len(ps):
+        return stagger_band(s)
+    z0 = np.asarray(family_ref(ps).R, float)[2]
+    hs = [float(p.hi[2] - p.lo[2]) for p in ps if np.abs(np.asarray(p.R, float)[2] - z0).max() <= 1e-3]
+    return stagger_band(s, min(hs) if hs else min(float(p.hi[2] - p.lo[2]) for p in ps))
+
 
 
 def grid_pitch(s):
@@ -1562,7 +1599,7 @@ def group_terms(placed, ctx):
         r = float(np.linalg.norm(mid[:, :2] - mid[:, :2].mean(0), axis=1).mean())
         r0 = 0.5 * math.sqrt(n * float((fp[:, 0] * fp[:, 1]).mean()))
         spread = max(0.0, r / max(r0, 1.0) - 1.0)
-        lab, lv = family_levels(lo[:, 2])
+        lab, lv = family_levels(lo[:, 2], family_band(ctx.settings, ps))
         ref = family_ref(ps)
         quota, need = level_quota(ref.template, ref.orient_index, ctx, n)
         cnt = np.bincount(lab)
@@ -1752,6 +1789,7 @@ ROOM_LAYERS = 8
 HOMOG_PLACE_W = 0.1                 # P-HOMOG while placing: crowding of the XY cell
 TH_PLACE_W = 0.3                    # P-JUMPS while placing: weight of the peak / onset increase (thermal())
 LEVEL_TH = True                     # ... a grouped copy that opens a level judged with the copies that will join it
+LEVEL_ROOM = True                   # U-GROUP: a copy opens no level whose layer cannot hold the family's share (_room_score)
 TH_GROW_MM = 10.0                   # ... buys at most this much height above the relaxed cap H_cap (Packer.run)
 TH_CAP = 2.5                        # ... saturated below TH_CAP (after every coefficient): the thermal pull (L4) can
                                     # never outweigh a grouped copy's level step (3 x PLACE_GROUP_W level, U-GROUP L1)
@@ -2455,11 +2493,34 @@ class Packer:
         lo = np.array([p.lo for p in same]); hi = np.array([p.hi for p in same])
         mid = (lo + hi) / 2.0
         size = np.min(hi[:, :2] - lo[:, :2], axis=1)
-        lab, lv = family_levels(lo[:, 2])
+        band = family_band(self.s, same)
+        lab, lv = family_levels(lo[:, 2], band)
         ref = family_ref(same)
         return dict(c=mid.mean(0)[:2] / self.pitch, base=float(np.median(lo[:, 2])), levels=lv,
                     counts=np.bincount(lab, minlength=len(lv)), quota=level_quota(t, ref.orient_index, self.ctx, t.qty)[0],
-                    lo=lo, hi=hi, mid=mid, size=size, ref=ref.orient_index)
+                    lo=lo, hi=hi, mid=mid, size=size, ref=ref.orient_index, band=band,
+                    lv_lo=np.array([lo[lab == k, 2].min() for k in range(len(lv))]),
+                    lv_hi=np.array([lo[lab == k, 2].max() for k in range(len(lv))]))
+
+    def _level_of(self, fam, zb):
+        """(level index, on a level) of bottoms zb (mm) for a grouped family's next copy: one plane - within
+        max(LEVEL_TOL, half a voxel) of a level's height; a stagger band - the level's bottoms with this one still span
+        at most the band (0.1 mm margin: J counts the copies' exact bottoms), the level family_levels gives it"""
+        zb = np.asarray(zb, float)
+        if fam["band"] <= LEVEL_TOL + 1e-9:
+            D = np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :])
+            return np.argmin(D, axis=1), np.min(D, axis=1) < max(LEVEL_TOL, 0.5 * self.pitch)
+        # as family_levels assigns (J, the audit): the level whose lowest bottom is at or below zb, when zb is within the
+        # band above it; else the next level, when zb becomes its lowest bottom and its copies stay within the band
+        lo_l, hi_l, b = np.asarray(fam["lv_lo"]), np.asarray(fam["lv_hi"]), float(fam["band"])
+        L = len(lo_l)
+        k = np.searchsorted(lo_l, zb, side="right") - 1
+        kc = np.clip(k, 0, L - 1)
+        on_k = (k >= 0) & (zb <= lo_l[kc] + b - 0.1)
+        k1 = np.clip(k + 1, 0, L - 1)
+        on_k1 = (~on_k & (k + 1 < L) & ((k < 0) | (zb > lo_l[kc] + b + 1e-6)) & (hi_l[k1] - zb <= b - 0.1))
+        far = np.argmin(np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :]), axis=1)
+        return np.where(on_k, kc, np.where(on_k1, k1, far)), on_k | on_k1
 
     # ---- main loop
     def run(self, templates, order, seed=0, max_verify=300, topk=12, forced=None, state=None, snapshots=None,
@@ -2574,10 +2635,12 @@ class Packer:
                       for p in same if p.lo is not None] if pc_.get("dense") and q_t > 0 else []
             vol_t = pc_["vol"]
             # P-JUMPS while placing (thermal): the build's fused area per layer is a build property (L4) that J counts
-            # whatever the parts' quality - so every copy steers by it, a quality-0 part too while the height is not
+            # whatever the parts' quality - so every copy steers by it, a quality-0 part too while the volume is not
             # scarce (the owner's build of 2026-12-07 at quality 0: no copy looked at the profile, 30 clips started on
-            # one layer); a scarce build (sch 1) keeps quality-0 parts dense (quality: part quality vs quantity)
-            th_w = max(q_t, 1.0 - ctx.sch) * prio["layer"] * TH_PLACE_W * tmul if T_vox > 0 else 0.0
+            # one layer); a scarce volume (sc 1) keeps quality-0 parts dense (quality: part quality vs quantity). The
+            # volume's scarcity, not the height's (sch): a sparse build counts its height as scarce, and there the term
+            # still turns and staggers parts - the height it may buy is bounded below (TH_GROW_MM; the allowance is 0)
+            th_w = max(q_t, 1.0 - ctx.sc) * prio["layer"] * TH_PLACE_W * tmul if T_vox > 0 else 0.0
             th_cache = {}
             z_low = None                                  # voxel layer of the bottom above which a P-LOW part is out
             if th_w and (pc_["low"] or pc_["floor"]):
@@ -2589,9 +2652,10 @@ class Packer:
             def level_thermal(i, feas):
                 """the thermal increase of the copy at each position (thermal() of orientation i at the position's
                 bottom layer). A grouped copy that opens a level - the family's first copy, or one off the family's
-                levels - brings the copies that will join it there (U-GROUP: their bottoms in one plane, LEVEL_TOL):
-                its level is judged by min(quota, copies left) x its profile (LEVEL_TH), so a family does not put 30
-                bottoms on the layer where one copy's own step looked harmless; joining a level adds its own profile"""
+                levels - brings the copies that will join it there (U-GROUP: their bottoms in one plane, or within the
+                stagger band): its level is judged by min(quota, copies left) x its profile (LEVEL_TH), so a family
+                does not put 30 bottoms on the layer where one copy's own step looked harmless; joining a level adds its
+                own profile - in a band at the height that smooths the build most"""
                 zi = np.clip(feas[:, 2], 0, int(N[2]) - 1)
                 if i not in th_cache:
                     prof = self.layer_area(t, i)
@@ -2599,6 +2663,9 @@ class Packer:
                     if LEVEL_TH and pc_["grouped"] and t.qty > copies[ti]:
                         quota = fam["quota"] if fam is not None else level_quota(t, i, ctx, t.qty)[0]
                         m = min(int(quota), t.qty - copies[ti] + 1)
+                    # judged as one plane also with a stagger band (a ramp over the band looked less crowded and put
+                    # levels where the family had no room: a stand-in split 7 levels instead of 4, 0 with this and
+                    # the room check of _room_score)
                     th_cache[i] = (thermal(prof), thermal(m * prof) if m > 1 else None)
                 g1, gm = th_cache[i]
                 out = g1[np.minimum(zi, len(g1) - 1)]
@@ -2607,8 +2674,7 @@ class Packer:
                         return gm[np.minimum(zi, len(gm) - 1)]
                     elo = orient_ext(t, i)[0]
                     zb = feas[:, 2] * self.pitch + (elo - self.kernel(t, i)[1])[2]
-                    dl = np.min(np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :]), axis=1)
-                    out = np.where(dl < max(LEVEL_TOL, 0.5 * self.pitch), out, gm[np.minimum(zi, len(gm) - 1)])
+                    out = np.where(self._level_of(fam, zb)[1], out, gm[np.minimum(zi, len(gm) - 1)])
                 return out
             pm, anc = PLACE_POLICIES[policy[n]] if policy is not None else (1.0, None)
             if anc is not None:                              # anchor corner of the free floor (voxels)
@@ -2784,14 +2850,24 @@ class Packer:
                 if th_w:                                     # P-JUMPS / P-HOMOG in Z: no jumps, no peaks, start small
                     th = th_w * level_thermal(i, feas)
                     sc = sc + TH_CAP * th / (TH_CAP + np.abs(th))           # |thermal| < TH_CAP
-                    # ... never at the cost of the rules above it: above the build top and the relaxed cap (H_cap) a
-                    # layer costs TH_CAP per TH_GROW_MM, so the thermal buys at most that much height above the cap;
-                    # a P-LOW / U-CRIT part (L2) gets a wall above its band (the audit's lowest quarter / half by the
-                    # bottom; thin & long: LONG_BAND; critical: the floor) - inside it the thermal turns and staggers
-                    over = feas[:, 2] + K.shape[2] - max(top_cur, H_cap)
-                    sc = sc + TH_CAP * self.pitch / TH_GROW_MM * np.maximum(over, 0)
+                    # ... never at the cost of the rules above it: a position that raises the build top above the
+                    # relaxed cap (H_cap) costs twice the term's largest swing for this orientation (swing) per TH_GROW_MM
+                    # above the cap, so it buys at most that much height; a P-LOW / U-CRIT part (L2) gets a wall of twice the swing above its
+                    # band (the audit's lowest quarter / half by the bottom; thin & long: LONG_BAND; critical: the floor)
+                    # - inside it the term turns and staggers. Bounded by the swing, so a weak term changes little
+                    # one swing for the copy, over every orientation it is compared across (a weak orientation's
+                    # own swing would let a strong one's term pull it past the wall: review of 2026-12-07)
+                    gx = th_w * max(float(np.abs(x).max()) for v in th_cache.values() for x in v if x is not None)
+                    swing = TH_CAP * gx / (TH_CAP + gx)
+                    # a position that raises the top pays per layer it adds above max(top, cap), plus - once the build is
+                    # above the cap - a step for the excess, capped at TH_GROW_MM (copy after copy the build does not
+                    # creep up, and the step never outweighs a level step: twice the swing at most)
+                    top_new = feas[:, 2] + K.shape[2]
+                    step = min(max(top_cur - H_cap, 0.0), TH_GROW_MM / self.pitch) if math.isfinite(H_cap) else 0.0
+                    over = np.where(top_new > top_cur, np.maximum(top_new - max(top_cur, H_cap), 0) + step, 0)
+                    sc = sc + 2.0 * swing * self.pitch / TH_GROW_MM * over
                     if z_low is not None:
-                        sc = sc + 2.0 * TH_CAP * np.clip((feas[:, 2] - z_low) / k_on, 0.0, 1.0)
+                        sc = sc + 2.0 * swing * np.clip((feas[:, 2] - z_low) / k_on, 0.0, 1.0)
                 if fam is not None:                          # grouped family: neighbourhood, one level, no array
                     sc = sc + self._group_score(t, i, fam, feas, cx, cy)
                 if ahead and room_w and pc_["grouped"] and t.qty > copies[ti]:  # leave the level room for the next
@@ -3099,7 +3175,10 @@ class Packer:
         can hold two side by side. So the copy that opens a level does not take its middle. Only the layers of the
         best positions are checked (the layer of the current best, until the best lies on a checked layer, at most
         ROOM_LAYERS); a layer where no position leaves room gets no penalty, so neither the height choice nor fitting
-        changes."""
+        changes. A copy that opens a level also pays w where the level cannot hold the copies that will join it
+        (_level_room: a greedy fill of the layer - over the stagger band's layers - in its orientation, LEVEL_ROOM): a
+        stand-in of the owner's build of 2026-12-07 opened a 30-clip level at a crowded height and split it (25 + 5),
+        an L1 unit; the level goes where the family has room."""
         out = np.zeros(len(feas))
         if not len(feas):
             return out
@@ -3110,10 +3189,8 @@ class Packer:
             elo = orient_ext(t, i)[0]
             o = self.kernel(t, i)[1]
             zb = feas[:, 2] * self.pitch + (elo - o)[2]
-            tol = max(LEVEL_TOL, 0.5 * self.pitch)
-            Dz = np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :])
-            j, dl = np.argmin(Dz, axis=1), np.min(Dz, axis=1)
-            after = np.where(dl < tol, fam["counts"][j] + 1, 1)    # copies on the level with this one
+            j, on = self._level_of(fam, zb)
+            after = np.where(on, fam["counts"][j] + 1, 1)          # copies on the level with this one
         else:
             after = np.ones(len(feas), int)
         need = np.minimum(quota, after + remaining) > after
@@ -3125,6 +3202,23 @@ class Packer:
             h = self.kernel(t, j)[3]
             if h not in seen:
                 seen.add(h); js.append(j)
+        share = np.minimum(quota, after + remaining)                 # the copies of the level when it is full
+        fit_cache = {}
+
+        def level_fits(z, n):
+            """the family's share n fits on layer z and the band's layers above it (the full share: a share capped at
+            what the greedy fill puts on an empty layer opened levels where the family split - 4 extra levels on a
+            stand-in instead of 0; where even an empty layer's fill stays below the share, the checked layers all fail
+            and the copy opens its level a few layers higher, a less crowded one - review of 2026-12-07)"""
+            if z not in fit_cache:
+                M = np.zeros((int(self.N[0]), int(self.N[1])), bool)
+                for dz in range(nb + 1):
+                    M |= layer_map(i, z + dz)
+                fit_cache[z] = self._level_room(t, i, r, M, n)
+            return fit_cache[z] >= n
+        e0, e1 = orient_ext(t, i)
+        band = fam["band"] if fam is not None else stagger_band(self.s, float(e1[2] - e0[2]))
+        nb = int(math.floor((band - 0.1) / self.pitch + 1e-9)) if band > LEVEL_TOL + 1e-9 else 0
         checked = set()
         for _ in range(ROOM_LAYERS):
             b = int(np.argmin(sc + out))
@@ -3132,12 +3226,38 @@ class Packer:
             if z in checked or not need[b]:
                 break
             checked.add(z)
+            on_z = (feas[:, 2] == z) & need
+            if LEVEL_ROOM and after[b] == 1 and share[b] >= 2:
+                # an opening copy: a level the family's share does not fit on splits (an L1 unit) - no copy opens it
+                if not level_fits(z, int(share[b])):
+                    out[np.flatnonzero(on_z & (after == 1))] = w
+                    continue
             R = self._room_layer(t, i, js, r, layer_map(i, z), lambda j: layer_map(j, z))
             if not R.any():
                 continue                                     # the layer holds no two copies: no penalty there
-            sel = np.flatnonzero((feas[:, 2] == z) & need)
+            sel = np.flatnonzero(on_z)
             out[sel[~R[feas[sel, 0], feas[sel, 1]]]] = w
+        # (no checked layer holds the share: the checked layers keep their penalty and the copy opens the level on the
+        # next one - the decoder's free space lists the lowest anchors of each column and a few above, so the room of a
+        # layer further up is not known here; a search over the other layers found none and put a family back on a
+        # crowded floor, a reset of the penalty split a stand-in's family again: review of 2026-12-07)
         return out
+
+    def _level_room(self, t, i, r, M, need):
+        """how many copies of t in orientation i fit side by side on the anchor grid M (feasible anchors on a layer),
+        up to need: a greedy fill from the corner, each copy blocking the anchors its pair mask covers (as the level
+        merge) - a lower bound of the level's room (the other Z spins and the positions between are not tried)"""
+        M = M.copy()
+        D, u0 = self._pair_mask(t, i, i, r)
+        n = 0
+        while n < need:
+            a = np.argwhere(M)
+            if not len(a):
+                break
+            n += 1
+            _apply_conflict(M, a[0], D, u0)
+            M[a[0][0], a[0][1]] = False
+        return n
 
     def _group_score(self, t, i, fam, feas, cx, cy):
         """placement cost of a grouped copy (U-GROUP, P-NOARRAY; HP56 p17): attraction to the family centre, its
@@ -3154,11 +3274,9 @@ class Packer:
         mx, my = (lo[:, 0] + hi[:, 0]) / 2, (lo[:, 1] + hi[:, 1]) / 2
         sc = W["near"] * np.hypot(cx - fam["c"][0], cy - fam["c"][1]) / float(np.hypot(self.N[0], self.N[1]))
         zb = lo[:, 2]
-        tol = max(LEVEL_TOL, 0.5 * p)
-        D = np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :])
-        j, dl = np.argmin(D, axis=1), np.min(D, axis=1)
+        j, on = self._level_of(fam, zb)
         full = fam["counts"] >= fam["quota"]
-        lv_cost = np.where(dl < tol, np.where(full[j], 3.0, 0.0), 0.5 if full.all() else 3.0)
+        lv_cost = np.where(on, np.where(full[j], 3.0, 0.0), 0.5 if full.all() else 3.0)
         sc = sc + W["level"] * lv_cost
         own = min(size[0], size[1])
         st_off = max(5.0, 0.1 * min(own, float(fam["size"].min())))
@@ -3789,10 +3907,14 @@ class CrossSectionOptimizer(CountGrids):
         # the allowance is over the compact height (DESIGN 3.3: H_cap = H_min + allowance), not over the layout's own
         # top: a layout the level merge had raised already gave the pass a second allowance on top (a stand-in of the
         # owner's build of 2026-12-07 16:46: limit 325 mm, families moved up to 268 mm, build 199 -> 309 mm). Never
-        # below the layout's top; without a pre-pack (H_cap infinite) the old limit H0 + allowance
+        # more than the old H0 + allowance (a floor-first build, allowance 0, keeps its top: the pre-pack's H_min can
+        # be taller than the finished layout), never below the layout's top, and the owner's own extra height for this
+        # pass (cs_extra_height) over the top as before - a move that uses it pays for it (raise_price)
         cap = float(self.ctx.H_cap)
-        lim = float(s.wall_z) + cap if math.isfinite(cap) else self.H0 + float(self.ctx.allowance)
-        self.Hlim = min(float(pk.lim_hi[2]), max(self.H0, lim))
+        auto = self.H0 + float(self.ctx.allowance)
+        if math.isfinite(cap):
+            auto = min(auto, float(s.wall_z) + cap)
+        self.Hlim = min(float(pk.lim_hi[2]), max(self.H0, auto, self.H0 + float(s.cs_extra_height or 0.0)))
         self.nz = int(math.ceil(pk.box[2] / CS_DZ))
         self.n_use = int(math.ceil(self.Hlim / CS_DZ))
         self.L1 = self.ctx.L1
@@ -4169,7 +4291,8 @@ class CrossSectionOptimizer(CountGrids):
                                    elapsed_s=round(time.time() - t0, 1)))
                 if self.ctx.part(p.template)["grouped"]:
                     fam = [j for j, q in enumerate(self.placed) if q.template is p.template]
-                    lab = family_levels([float(self.placed[j].lo[2]) for j in fam])[0]
+                    lab = family_levels([float(self.placed[j].lo[2]) for j in fam],
+                                        family_band(self.s, [self.placed[j] for j in fam]))[0]
                     ks = [j for j, l in zip(fam, lab) if l == lab[fam.index(k)]]     # k's level of the family
                     key = (p.template.name, min(ks))
                     if key in fam_done:
@@ -4862,7 +4985,8 @@ class FloorCompactor(CountGrids):
             cur, tol = self.J_tol(); H = self.height()
             if H < real["H"] - self.pk.pitch + 1e-9 or cur < real["J"] - COMPACT_REAL * tol / 0.05 or len(self.unplaced) < real["u"]:
                 real.update(t=time.time(), n=tried, H=H, J=cur, u=len(self.unplaced))
-            elif time.time() - real["t"] > stall and tried - real["n"] >= COMPACT_STALL_N:
+            elif refill_budget and time.time() - real["t"] > stall and tried - real["n"] >= COMPACT_STALL_N:
+                # (time mode only: in evaluation mode - reproducible - the stop by the clock would differ by machine)
                 stopped_stall = True
                 break
             self.progress(dict(stage="compaction", index=int(time.time() - t0), total=int(max(1, budget)),
@@ -4946,7 +5070,9 @@ def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
     many copies moves straight up or down onto that level - as one move: every copy of the level is shifted and exact
     checked, then J is compared once, and the move is undone unless every copy fits and J does not rise (moving one
     copy of a level of several only makes the levels uneven, so copy by copy a level of 2+ would never merge). So the
-    copies of a level share one plane (bottoms within LEVEL_TOL), not a few mm apart."""
+    copies of a level share one plane (bottoms within LEVEL_TOL), not a few mm apart - or, with a stagger band
+    (stagger_band, USER 2026-12-07), the level moves as a whole by the fewest whole voxel layers that bring it into the
+    target level's band, keeping its copies' stagger and their grid positions."""
     log = log or (lambda *a: None)
     res = dict(moves=0)
     fams = {}
@@ -4970,9 +5096,10 @@ def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
     for ps in fams.values():
         if len(ps) < 2:
             continue
+        band = family_band(ctx.settings, ps)
         for _ in range(len(ps)):                    # every move merges a level: at most one per copy
             moved = False
-            lab, lv = family_levels([float(p.lo[2]) for p in ps])
+            lab, lv = family_levels([float(p.lo[2]) for p in ps], band)
             cnt = np.bincount(lab, minlength=len(lv))
             for own in sorted(range(len(lv)), key=lambda j: (cnt[j], j)):          # the smallest level first
                 mem = [p for k, p in enumerate(ps) if lab[k] == own]
@@ -4984,8 +5111,18 @@ def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
                         raise Cancelled()
                     J0 = objective(placed, unplaced, ctx)[0]
                     done = []
+                    kk = 0
+                    if band > LEVEL_TOL + 1e-9:          # the level as a whole by whole voxel layers into the band
+                        T = np.array([float(q.lo[2]) for k, q in enumerate(ps) if lab[k] == j])
+                        B = np.array([float(q.lo[2]) for q in mem])
+                        K = int(math.ceil(SNAP_MM / pk.pitch))
+                        kk = next((k for k in sorted(range(-K, K + 1), key=abs) if k != 0
+                                   and max(T.max(), B.max() + k * pk.pitch) - min(T.min(), B.min() + k * pk.pitch)
+                                   <= band - 0.1), None)
+                        if kk is None:
+                            continue
                     for p in mem:
-                        dz = lv[j] - float(p.lo[2])
+                        dz = lv[j] - float(p.lo[2]) if band <= LEVEL_TOL + 1e-9 else kk * pk.pitch
                         saved = shift(p, dz)
                         if saved is None:
                             break
@@ -5002,6 +5139,45 @@ def snap_levels(pk, placed, unplaced, ctx, log=None, cancel=None):
             if not moved:
                 break
     return res
+
+
+def restagger(pk, placed, unplaced, ctx, mov, over=None, ok=None):
+    """a level a merge re-placed on one voxel layer (mov: its copies, all on that layer) staggered within the band
+    (stagger_band, USER 2026-12-07): copy by copy, straight up by 1 .. nb whole layers where the exact check allows and
+    J falls - the merge rebuilt the one-layer step the band avoids (review of 2026-12-07). The level's span stays
+    within the band (nb = what it holds); ok(p, k): whether copy p may rise by k layers (the merge's P-LOW limit for a
+    plate or long thin part). Returns the copies moved."""
+    band = family_band(ctx.settings, mov)
+    nb = int(math.floor((band - 0.1) / pk.pitch + 1e-9)) if band > LEVEL_TOL + 1e-9 else 0
+    moved = 0
+    if nb < 1 or len(mov) < 2:
+        return 0
+    J = objective(placed, unplaced, ctx)[0]
+    for p in mov:
+        if over is not None and over():
+            break
+        others = [q for q in placed if q is not p]
+        best = None
+        for k in range(1, nb + 1):
+            off = np.array([0.0, 0.0, k * pk.pitch])
+            if p.hi[2] + off[2] > pk.lim_hi[2] + 1e-6 or (ok is not None and not ok(p, k)):
+                break
+            chk = pk.check(p.template, p.R, p.t + off, p.lo + off, p.hi + off, others, p.gap_req)
+            if chk is None:
+                continue
+            saved = (p.t, p.lo, p.hi, p.gap, p.obj, p.abc)
+            p.t, p.lo, p.hi, p.gap, p.obj = p.t + off, p.lo + off, p.hi + off, chk[0], chk[1]
+            p.abc = (p.abc[0], p.abc[1], p.abc[2] + k) if p.abc else p.abc
+            Jk = objective(placed, unplaced, ctx)[0]
+            p.t, p.lo, p.hi, p.gap, p.obj, p.abc = saved
+            if Jk < J - 1e-6 and (best is None or Jk < best[0]):
+                best = (Jk, k, off, chk)
+        if best is not None:
+            Jk, k, off, chk = best
+            p.t, p.lo, p.hi, p.gap, p.obj = p.t + off, p.lo + off, p.hi + off, chk[0], chk[1]
+            p.abc = (p.abc[0], p.abc[1], p.abc[2] + k) if p.abc else p.abc
+            J, moved = Jk, moved + 1
+    return moved
 
 
 MERGE_SPAN = 2                      # voxel layers beyond the two levels' own that a level merge tries
@@ -5043,7 +5219,7 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
     for p in placed:
         if ctx.part(p.template)["grouped"] and p.template.source != CAGE_SRC:
             fams.setdefault(id(p.template), []).append(p)
-    nlv = lambda ps: len(family_levels([float(p.lo[2]) for p in ps])[1])
+    nlv = lambda ps: len(family_levels([float(p.lo[2]) for p in ps], family_band(ctx.settings, ps))[1])
     need_of = lambda ps: level_quota(ps[0].template, family_ref(ps).orient_index, ctx, len(ps))[1]
     fams = [ps for ps in fams.values() if len(ps) > 1 and all(p.abc is not None for p in ps) and nlv(ps) > need_of(ps)]
     res["families"] = len(fams)
@@ -5081,7 +5257,7 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
         for _ in range(len(ps)):                             # every merge removes a level
             if over():
                 break
-            lab, lv = family_levels([float(p.lo[2]) for p in ps])
+            lab, lv = family_levels([float(p.lo[2]) for p in ps], family_band(ctx.settings, ps))
             quota, need = level_quota(t, family_ref(ps).orient_index, ctx, len(ps))
             if len(lv) <= need:
                 break
@@ -5252,19 +5428,22 @@ def merge_levels(pk, placed, unplaced, ctx, log=None, cancel=None, budget=10.0):
                 if best is not None and best[0] < J0 - 1e-6:
                     for p, s_ in zip(mov, best[1]):
                         put(p, s_)
+                    n_st = restagger(pk, placed, unplaced, ctx, mov, over,
+                                     ok=lambda p, k: ok_z(int(p.abc[2]) + k) if p.abc else False)
                     for p in mov:
                         fc.stamp(p, +1)
                     res["moves"] += len(mov); res["merges"] += 1
                     log(f"    level merge: {t.name}: levels {lv[a]:.1f} + {lv[b]:.1f} mm ({cnt[a]} + {cnt[b]} copies) "
                         f"-> {len(mov)} copies at bottom {min(float(p.lo[2]) for p in mov):.1f} mm, "
-                        f"J {J0:.2f} -> {best[0]:.2f}")
+                        f"J {J0:.2f} -> {objective(placed, unplaced, ctx)[0]:.2f}"
+                        + (f" ({n_st} staggered in the band)" if n_st else ""))
                     merged = True
                     break
                 for p in mov:
                     fc.stamp(p, +1)
             if not merged:
                 break
-        lab, lv = family_levels([float(p.lo[2]) for p in ps])
+        lab, lv = family_levels([float(p.lo[2]) for p in ps], family_band(ctx.settings, ps))
         need = need_of(ps)
         if len(lv) > need:
             log(f"    level merge: {t.name}: {len(lv)} levels {np.bincount(lab).tolist()}, {need} needed - no joint "
@@ -5653,7 +5832,7 @@ def groups_summary(placed, ctx):
         spins = sorted({int(round(math.degrees(math.atan2(*(p.R @ np.linalg.inv(ref.R))[[1, 0], 0])))) % 360 for p in ps})
         row = dict(template=name, grouping="grouped" if ctx.part(ps[0].template)["grouped"] else "scattered", members=len(ps),
                    orientation_same=all(np.abs(p.R[2] - z0).max() <= 1e-3 for p in ps), base_mm=round(float(np.median(lo[:, 2])), 1),
-                   levels_mm=family_levels(lo[:, 2])[1], min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
+                   levels_mm=family_levels(lo[:, 2], family_band(ctx.settings, ps))[1], min_neighbour_dz_mm=round(float(md.min()), 1) if len(md) else None,
                    neighbour_pairs=int(len(md)), z_spins_deg=spins)
         if name in gt:
             row.update(per_level=gt[name]["per_level"], aligned=gt[name]["aligned"], spread=gt[name]["spread"],
@@ -5710,11 +5889,13 @@ def conflicts_applied(placed, settings, advice=()):
         K27=[] if any("CONFLICT" in a for a in advice) else None,
         K30=names(lambda t: I(t).get("dense")),
         K31=[] if settings.material == "TPU" else None,
+        K35=[],                                   # the placement's fused-area term: every job (USER 2026-12-07)
+        K36=grouped if stagger_band(settings) > LEVEL_TOL + 1e-9 else None,
     )
     out = []
     for c in CONFLICTS:
         parts = trig.get(c["id"])
-        if parts is None or (parts == [] and c["id"] not in ("K5", "K7", "K15", "K24", "K25", "K27", "K31")):
+        if parts is None or (parts == [] and c["id"] not in ("K5", "K7", "K15", "K24", "K25", "K27", "K31", "K35")):
             continue
         out.append(dict(id=c["id"], title=c["title"], mode=mode, resolution=c["resolution"].get(mode, ""), parts=parts))
     return out

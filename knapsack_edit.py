@@ -1322,6 +1322,7 @@ def record_settings(rec):
     """the Settings of a logged job (knapsack_learn record): its settings, no learning (the rule book's weights - the
     record's weights and penalties are the rule book's too)"""
     sd = dict((rec or {}).get("settings") or {})
+    sd.setdefault("group_stagger", 0.0)            # a record from before the stagger (6.2 of 2026-12-07): one plane
     s = pc.Settings.from_dict({k: v for k, v in sd.items() if v is not None})
     s.learn_log, s.use_learned, s.learned_weights = False, "off", None
     return s

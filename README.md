@@ -47,6 +47,21 @@ fused but most continuous z-diagram without much jumps"; extra height only where
   settings): the first layout's largest change within 1 mm 81 -> 32 %, over 5 mm 81 -> 57 %, start 4.0 -> 0.6x, peak
   4.0 -> 1.7x the reference, 15 mm lower, J 1108 -> 554, a little faster; the finished build (two runs) 1 mm 92 / 98
   -> 31 / 28 %, 5 mm 85 / 98 -> 52 / 33 %, height 309 / 237 -> 227 / 220 mm. Rule book K35.
+* **Identical copies side by side, their starts staggered** (your question of 2026-12-07: "place identical parts
+  next to each other ... with a little z axis discrepancy"; Run step *grouped copies: bottoms staggered up to*,
+  default 10 mm; `--group-stagger`; 0 = one plane as before). A grouped family keeps one orientation (up to a turn
+  about Z) and one neighbourhood; a level now holds every copy whose bottom lies up to the band above the level's
+  lowest - at most the copy's own height, so no copy stacks on one of its own level. Each copy joins its level at the
+  height in the band that smooths the fused area most, so 30 clips start over several mm instead of on one layer. The
+  copy that opens a level opens it only where the family has room on that level (a split level costs a J1 unit; a
+  stand-in split a 30-clip family 25 + 5 before). On the 150-part stand-in, the first layout alone (no optimizer, the
+  same every run): largest change within 1 mm 32 -> 20 %, over 5 mm 57 -> 50 %, every family on its needed levels
+  after the merge (J 554 -> 59, 15 mm lower). The finished build of two runs against the morning's version: J 1095 /
+  1094 -> 70 / 546, height 309 / 237 -> 227 / 214 mm, density 3.9 / 5.1 -> 5.4 / 5.7 %; within 1 mm 92 / 98 -> 85 /
+  16 %, over 5 mm 85 / 98 -> 85 / 33 %. The first run shows the trade the rule hierarchy makes: the optimizer kept a
+  layout with every family on its needed levels (your grouping rule, L1) over one with a split family, and five
+  families ended within 15 mm of each other - a peak the cross-section pass cannot move (it moves a family level only
+  as a whole). Rule book K36.
 * **The cross-section pass no longer spends height for little.** It may use the allowance over the compact height
   only - it added it on top of a layout an earlier stage had already raised (the stand-in: up to 325 mm, the build
   199 -> 309 mm) - and a move that makes the build taller must lower its jump cost by twice the share of height it
@@ -64,8 +79,7 @@ fused but most continuous z-diagram without much jumps"; extra height only where
   300 s: every final decode done, J 2060 -> 565, compaction stopped after 75 s, 425 s in all (the owner's run: 847 s).
 * **Does the orientation relaxation help to compress?** Not on these builds: no copy loosened or relaxed in any run
   (the owner's report: "none needed"); the box had room, so the height came from the allowance and the families'
-  levels. What helps the cross-section is the placement above; the families' synchronized starts are the next
-  step.
+  levels. What helps the cross-section is the placement above and the staggered families.
 
 The owner's request of 2026-12-03: pack quickly when the box has room, work harder when many parts must fit, check
 how bad a small change of orientation is, and loosen the rules where the whole build gains enough.
@@ -504,6 +518,7 @@ app once first.
 | `--priority` / `--emphasis L A M` | balanced | goal preset or custom mix of look & feel, accuracy and mechanical (normalised to shares that add up to 100 %; each share is the factor of that goal's rule weights) |
 | `--quality` | 0.5 | 0 = most parts per build … 1 = best orientation for every part |
 | `--grouping scattered/grouped` | scattered | default for parts without their own grouping (set it per part in the job file or the app) |
+| `--group-stagger MM` | 10 | the bottoms of a grouped family's level may differ by up to MM (at most the copy's own height): the copies' starts ramp instead of one step of the fused area (6.2, your decision of 2026-12-07); 0 = one plane |
 | `--floor auto/always/off` | auto | floor first by scarcity / always / never |
 | `--optimizer on/off`, `--optimizer-time`, `--optimizer-evals`, `--seed` | on, auto, 0, — | global optimizer; with `--optimizer-evals N` the same seed gives the same layout on any machine |
 | `--attempts` | 4 | optimizer chains (with `--optimizer off`: part orders to try) |
@@ -520,7 +535,7 @@ Part rules in a job file (`items[].rules`): `orientation` (`auto`, `free`, `upri
 (`grouped`, `scattered`), `critical`, `holes_critical`, `priority` / `emphasis`, `quality`, `gap`, `load_axis`
 (`[x, y, z]` in part coordinates) and `faces` (`[{"role", "point", "normal"}]`; roles `cosmetic`, `datum`,
 `text_embossed`, `text_debossed`). Build keys of v5: `nest_cavities` (true / false, default true) and
-`nest_min_cavity_mm` (default 15).
+`nest_min_cavity_mm` (default 15); of 6.2: `group_stagger` (mm, default 10; 0 = one plane).
 
 Exit codes: `0` every part fits, `2` some parts did not fit (the console and the report list them), `3` a PDF
 report (`--report-pdf`, `--report-parts`) was requested but could not be written (each requested report is still

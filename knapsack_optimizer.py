@@ -646,6 +646,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     stop_now = []                                       # cancel: the workers are terminated, not waited for
     owner = {c: c % nproc for c in range(C)}
     dead = set()                                        # workers that failed: their chains are dropped
+    why_dead = {}                                       # worker -> why it failed (the finish record)
     last = {}                                           # the latest report of every chain
     best = (float("inf"), None)                          # (J, entry)
     best_k = []
@@ -672,6 +673,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
 
     def fail(w, why):
         dead.add(w)
+        why_dead[w] = str(why)
         n = sum(1 for c in owner if owner[c] == w)
         log(f"  optimizer: worker {w + 1} failed ({why}) - its {n} chain{'s are' if n != 1 else ' is'} dropped")
 
@@ -722,6 +724,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         log(f"  optimizer: {info['evaluations']} evaluations in {rnd_n} rounds, coarse J {c0:.2f} -> {best[0]:.2f}; "
             f"decoding the best {len(cands)} at full resolution in {decoded_procs[0]} process"
             f"{'es' if decoded_procs[0] > 1 else ''}")
+        rows = info.setdefault("finish_rows", {})          # candidate -> [coarse J, full J, s, status] (the report)
+        for k in share:
+            rows[k] = [round(float(cands[k][0]), 3), None, None, "skipped"]
         sent = []
         kern = _kernels(templates) if live else None
         for w in live:
@@ -735,10 +740,10 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                     busy.add(w)
                 except (BrokenPipeError, OSError) as ex:
                     fail(w, type(ex).__name__)
+                    for k in share:                      # its candidates were never sent
+                        if share[k] == w:
+                            rows[k][3] = "failed"
         res, t_dec = {}, 0.0
-        rows = info.setdefault("finish_rows", {})          # candidate -> [coarse J, full J, s, status] (the report)
-        for k in share:
-            rows[k] = [round(float(cands[k][0]), 3), None, None, "skipped"]
 
         def here(k, first):
             b = cands[k]
@@ -783,6 +788,10 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             pc.FFT_WORKERS = fftw0
         for w in sent:
             got = receive(w, None if evals else t0 + budget + reserve + FULL_GRACE)
+            if got is None:                              # the worker failed or missed its deadline: its share
+                for k in share:
+                    if share[k] == w and rows[k][3] == "skipped":
+                        rows[k][3] = "stopped" if why_dead.get(w, "").startswith("no answer") else "failed"
             for k, pld, und, tdk in got or []:
                 if pld is None:
                     res[k] = None
