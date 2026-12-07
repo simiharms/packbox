@@ -40,6 +40,7 @@ import knapsack_rules as pr
 
 WEB = Path(__file__).parent / "web"
 VERSION = pc.__version__
+RELEASE = f"{pc.__version__} ({pc.__date__})" if getattr(pc, "__date__", None) else pc.__version__
 SERVER = None
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("model/gltf-binary", ".glb")
@@ -1290,7 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(f)
             return self._json({"error": "forbidden"}, 403)
         if p == "/api/config":
-            return self._json(dict(app="knapsack", version=VERSION, busy=bool(STATE.busy), job=STATE.busy, presets=pc.BOX_PRESETS,
+            return self._json(dict(app="knapsack", version=VERSION, date=getattr(pc, "__date__", None), busy=bool(STATE.busy), job=STATE.busy, presets=pc.BOX_PRESETS,
                                    priorities=pc.PRIORITY_LABELS, orient_rules=pc.ORIENT_RULES, rules=pc.HP_RULES,
                                    goals=pc.GOAL_LABELS, emphasis_presets=pc.EMPHASIS_PRESETS,
                                    defaults=dataclasses.asdict(pc.Settings()), work=str(STATE.work),
@@ -2052,7 +2053,7 @@ def main():
     LEARN_DIR = a.learn_dir or ""
     srv, port = serve(a.work, a.host, a.port)
     url = f"http://{a.host}:{port}/"
-    print(f"knapsack {VERSION} running at {url}   (work folder: {STATE.work})   Ctrl+C or close this window to stop")
+    print(f"knapsack {RELEASE} running at {url}   (work folder: {STATE.work})   Ctrl+C or close this window to stop")
     if not a.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

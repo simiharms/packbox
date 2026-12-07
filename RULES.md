@@ -1,4 +1,4 @@
-# Rule book of knapsack 6.2
+# Rule book of knapsack 6.3
 
 This file is generated from `knapsack_rules.py` by `docs/gen_rules_md.py`; edit the code, not this file.
 

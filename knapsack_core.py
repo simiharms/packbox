@@ -21,7 +21,8 @@ selection of a layout compares (unplaced copies, J).
 """
 from __future__ import annotations
 
-__version__ = "6.2"
+__version__ = "6.3"
+__date__ = "2026-12-07"          # the release date: the app and every report show it beside the version
 
 import hashlib, heapq, json, math, os, random, tempfile, threading, time, warnings, zlib
 from dataclasses import dataclass, field, asdict
@@ -7209,7 +7210,8 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                       f"{ctx.sc:.2f}; 1 = full): no spreading over the height, the parts settled onto what is below "
                       f"them. Floor mode 'auto' spreads a roomy build towards your density target and keeps the floor "
                       f"first for a full one. [P-FLOOR, K34]")
-    summary = dict(settings=asdict(settings), requested=n_req, placed=sum(1 for p in placed if not is_cage(p)),
+    summary = dict(engine=dict(version=__version__, date=__date__),          # which release packed it
+                   settings=asdict(settings), requested=n_req, placed=sum(1 for p in placed if not is_cage(p)),
                    cage=(dict(parts=sum(1 for p in placed if p.template.info.get("in_cage")),
                               size_mm=[round(float(x), 1) for x in cage[1].mesh.extents])
                          if cage and any(is_cage(p) for p in placed) else None),

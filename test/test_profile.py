@@ -1,4 +1,4 @@
-"""knapsack 6.2, after the owner's build of 2026-12-07 16:46 (150 parts, quality 0.00: 30 clips on one level, three flat
+"""knapsack 6.3, after the owner's build of 2026-12-07 16:46 (150 parts, quality 0.00: 30 clips on one level, three flat
 frames on the floor, a 1 mm change of 73 %, a 5 mm change of 66 %, start and peak 1.96x; "a good cross section isnt
 about lowest possible area fused but most continuous z-diagram without much jumps"; "if the largest change is 52 %
 then the algorithm shall be smart enough to see that the respective [part] shall be tilted by 25-35 degree if
@@ -62,7 +62,7 @@ def pack(**kw):
 
 class ProfilePlacementTest(unittest.TestCase):
     def test_quality_zero_steers_by_the_profile(self):
-        """quality 0: the thermal term places every copy (before 6.2 it ran only for parts with a quality above 0) - the
+        """quality 0: the thermal term places every copy (before 6.3 it ran only for parts with a quality above 0) - the
         disc family stands up instead of one flat layer, the plates do not start flat on the floor together"""
         w = pc.TH_PLACE_W
         try:
@@ -265,6 +265,18 @@ class ReportTextTest(unittest.TestCase):
         self.assertIn("cut by the budget: #2", txt)
         self.assertIn("not started (budget): #3", txt)
         self.assertEqual(kr._finish_text(dict()), "")
+
+    def test_release_named(self):
+        """the report and the app name the release with its date (USER 2026-12-07: a report of the morning and one of
+        the evening both said 6.2); the Setup page names the release that packed the build"""
+        now = f"{pc.__version__} ({pc.__date__})"
+        self.assertEqual(kr._release("6.3", "2026-12-07"), "6.3 (2026-12-07)")
+        self.assertEqual(kr._release("6.2", None), "6.2")
+        self.assertEqual(kr._engine_text(dict(engine=dict(version=pc.__version__, date=pc.__date__))), f"knapsack {now}")
+        self.assertEqual(kr._engine_text(dict(engine=dict(version="9.9", date="2099-01-01"))),
+                         f"knapsack 9.9 (2099-01-01) (this report: knapsack {now})")
+        self.assertEqual(kr._engine_text(dict()), f"knapsack before 6.3 (this report: knapsack {now})")
+        self.assertEqual(kr._engine_text(dict(engine="junk")), f"knapsack before 6.3 (this report: knapsack {now})")
 
 
 if __name__ == "__main__":

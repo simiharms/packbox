@@ -1,4 +1,4 @@
-# knapsack 6.2 — HP MJF 5600 build packer with a rule book
+# knapsack 6.3 — HP MJF 5600 build packer with a rule book
 
 *An internal tool for local use: the app runs on your own computer and listens on 127.0.0.1 only unless it is
 started with `--host` (see [Start](#start)).*
@@ -31,7 +31,12 @@ rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and le
 **[LEARNING.md](LEARNING.md)**; the learning data platform for a data scientist and the collection server:
 **[docs/LEARNING_DATA.md](docs/LEARNING_DATA.md)**.
 
-## What is new in 6.2
+## What is new in 6.3 (2026-12-07)
+
+The version and its release date show in the app's title bar, at the start of the app's window and in every
+report's footer; the report's Setup page names the release that packed the build (*Packed with*). A report written
+before shows 6.2.
+
 
 The owner's builds of 2026-12-07 (reports 15:44 and 16:46): "a good cross section isnt about lowest possible area
 fused but most continuous z-diagram without much jumps"; extra height only where it buys that.
@@ -80,6 +85,8 @@ fused but most continuous z-diagram without much jumps"; extra height only where
 * **Does the orientation relaxation help to compress?** Not on these builds: no copy loosened or relaxed in any run
   (the owner's report: "none needed"); the box had room, so the height came from the allowance and the families'
   levels. What helps the cross-section is the placement above and the staggered families.
+
+## What was new in 6.2 (2026-12-03)
 
 The owner's request of 2026-12-03: pack quickly when the box has room, work harder when many parts must fit, check
 how bad a small change of orientation is, and loosen the rules where the whole build gains enough.
@@ -518,7 +525,7 @@ app once first.
 | `--priority` / `--emphasis L A M` | balanced | goal preset or custom mix of look & feel, accuracy and mechanical (normalised to shares that add up to 100 %; each share is the factor of that goal's rule weights) |
 | `--quality` | 0.5 | 0 = most parts per build … 1 = best orientation for every part |
 | `--grouping scattered/grouped` | scattered | default for parts without their own grouping (set it per part in the job file or the app) |
-| `--group-stagger MM` | 10 | the bottoms of a grouped family's level may differ by up to MM (at most the copy's own height): the copies' starts ramp instead of one step of the fused area (6.2, your decision of 2026-12-07); 0 = one plane |
+| `--group-stagger MM` | 10 | the bottoms of a grouped family's level may differ by up to MM (at most the copy's own height): the copies' starts ramp instead of one step of the fused area (6.3, your decision of 2026-12-07); 0 = one plane |
 | `--floor auto/always/off` | auto | floor first by scarcity / always / never |
 | `--optimizer on/off`, `--optimizer-time`, `--optimizer-evals`, `--seed` | on, auto, 0, — | global optimizer; with `--optimizer-evals N` the same seed gives the same layout on any machine |
 | `--attempts` | 4 | optimizer chains (with `--optimizer off`: part orders to try) |
@@ -535,7 +542,7 @@ Part rules in a job file (`items[].rules`): `orientation` (`auto`, `free`, `upri
 (`grouped`, `scattered`), `critical`, `holes_critical`, `priority` / `emphasis`, `quality`, `gap`, `load_axis`
 (`[x, y, z]` in part coordinates) and `faces` (`[{"role", "point", "normal"}]`; roles `cosmetic`, `datum`,
 `text_embossed`, `text_debossed`). Build keys of v5: `nest_cavities` (true / false, default true) and
-`nest_min_cavity_mm` (default 15); of 6.2: `group_stagger` (mm, default 10; 0 = one plane).
+`nest_min_cavity_mm` (default 15); of 6.3: `group_stagger` (mm, default 10; 0 = one plane).
 
 Exit codes: `0` every part fits, `2` some parts did not fit (the console and the report list them), `3` a PDF
 report (`--report-pdf`, `--report-parts`) was requested but could not be written (each requested report is still

@@ -189,7 +189,7 @@ def profile_jumps(A, A_ref=None, L1=0.40, L5=0.25, PX=1.5, dz=CS_DZ, floor=None,
     finish terms); peaks A / A_ref > PX; onset / finish: the first / last ONSET_MM above ONSET_X x A_ref; gaps: more
     than GAP_MM below 2 % of A_ref. A_ref: the reference area (the parts' volume over the compact height), else the
     mean of the profile. Peaks, onset and finish are ratios to max(A_ref, A_pk) (A_pk: the density target's middle
-    per layer, knapsack 6.2 - a sparse build's layers are not big ones). Returns None for an empty profile, else
+    per layer, knapsack 6.3 - a sparse build's layers are not big ones). Returns None for an empty profile, else
     dict(max1, max5, peak, onset, finish, viol, gaps, worst, A_ref, A_pk, z0, z1, r1, r5 (window centre z, value),
     ratio)."""
     A = np.asarray(A, float)

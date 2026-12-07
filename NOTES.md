@@ -7,7 +7,7 @@ and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
 changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
 
-## What 6.2 changed after the owner's builds of 2026-12-07
+## What 6.3 changed after the owner's builds of 2026-12-07
 
 Two builds of the owner, two reports. 15:44: 35 parts (frames, covers) at 1.3 % density, the cross-section pass had
 raised the build for little - "it used extra z axis space for not much benefit but huge damage ... a good cross

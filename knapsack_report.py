@@ -647,7 +647,7 @@ class _Job:
 
     def area_peak(self):
         """mm2: the reference of peaks, start and finish (summary jumps / scarcity area_peak_cm2: the larger of the
-        reference area and the density target's middle per layer, knapsack 6.2 of 2026-12-07), None if not reported
+        reference area and the density target's middle per layer, knapsack 6.3 of 2026-12-07), None if not reported
         (a job packed before: the reference area)"""
         for key in ("jumps", "scarcity"):
             v = _num(_d(self.s, key, "area_peak_cm2"))
@@ -1224,6 +1224,7 @@ def page_cover(doc, job, views):
         ("Printer", job.printer()),
         ("Material", rb.MATERIALS.get(str(job.cfg.get("material", "PA12")).upper(), str(job.cfg.get("material", "PA12")))),
         ("Print profile", rb.PRINT_PROFILES.get(prof, prof)),
+        ("Packed with", _engine_text(job.s)),
         ("Rule book", f"{rb.RULEBOOK_VERSION}, HP documents only (HP56 first)"),
         ("Goal mix", job.s.get("priority_text") or rb.PRIORITY_LABELS.get(job.cfg.get("priority", "balanced"), "-")),
         ("Quality", _f(q, 2) + ("  (orientation locked to the rule-book best)" if q is not None and q >= 0.5 else "")),
@@ -1350,7 +1351,7 @@ def page_profile(doc, job):
             "finish limits judge it."
             + (f" Peaks, start and finish are judged against {jm['A_pk'] / 100:.1f} cm², the area per layer at the middle of "
                "your density target: this build is sparser, and a good profile is a continuous one, not the smallest "
-               "areas (knapsack 6.2)." if jm.get("A_pk") and jm.get("A_ref") and jm["A_pk"] > jm["A_ref"] + 1e-6 else ""),
+               "areas (knapsack 6.3)." if jm.get("A_pk") and jm.get("A_ref") and jm["A_pk"] > jm["A_ref"] + 1e-6 else ""),
             gap=3.5)
     if pr is None or not len(pr["A"]) or pr["A"].max() <= 0:
         p.note_box("No fused-area profile: the job has no placed parts.", "INFO")
@@ -2913,7 +2914,7 @@ LOOSEN_LABEL = {"off": "off", "auto": "when the build gains clearly", "more": "m
 
 def _finish_text(opt):
     """one line on the optimizer's finish: the search's best layouts decoded at full resolution (the coarse decoder
-    judges them on twice the voxel pitch) - which ones, their J, and those the budget cut (knapsack 6.2: the owner's
+    judges them on twice the voxel pitch) - which ones, their J, and those the budget cut (knapsack 6.3: the owner's
     build of 2026-12-07 16:46 kept the greedy layout after 380 s and the report could not say why)"""
     f = opt.get("finish") if isinstance(opt.get("finish"), dict) else {}
     rows0 = f.get("rows")
@@ -2944,6 +2945,26 @@ def _stagger_text(cfg):
     g = cfg.get("group_stagger")
     g = float(g) if isinstance(g, (int, float)) and not isinstance(g, bool) else 0.0
     return f"; grouped copies: bottoms staggered up to {g:g} mm" if g > 1.0 else "; grouped copies: one plane"
+
+
+def _release(version, date):
+    """'6.3 (2026-12-07)': a release number with its date, so two builds of one number tell apart"""
+    return f"{version} ({date})" if date else str(version)
+
+
+def _engine_text(s):
+    """the release that packed the build (summary['engine']); a summary without it was packed before 6.3; the report
+    may be written by a later release (a restored job), then both are named"""
+    e = s.get("engine") if isinstance(s.get("engine"), dict) else None
+    try:
+        import knapsack_core as pc
+        now = _release(getattr(pc, "__version__", "?"), getattr(pc, "__date__", None))
+    except Exception:
+        now = "?"
+    if not e or not e.get("version"):
+        return f"knapsack before 6.3 (this report: knapsack {now})"
+    was = _release(e.get("version"), e.get("date"))
+    return f"knapsack {was}" + ("" if was == now else f" (this report: knapsack {now})")
 
 
 def _budgets_text(cfg):
@@ -3974,7 +3995,7 @@ def write_part_report_pdf(summary, placed, unplaced, templates, settings, path, 
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         import knapsack_core as pc
-        version = getattr(pc, "__version__", "?")
+        version = _release(getattr(pc, "__version__", "?"), getattr(pc, "__date__", None))
     except Exception:
         version = "?"
     job = _job_for_parts(summary, placed, unplaced, templates, settings, title, path, audit)
@@ -4116,7 +4137,7 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         import knapsack_core as pc
-        version = getattr(pc, "__version__", "?")
+        version = _release(getattr(pc, "__version__", "?"), getattr(pc, "__date__", None))
     except Exception:
         version = "?"
     job = _Job(summary, placed, unplaced, templates, settings, title, path)

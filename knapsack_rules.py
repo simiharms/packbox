@@ -36,7 +36,9 @@ from scipy.spatial.transform import Rotation as Rot
 
 from knapsack_geom import surface_samples, voxelize_solid, area_profile, areas_at as area_profile_at
 
-RULEBOOK_VERSION = "6.2"         # 6.2: K33 orientations loosened for the build (LOOSEN, a price in J)
+RULEBOOK_VERSION = "6.3"         # 6.3: K35 profile-aware placement at any quality, K36 grouped copies staggered
+#                                  within a band (USER 2026-12-07); 6.2: K33 orientations loosened for the build (LOOSEN,
+#                                  a price in J)
 #                                  6.1: O-RAMP (a small fused area first and last), dense parts not in arrays
 #                                  (P-ARRAY); 6.0: one angle tolerance (ANGLE_EPS) for every limit and O-XSEC off the round
 #                                  heights (XSEC_OFFSET) - the same orientation scores slightly apart from 5.0; learning
