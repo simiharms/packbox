@@ -1443,7 +1443,13 @@ SPACING_SLACK = 0.5      # the packer's voxel spacing: ceil(gap / pitch - SPACIN
 SAFE_AFTER = 2           # positions of an orientation refused by the exact gap check before a copy also gets the
                          # positions at the safe spacing (Packer.run, FloorCompactor._place)
 CS_SAFE_AFTER = 1        # ... in the cross-section pass, which tries only the few spots that lower its cost (often one)
+COMPACT_STALL = 0.25     # compaction (FloorCompactor.run) stops when nothing really gained for this share of its
+COMPACT_STALL_S = 30.0   # budget, at least COMPACT_STALL_S s and COMPACT_STALL_N tries; real: the build height down by
+COMPACT_STALL_N = 8      # a voxel layer, J down by COMPACT_REAL raw units of the continuous terms, or a copy placed
+COMPACT_REAL = 1.0
 CS_TRIES = 6             # cross-section pass: spots exact-checked per move (the best by its cost, as v6)
+CS_RAISE_GAIN = 2.0      # ... a move that raises the build top by a share x of its height must lower the pass's cost
+                         # by at least CS_RAISE_GAIN x x (CrossSectionOptimizer.raise_price, USER 2026-12-07)
 CS_TRIES_J = 24          # ... and with J per move at most this many spots refused by J first (cheaper than the check)
 
 
@@ -1745,6 +1751,8 @@ ROOM_W = 3.0 * PLACE_GROUP_W["level"]
 ROOM_LAYERS = 8
 HOMOG_PLACE_W = 0.1                 # P-HOMOG while placing: crowding of the XY cell
 TH_PLACE_W = 0.3                    # P-JUMPS while placing: weight of the peak / onset increase (thermal())
+LEVEL_TH = True                     # ... a grouped copy that opens a level judged with the copies that will join it
+TH_GROW_MM = 10.0                   # ... buys at most this much height above the relaxed cap H_cap (Packer.run)
 TH_CAP = 2.5                        # ... saturated below TH_CAP (after every coefficient): the thermal pull (L4) can
                                     # never outweigh a grouped copy's level step (3 x PLACE_GROUP_W level, U-GROUP L1)
 ORIENT_TIE = 0.05                   # orientations within this penalty of the best count as equally good
@@ -2503,8 +2511,10 @@ class Packer:
         span = np.maximum(self.in_hi - self.in_lo, 1)
         band_w = max(BAND_MM - s.wall_xy, 1.0)
         H_ref = wz + ctx.H_min / self.pitch                       # expected build top (voxels): P-LOW lowest quarter
-        # thermal term (jump_terms in the voxel grid): reference area per layer in voxel cells, onset layers
+        # thermal term (jump_terms in the voxel grid): reference area per layer in voxel cells, onset layers; peaks,
+        # start and finish against the larger of it and the density target's middle (A_pk), as J (USER 2026-12-07)
         T_vox = float(ctx.A_ref) / self.pitch ** 2 if ctx.A_ref else 0.0
+        T_pk = max(T_vox, float(ctx.A_pk or 0.0) / self.pitch ** 2) if T_vox else 0.0
         k_on = max(1, int(round(ONSET_MM / self.pitch)))
         k5 = max(2, int(round(5.0 / self.pitch)))                 # the 5 mm window of jump_terms in voxel layers
 
@@ -2520,8 +2530,8 @@ class Packer:
             # as jump_terms: peaks everywhere, and the start (first ONSET_MM) and the end (from the expected build
             # top H_ref on) against 1 x the reference area - a big flat part is no cheaper on top of the build
             ends = ((idx >= wz) & (idx < wz + k_on)) | (idx >= H_ref - k_on)
-            f = lambda x: (np.maximum(x / T_vox - float(s.peak_x), 0.0) ** 2
-                           + ends * np.maximum(x / T_vox - ONSET_X, 0.0) ** 2)
+            f = lambda x: (np.maximum(x / T_pk - float(s.peak_x), 0.0) ** 2
+                           + ends * np.maximum(x / T_pk - ONSET_X, 0.0) ** 2)
             def jc(x, k, lim):                              # windows of k layers, as jump_terms' 1 mm / 5 mm
                 x0, x1, e = x[:, :-k], x[:, k:], idx[:, k:]
                 r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), REL_FLOOR * T_vox)
@@ -2563,6 +2573,43 @@ class Packer:
                        float(p.hi[0] - p.lo[0]), float(p.hi[1] - p.lo[1]), p.orient_index)
                       for p in same if p.lo is not None] if pc_.get("dense") and q_t > 0 else []
             vol_t = pc_["vol"]
+            # P-JUMPS while placing (thermal): the build's fused area per layer is a build property (L4) that J counts
+            # whatever the parts' quality - so every copy steers by it, a quality-0 part too while the height is not
+            # scarce (the owner's build of 2026-12-07 at quality 0: no copy looked at the profile, 30 clips started on
+            # one layer); a scarce build (sch 1) keeps quality-0 parts dense (quality: part quality vs quantity)
+            th_w = max(q_t, 1.0 - ctx.sch) * prio["layer"] * TH_PLACE_W * tmul if T_vox > 0 else 0.0
+            th_cache = {}
+            z_low = None                                  # voxel layer of the bottom above which a P-LOW part is out
+            if th_w and (pc_["low"] or pc_["floor"]):
+                if pc_["floor"]:
+                    z_low = wz + (LONG_BAND * (1.0 - ctx.sch) if pc_["long"] else 0.0) / self.pitch
+                else:
+                    z_low = wz + (0.25 if pc_["plate"] else 0.5) * (max(H_ref, top_cur) - wz)
+
+            def level_thermal(i, feas):
+                """the thermal increase of the copy at each position (thermal() of orientation i at the position's
+                bottom layer). A grouped copy that opens a level - the family's first copy, or one off the family's
+                levels - brings the copies that will join it there (U-GROUP: their bottoms in one plane, LEVEL_TOL):
+                its level is judged by min(quota, copies left) x its profile (LEVEL_TH), so a family does not put 30
+                bottoms on the layer where one copy's own step looked harmless; joining a level adds its own profile"""
+                zi = np.clip(feas[:, 2], 0, int(N[2]) - 1)
+                if i not in th_cache:
+                    prof = self.layer_area(t, i)
+                    m = 1
+                    if LEVEL_TH and pc_["grouped"] and t.qty > copies[ti]:
+                        quota = fam["quota"] if fam is not None else level_quota(t, i, ctx, t.qty)[0]
+                        m = min(int(quota), t.qty - copies[ti] + 1)
+                    th_cache[i] = (thermal(prof), thermal(m * prof) if m > 1 else None)
+                g1, gm = th_cache[i]
+                out = g1[np.minimum(zi, len(g1) - 1)]
+                if gm is not None:
+                    if fam is None:
+                        return gm[np.minimum(zi, len(gm) - 1)]
+                    elo = orient_ext(t, i)[0]
+                    zb = feas[:, 2] * self.pitch + (elo - self.kernel(t, i)[1])[2]
+                    dl = np.min(np.abs(zb[:, None] - np.asarray(fam["levels"])[None, :]), axis=1)
+                    out = np.where(dl < max(LEVEL_TOL, 0.5 * self.pitch), out, gm[np.minimum(zi, len(gm) - 1)])
+                return out
             pm, anc = PLACE_POLICIES[policy[n]] if policy is not None else (1.0, None)
             if anc is not None:                              # anchor corner of the free floor (voxels)
                 anc = (self.in_lo[0] if anc[0] < 0 else self.in_hi[0], self.in_lo[1] if anc[1] < 0 else self.in_hi[1])
@@ -2582,6 +2629,10 @@ class Packer:
                     return None
                 seen.add(h)
                 lb = gw * (cen[2] + wx * cen[0] + wy * cen[1]) / N[2] + orient_cost(t, i, q_t)
+                if th_w:                                     # the thermal can lower a score: its best layer bounds it
+                    level_thermal(i, np.zeros((1, 3), int))
+                    gmin = th_w * min(float(x.min()) for x in th_cache[i] if x is not None)
+                    lb = lb + min(0.0, TH_CAP * gmin / (TH_CAP + abs(gmin)))
                 lb = lb + W_RAISE * max(0, wz + K.shape[2] - top_cur) / N[2]         # lower bound of the raise term
                 return lb + W_CAP * max(0, wz + K.shape[2] - max(top_cur, H_cap)) / N[2] if W_CAP else lb
             # a relaxed search (orientations above the lock, pen_lock): a copy takes a relaxed orientation only as a
@@ -2730,10 +2781,17 @@ class Packer:
                         ix = np.clip(((cx - self.in_lo[0]) * HOMOG_GRID[0] / span[0]).astype(int), 0, HOMOG_GRID[0] - 1)
                         iy = np.clip(((cy - self.in_lo[1]) * HOMOG_GRID[1] / span[1]).astype(int), 0, HOMOG_GRID[1] - 1)
                         sc = sc + q_t * prio["homog"] * HOMOG_PLACE_W * np.minimum(cells[ix, iy] / (cells.mean() + 1e-9), 3.0)
-                    if T_vox > 0:                            # P-JUMPS / P-HOMOG in Z: no peaks, start small
-                        g = thermal(self.layer_area(t, i))
-                        th = q_t * prio["layer"] * TH_PLACE_W * tmul * g[np.clip(feas[:, 2], 0, len(g) - 1)]
-                        sc = sc + TH_CAP * th / (TH_CAP + np.abs(th))       # |thermal| < TH_CAP
+                if th_w:                                     # P-JUMPS / P-HOMOG in Z: no jumps, no peaks, start small
+                    th = th_w * level_thermal(i, feas)
+                    sc = sc + TH_CAP * th / (TH_CAP + np.abs(th))           # |thermal| < TH_CAP
+                    # ... never at the cost of the rules above it: above the build top and the relaxed cap (H_cap) a
+                    # layer costs TH_CAP per TH_GROW_MM, so the thermal buys at most that much height above the cap;
+                    # a P-LOW / U-CRIT part (L2) gets a wall above its band (the audit's lowest quarter / half by the
+                    # bottom; thin & long: LONG_BAND; critical: the floor) - inside it the thermal turns and staggers
+                    over = feas[:, 2] + K.shape[2] - max(top_cur, H_cap)
+                    sc = sc + TH_CAP * self.pitch / TH_GROW_MM * np.maximum(over, 0)
+                    if z_low is not None:
+                        sc = sc + 2.0 * TH_CAP * np.clip((feas[:, 2] - z_low) / k_on, 0.0, 1.0)
                 if fam is not None:                          # grouped family: neighbourhood, one level, no array
                     sc = sc + self._group_score(t, i, fam, feas, cx, cy)
                 if ahead and room_w and pc_["grouped"] and t.qty > copies[ti]:  # leave the level room for the next
@@ -2744,7 +2802,7 @@ class Packer:
             # the lowest free anchors of each (a, b) column can rank best (Packer._lowest_top, exact). mono_c: without
             # the room look-ahead (score(..., ahead=False): the coarse ranking)
             mono_c = (MONO_ANCHORS and fam is None and gw > 0 and W_RAISE >= 0
-                      and not (q_t > 0 and T_vox > 0 and q_t * prio["layer"] * TH_PLACE_W * tmul != 0)
+                      and not th_w
                       and not (q_t > 0 and pc_["low"] and q_t * prio["low"] < 0))
             mono = mono_c and not (room_w and pc_["grouped"] and t.qty > copies[ti])
             # an earlier copy of this part found no place with the same orientations, and the box only fills up
@@ -3728,7 +3786,13 @@ class CrossSectionOptimizer(CountGrids):
         self.N = N
         self.H0 = max(float(p.hi[2]) for p in placed)
         self.low_top = s.wall_z + 0.25 * (self.H0 - s.wall_z)            # P-LOW: top of the lowest quarter
-        self.Hlim = min(float(pk.lim_hi[2]), self.H0 + float(self.ctx.allowance))
+        # the allowance is over the compact height (DESIGN 3.3: H_cap = H_min + allowance), not over the layout's own
+        # top: a layout the level merge had raised already gave the pass a second allowance on top (a stand-in of the
+        # owner's build of 2026-12-07 16:46: limit 325 mm, families moved up to 268 mm, build 199 -> 309 mm). Never
+        # below the layout's top; without a pre-pack (H_cap infinite) the old limit H0 + allowance
+        cap = float(self.ctx.H_cap)
+        lim = float(s.wall_z) + cap if math.isfinite(cap) else self.H0 + float(self.ctx.allowance)
+        self.Hlim = min(float(pk.lim_hi[2]), max(self.H0, lim))
         self.nz = int(math.ceil(pk.box[2] / CS_DZ))
         self.n_use = int(math.ceil(self.Hlim / CS_DZ))
         self.L1 = self.ctx.L1
@@ -3796,6 +3860,17 @@ class CrossSectionOptimizer(CountGrids):
         jt = jump_terms(A, self.L1, **self.ctx.jt_kw)
         return jt["cost"] + 0.1 * jt["rss"], (jt["worst_in"], jt["peak_max"])
 
+    def raise_price(self, cur, top_wo, top_new):
+        """what a move that raises the build top pays in the pass's cost (USER 2026-12-07: "it used extra z axis
+        space for not much benefit but huge damage"): CS_RAISE_GAIN x the current cost x the share of the build's
+        height it adds - a move that makes the build 10 % taller must cut the cost by at least 20 %. The jump cost
+        alone never charges a thin tail on top of the build (its windows reach into empty powder and count as the
+        finish): the owner's build of 2026-12-07 16:46 grew 27 mm for three part tips of 5 cm2. top_wo: the build top
+        without the moved copies"""
+        now = float(self.tops.max())
+        rise = max(0.0, max(float(top_wo), float(top_new)) - now)
+        return CS_RAISE_GAIN * float(cur) * rise / max(now - float(self.s.wall_z), 1.0) if rise > 0 else 0.0
+
     def _slab(self, arr, x0, y0, sx, sy, zpad):
         """arr[x0:x0+sx, y0:y0+sy, :] > 0 as float, zero outside the grid, padded by zpad in z"""
         out = np.zeros((sx, sy, self.N[2] + 2 * zpad), np.float32)
@@ -3815,7 +3890,8 @@ class CrossSectionOptimizer(CountGrids):
         jump violation nor the largest peak of the fused area, so the reported numbers can only improve."""
         p = self.placed[k]
         A_wo = self.A - self.C[k]
-        w0 = self.cost(self.A)[1]
+        c_now, w0 = self.cost(self.A)
+        top_wo = float(np.delete(self.tops, k).max()) if len(self.tops) > 1 else 0.0
         out, memo = [], {}
         low = p.template.info.get("long_thin") or p.template.info.get("plate")
         z_now = float(p.lo[2])
@@ -3834,6 +3910,7 @@ class CrossSectionOptimizer(CountGrids):
             key = (i, round(zb / (CS_DZ / 4)))
             if key not in memo:
                 c, w = self.cost(A_wo + profile_at(self.prof(p.template, i), zb, self.nz))
+                c += self.raise_price(c_now, top_wo, top)           # a higher build top pays for its height
                 memo[key] = c if w[0] <= w0[0] + 1e-9 and w[1] <= w0[1] + 1e-9 else None
             if memo[key] is not None:
                 out.append((memo[key], i, abc))
@@ -3929,11 +4006,13 @@ class CrossSectionOptimizer(CountGrids):
         if not dz:
             return False
         A_wo = self.A - self.C[ks].sum(0)
-        w0 = self.cost(self.A)[1]
+        c_now, w0 = self.cost(self.A)
+        rest = np.delete(self.tops, ks)
+        top_wo = float(rest.max()) if len(rest) else 0.0
         low = any(self.placed[k].template.info.get("long_thin") or self.placed[k].template.info.get("plate") for k in ks)
         cands = []
         for d in dz:
-            A, ok = A_wo.copy(), True
+            A, ok, top_k = A_wo.copy(), True, 0.0
             for k in ks:
                 p = self.placed[k]
                 zmin, zmax = self.ext(p.template, p.orient_index)
@@ -3941,8 +4020,10 @@ class CrossSectionOptimizer(CountGrids):
                 if top > self.lim_hi[2] + 1e-6 or (low and d > 0 and top > self.low_top + 1e-6):
                     ok = False; break
                 A += profile_at(self.prof(p.template, p.orient_index), zb, self.nz)
+                top_k = max(top_k, top)
             if ok:
                 c, w = self.cost(A)
+                c += self.raise_price(c_now, top_wo, top_k)         # a higher build top pays for its height
                 if w[0] <= w0[0] + 1e-9 and w[1] <= w0[1] + 1e-9 and c < cur - 1e-4:
                     cands.append((c, d))
         others = [q for j, q in enumerate(self.placed) if j not in ks]
@@ -4769,10 +4850,21 @@ class FloorCompactor(CountGrids):
             moves["refill"] += self.refill(rdl)
         movable = lambda q: not q.template.rules.get("critical")
         limit = max(8, 2 * len(self.placed))
+        # stagnation: no real gain (the height down by a voxel layer, J down by COMPACT_REAL raw units, a copy back)
+        # for COMPACT_STALL of the budget (at least COMPACT_STALL_S s and COMPACT_STALL_N tries) ends the search - the
+        # owner's 150-part build of 2026-12-07 16:46 spent 300 s on moves worth 0.5 J in all
+        real = dict(t=t0, n=0, H=H0, J=J0, u=len(self.unplaced))
+        stall = max(COMPACT_STALL_S, COMPACT_STALL * budget)
+        stopped_stall = False
         while self.placed and time.time() - t0 < budget and fails < limit:
             if self.cancel():
                 raise Cancelled()
             cur, tol = self.J_tol(); H = self.height()
+            if H < real["H"] - self.pk.pitch + 1e-9 or cur < real["J"] - COMPACT_REAL * tol / 0.05 or len(self.unplaced) < real["u"]:
+                real.update(t=time.time(), n=tried, H=H, J=cur, u=len(self.unplaced))
+            elif time.time() - real["t"] > stall and tried - real["n"] >= COMPACT_STALL_N:
+                stopped_stall = True
+                break
             self.progress(dict(stage="compaction", index=int(time.time() - t0), total=int(max(1, budget)),
                                part=f"build height {H:.0f} mm", height_mm=round(H, 1), height0_mm=round(H0, 1),
                                elapsed_s=round(time.time() - t0, 1), budget_s=round(budget, 1)))
@@ -4837,7 +4929,8 @@ class FloorCompactor(CountGrids):
                     self.stamp(q, -1); self._restore(q, st); self.stamp(q, +1)
                 if self.try_loosen(k, cur, tol, H, moves, rdl):
                     fails = 0; tried += 1
-        stopped = "converged" if fails >= limit else ("time" if time.time() - t0 >= budget else "nothing to move")
+        stopped = "converged" if fails >= limit else ("stagnation" if stopped_stall else (
+            "time" if time.time() - t0 >= budget else "nothing to move"))
         return dict(enabled=True, height_before_mm=round(H0, 1), height_after_mm=round(self.height(), 1),
                     placed_before=n0, placed_after=len(self.placed), moves=moves, tried=tried,
                     score_before=round(J0, 3), score_after=round(self.J(), 3), runtime_s=round(time.time() - t0, 1),
@@ -6752,7 +6845,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                 placed, unplaced = fc.placed, fc.unplaced
                 stages.append(dict(stage="reshape", J=round(objective(placed, unplaced, ctx)[0], 3)))
                 reshape["J"] = [round(J_rs, 3), round(objective(placed, unplaced, ctx)[0], 3)]
-    # ---- cross-section optimizer (P-JUMPS): jump cost only, height limit H0 + allowance
+    # ---- cross-section optimizer (P-JUMPS): jump cost only, height limit max(H0, the compact height + allowance)
     cs = None
     if placed:
         J_before = objective(placed, unplaced, ctx)[0]

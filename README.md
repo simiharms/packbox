@@ -33,6 +33,40 @@ rendering costs and known limits: **[NOTES.md](NOTES.md)**. Learning data and le
 
 ## What is new in 6.2
 
+The owner's builds of 2026-12-07 (reports 15:44 and 16:46): "a good cross section isnt about lowest possible area
+fused but most continuous z-diagram without much jumps"; extra height only where it buys that.
+
+* **The placement looks at the fused area per layer, at any quality.** While placing each part, the packer weighs
+  what each orientation and height does to the build's fused area per layer - but until now only for parts with a
+  quality above 0: the owner's 150-part build at quality 0.00 had 30 clips start on one layer, three flat frames on
+  the floor and a 73 % change within 1 mm. Now every part steers by it while the build height is not scarce (in a full
+  box quality-0 parts stay dense), within its orientation lock - a flat part may stand up or tilt (the owner's "tilted
+  by 25-35 degree ... within the bounds of the penalty of the part"), bottoms stagger - and a grouped family's level is
+  judged with all the copies that will join it. It never lifts the build more than 10 mm above the compact height +
+  allowance, nor a part HP wants low out of its band. On a stand-in of that build (150 copies of 12 shapes, its
+  settings): the first layout's largest change within 1 mm 81 -> 32 %, over 5 mm 81 -> 57 %, start 4.0 -> 0.6x, peak
+  4.0 -> 1.7x the reference, 15 mm lower, J 1108 -> 554, a little faster; the finished build (two runs) 1 mm 92 / 98
+  -> 31 / 28 %, 5 mm 85 / 98 -> 52 / 33 %, height 309 / 237 -> 227 / 220 mm. Rule book K35.
+* **The cross-section pass no longer spends height for little.** It may use the allowance over the compact height
+  only - it added it on top of a layout an earlier stage had already raised (the stand-in: up to 325 mm, the build
+  199 -> 309 mm) - and a move that makes the build taller must lower its jump cost by twice the share of height it
+  adds (the owner's 150-part build grew 27 mm for three part tips of 5 cm²).
+* **A sparse build stays compact** (report 15:44: 35 parts at 1.3 %). A build whose compact height already gives less
+  than the density target's lower end counts its height as scarce; peaks, start and finish are judged against the
+  target's middle per layer, so a sparse build is judged by its continuity instead of being pushed up. Stand-in: height
+  151 -> 111 mm, density 1.6 -> 2.2 %, largest 1 mm change 63 -> 49 %. Rule book K34.
+* **Run time: budgets set by hand show, compaction stops when it gains nothing, the optimizer's finish.** The 16:46
+  run spent 380 s optimizing and 300 s compacting for nothing - hand-set times of 300 s each (the app keeps them; the
+  automatic budgets of that job are about 60 s and 20 s). The report's Run time row now names budgets set by hand; the
+  compaction stops when nothing really gained for a quarter of its budget (at least 30 s); the optimizer keeps twice
+  the time for its final full-resolution decodes when they run side by side, shares the CPUs fairly while they do, and
+  the report lists each decoded layout (coarse J -> J) and any the budget cut. The stand-in with the owner's 300 s /
+  300 s: every final decode done, J 2060 -> 565, compaction stopped after 75 s, 425 s in all (the owner's run: 847 s).
+* **Does the orientation relaxation help to compress?** Not on these builds: no copy loosened or relaxed in any run
+  (the owner's report: "none needed"); the box had room, so the height came from the allowance and the families'
+  levels. What helps the cross-section is the placement above; the families' synchronized starts are the next
+  step.
+
 The owner's request of 2026-12-03: pack quickly when the box has room, work harder when many parts must fit, check
 how bad a small change of orientation is, and loosen the rules where the whole build gains enough.
 

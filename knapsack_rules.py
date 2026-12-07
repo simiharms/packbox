@@ -357,12 +357,13 @@ RULES = [
          rule="The fused area per layer changes gradually, has no peaks, and the build starts and ends with small "
               "areas. HP gives no numbers; knapsack defaults (adjustable): <= 40 % change within 1 mm (50 % in Fast), "
               "<= 25 % within 5 mm, no layer above 1.5x the reference area, first and last 3 mm below 1x.",
-         impl="Thermal term while placing (peaks, start, interior jumps), the build score J and the cross-section "
-              "optimizer; the reference area is the parts' volume over the compact build height. Bounded by the "
-              "hierarchy: while placing the thermal term saturates below 2.5 points, under a grouped copy's level step; "
-              "in J it is a soft term (Js, all soft terms below 150), so it never outweighs fitting a part or a "
-              "requirement unit (L1). The limits, the report and the cross-section pass use the raw jump cost.",
-         terms=["jumps"], conflicts=["K24", "K25", "K33"]),
+         impl="Thermal term while placing (peaks, start, interior jumps) for every part whatever its quality (K35), "
+              "the build score J and the cross-section optimizer; the reference area is the parts' volume over the "
+              "compact build height. Bounded by the hierarchy: while placing the thermal term saturates below 2.5 "
+              "points, under a grouped copy's level step; in J it is a soft term (Js, all soft terms below 150), so it "
+              "never outweighs fitting a part or a requirement unit (L1). The limits, the report and the cross-section "
+              "pass use the raw jump cost.",
+         terms=["jumps"], conflicts=["K24", "K25", "K33", "K35"]),
     dict(id="P-NOARRAY", level=2, scope="build", title="Not in clear array patterns; shuffle XY",
          sources=["HP56 p15 Fig 12", "HP56 p17 (shuffle, printhead load)", "HP56 p9 (rotation about Z)",
                   "RM ch. 5 (dense parts: at an angle, not in obvious array patterns)"],
@@ -594,6 +595,26 @@ CONFLICTS = [
                            "height term and the room allowance as in a full box. Peaks, start and finish are judged "
                            "against the larger of the reference area and the target's middle per layer: a sparse build "
                            "is judged by its continuity (the jumps), not pushed up to make small layers smaller."}),
+    dict(id="K35", title="The fused area while placing vs. the quality setting, families on one level and the height",
+         hp="HP56 p6 Fig 2: avoid drastic changes of the printed area per layer; HP17: start and finish with a small "
+            "area (excerpt); HP56 p17: identical parts side by side, a similar number per level.",
+         other="USER 2026-12-07 (build at quality 0.00, 150 parts: 30 clips starting on one layer, three flat frames on "
+               "the floor, a 73 % change within 1 mm): 'a good cross section isnt about lowest possible area fused but "
+               "most continuous z-diagram without much jumps'; 'if the largest change is 52 % then the algorithm shall "
+               "be smart enough to see that the respective [part] shall be tilted by 25-35 degree if possible ... "
+               "within the bounds of the penalty of the part'; 'it used extra z axis space for not much benefit'.",
+         resolution={"hp": "The placement weighs each candidate orientation and height by what it does to the build's "
+                           "fused area per layer for every part, a quality-0 part too while the height is not scarce "
+                           "(quality sets the orientation lock and its price, not whether the build's profile counts; "
+                           "a scarce build keeps quality-0 parts dense). Within the lock a part may turn - a flat part "
+                           "stand up or tilt - and the parts' bottoms stagger. A grouped family's level (U-GROUP, L1: "
+                           "its copies' bottoms in one plane) is chosen with all its copies: the copy that opens a level "
+                           "is judged by the copies that will join it, so 30 clips do not start on the layer where one "
+                           "clip looked harmless. The term never lifts the build more than 10 mm above the compact "
+                           "height + allowance, nor a P-LOW / U-CRIT part out of its band. The cross-section pass may "
+                           "use the allowance over the compact height only (not over a layout an earlier stage raised), "
+                           "and a move that raises the build top must lower its cost by twice the share of height it "
+                           "adds."}),
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 

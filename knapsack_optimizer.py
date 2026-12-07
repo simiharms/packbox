@@ -631,7 +631,10 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     if nproc > 1:
         payload["full"] = _full_payload(pk, templates)
     steps = int(np.clip(round(96 / L), 2, 12))
-    reserve = float(np.clip(0.2 * budget if t_full is None else t_full, 0.0, 0.5 * budget))
+    # the finish's time: one greedy decode (t_full), twice that when the workers decode side by side with this process
+    # (the CPUs are shared: the owner's build of 2026-12-07 16:46 - 150 parts, a 300 s budget - kept the greedy
+    # layout after 380 s, most likely every full-resolution decode cut by the budget); at most half of the budget
+    reserve = float(np.clip(0.2 * budget if t_full is None else t_full * (2.0 if nproc > 1 else 1.0), 0.0, 0.5 * budget))
     t_search = budget - reserve                          # time mode: rounds end by then; the finish gets the rest
     t_cap = EVALS_CAP * budget                           # evaluation mode: safety cap of the wall clock
     log(f"  optimizer: parallel tempering, {C} chains in {nproc} process{'es' if nproc > 1 else ''}, "
@@ -733,6 +736,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 except (BrokenPipeError, OSError) as ex:
                     fail(w, type(ex).__name__)
         res, t_dec = {}, 0.0
+        rows = info.setdefault("finish_rows", {})          # candidate -> [coarse J, full J, s, status] (the report)
+        for k in share:
+            rows[k] = [round(float(cands[k][0]), 3), None, None, "skipped"]
 
         def here(k, first):
             b = cands[k]
@@ -749,29 +755,39 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 info["finish_stopped"] = f"candidate {k + 1} (budget)"
                 log(f"    candidate {k + 1}: stopped at the end of the budget after {time.time() - td:.1f} s")
                 res[k] = None
+                rows[k][2:] = [round(time.time() - td, 1), "stopped"]
                 return None
             res[k] = (objective(pl, un, ctx)[0], pl, un, time.time() - td)
             return res[k][3]
-        for n, k in enumerate(sorted(k for k in share if share[k] is None)):
-            # time mode: a candidate only while it ends within the budget (the last decode's time); the first one has
-            # the reserve - it is skipped when the search ran past its end by more than half of that (a slow
-            # start-up): the greedy layout is already a valid full-resolution result
-            el = time.time() - t0
-            if not evals and (el + t_dec > budget if n > 0 else el > t_search + 0.5 * reserve):
-                log(f"    candidate {k + 1} and later ones of this process: skipped (budget)")
-                break
-            if cancel and cancel():
-                raise pc.Cancelled()
-            got = here(k, n == 0)
-            if got is None:
-                break
-            t_dec = got
+        # this process decodes beside the workers: its FFTs take its share of the CPUs, not all of them (oversubscribed,
+        # every decode slows down and the first one can miss even its reserve)
+        fftw0 = pc.FFT_WORKERS
+        if sent:
+            pc.FFT_WORKERS = max(1, ncpu // (1 + len(sent)))
+        try:
+            for n, k in enumerate(sorted(k for k in share if share[k] is None)):
+                # time mode: a candidate only while it ends within the budget (the last decode's time); the first one
+                # has the reserve - it is skipped when the search ran past its end by more than half of that (a slow
+                # start-up): the greedy layout is already a valid full-resolution result
+                el = time.time() - t0
+                if not evals and (el + t_dec > budget if n > 0 else el > t_search + 0.5 * reserve):
+                    log(f"    candidate {k + 1} and later ones of this process: skipped (budget)")
+                    break
+                if cancel and cancel():
+                    raise pc.Cancelled()
+                got = here(k, n == 0)
+                if got is None:
+                    break
+                t_dec = got
+        finally:
+            pc.FFT_WORKERS = fftw0
         for w in sent:
             got = receive(w, None if evals else t0 + budget + reserve + FULL_GRACE)
             for k, pld, und, tdk in got or []:
                 if pld is None:
                     res[k] = None
                     info["finish_stopped"] = f"candidate {k + 1} (budget)"
+                    rows[k][3] = "stopped"
                     continue
                 pl, un = pc._rebuild(pk, templates, (pld, und, None))
                 res[k] = (objective(pl, un, ctx)[0], pl, un, tdk)
@@ -779,6 +795,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             for k in range(len(cands)):
                 if k not in res:
                     here(k, False)
+        for k, v in res.items():
+            if v is not None:
+                rows[k][1:] = [round(float(v[0]), 3), round(float(v[3]), 1), "decoded"]
         return cands, res
     try:
         if nproc > 1:
@@ -946,8 +965,11 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             out = (J, pl, un)
             best_sol = Solution(b[1], b[2], b[3], b[7])
             info["trace"].append([round(time.time() - t0, 2), round(J, 3), round(H, 1), sum(ctx.part(p.template)["count"] for p in pl)])
+    fr = info.pop("finish_rows", {})
+    # per candidate: [k, coarse J, full-resolution J (None: not decoded), s, decoded | stopped (budget) | skipped]
     info["finish"] = dict(candidates=len(cands), decoded=sum(1 for v in res.values() if v is not None),
-                          processes=decoded_procs[0] if decoded_procs else 1)
+                          processes=decoded_procs[0] if decoded_procs else 1, reserve_s=round(reserve, 1),
+                          rows=[[k + 1] + fr[k] for k in sorted(fr)])
     J_opt, placed_o, unplaced = out
     # the returned layout's solution, its genes as rotation matrices: a relaxed step re-indexes the orientation lists
     info["best_solution"] = dict(seq=list(best_sol.seq), tmpl=list(prob.tmpl), strat=int(best_sol.strat),

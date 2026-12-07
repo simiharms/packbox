@@ -161,7 +161,9 @@ Guarantees unchanged: every final placement passes the exact (FCL) gap and wall 
 
 ### 3.6 Cross-section optimizer (P-JUMPS) — requirement 7
 Its only objective is the jump cost of 3.4 (+ 0.1 x root-sum-square of the relative jumps as a tie-breaker). No peak
-term, no height term except the limit `H0 + allowance`. Never accept a move that raises the largest violation:
+term; the height: the limit `max(H0, wall_z + H_min + allowance)` (the allowance over the compact height, knapsack
+6.2) and a price for a move that raises the build top (`CS_RAISE_GAIN` x the cost x the share of the height it adds,
+USER 2026-12-07). Never accept a move that raises the largest violation:
 the guard binds on the interior windows and on the taper windows (build onset / end, which reach into the zero
 padding) separately; padded runs are reported with kind `taper`, `ok` and `max_rel_*_interior` describe the interior.
 Summary key `jumps`: `{limit_1mm, limit_5mm, max_rel_1mm, max_rel_5mm, violations: [{z_mm, kind, value, limit}],

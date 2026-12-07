@@ -7,6 +7,76 @@ and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
 changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
 
+## What 6.2 changed after the owner's builds of 2026-12-07
+
+Two builds of the owner, two reports. 15:44: 35 parts (frames, covers) at 1.3 % density, the cross-section pass had
+raised the build for little - "it used extra z axis space for not much benefit but huge damage ... a good cross
+section isnt about lowest possible area fused but most continuous z-diagram without much jumps". 16:46: 150 parts
+(12 shapes, families of 30 clips) at quality 0.00, 164 mm, 5.4 %: a 1 mm change of 73 %, a 5 mm change of 66 %, start
+and peak 1.96x the reference; 30 clips started on one layer, three flat frames lay on the floor, six holders started
+with their flat flanges on one layer. The owner asked whether a part should tilt 25-35 deg when the largest change is
+52 %, whether a cross-section algorithm should interject while packing, and then: "wouldnt it help much more to place
+identical parts (duplicates) next to each other ... with a little z axis discrepancy to minimize errors across all
+duplicates and to optimize z cross section?"
+
+The PDFs hold no meshes: both builds were measured on stand-ins made from the report's sizes, classes, settings and
+orientations (scratch scripts, not in the repo): 15:44 - five shapes, 35 copies; 16:46 - twelve shapes, 150 copies,
+1311 cm3 (the owner's about 956 cm3), the same box, gaps, walls, quality 0, spread target 5-8 %, per-part grouping,
+fixed orientations and quality 1 where the report shows them. Runs on this container (4 cores), one at a time.
+
+* **A sparse build stays compact; continuity judges the cross-section** (15:44). `height_scarcity`: a build whose
+  compact height already gives less than the density target's lower end counts its height as scarce (fully at half of
+  it) - floor weight, J's height term and the room allowance as in a full box (`JobContext.sch`). Peaks, start and
+  finish are judged against the larger of the reference area and the target's middle per layer (`A_pk`): a sparse
+  build is judged by its jumps, not pushed up to make small layers smaller. Stand-in: height 151.4 -> 110.7 mm
+  (compact 105.7), density 1.63 -> 2.23 %, largest 1 mm change 63 -> 49 %, 5 mm 50 -> 52 %, 112 -> 94 s; peak and
+  start pass against the new reference. Rule book K34.
+* **The placement steers by the fused area per layer at any quality** (16:46; K35). The decoder's thermal term (the
+  change of the build's jump cost - 1 mm / 5 mm jumps, peaks, start - for each candidate orientation and bottom layer)
+  existed since 6.0 but ran only for parts with a quality above 0: at the owner's quality 0.00 no part looked at the
+  profile (gravity is 0.05 of a box height in a relaxed build, so everything went to the lowest spot, flat parts flat).
+  Its weight is now max(part quality, 1 - sch) x goal weight x TH_PLACE_W x the strategy's multiplier: every part in
+  a build with room, quality-0 parts fade out as the height becomes scarce (quality keeps its meaning: the lock width
+  and the penalty price). Peaks / start against `A_pk` as J. A grouped copy that opens a level judges it with the
+  copies that will join it (min(quota, copies left) x its profile; with a stagger band their starts spread over it,
+  `ramp_profile`): one clip's step looks harmless, thirty are a 73 % jump. Guards, because the term may now decide
+  where the other terms are tiny: above the build top and the relaxed cap a layer costs TH_CAP per TH_GROW_MM (it buys
+  at most 10 mm above the compact height + allowance), and a P-LOW / U-CRIT part gets a wall above its band (the
+  audit's lowest quarter / half by the bottom); the orientation's lower bound includes the term's best layer (it can
+  be negative), so the search does not skip an orientation that fits a dip. Three independent designs (a workflow:
+  the term, families, the start) proposed the same weight and the level multiplier; their other ideas - a capacity
+  look-ahead for a family's whole level, the decoder on J's own 1 mm grid, the mono-anchor shortcut kept for monotone
+  parts, a floor-offset gene - are open.
+  Stand-in 16:46, the first layout only (no optimizer: deterministic): 1 mm change 81 -> 32 %, 5 mm 81 -> 57 %, start
+  4.0 -> 0.6x, peak 4.0 -> 1.7x, 24 -> 16 violation runs, height 247 -> 232 mm, J 1108 -> 554, 76 -> 65 s. The whole
+  run, seed 0 / seed 1 (the optimizer is time-budgeted, so a run varies): 1 mm 92 / 98 -> 31 / 28 %, 5 mm 85 / 98 ->
+  52 / 33 %, peak 3.8 / 3.7 -> 1.7 / 2.1x, height 309 / 237 -> 227 / 220 mm, density 3.9 / 5.1 -> 5.3 / 5.5 %, J 1095 /
+  1094 -> 558 / 552. A third run of the same code gave 60 / 64 % (the level merge put two 30-copy families close
+  together): the families' levels are what remains - see the stagger. Stand-in 15:44 (quality 0.15, height scarce):
+  about the same (1 mm 49 -> 45 %, 5 mm 52 -> 52 %, J 29.9 -> 29.7, 94 -> 75 s).
+* **The cross-section pass: the allowance over the compact height, height paid for.** Its limit was the layout's own
+  top + the allowance: a layout the level merge had raised got a second allowance (stand-in: limit 325 mm, two
+  families moved to 268 mm, the build 199 -> 309 mm). Now max(top, wall_z + H_min + allowance). A move that raises the
+  build top must lower the pass's cost by CS_RAISE_GAIN (2) x the share of height it adds: the jump cost alone never
+  charges a thin tail on top (its windows reach into empty powder and count as the finish), so the owner's 16:46
+  build grew 27 mm for three part tips of 5 cm2.
+* **Budgets set by hand; compaction; the optimizer's finish.** The owner's 16:46 run spent 380 s optimizing and 300 s
+  compacting for nothing (J 3094.5 -> 3094.5 -> 3094.0). Two investigations (read-only agents): the automatic budgets
+  of that job are about 60 s and 6-23 s, so the app had kept hand-set times of 300 s (the browser stores them); 380.0 s
+  = the 300 s budget + the 80 s finish reserve, the signature of the finish's full-resolution decodes cut by the budget
+  (the decodes run side by side on all cores: the main process's FFTs used every core beside the workers). Now: the
+  report's Run time row names budgets set by hand; compaction stops when it has gained nothing real (a voxel layer of
+  height, a raw unit of J, a copy placed) for a quarter of its budget (at least 30 s and 8 tries); the finish keeps
+  twice the reserve when the workers decode beside the main process, whose FFTs take a fair share of the CPUs; every
+  candidate is recorded (coarse J, full J, seconds, decoded / cut / skipped) and the report prints them under the
+  convergence chart. Stand-in with the owner's 300 s / 300 s: all 8 candidates decoded (18-20 s each), J 2060 ->
+  565, the optimizer done in 276 s, compaction stopped after 75 s, the whole run 425 s (the owner's 847 s). Whether
+  the owner's decodes were cut, the next report will say.
+* **Answers to the owner's questions, measured.** Does the orientation relaxation help to compress? On these builds
+  no: in no run did a copy loosen or relax (the owner's report: "none needed", "no copy"); the box had room (s 0.32),
+  so the height came from the allowance and the families' levels, not from fitting. Identical copies side by side
+  with a small z offset: next (the families' synchronized starts were the largest jumps).
+
 ## What 6.2 changed (2026-12-03)
 
 The owner: the packing should not take that long when the space is not scarce, should work harder when many parts

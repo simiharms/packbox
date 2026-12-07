@@ -1234,7 +1234,7 @@ def page_cover(doc, job, views):
         ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + _scarcity_text(sc, job.cfg)),
         ("Gaps", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
         ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
-        ("Run time", _f(job.s.get("runtime_s"), 1, "s") + f"  ({job.cfg.get('run_time', 'normal')} budgets)"),
+        ("Run time", _f(job.s.get("runtime_s"), 1, "s") + f"  ({_budgets_text(job.cfg)})"),
     ]
     yk = kv_list(p, MX, p.y + 7.0, colw, items, size=7.6, key_w=30.0)
     if sh:
@@ -2279,6 +2279,9 @@ def page_optimizer(doc, job):
             p.text(x, p.y + 7.4, v, 8.2, doc.ty.semibold, INK)
             x += CW / len(info)
         p.y += 11.0
+        fin = _finish_text(opt)
+        if fin:
+            p.y = p.para(MX, p.y + 3.0, CW, fin, 6.8, color=MUTED) + 1.0
         tr = [r for r in (opt.get("trace") or []) if isinstance(r, (list, tuple)) and len(r) >= 2
               and _num(r[0]) is not None and _num(r[1]) is not None]
         if len(tr) >= 1:
@@ -2888,6 +2891,40 @@ def _bounds(q):
 
 
 LOOSEN_LABEL = {"off": "off", "auto": "when the build gains clearly", "more": "more freely"}
+
+
+def _finish_text(opt):
+    """one line on the optimizer's finish: the search's best layouts decoded at full resolution (the coarse decoder
+    judges them on twice the voxel pitch) - which ones, their J, and those the budget cut (knapsack 6.2: the owner's
+    build of 2026-12-07 16:46 kept the greedy layout after 380 s and the report could not say why)"""
+    f = opt.get("finish") if isinstance(opt.get("finish"), dict) else {}
+    rows = [r for r in (f.get("rows") or []) if isinstance(r, (list, tuple)) and len(r) >= 5]
+    if not rows:
+        return ""
+    dec = [r for r in rows if r[4] == "decoded" and _num(r[2]) is not None]
+    parts = [f"#{r[0]} {_f(r[1], 1)} -> {_f(r[2], 1)} ({_f(r[3], 0)} s)" for r in dec[:4]]
+    stop = [f"#{r[0]}" for r in rows if r[4] == "stopped"]
+    skip = [f"#{r[0]}" for r in rows if r[4] == "skipped"]
+    txt = (f"Finish: {len(dec)} of {len(rows)} best layouts of the search decoded at full resolution (coarse J -> J): "
+           + ("; ".join(parts) if parts else "none"))
+    if stop:
+        txt += f"; cut by the budget: {', '.join(stop)}"
+    if skip:
+        txt += f"; not started (budget): {', '.join(skip)}"
+    if _num(f.get("reserve_s")) is not None:
+        txt += f". Time kept for the finish: {_f(f.get('reserve_s'), 0)} s"
+    return txt + "."
+
+
+def _budgets_text(cfg):
+    """the run-time mode, and the stage budgets set by hand (Settings optimizer_time, compact_time, cs_time: a value
+    above 0 replaces the automatic budget - the app keeps them between sessions, so a long run can come from an
+    old setting; the owner's build of 2026-12-07 16:46 spent 380 s optimizing and 300 s compacting for nothing)"""
+    names = (("optimizer_time", "optimizer"), ("compact_time", "compaction"), ("cs_time", "cross-section"))
+    own = [f"{n} {float(cfg.get(k)):g} s" for k, n in names
+           if isinstance(cfg.get(k), (int, float)) and not isinstance(cfg.get(k), bool) and float(cfg.get(k)) > 0]
+    mode = f"{cfg.get('run_time', 'normal')} budgets"
+    return mode + ("; set by hand: " + ", ".join(own) if own else "")
 
 
 def _scarcity_text(sc, cfg):

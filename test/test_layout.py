@@ -204,6 +204,9 @@ class OptimizerTest(unittest.TestCase):
             summ = pc.pack(tpl(), settings(optimizer_evals=30, compact=False, cross_section=False),
                            str(Path(tmp.name) / "e"), "tessellated", False, log=lambda m: None, formats=())[0]
             self.assertEqual(summ["optimizer"]["stopped_by"], "evaluations")
+            rows = summ["optimizer"]["finish"]["rows"]                    # every candidate recorded (the report)
+            self.assertEqual(len(rows), summ["optimizer"]["finish"]["candidates"])
+            self.assertTrue(all(r[4] == "decoded" and r[2] is not None for r in rows), rows)   # evaluations: all
         finally:
             po.STALL_ROUNDS = old
 
