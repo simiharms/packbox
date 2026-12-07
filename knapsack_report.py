@@ -645,6 +645,16 @@ class _Job:
                 return 100.0 * v
         return None
 
+    def area_peak(self):
+        """mm2: the reference of peaks, start and finish (summary jumps / scarcity area_peak_cm2: the larger of the
+        reference area and the density target's middle per layer, knapsack 6.2 of 2026-12-07), None if not reported
+        (a job packed before: the reference area)"""
+        for key in ("jumps", "scarcity"):
+            v = _num(_d(self.s, key, "area_peak_cm2"))
+            if v:
+                return 100.0 * v
+        return None
+
     def _jumps(self):
         """P-JUMPS check of the profile the chart shows, with the rule book's definition (knapsack_audit.profile_jumps,
         which uses knapsack_core.REL_FLOOR like the engine): jumps within 1 mm / 5 mm inside the build (relative to
@@ -657,13 +667,13 @@ class _Job:
         L1, L5, PX = self.jump_limits()
         eng = self.s.get("jumps") if isinstance(self.s.get("jumps"), dict) else None
         out = dict(limit_1mm=L1, limit_5mm=L5, limit_peak=PX, limit_end=ONSET_X, source="report", rel=None, taper=[],
-                   gaps=[], A_ref=self.area_ref())
+                   gaps=[], A_ref=self.area_ref(), A_pk=self.area_peak())
         pr = self.profile
         viol, span, m = [], None, None
         if pr is not None and len(pr["A"]) and pr["A"].max() > 0:
             try:
                 from knapsack_audit import profile_jumps
-                m = profile_jumps(pr["A"], out["A_ref"], L1, L5, PX, dz=pr["dz"])
+                m = profile_jumps(pr["A"], out["A_ref"], L1, L5, PX, dz=pr["dz"], A_pk=out["A_pk"])
             except Exception as e:
                 log.debug("jump check of the profile: %s", e)
         if m is not None:
@@ -671,7 +681,7 @@ class _Job:
             gaps = [(m["z0"] + run[0] * dz, m["z0"] + (run[-1] + 1) * dz) for run in m["gaps"]]
             viol = list(m["viol"])
             span = (m["z0"], m["z1"], dz)                # bottom of the first, top of the last fused slice
-            out.update(rel={"1mm": m["r1"], "5mm": m["r5"]}, gaps=gaps, A_ref=m["A_ref"], span=span[:2], ok=not viol,
+            out.update(rel={"1mm": m["r1"], "5mm": m["r5"]}, gaps=gaps, A_ref=m["A_ref"], A_pk=m.get("A_pk"), span=span[:2], ok=not viol,
                        max_rel_1mm=m["max1"], max_rel_5mm=m["max5"], peak=m["peak"], onset=m["onset"], finish=m["finish"])
         ev, ev_in = [], (eng or {}).get("violations")
         for v in ev_in if isinstance(ev_in, (list, tuple)) else []:
@@ -1337,7 +1347,11 @@ def page_profile(doc, job):
             f"The reference area is the parts' volume over the compact build height"
             + (f" ({jm['A_ref'] / 100:.1f} cm²)" if jm.get("A_ref") else "") + "; changes are relative to the larger area, "
             "at least the reference. The jump from the empty powder below and above the build is no jump: the start and "
-            "finish limits judge it.", gap=3.5)
+            "finish limits judge it."
+            + (f" Peaks, start and finish are judged against {jm['A_pk'] / 100:.1f} cm², the area per layer at the middle of "
+               "your density target: this build is sparser, and a good profile is a continuous one, not the smallest "
+               "areas (knapsack 6.2)." if jm.get("A_pk") and jm.get("A_ref") and jm["A_pk"] > jm["A_ref"] + 1e-6 else ""),
+            gap=3.5)
     if pr is None or not len(pr["A"]) or pr["A"].max() <= 0:
         p.note_box("No fused-area profile: the job has no placed parts.", "INFO")
         return
@@ -1348,11 +1362,13 @@ def page_profile(doc, job):
     pk, on, fi = jm.get("peak"), jm.get("onset"), jm.get("finish")
     jud = lambda v, lim: None if v is None else ("PASS" if v <= lim + 1e-9 else "WARN")
     xs = lambda v: "-" if v is None else f"{v:.2f}×"
+    a_pk = jm.get("A_pk") if jm.get("A_pk") and jm.get("A_ref") and jm["A_pk"] > jm["A_ref"] + 1e-6 else None
+    pk_ref = "target area" if a_pk else "reference"
     tiles = [("Change in 1 mm", _pct(m1, 0), jud(m1, L1), f"limit {100 * L1:.0f} %"),
              ("Change over 5 mm", _pct(m5, 0), jud(m5, L5), f"limit {100 * L5:.0f} %"),
-             ("Peak layer", xs(pk), jud(pk, PX), f"limit {PX:g}× reference"),
-             (f"Start ({ONSET_MM:g} mm)", xs(on), jud(on, ONSET_X), f"limit {ONSET_X:g}× reference"),
-             (f"Finish ({ONSET_MM:g} mm)", xs(fi), jud(fi, ONSET_X), f"limit {ONSET_X:g}× reference"),
+             ("Peak layer", xs(pk), jud(pk, PX), f"limit {PX:g}× {pk_ref}"),
+             (f"Start ({ONSET_MM:g} mm)", xs(on), jud(on, ONSET_X), f"limit {ONSET_X:g}× {pk_ref}"),
+             (f"Finish ({ONSET_MM:g} mm)", xs(fi), jud(fi, ONSET_X), f"limit {ONSET_X:g}× {pk_ref}"),
              ("Near-zero gaps", str(len(ng)), "PASS" if not ng else "WARN", "> 5 mm below 2 %")]
     for i, (lab, val, st, sub) in enumerate(tiles):
         tile(p, MX + i * (tw + 3.0), p.y, tw, 27.0, lab, val, sub, st, None if st is None else ("ok" if st == "PASS" else "check"))
@@ -1376,7 +1392,8 @@ def page_profile(doc, job):
     aref = jm.get("A_ref")
     if aref:                                            # reference area, peak limit; start / finish bands at 1x
         ax.axhline(aref / 100.0, color=MUTED, lw=0.7, ls=(0, (3, 2)), label="reference area")
-        ax.axhline(PX * aref / 100.0, color=FAIL, lw=0.7, ls=(0, (3, 2)), alpha=0.7, label=f"peak limit {PX:g}×")
+        ax.axhline(PX * (a_pk or aref) / 100.0, color=FAIL, lw=0.7, ls=(0, (3, 2)), alpha=0.7,
+                   label=f"peak limit {PX:g}×" + (" target area" if a_pk else ""))
         span = jm.get("span")
         if span:
             for a0 in (span[0], span[1] - ONSET_MM):
@@ -1385,7 +1402,7 @@ def page_profile(doc, job):
         k = int(np.clip(round(v["z_mm"] / dz - 0.5), 0, len(A) - 1))
         ax.plot([v["z_mm"]], [A[k] / 100.0], "o", ms=4.5, color=FAIL if v["kind"] in ("1mm", "5mm") else WARN,
                 mec="white", mew=1.2, zorder=4)
-    ax.set_xlim(0, xmax); ax.set_ylim(bottom=0, top=max(float(A.max()), PX * (aref or 0.0)) / 100.0 * 1.12)
+    ax.set_xlim(0, xmax); ax.set_ylim(bottom=0, top=max(float(A.max()), PX * (a_pk or aref or 0.0)) / 100.0 * 1.12)
     ax.set_ylabel("fused area [cm²]", fontsize=6.8, color=MUTED)
     ax.tick_params(labelbottom=False)
     if pr.get("before") is not None or nv or aref:

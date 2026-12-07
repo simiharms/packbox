@@ -91,6 +91,24 @@ def spread_ref(vol, H_min, sc, s):
     return sc * A_c + (1.0 - sc) * min(A_c, A_t), max(0.0, H_lo - H_min) * (1.0 - sc)
 
 
+def height_scarcity(vol, H_min, sc, s):
+    """(sc_h, compact density), the audit's own reading of knapsack_core.height_scarcity (USER 2026-12-07): with a
+    density target the compact density vol / (box floor x (floor clearance + H_min)); below the target's lower end lo
+    the height counts more: max(sc, clip((lo - d_c) / (0.5 lo), 0, 1))"""
+    band = tuple(getattr(s, "spread_density", None) or ())
+    if len(band) != 2 or vol <= 0 or H_min <= 0:
+        return float(sc), None
+    d_c = float(vol) / (float(s.box[0]) * float(s.box[1]) * (float(H_min) + float(s.wall_z)))
+    return max(float(sc), float(np.clip((float(band[0]) - d_c) / (0.5 * float(band[0])), 0.0, 1.0))), d_c
+
+
+def peak_area(s):
+    """mm2 per mm: the density target's middle per layer (knapsack_core: A_pk) - peaks, start and finish are judged
+    against the larger of it and the reference area; 0 without a target"""
+    band = tuple(getattr(s, "spread_density", None) or ())
+    return 0.5 * (float(band[0]) + float(band[1])) * float(s.box[0]) * float(s.box[1]) if len(band) == 2 else 0.0
+
+
 def packer_spacing(gap, pitch, kind="pack"):
     """the voxel packer's spacing for a gap (voxels of dilation): knapsack_core.packer_spacing, the one definition the
     engine's level quota and placement use (imported here so the audit's counts follow the engine's spacing)"""
@@ -164,14 +182,16 @@ def rel_floor():
         return 0.25
 
 
-def profile_jumps(A, A_ref=None, L1=0.40, L5=0.25, PX=1.5, dz=CS_DZ, floor=None):
+def profile_jumps(A, A_ref=None, L1=0.40, L5=0.25, PX=1.5, dz=CS_DZ, floor=None, A_pk=None):
     """P-JUMPS measure of a fused-area profile A (mm2 per dz slice), the definition of the rule book (K24): relative
     change rel_k = |A(z+k) - A(z)| / max(A(z), A(z+k), floor x A_ref) within 1 mm and 5 mm, only windows inside the
     build (from the first to the last fused slice: the empty powder below / above is the taper, judged by the onset /
     finish terms); peaks A / A_ref > PX; onset / finish: the first / last ONSET_MM above ONSET_X x A_ref; gaps: more
     than GAP_MM below 2 % of A_ref. A_ref: the reference area (the parts' volume over the compact height), else the
-    mean of the profile. Returns None for an empty profile, else dict(max1, max5, peak, onset, finish, viol, gaps,
-    worst, A_ref, z0, z1, r1, r5 (window centre z, value), ratio)."""
+    mean of the profile. Peaks, onset and finish are ratios to max(A_ref, A_pk) (A_pk: the density target's middle
+    per layer, knapsack 6.2 - a sparse build's layers are not big ones). Returns None for an empty profile, else
+    dict(max1, max5, peak, onset, finish, viol, gaps, worst, A_ref, A_pk, z0, z1, r1, r5 (window centre z, value),
+    ratio)."""
     A = np.asarray(A, float)
     nzr = np.flatnonzero(A > 1e-6)
     if not len(nzr):
@@ -180,7 +200,8 @@ def profile_jumps(A, A_ref=None, L1=0.40, L5=0.25, PX=1.5, dz=CS_DZ, floor=None)
     k0, k1 = int(nzr[0]), int(nzr[-1]) + 1
     a = A[k0:k1]
     m = float(A_ref) if A_ref else float(a.mean())
-    out = dict(A_ref=m, z0=k0 * dz, z1=k1 * dz, viol=[], L1=L1, L5=L5, PX=PX)
+    m_pk = max(m, float(A_pk)) if A_pk else m
+    out = dict(A_ref=m, A_pk=m_pk, z0=k0 * dz, z1=k1 * dz, viol=[], L1=L1, L5=L5, PX=PX)
     for kind, mm, lim in (("1mm", 1.0, L1), ("5mm", 5.0, L5)):
         k = max(1, int(round(mm / dz)))
         x0, x1 = a[:-k], a[k:]
@@ -191,7 +212,7 @@ def profile_jumps(A, A_ref=None, L1=0.40, L5=0.25, PX=1.5, dz=CS_DZ, floor=None)
         for run in _runs(r > lim + 1e-9):
             j = run[0] + int(np.argmax(r[run]))
             out["viol"].append(dict(z_mm=round(float(zc[j]), 1), kind=kind, value=round(float(r[j]), 3), limit=lim))
-    ratio = a / max(m, 1e-9)
+    ratio = a / max(m_pk, 1e-9)
     n_on = max(1, int(round(ONSET_MM / dz)))
     out.update(ratio=ratio, peak=float(ratio.max()), onset=float(ratio[:n_on].max()), finish=float(ratio[-n_on:].max()))
     for kind, sel, lim, off in (("peak", ratio > PX + 1e-9, PX, 0), ("onset", ratio[:n_on] > ONSET_X + 1e-9, ONSET_X, 0),
@@ -1890,9 +1911,17 @@ class _Audit:
                 return 100.0 * float(v), f"{key}.area_ref_cm2"
         return None, "mean of the profile (the engine reports no reference area)"
 
+    def area_peak(self):
+        """mm2: the peaks' reference floor, the audit's own (peak_area of the settings) - only for a job the engine
+        packed with one (summary jumps / scarcity area_peak_cm2: knapsack 6.2 of 2026-12-07); a job packed before was
+        judged against the reference area alone"""
+        reported = any(isinstance(self.summ.get(k), dict) and self.summ[k].get("area_peak_cm2") is not None
+                       for k in ("jumps", "scarcity"))
+        return peak_area(self.s) if reported else 0.0
+
     def jump_metrics(self, A):
         L1, L5, PX = self.jump_limits()
-        return profile_jumps(A, self.area_ref()[0], L1, L5, PX)
+        return profile_jumps(A, self.area_ref()[0], L1, L5, PX, A_pk=self.area_peak() or None)
 
     def c_jumps(self):
         if not self.placed:
@@ -1910,6 +1939,9 @@ class _Audit:
             kinds.setdefault(v["kind"], []).append(v)
         at = lambda k: (" at " + ", ".join(f"{v['z_mm']:g}" for v in kinds[k][:4]) + " mm") if kinds.get(k) else ""
         ref = f"reference area {m['A_ref'] / 100:.1f} cm2 ({asrc})"
+        ref_pk = ref if m["A_pk"] <= m["A_ref"] + 1e-6 else (
+            f"peak reference {m['A_pk'] / 100:.1f} cm2: the area per layer at your density target's middle - larger than the "
+            f"reference area {m['A_ref'] / 100:.1f} cm2 of this sparse build (USER 2026-12-07: continuity, not the lowest area)")
         nj = len(kinds.get("1mm", [])) + len(kinds.get("5mm", []))
         self.add("P-JUMPS", "interior", "PASS" if not nj else "WARN",
                  f"max rel. change {m['max1']:.2f} / 1 mm, {m['max5']:.2f} / 5 mm inside the build; {nj} run(s) over a limit"
@@ -1917,12 +1949,12 @@ class _Audit:
                  f"<= {L1:.2f} / 1 mm, <= {L5:.2f} / 5 mm (knapsack defaults, HP gives no number)",
                  f"K24; change relative to max(A(z), A(z+k), {rel_floor():g} x reference area); {ref}")
         self.add("P-JUMPS", "peaks", "PASS" if not kinds.get("peak") else "WARN",
-                 f"largest layer {m['peak']:.2f} x the reference area{at('peak')}", f"<= {PX:g} x (peak_x, knapsack default)",
-                 "HP56 p6 Fig 2: no layers with many big cross-sections at once; " + ref)
+                 f"largest layer {m['peak']:.2f} x the peak reference{at('peak')}", f"<= {PX:g} x (peak_x, knapsack default)",
+                 "HP56 p6 Fig 2: no layers with many big cross-sections at once; " + ref_pk)
         for kind, key, txt in (("onset", "onset", "start small"), ("finish", "finish", "finish small")):
             self.add("P-JUMPS", kind, "PASS" if not kinds.get(kind) else "WARN",
-                     f"{'first' if kind == 'onset' else 'last'} {ONSET_MM:g} mm of the build: up to {m[key]:.2f} x the reference area",
-                     f"<= {ONSET_X:g} x ({txt}: HP56 p6, HP17; knapsack default)", "K25; " + ref)
+                     f"{'first' if kind == 'onset' else 'last'} {ONSET_MM:g} mm of the build: up to {m[key]:.2f} x the peak reference",
+                     f"<= {ONSET_X:g} x ({txt}: HP56 p6, HP17; knapsack default)", "K25; " + ref_pk)
         self.add("P-JUMPS", "gaps", "PASS" if not m["gaps"] else "WARN", f"{len(m['gaps'])} near-zero gap(s){at('gap')}",
                  f"none (> {GAP_MM:g} mm below 2 % of the reference area)", "")
         self._jumps_engine(m, L1, L5, PX, aref)
@@ -2554,17 +2586,32 @@ class _Audit:
                     bad.append(f"s {s_} != H_min / H_usable {exp_s:.3f}")
             if s_ is not None and sc is not None and abs(float(np.clip((float(s_) - 0.4) / 0.4, 0, 1)) - float(sc)) > 0.01:
                 bad.append(f"sc {sc} != clip((s - 0.4) / 0.4)")
+            ex_h = sc_rep.get("exact") if isinstance(sc_rep.get("exact"), dict) else {}
+            sch = None
+            if sc is not None and Hmin is not None:
+                # USER 2026-12-07: a build below the density target at its compact height counts its height as scarce;
+                # the engine's volume when it reports it (a cage counts as packed), else the audit's own
+                v_h = ex_h.get("vol")
+                v_h = float(v_h) if isinstance(v_h, (int, float)) else (None if any(self.is_cage) else self._req_volume())
+                sch = height_scarcity(v_h, float(ex_h.get("H_min", Hmin)), float(sc), s)[0] if v_h is not None else None
+                if sch is not None and sc_rep.get("sc_height") is not None and abs(float(sc_rep["sc_height"]) - sch) > 0.01:
+                    bad.append(f"height scarcity {sc_rep['sc_height']} != {sch:.3f}")
+                if sch is None and sc_rep.get("sc_height") is not None:
+                    sch = float(sc_rep["sc_height"])                   # a cage without the engine's volume: its own
+            sc_e = float(sch if sch is not None else sc) if sc is not None else None
             if sc is not None and sc_rep.get("floor_weight") is not None:
                 fw = float(s.floor_weight)
-                exp = {"always": fw, "off": 0.0}.get(fm, fw * max(float(sc), 0.05))
+                exp = {"always": fw, "off": 0.0}.get(fm, fw * max(float(sc_e), 0.05))
                 if abs(float(sc_rep["floor_weight"]) - exp) > 0.01 * max(1.0, exp):
                     bad.append(f"floor weight {sc_rep['floor_weight']} != {exp:.3f} ({fm})")
             if sc is not None and Hmin is not None and sc_rep.get("allowance_mm") is not None:
                 Hm, scf = float(Hmin), float(sc)
                 ex_ = sc_rep.get("exact") if isinstance(sc_rep.get("exact"), dict) else {}
                 Hm = float(ex_.get("H_min", Hm))
-                # floor mode 'always' = floor first whatever the scarcity: no allowance (as J counts it scarce)
-                exp = 0.0 if (scf >= 1.0 or fm == "always") else min(self.H_usable - Hm, max(10.0, 0.25 * Hm)) * (1 - scf)
+                # floor mode 'always' = floor first whatever the scarcity: no allowance (as J counts it scarce); the
+                # room allowance with the height's scarcity
+                she = float(sc_e)
+                exp = 0.0 if (she >= 1.0 or fm == "always") else min(self.H_usable - Hm, max(10.0, 0.25 * Hm)) * (1 - she)
                 exp += float(s.cs_extra_height or 0.0)
                 sp = sc_rep.get("spread") if isinstance(sc_rep.get("spread"), dict) else None
                 if sp and sp.get("applied") and scf < 1.0 and fm != "always":     # SPREAD: up to the target's lower end

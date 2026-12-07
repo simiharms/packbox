@@ -545,7 +545,7 @@ def job_record(summary, placed, templates, settings, store, name=""):
                    J=round(float(J_rb), 4) if summary.get("learned") and J_rb is not None else J,
                    terms={k: round(float(v), 4) for k, v in obj.items()}, tiers=tiers,
                    jumps={k: jumps.get(k) for k in ("max_rel_1mm_interior", "max_rel_5mm_interior", "peak_max",
-                                                    "onset_max", "finish_max", "area_ref_cm2", "cost", "ok")},
+                                                    "onset_max", "finish_max", "area_ref_cm2", "area_peak_cm2", "cost", "ok")},
                    relaxed=summary.get("relaxed_orientation") or []))
 
 

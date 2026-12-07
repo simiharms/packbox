@@ -225,7 +225,12 @@ def context_of(settings, scarcity=None):
                          pre_unplaced=int(ex.get("pre_unplaced", sc.get("pre_unplaced", 0)) or 0),
                          floor_weight=g("floor_weight", "floor_weight", float(s.floor_weight)),
                          allowance=g("allowance", "allowance_mm", 0.0),
-                         A_ref=g("A_ref", "area_ref_cm2", 0.0) * (1.0 if ex.get("A_ref") is not None else 100.0))
+                         A_ref=g("A_ref", "area_ref_cm2", 0.0) * (1.0 if ex.get("A_ref") is not None else 100.0),
+                         # 6.2 (2026-12-07): the height's scarcity and the peaks' reference; a job packed before has
+                         # neither (None / 0: as it was packed)
+                         sc_h=float(ex["sc_h"]) if ex.get("sc_h") is not None else (
+                             float(sc["sc_height"]) if sc.get("sc_height") is not None else None),
+                         A_pk=float(ex.get("A_pk") or 0.0))
 
 
 class EditLayout:
@@ -1523,7 +1528,8 @@ def training_layout(store, job_id):
     vol = sum(t.qty * abs(float(t.mesh.volume)) for t in templates)
     A_ref = float(jm["area_ref_cm2"]) * 100.0 if jm.get("area_ref_cm2") else vol / max(H, 1.0)
     fw = {"auto": float(s.floor_weight) * max(sc, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
-    ctx = pc.JobContext(s, sc=sc, s=1.0, H_min=0.0, floor_weight=fw, allowance=0.0, A_ref=A_ref)
+    A_pk = float(jm["area_peak_cm2"]) * 100.0 if jm.get("area_peak_cm2") else 0.0   # 6.2: the peaks' reference
+    ctx = pc.JobContext(s, sc=sc, s=1.0, H_min=0.0, floor_weight=fw, allowance=0.0, A_ref=A_ref, A_pk=A_pk)
     summary0 = dict(settings=asdict(s), requested=int(b.get("requested") or sum(t.qty for t in templates)),
                     objective=dict(stages=[]), scarcity=None, cross_section=None, learning_job=rec["id"])
     lay = EditLayout(placed, unplaced, templates, s, ctx=ctx, summary=summary0, name=rec.get("name") or "build",

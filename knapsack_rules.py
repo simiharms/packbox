@@ -581,13 +581,19 @@ CONFLICTS = [
             "the volume is scarce; p5 / p6 / p9: parts distributed homogeneously, no layers crowded with large "
             "cross-sections.",
          other="USER 2026-12-03: most parts were pressed to the floor while the global optimisation should spread them "
-               "out - weighing the cross-section improvement against a density target of 5-8 %.",
+               "out - weighing the cross-section improvement against a density target of 5-8 %. USER 2026-12-07: a "
+               "build at 1.3 % 'used extra z axis space for not much benefit but huge damage'; 'a good cross section "
+               "isn't about lowest possible area fused but most continuous z-diagram without much jumps'.",
          resolution={"hp": "SPREAD (setting spread_density, default 5-8 %): in a scarce volume the floor comes first "
                            "(P-FLOOR, unchanged). With room (scarcity sc < 1) the reference area of the fused area per "
                            "layer moves, by 1 - sc, to the area of the target's middle density, and the cross-section "
                            "allowance reaches the height of its lower end: J and the cross-section pass weigh a smoother, "
                            "less crowded profile against the (relaxed) height cost. The advice names HP's target and "
-                           "the owner's."}),
+                           "the owner's. Below the target: a build whose compact height already gives less than the "
+                           "target's lower end counts its height as scarce (fully at half of it): floor weight, J's "
+                           "height term and the room allowance as in a full box. Peaks, start and finish are judged "
+                           "against the larger of the reference area and the target's middle per layer: a sparse build "
+                           "is judged by its continuity (the jumps), not pushed up to make small layers smaller."}),
 ]
 CONFLICT_BY_ID = {c["id"]: c for c in CONFLICTS}
 

@@ -1102,6 +1102,9 @@ class JobContext:
     floor_weight: float = 6.0         # effective weight of growing the build (floor_mode x scarcity)
     allowance: float = 0.0            # mm the cross-section optimizer may add to the height
     A_ref: float = 0.0                # mm² per mm: the parts' volume over the compact height (jump_terms reference)
+    sc_h: float = None                # the height's scarcity (sch): sc, or more when the build is below the density
+                                      # target even at its compact height (USER 2026-12-07)
+    A_pk: float = 0.0                 # mm² per mm: peaks / start / finish reference floor (the density target's middle)
     effort: tuple = (1.0, 1.0, 1.0)   # (size, need, effort) of job_effort: the automatic budgets scale with it
     classes: dict = field(default_factory=dict)
 
@@ -1131,7 +1134,13 @@ class JobContext:
     @property
     def jt_kw(self):
         """the job's jump_terms limits besides L1"""
-        return dict(A_ref=self.A_ref, L5=float(self.settings.jump_5mm), PX=float(self.settings.peak_x))
+        return dict(A_ref=self.A_ref, L5=float(self.settings.jump_5mm), PX=float(self.settings.peak_x),
+                    A_pk=float(self.A_pk or 0.0) or None)
+
+    @property
+    def sch(self):
+        """the scarcity the height terms read: the volume's (sc), or more for a build below the density target"""
+        return self.sc if self.sc_h is None else max(float(self.sc), float(self.sc_h))
 
     @property
     def nz(self):
@@ -1139,7 +1148,7 @@ class JobContext:
 
     def gravity(self, t):
         """weight of 'low' in the placement score: P-LOW parts keep it, the others only when the volume is scarce"""
-        return 1.0 if self.part(t)["low"] else max(self.sc, 0.05)
+        return 1.0 if self.part(t)["low"] else max(self.sch, 0.05)
 
     def part(self, t):
         c = self.classes.get(t.name)
@@ -1217,7 +1226,7 @@ def build_profile(placed, nz):
     return A
 
 
-def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
+def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X, A_pk=None):
     """P-JUMPS / P-HOMOG in Z (HP56 p5, p6 Fig 2: homogeneous fused area over the height, no large changes of the
     cross-section): the thermal quality of the build's fused-area profile A (mm² per CS_DZ slice).
       * jumps: relative change within 1 mm and within 5 mm inside the build,
@@ -1228,7 +1237,11 @@ def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
         (start and finish small, HP56 p6 Fig 2c, HP17);
       * gaps: more than 5 mm of near-zero area between parts.
     A_ref is the reference area per slice: the parts' volume over the compact height of the pre-pack (the same for
-    every layout of a job), else the mean of the profile.
+    every layout of a job), else the mean of the profile. Peaks, onset and finish are measured against
+    max(A_ref, A_pk): A_pk is the area per slice at the middle of the owner's density target (SPREAD; USER 2026-12-07:
+    "a good cross-section isn't about the lowest possible fused area but the most continuous z-diagram without
+    jumps") - a sparse build is not pushed up to make its layers smaller than a layer of a normally filled build; the
+    jumps (continuity) stay relative to A_ref.
     cost = sum(max(0, rel1 - L1)^2) + sum(max(0, rel5 - L5)^2) + PEAK_W x peak + ONSET_W x (onset + finish) + gaps.
     The windows that reach into the empty powder below / above the build (taper windows, in1 / in5 = False) are no
     jumps: the onset term judges the start instead. worst_in = largest interior violation, peak_max = largest
@@ -1240,10 +1253,11 @@ def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
         return dict(cost=0.0, rss=0.0, jumps=0.0, peak=0.0, onset=0.0, finish=0.0, peak_max=0.0, onset_max=0.0,
                     finish_max=0.0, L5=L5, PX=PX, worst=0.0, worst_in=0.0, worst_end=0.0, max1=0.0, max5=0.0, max1_in=0.0,
                     max5_in=0.0, r1=e, r5=e, in1=e.astype(bool), in5=e.astype(bool), gaps=[], z0=0, n=0, L1=L1,
-                    A_ref=float(A_ref) if A_ref else 0.0)
+                    A_ref=float(A_ref) if A_ref else 0.0, A_pk=max(float(A_ref or 0.0), float(A_pk or 0.0)))
     z0, z1 = int(nzs[0]), int(nzs[-1]) + 1
     a = A[z0:z1]
     m = float(A_ref) if A_ref else float(a.mean())
+    m_pk = max(m, float(A_pk)) if A_pk else m
 
     def rel(k):
         p = np.r_[np.zeros(k), a, np.zeros(k)]
@@ -1260,7 +1274,7 @@ def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
     d = np.diff(low.astype(int))
     starts, ends = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
     gaps = [(z0 + int(s0), int(e0 - s0)) for s0, e0 in zip(starts, ends) if (e0 - s0) * CS_DZ > 5.0]
-    ratio = a / max(m, 1e-9)
+    ratio = a / max(m_pk, 1e-9)
     peak = float((np.maximum(ratio - PX, 0.0) ** 2).sum() * CS_DZ)
     k_on = max(1, int(round(ONSET_MM / CS_DZ)))
     onset = float((np.maximum(ratio[:k_on] - ONSET_X, 0.0) ** 2).sum() * CS_DZ)
@@ -1273,16 +1287,16 @@ def jump_terms(A, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
                 worst=float(max(v1.max(), v5.max())), worst_in=max(mx(v1, in1), mx(v5, in5)),
                 worst_end=max(mx(v1, ~in1), mx(v5, ~in5)), max1=float(r1.max()), max5=float(r5.max()),
                 max1_in=mx(r1, in1), max5_in=mx(r5, in5), r1=r1, r5=r5, in1=in1, in5=in5, gaps=gaps, z0=z0, n=n, L1=L1,
-                A_ref=m)
+                A_ref=m, A_pk=m_pk)
 
 
-def jumps_summary(A, L1, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
+def jumps_summary(A, L1, A_ref=None, L5=JUMP_5MM, PX=PEAK_X, A_pk=None):
     """summary key 'jumps': the limits of jump_terms and every run of slices that breaks them - kind '1mm' / '5mm'
     (interior jumps), 'peak' (more than PX x the reference area), 'onset' / 'finish' (the first / last ONSET_MM above
     ONSET_X x the reference area), 'gap'. Runs of windows that reach into the empty powder below or above the build are kind 'taper'
     (window '1mm' / '5mm') and no violation: the onset run judges the start. ok and max_rel_*_interior describe the
     interior; max_rel_1mm / 5mm include the taper windows, as before."""
-    jt = jump_terms(A, L1, A_ref, L5, PX)
+    jt = jump_terms(A, L1, A_ref, L5, PX, A_pk)
     viol = []
     zlo, zhi = jt["z0"] * CS_DZ, (jt["z0"] + jt["n"]) * CS_DZ
     for kind, r, k, lim, inner in (("1mm", jt["r1"], 1, L1, jt["in1"]), ("5mm", jt["r5"], 5, L5, jt["in5"])):
@@ -1300,7 +1314,7 @@ def jumps_summary(A, L1, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
     for z, n in jt["gaps"]:
         viol.append(dict(z_mm=round(z * CS_DZ, 1), kind="gap", value=round(n * CS_DZ, 1), limit=5.0, length_mm=round(n * CS_DZ, 1)))
     if jt["n"]:
-        a = np.asarray(A, float)[jt["z0"]:jt["z0"] + jt["n"]] / max(jt["A_ref"], 1e-9)
+        a = np.asarray(A, float)[jt["z0"]:jt["z0"] + jt["n"]] / max(jt["A_pk"], 1e-9)   # peaks, start, finish
         k_on = max(1, int(round(ONSET_MM / CS_DZ)))
         end = np.zeros(len(a), bool)
         end[-k_on:] = a[-k_on:] > ONSET_X + 1e-9
@@ -1315,6 +1329,7 @@ def jumps_summary(A, L1, A_ref=None, L5=JUMP_5MM, PX=PEAK_X):
     viol.sort(key=lambda v: v["z_mm"])
     return dict(limit_1mm=L1, limit_5mm=L5, limit_peak=PX, limit_onset=ONSET_X, limit_finish=ONSET_X,
                 area_ref_cm2=round(jt.get("A_ref", 0.0) / 100.0, 2) if jt["n"] else None,
+                area_peak_cm2=round(jt.get("A_pk", 0.0) / 100.0, 2) if jt["n"] else None,
                 max_rel_1mm=round(jt["max1"], 3), max_rel_5mm=round(jt["max5"], 3),
                 max_rel_1mm_interior=round(jt["max1_in"], 3), max_rel_5mm_interior=round(jt["max5_in"], 3),
                 peak_max=round(jt.get("peak_max", 0.0), 3), onset_max=round(jt.get("onset_max", 0.0), 3),
@@ -1382,7 +1397,7 @@ def placement_terms(placed, ctx):
                 low += c["q"] * c["prio"]["low"] * 2.0 * max(0.0, p.hi[2] - s.wall_z - 0.25 * H) / Hu
         if c["floor"]:                     # HP56 p18: thin & long parts at the bottom of the bucket; U-CRIT: critical low
             # the band (room for the staircase) shrinks as the volume gets scarce: then the floor comes first (P-FLOOR)
-            band, w_f = (LONG_BAND * (1.0 - ctx.sc), FLOOR_LONG_OUT) if c["long"] else (0.0, FLOOR_LONG)
+            band, w_f = (LONG_BAND * (1.0 - ctx.sch), FLOOR_LONG_OUT) if c["long"] else (0.0, FLOOR_LONG)
             low += c["q"] * max(c["prio"]["low"], 0.3) * w_f * max(0.0, p.lo[2] - s.wall_z - band) / FLOOR_REF
         zv += c["vol"] * zc; vv += c["vol"]
     low += LOW_TIE * zv / max(vv, 1e-9)
@@ -1406,7 +1421,7 @@ def stagger_cost(placed, ctx):
     iu = np.triu_indices(len(zb), 1)
     w = np.sqrt(q[:, None] * q[None, :])
     # a scarce volume puts the floor first (P-FLOOR): the staircase gives way
-    return float((1.0 - ctx.sc) * STAGGER_W * (w * close)[iu].sum() / len(zb))
+    return float((1.0 - ctx.sch) * STAGGER_W * (w * close)[iu].sum() / len(zb))
 
 
 def family_levels(zb, tol=LEVEL_TOL):
@@ -1645,7 +1660,7 @@ def objective(placed, unplaced, ctx, learned=True, detail=False):
     hq = hg = 0.0                                                # J1: relaxed copies, grouped families
     if placed:
         H = max(float(p.hi[2]) for p in placed) - s.wall_z
-        sc = 1.0 if s.floor_mode == "always" else ctx.sc         # floor first always: the height counts as scarce
+        sc = 1.0 if s.floor_mode == "always" else ctx.sch        # floor first always: the height counts as scarce
         raw["height"] = OBJ_W["height"] * (H * (0.2 + 0.8 * sc) + 0.8 * (1 - sc) * max(0.0, H - ctx.H_cap)) / ctx.H_usable
         for p in placed:
             t, i = p.template, p.orient_index
@@ -2462,12 +2477,12 @@ class Packer:
             wx, wy = (0.04, 0.02) if seed == 0 else (rnd.uniform(0, 0.08), rnd.uniform(0, 0.08))
             wmul = rnd.choice([0.4, 0.7, 1.0, 1.5]) if seed >= 2 and ctx.floor_weight else 1.0
             # thermal strength: weaker while the volume is scarce (fitting every part comes first, L0 / J)
-            tmul = (1.0 - 0.7 * ctx.sc, 0.3, 0.0)[seed] if seed < 3 else rnd.choice([0.0, 0.3, 1.0, 2.0])
+            tmul = (1.0 - 0.7 * ctx.sch, 0.3, 0.0)[seed] if seed < 3 else rnd.choice([0.0, 0.3, 1.0, 2.0])
             room = 1.0
         else:
             wmul, wx, wy, tmul, room = strategy_fields(strategy)
             if tmul is None:
-                tmul = 1.0 - 0.7 * ctx.sc
+                tmul = 1.0 - 0.7 * ctx.sch
         room_w = ROOM_W * room                                    # U-GROUP look-ahead (_room_score)
         wx, wy = wx * (1 - q), wy * (1 - q)                       # quality: less corner bias
         W_RAISE = float(ctx.floor_weight) * wmul                 # growing the build costs W x gravity (P-FLOOR)
@@ -2538,7 +2553,7 @@ class Packer:
             r_t = self.dil_of(g_t)
             pc_ = ctx.part(t)
             prio, q_t = pc_["prio"], pc_["q"]
-            gw = (1.0 + q * prio.get("jobh", 0.0) * ctx.sc) * ctx.gravity(t)    # HP56 p19: short builds (scaled by scarcity)
+            gw = (1.0 + q * prio.get("jobh", 0.0) * ctx.sch) * ctx.gravity(t)   # HP56 p19: short builds (scaled by scarcity)
             same = [p for p in placed if p.template is t]
             fam = self._family(t, same) if pc_["grouped"] and same else None
             # P-NOARRAY: the placed copies of a dense part (HP56 p15: not along clear array patterns)
@@ -2693,11 +2708,11 @@ class Packer:
                             ref = max(H_ref, top_cur)
                             sc = sc + q_t * prio["low"] * np.maximum(0, feas[:, 2] + K.shape[2] - wz - 0.25 * (ref - wz)) / N[2]
                     if pc_["floor"]:                         # P-LOW / U-CRIT: thin & long and critical parts low
-                        band, w_f = (LONG_BAND * (1.0 - ctx.sc), FLOOR_LONG_OUT) if pc_["long"] else (0.0, FLOOR_LONG)
+                        band, w_f = (LONG_BAND * (1.0 - ctx.sch), FLOOR_LONG_OUT) if pc_["long"] else (0.0, FLOOR_LONG)
                         sc = sc + q_t * max(prio["low"], 0.3) * w_f * np.maximum(0, (feas[:, 2] - wz) * self.pitch - band) / FLOOR_REF
-                    if len(lpeers) and ctx.sc < 1.0:         # a staircase: not on the layer of another thin & long part
+                    if len(lpeers) and ctx.sch < 1.0:        # a staircase: not on the layer of another thin & long part
                         zb = feas[:, 2] * self.pitch
-                        sc = sc + q_t * (1.0 - ctx.sc) * STAGGER_W * 0.5 * (np.abs(zb[:, None] - lpeers[None, :]) < STAGGER_MM).sum(1)
+                        sc = sc + q_t * (1.0 - ctx.sch) * STAGGER_W * 0.5 * (np.abs(zb[:, None] - lpeers[None, :]) < STAGGER_MM).sum(1)
                     if dpeers:                               # P-NOARRAY: no row of copies of a dense part (HP56 p15)
                         ax, ay = cx * self.pitch, cy * self.pitch
                         zl = feas[:, 2] * self.pitch
@@ -4472,6 +4487,11 @@ class FloorCompactor(CountGrids):
             relaxed = [i for i in ois if not in_lock(t, i) and i not in lz] if self.s.relax_orientation else []
             if p is not None and is_loose(p):            # a loosened copy taken out goes back loosened first (a reshaped
                 tiers = [[p.orient_index] + [i for i in lz if i != p.orient_index], locked, relaxed]   # plate stays so)
+            elif p is not None:
+                # a placed copy: its own orientation and the best few first - a wide lock (low quality) holds dozens,
+                # and searching all of them for every part put back took 3-5 s each (reshape ran out of time)
+                quick = [i for i in self._insert_orients(t, p) if in_lock(t, i)]
+                tiers = [quick, [i for i in locked if i not in quick], lz, relaxed]
             else:
                 tiers = [locked, lz, relaxed]
         g = self.pk.part_gap(t); r = self.pk.dil_of(g)
@@ -4596,7 +4616,9 @@ class FloorCompactor(CountGrids):
         setting makes it wide: 0.78 at quality 0.15, where a flat frame copy on the floor stayed flat because the
         passes that smooth the fused area only took equally good orientations, owner's build of 2026-12-07), then its
         loosened ones (LOOSEN, priced); by penalty. Largest peak first."""
-        lim = float(self.ctx.A_ref or 0.0) * float(self.s.peak_x)
+        # the peak reference: the larger of the reference area and the density target's middle per layer (a sparse
+        # build's frame on the floor is no overloaded layer: its jumps are the cross-section pass's business)
+        lim = max(float(self.ctx.A_ref or 0.0), float(self.ctx.A_pk or 0.0)) * float(self.s.peak_x)
         out = []
         if lim <= 0:
             return out
@@ -5409,6 +5431,22 @@ def spread_ref(vol, H_min, sc, s):
     return sc * A_c + (1.0 - sc) * min(A_c, A_t), max(0.0, H_lo - H_min) * (1.0 - sc)
 
 
+HEIGHT_UNDER = 0.5        # height scarcity: 1 when the compact density is this share of the target's lower end below it
+
+
+def height_scarcity(vol, H_min, sc, s):
+    """(sc_h, compact density): the scarcity the build height counts with. With a density target (SPREAD) the
+    compact density d_c = volume / (box floor x (floor clearance + H_min)) - the report's density of the compact
+    build; below the target's lower end lo the height counts more: sc_h = max(sc, clip((lo - d_c) / (HEIGHT_UNDER lo),
+    0, 1)) - at half the lower end or below as scarce. Without a target or volume: (sc, None)."""
+    band = spread_target(getattr(s, "spread_density", ()))
+    if not band or vol <= 0 or H_min <= 0:
+        return float(sc), None
+    d_c = float(vol) / (float(s.box[0]) * float(s.box[1]) * (float(H_min) + float(s.wall_z)))
+    under = float(np.clip((band[0] - d_c) / (HEIGHT_UNDER * band[0]), 0.0, 1.0))
+    return max(float(sc), under), d_c
+
+
 def scarcity(work, settings, log=None, cancel=None):
     """P-FLOOR (USER 2026-10-17, DESIGN 3.3): how scarce the build volume is, from a quick compact pre-pack (pitch x2,
     one attempt, floor first always, the job's own orientations, voxel check only, no optimizers). Compact: the
@@ -5457,24 +5495,33 @@ def scarcity(work, settings, log=None, cancel=None):
     short = [t for t, _ in unplaced if not any(t is o for o in oversize)]
     ratio = 1.0 if short else H_min / Hu
     sc = float(np.clip((ratio - 0.4) / 0.4, 0.0, 1.0))
-    fw = {"auto": float(s.floor_weight) * max(sc, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
-    allow = 0.0 if (sc >= 1.0 or s.floor_mode == "always") else max(0.0, min(Hu - H_min, max(10.0, 0.25 * H_min)) * (1.0 - sc))
-    allow_room = allow                                       # the report says what the allowance is made of
-    allow += float(s.cs_extra_height or 0)
     # the parts that can be placed (an oversize part fits no layout: it would inflate the reference area and the
     # spreading height); the cage as the engine packs it (bars and contents)
     vol = sum(t.qty * (1000.0 * float(t.info["volume_cm3"]) if (t.info or {}).get("volume_cm3")
                        else abs(float(t.mesh.volume)) if t.mesh.is_watertight else float(t.mesh.convex_hull.volume))
               for t in work if t.name not in {o.name for o in oversize})     # clones: by name
+    # the height's scarcity (USER 2026-12-07: "the density is 1.3 % which is really bad. It used extra z axis space
+    # for not much benefit but huge damage"): a build below the density target even at its compact height counts
+    # its height as scarce - a taller build only makes it emptier (more layers, more powder, more time)
+    sc_h, d_c = height_scarcity(vol, H_min, sc, s)
+    fw = {"auto": float(s.floor_weight) * max(sc_h, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
+    allow = 0.0 if (sc_h >= 1.0 or s.floor_mode == "always") else \
+        max(0.0, min(Hu - H_min, max(10.0, 0.25 * H_min)) * (1.0 - sc_h))
+    allow_room = allow                                       # the report says what the allowance is made of
+    allow += float(s.cs_extra_height or 0)
     A_ref = vol / max(H_min, 1.0)                            # mean fused area per mm of the compact pack
     sp_ref, sp_allow = spread_ref(vol, H_min, sc, s) if (sc < 1.0 and s.floor_mode != "always") else (None, 0.0)
     if sp_ref is not None:                                   # SPREAD: a roomy build towards the target density
         A_ref = sp_ref
         allow = max(allow, sp_allow + float(s.cs_extra_height or 0))
+    band = spread_target(getattr(s, "spread_density", ()))
+    A_pk = 0.5 * (band[0] + band[1]) * float(s.box[0]) * float(s.box[1]) if band else 0.0
     ctx = JobContext(s, sc=sc, s=ratio, H_min=H_min, pre_unplaced=len(unplaced), floor_weight=fw, allowance=allow,
-                     A_ref=A_ref)
+                     A_ref=A_ref, sc_h=sc_h, A_pk=A_pk)
     info = dict(s=round(ratio, 3), sc=round(sc, 3), mode=s.floor_mode, H_min_mm=round(H_min, 1), H_usable_mm=round(Hu, 1),
                 floor_weight=round(fw, 3), allowance_mm=round(allow, 1), pre_unplaced=len(unplaced),
+                sc_height=round(sc_h, 3), density_compact=round(d_c, 4) if d_c is not None else None,
+                area_peak_cm2=round(max(A_ref, A_pk) / 100.0, 2),
                 allowance_parts=dict(room=round(allow_room, 1), spread=round(sp_allow, 1),
                                      extra=round(float(s.cs_extra_height or 0), 1)),
                 oversize=sorted({t.name for t in oversize}), area_ref_cm2=round(A_ref / 100.0, 2),
@@ -5482,12 +5529,16 @@ def scarcity(work, settings, log=None, cancel=None):
                 runtime_s=round(time.time() - t0, 1),
                 # the job context unrounded: the layout editor (knapsack_edit) recomputes J of an edited layout with it
                 exact=dict(s=float(ratio), sc=sc, H_min=float(H_min), floor_weight=float(fw), allowance=float(allow),
-                           A_ref=float(A_ref), pre_unplaced=len(unplaced), vol=float(vol)))
+                           A_ref=float(A_ref), pre_unplaced=len(unplaced), vol=float(vol), sc_h=float(sc_h),
+                           A_pk=float(A_pk)))
     if log:
         log(f"  scarcity: a compact pre-pack needs {H_min:.0f} of {Hu:.0f} mm{f', {len(unplaced)} parts left out' if unplaced else ''}"
             f"{f' ({len(oversize)} too large for the box: not counted)' if oversize else ''}"
             f" (s = {ratio:.2f}) -> sc = {sc:.2f} ({'scarce' if sc >= 0.999 else 'relaxed' if sc <= 0.001 else 'partly scarce'}), "
-            f"floor weight {fw:.2f}, height allowance {allow:.0f} mm  [{info['runtime_s']} s]")
+            f"floor weight {fw:.2f}, height allowance {allow:.0f} mm"
+            + (f"; compact density {100 * d_c:.1f} % below your target: the height counts as "
+               f"{'scarce' if sc_h >= 0.999 else f'{sc_h:.2f} scarce'}" if d_c is not None and sc_h > sc + 1e-9 else "")
+            + f"  [{info['runtime_s']} s]")
     return ctx, info
 
 
@@ -6185,7 +6236,7 @@ RUN_TARGET = dict(quick=150.0, normal=300.0)    # s: relaxed searches only while
 ROOM_TIME = (30.0, 180.0)                       # s: make room's budget, 1.5x the greedy time within this, x sqrt(copies
                                                 # left over) - past the run-time target: fitting comes first (L0)
 ROOM_TRIES = 40                                 # evaluation mode: its tries per copy left over (reproducible)
-RESHAPE_TIME = (10.0, 60.0)                     # s: reshape's budget, 0.5x the greedy time within this
+RESHAPE_TIME = (15.0, 60.0)                     # s: reshape's budget, 0.5x the greedy time within this
 CS_ORIENTS = 6                                  # cross-section pass: orientations (distinct kernels) a relocation
                                                 # searches - its own, equally good ones, the lock's other up directions
 RESHAPE_N = 40                                  # reshape: at most this many parts around and above the copy move
@@ -6871,6 +6922,13 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
         density.update(thirds_share=[x / tot for x in thirds], thirds_density=[x / (bx * by * bz / 3) for x in thirds])
     colors = template_colors(out_templates)
     advice = process_advice(templates, placed, settings, density.get("used"))
+    if placed and ctx.sc_h is not None and ctx.sch > ctx.sc + 1e-6 and settings.floor_mode == "auto":
+        d_c = (scar or {}).get("density_compact")
+        band = spread_target(settings.spread_density)
+        advice.append(f"The parts fill the box sparsely: even packed as low as they go the build would hold "
+                      f"{100 * float(d_c or 0):.1f} % (your target {100 * band[0]:.0f}-{100 * band[1]:.0f} %), so its height "
+                      f"counted as scarce - a taller build only gets emptier (more layers, powder and time). To reach "
+                      f"the target, add parts or use a lower box. [USER 2026-12-07, P-FLOOR, K34]")
     if settings.floor_mode == "always" and ctx.sc < 1.0 and placed:
         # USER 2026-12-03: "the parts were all pushed to the floor" - in a build with room, that was the setting
         advice.append(f"Floor mode 'always' kept every part as low as it goes although the build had room (scarcity "

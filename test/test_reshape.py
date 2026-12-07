@@ -220,6 +220,54 @@ class LockAlternativeTest(unittest.TestCase):
         self.assertGreater(thin_tilt(plate, p.R), 10.0)                                   # no longer flat
 
 
+class SparseBuildTest(unittest.TestCase):
+    """the owner's build of 2026-12-07: 1.3 % density, 47 mm above its compact height ('extra z axis space for not
+    much benefit but huge damage'), and 'a good cross section isn't about lowest possible area fused but most
+    continuous z-diagram without much jumps'"""
+
+    def test_height_counts_as_scarce_below_the_target(self):
+        import knapsack_audit as pa
+        s = settings()                                                   # default box, target 5-8 %
+        sc_h, d_c = pc.height_scarcity(214500.0, 96.2, 0.0, s)          # that build: 215 cm3, compact 96 mm
+        self.assertAlmostEqual(d_c, 214500.0 / (380 * 284 * (96.2 + s.wall_z)), places=6)
+        self.assertEqual(sc_h, 1.0)                                      # below half the target's lower end
+        self.assertEqual(pc.height_scarcity(1.5e6, 150.0, 0.0, s)[0], 0.0)   # a well filled roomy build: as before
+        mid = pc.height_scarcity(0.0375 * 380 * 284 * (100.0 + s.wall_z), 100.0, 0.0, s)[0]   # 3.75 %: half way
+        self.assertAlmostEqual(mid, 0.5, places=6)
+        self.assertEqual(pa.height_scarcity(214500.0, 96.2, 0.0, s)[0], sc_h)   # the audit's own reading
+        off = settings(spread_density=[])
+        self.assertEqual(pc.height_scarcity(214500.0, 96.2, 0.0, off), (0.0, None))
+
+    def test_peaks_against_the_target_area(self):
+        """a sparse build's start of 2x its own small mean is no peak against a normally filled layer; the jumps
+        (continuity) are measured as before"""
+        import knapsack_audit as pa
+        A = np.r_[np.zeros(10), np.full(10, 4600.0), np.full(200, 2000.0)]
+        a0 = pc.jump_terms(A, 0.4, A_ref=2230.0)
+        a1 = pc.jump_terms(A, 0.4, A_ref=2230.0, A_pk=7000.0)
+        self.assertGreater(a0["onset_max"], 2.0)
+        self.assertLess(a1["onset_max"], 1.0)
+        self.assertEqual(a0["jumps"], a1["jumps"])                       # continuity unchanged
+        self.assertLess(a1["cost"], a0["cost"])
+        m = pa.profile_jumps(A, 2230.0, 0.4, 0.25, 1.5, A_pk=7000.0)
+        self.assertAlmostEqual(m["onset"], a1["onset_max"], places=6)
+        self.assertAlmostEqual(pa.peak_area(settings()), 0.065 * 380 * 284, places=3)
+
+    def test_scarcity_reports_it(self):
+        import trimesh
+        s = settings(box=(380.0, 284.0, 380.0), cage_small=False)
+        blk = pc.Template(name="blk", source="blk.stl", mesh=trimesh.creation.box((20.0, 20.0, 20.0)), qty=1, uid="blk")
+        pk = pc.Packer(s, log=None)
+        pc.analyze(blk); pc.reclassify(blk, s); pk.prepare(blk)
+        ctx, info = pc.scarcity([blk], s)
+        self.assertEqual(info["sc"], 0.0)
+        self.assertEqual(info["sc_height"], 1.0)
+        self.assertAlmostEqual(ctx.sch, 1.0)
+        self.assertAlmostEqual(info["floor_weight"], float(s.floor_weight))
+        self.assertAlmostEqual(info["allowance_mm"], float(s.cs_extra_height or 0.0), places=1)
+        self.assertAlmostEqual(info["area_peak_cm2"], 0.065 * 380 * 284 / 100.0, places=1)
+
+
 class TwoPlatesTest(unittest.TestCase):
     def test_both_plates_tilt(self):
         """two of the base plates flat side by side: reshape tilts the first, and the second's move takes the first out

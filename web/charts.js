@@ -59,8 +59,9 @@ export function jumpCheck(cs, summ) {
   }
   const max1 = j.max_rel_1mm_interior ?? j.max_rel_1mm ?? Math.max(0, ...rj.r1);
   const max5 = j.max_rel_5mm_interior ?? j.max_rel_5mm ?? Math.max(0, ...rj.r5);
-  // reference area (cm²): peaks above PX x it, the first / last 3 mm above 1 x it
-  const ref = j.area_ref_cm2 ?? null, PX = j.limit_peak ?? st.peak_x ?? 1.5;
+  // reference of peaks, start and finish (cm²): peaks above PX x it, the first / last 3 mm above 1 x it - the larger of
+  // the reference area and the density target's middle per layer (area_peak_cm2, knapsack 6.2; older jobs: the reference)
+  const ref = j.area_peak_cm2 ?? j.area_ref_cm2 ?? null, PX = j.limit_peak ?? st.peak_x ?? 1.5;
   return { L1, L5, rj, viol, taper, max1, max5, ref, PX, ok: j.ok ?? viol.length === 0 };
 }
 const AREA_KINDS = ['peak', 'onset', 'finish'];      // violations measured on the fused area itself (x the reference area)
