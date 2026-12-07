@@ -1221,7 +1221,7 @@ def page_cover(doc, job, views):
             ", searched, no copy fitted in a relaxed orientation" if searched else ", none needed") if relax else "")),
         ("Loosened for the build", _loosen_text(job.s)),
         ("Grouping (default)", str(job.cfg.get("grouping", "scattered"))),
-        ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + (f"  (scarcity {_f(sc.get('s'), 2)})" if sc.get("s") is not None else "")),
+        ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + _scarcity_text(sc, job.cfg)),
         ("Gaps", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
         ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
         ("Run time", _f(job.s.get("runtime_s"), 1, "s") + f"  ({job.cfg.get('run_time', 'normal')} budgets)"),
@@ -2317,7 +2317,7 @@ def page_optimizer(doc, job):
         items = [("s = H_min / H_usable", _f(sc.get("s"), 2)), ("sc (0 relaxed - 1 scarce)", _f(sc.get("sc"), 2)),
                  ("Floor mode", str(sc.get("mode", job.cfg.get("floor_mode", "auto")))),
                  ("H_min (compact pre-pack)", _f(sc.get("H_min_mm"), 1, "mm")), ("H_usable", _f(sc.get("H_usable_mm"), 1, "mm")),
-                 ("Floor weight", _f(sc.get("floor_weight"), 2)), ("Height allowance", _f(sc.get("allowance_mm"), 1, "mm")),
+                 ("Floor weight", _f(sc.get("floor_weight"), 2)), ("Height allowance", _allowance_text(sc)),
                  ("Reference area (P-JUMPS)", _f(sc.get("area_ref_cm2"), 1, "cm²"))]
         yk = kv_list(p, MX + 112.0, p.y, CW - 112.0, items, size=7.0, key_w=38.0)
         p.y = max(yk, yb + 18.0) + 2.0
@@ -2871,6 +2871,38 @@ def _bounds(q):
 
 
 LOOSEN_LABEL = {"off": "off", "auto": "when the build gains clearly", "more": "more freely"}
+
+
+def _scarcity_text(sc, cfg):
+    """the Setup table's floor rule: the volume's scarcity sc (0 relaxed - 1 scarce; s is the pre-pack's height ratio,
+    0.26 read as 'scarcity 0.26' looked a quarter full while the job was relaxed) and the extra height setting"""
+    out = ""
+    if sc.get("sc") is not None:
+        v = float(sc["sc"])
+        out = f"  (volume {'scarce' if v >= 0.999 else 'relaxed' if v <= 0.001 else 'partly scarce'}, sc {v:.2f})"
+    x = float(cfg.get("cs_extra_height") or 0.0)
+    if x > 0:
+        out += f"; extra height for the cross-section pass {x:g} mm"
+    return out
+
+
+def _allowance_text(sc):
+    """the height allowance and what it is made of: room in the box (1 - sc), spreading (SPREAD), the setting 'extra
+    height for the cross-section optimizer' - the owner's build of 2026-12-07 grew 84 mm above its compact height
+    allowance, 60 of them from that setting, and the report did not say so"""
+    a = _f(sc.get("allowance_mm"), 1, "mm")
+    parts = sc.get("allowance_parts") if isinstance(sc.get("allowance_parts"), dict) else None
+    if not parts:
+        return a
+    bits = []
+    room, spread, extra = (float(parts.get(k) or 0.0) for k in ("room", "spread", "extra"))
+    if spread > room:
+        bits.append(f"spreading {spread:.0f}")
+    elif room > 0:
+        bits.append(f"room in the box {room:.0f}")
+    if extra > 0:
+        bits.append(f"your extra height {extra:.0f}")
+    return a + (f" ({' + '.join(bits)})" if bits else "")
 
 
 def _loosen_text(s):

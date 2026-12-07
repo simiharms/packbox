@@ -183,6 +183,43 @@ class ReshapeTest(unittest.TestCase):
         self.assertLess(float(p.lo[2]), fc.s.wall_z + 0.25 * (fc.height() - fc.s.wall_z) + 1e-6)   # P-LOW: low
 
 
+class LockAlternativeTest(unittest.TestCase):
+    def test_low_quality_turns_within_the_lock(self):
+        """the owner's build of 2026-12-07 (quality 0.15, a flat frame on the floor, start 2.1x the reference): a wide
+        lock holds tilted orientations - reshape and the cross-section pass use them, free but for J's quality term;
+        with loosening off too"""
+        s = settings(box=(240.0, 240.0, 200.0), wall_xy=10.0, wall_z=5.0, wall_top=10.0, gap=5.0, cage_small=False,
+                     orient_level="normal", quality=0.15, loosen="off")
+        pk = pc.Packer(s, log=None)
+        plate = pc.load_file(PLATE, 1)[0]
+        pc.reclassify(plate, s)
+        pk.prepare(plate)
+        pk.ctx = ctx = pc.JobContext.default(s)
+        ctx.A_ref = 4000.0
+        hv = plate.mesh.convex_hull.vertices
+        area = lambda i: float(np.prod(np.ptp(hv @ np.asarray(plate.orients[i], float).T, axis=0)[:2]))
+        flat = [i for i in range(plate.n_free) if pc.in_lock(plate, i) and thin_tilt(plate, plate.orients[i]) < 1.0]
+        tilted = [i for i in range(plate.n_free) if pc.in_lock(plate, i) and thin_tilt(plate, plate.orients[i]) > 20.0]
+        self.assertTrue(flat and tilted)                                  # the wide lock holds both
+        i0 = min(flat, key=area)
+        lo = np.asarray(pk.in_lo)
+        res = pk._try(plate, i0, (int(lo[0]) + 2, int(lo[1]) + 2, int(lo[2])), [], pk.lim_lo, pk.lim_hi, pk.part_gap(plate))
+        R, tr, d, obj, vlo, vhi, _ = res
+        g = pk.part_gap(plate)
+        p = pc.Placement(plate, 1, R, tr, d, obj, i0, vlo, vhi, g, (int(lo[0]) + 2, int(lo[1]) + 2, int(lo[2])), pk.dil_of(g))
+        opt = pc.CrossSectionOptimizer(pk, [plate], [p], ctx=ctx, unplaced=[])
+        alts = opt.pk_lock_alts(plate, i0)
+        self.assertTrue(alts and all(pc.in_lock(plate, i) for i in alts))
+        self.assertTrue(any(thin_tilt(plate, plate.orients[i]) > 10.0 for i in alts))
+        fc = pc.FloorCompactor(pk, [plate], [p], [], ctx=ctx)
+        cands = fc.reshape_candidates()
+        self.assertTrue(cands)
+        kept, tries, names = fc.reshape(max_tries=4)
+        self.assertEqual(kept, 1, (kept, tries))
+        self.assertTrue(pc.in_lock(plate, p.orient_index) and not pc.is_loose(p))      # turned within its lock
+        self.assertGreater(thin_tilt(plate, p.R), 10.0)                                   # no longer flat
+
+
 class TwoPlatesTest(unittest.TestCase):
     def test_both_plates_tilt(self):
         """two of the base plates flat side by side: reshape tilts the first, and the second's move takes the first out

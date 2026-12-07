@@ -3974,6 +3974,17 @@ class CrossSectionOptimizer(CountGrids):
             return self.family_vertical(ks, cur, safe=True)
         return False
 
+    def pk_lock_alts(self, t, i0, per_up=1):
+        """the best orientation of each other up direction of t's lock (FloorCompactor.lock_alternatives' rule)"""
+        n = t.n_free or len(t.orients)
+        z0 = tuple(np.round(np.asarray(t.orients[i0], float)[2], 2).tolist())
+        seen, out = {z0}, []
+        for i in sorted((i for i in range(n) if in_lock(t, i)), key=lambda i: float(t.penalty[i])):
+            key = tuple(np.round(np.asarray(t.orients[i], float)[2], 2).tolist())
+            if key not in seen:
+                seen.add(key); out.append(i)
+        return out[:CS_ORIENTS]
+
     def relocate(self, k, cur, r=None, loose=False):
         """part k anywhere in the box, in its orientation or an equally good one (loose: in one of its loosened ones,
         LOOSEN - tried only when no locked spot lowers the cost; J per move charges their price)"""
@@ -3981,6 +3992,12 @@ class CrossSectionOptimizer(CountGrids):
         lim = swap_limit(t, p.orient_index, 0.02)
         wall = self.pk.in_hi - self.pk.in_lo
         free = [i for i in np.argsort(t.penalty[:t.n_free or len(t.penalty)]) if i != p.orient_index and t.penalty[i] <= lim]
+        if in_lock(t, p.orient_index) and t.rules.get("orientation", "auto") == "auto" and t.source != CAGE_SRC:
+            # the other up directions of its lock too (the quality setting's freedom; J per move charges the quality
+            # difference): with a wide lock (low quality) a flat part may stand up here - the owner's build of
+            # 2026-12-07 kept a flat frame on the floor, its start 2.1x the reference
+            alts = [i for i in self.pk_lock_alts(t, p.orient_index) if i not in free]
+            free = free[:2] + alts + free[2:]
         if t.source == CAGE_SRC or t.rules.get("orientation") == "fixed":
             free = []                                    # the cage keeps its contents' orientations (as compaction)
         idx = [p.orient_index] + free
@@ -3992,7 +4009,7 @@ class CrossSectionOptimizer(CountGrids):
             if h in seen or np.any(np.array(K.shape) > wall):
                 continue
             seen.add(h); ois.append(int(i))
-            if len(ois) >= (LOOSE_N if loose else 4):
+            if len(ois) >= (LOOSE_N if loose else CS_ORIENTS):
                 break
         if not ois:
             return False
@@ -4573,28 +4590,49 @@ class FloorCompactor(CountGrids):
         return float(np.max(prof)) * self.pk.pitch ** 2 if len(prof) else 0.0
 
     def reshape_candidates(self):
-        """[(own peak mm2, index, loosened orientations)] of the copies that alone make a layer above the peak limit
-        (peak_x x the reference area A_ref, P-JUMPS) and have loosened orientations whose own peak is at most the
-        limit or half of theirs - largest first"""
+        """[(own peak mm2, index, orientations)] of the copies that alone make a layer above the peak limit (peak_x x
+        the reference area A_ref, P-JUMPS) and have other orientations whose own peak is at most the limit or half of
+        theirs: first the other up directions of the part's own lock (free but for J's quality term - a low quality
+        setting makes it wide: 0.78 at quality 0.15, where a flat frame copy on the floor stayed flat because the
+        passes that smooth the fused area only took equally good orientations, owner's build of 2026-12-07), then its
+        loosened ones (LOOSEN, priced); by penalty. Largest peak first."""
         lim = float(self.ctx.A_ref or 0.0) * float(self.s.peak_x)
         out = []
-        if lim <= 0 or self.s.loosen == "off":
+        if lim <= 0:
             return out
         for j, q in enumerate(self.placed):
             t = q.template
-            if t.rules.get("critical") or t.source == CAGE_SRC or q.turn is not None or loose_band(t, self.s) <= 0:
+            if t.rules.get("critical") or t.source == CAGE_SRC or q.turn is not None:
+                continue
+            if t.rules.get("orientation", "auto") != "auto" or self.ctx.part(t)["grouped"]:
                 continue
             if not (in_lock(t, q.orient_index) or is_loose(q)):
                 continue
             a = self.own_peak(t, q.orient_index)
             if a <= lim:
                 continue
-            ois = sorted((i for i in self.pk.add_loose(t) if i != q.orient_index and self.own_peak(t, i) <= max(lim, 0.5 * a)),
-                         key=lambda i: float(t.penalty[i]))
+            ok = lambda i: i != q.orient_index and self.own_peak(t, i) <= max(lim, 0.5 * a)
+            alts = [i for i in self.lock_alternatives(t, q.orient_index) if ok(i)]
+            lz = [i for i in (self.pk.add_loose(t) if self.s.loosen != "off" and loose_band(t, self.s) > 0 else ())
+                  if ok(i)]
+            ois = sorted(alts, key=lambda i: float(t.penalty[i])) + sorted(lz, key=lambda i: float(t.penalty[i]))
             if ois:
                 out.append((a, j, ois))
         out.sort(key=lambda c: -c[0])
         return out
+
+    def lock_alternatives(self, t, i0, per_up=2):
+        """the orientations of t's lock with another up direction than i0's (the Z spins of one share its profile):
+        the best per_up of each, by penalty"""
+        n = t.n_free or len(t.orients)
+        z0 = np.round(np.asarray(t.orients[i0], float)[2], 2)
+        groups = {}
+        for i in sorted((i for i in range(n) if in_lock(t, i)), key=lambda i: float(t.penalty[i])):
+            key = tuple(np.round(np.asarray(t.orients[i], float)[2], 2).tolist())
+            if key == tuple(z0.tolist()) or len(groups.setdefault(key, [])) >= per_up:
+                continue
+            groups[key].append(i)
+        return [i for g in groups.values() for i in g]
 
     def reshape(self, budget=None, max_tries=None):
         """LOOSEN for the fused area (USER 2026-12-03: "the parts were all pushed to the floor and the global optimizer
@@ -4607,7 +4645,8 @@ class FloorCompactor(CountGrids):
         fits only high up. Kept when every part has a place again and J falls by its tolerance - the loosening price,
         the height and P-LOW included; else undone. Returns (moves kept, tries, the names of the copies loosened)"""
         t0, tries, kept, names = time.time(), 0, 0, []
-        done = set()
+        done, taken = set(), {}
+        self._rs_deadline = None if budget is None else t0 + budget
         while True:
             if self.cancel():
                 raise Cancelled()
@@ -4630,11 +4669,14 @@ class FloorCompactor(CountGrids):
                     break
             if ok:
                 kept += 1; names.append(p.name)
+                taken[p.name] = set(ois)
                 if self.on_move is not None:
                     self.on_move(self.placed)
             else:
                 done.add(id(p))                              # tried: the next candidate
-        names = [q.name for q in self.placed if q.name in set(names) and is_loose(q)]   # still loosened at the end
+        # still reshaped at the end (a later move can take a copy out and put it back otherwise)
+        names = [q.name for q in self.placed if q.name in taken and q.orient_index in taken[q.name]]
+        self._rs_deadline = None
         return len(names), tries, names
 
     def _reshape_try(self, k, ois, a, zmax):
@@ -4658,12 +4700,15 @@ class FloorCompactor(CountGrids):
         fixed = [q for j, q in enumerate(self.placed) if j not in out]
         H = max((float(q.hi[2]) for q in self.placed), default=0.0) / self.pk.pitch
         g = self.pk.part_gap(t); r = self.pk.dil_of(g)
-        res = self._place(t, ois, r, g, fixed, self._score_insert(t, H), zmax)
+        late = getattr(self, "_rs_deadline", None) is not None and time.time() > self._rs_deadline
+        res = None if late else self._place(t, ois, r, g, fixed, self._score_insert(t, H), zmax)
         if res is not None:
             (R, tr, d, obj, vlo, vhi, K), i, abc = res
             p.R, p.t, p.obj, p.lo, p.hi, p.orient_index, p.abc, p.gap = R, tr, obj, vlo, vhi, i, tuple(abc), d
             self.stamp(p, +1); out.discard(k); fixed.append(p)
             for j in ks[1:]:
+                if getattr(self, "_rs_deadline", None) is not None and time.time() > self._rs_deadline:
+                    break                                   # out of time: undone below (parts still out)
                 q = self.placed[j]
                 res_q, srch, _, _ = self._reinsert(q.template, q, fixed, H, "reshape")
                 if res_q is None:
@@ -4676,7 +4721,7 @@ class FloorCompactor(CountGrids):
         if J1 is not None and J1 < J0 - tol:
             if d0 is not None and is_loose(p):
                 self.pk.loose_log.append(loose_entry("reshape", p, d0, self.loose_detail(), self.s))
-            self.log(f"    reshape: {p.name:27s} loosened (own layer peak {a / 100:.0f} -> "
+            self.log(f"    reshape: {p.name:27s} {'loosened' if is_loose(p) else 'turned within its lock'} (own layer peak {a / 100:.0f} -> "
                      f"{self.own_peak(t, p.orient_index) / 100:.0f} cm2, penalty {float(t.penalty[p.orient_index]):.2f}) "
                      f"-> bottom {p.lo[2]:6.1f} mm{'' if zmax is None else ' (lowest quarter)'}, {len(ks) - 1} part(s) "
                      f"put back around it   J {J0:.2f} -> {J1:.2f}")
@@ -5414,6 +5459,7 @@ def scarcity(work, settings, log=None, cancel=None):
     sc = float(np.clip((ratio - 0.4) / 0.4, 0.0, 1.0))
     fw = {"auto": float(s.floor_weight) * max(sc, 0.05), "always": float(s.floor_weight), "off": 0.0}[s.floor_mode]
     allow = 0.0 if (sc >= 1.0 or s.floor_mode == "always") else max(0.0, min(Hu - H_min, max(10.0, 0.25 * H_min)) * (1.0 - sc))
+    allow_room = allow                                       # the report says what the allowance is made of
     allow += float(s.cs_extra_height or 0)
     # the parts that can be placed (an oversize part fits no layout: it would inflate the reference area and the
     # spreading height); the cage as the engine packs it (bars and contents)
@@ -5429,6 +5475,8 @@ def scarcity(work, settings, log=None, cancel=None):
                      A_ref=A_ref)
     info = dict(s=round(ratio, 3), sc=round(sc, 3), mode=s.floor_mode, H_min_mm=round(H_min, 1), H_usable_mm=round(Hu, 1),
                 floor_weight=round(fw, 3), allowance_mm=round(allow, 1), pre_unplaced=len(unplaced),
+                allowance_parts=dict(room=round(allow_room, 1), spread=round(sp_allow, 1),
+                                     extra=round(float(s.cs_extra_height or 0), 1)),
                 oversize=sorted({t.name for t in oversize}), area_ref_cm2=round(A_ref / 100.0, 2),
                 spread=dict(density=list(s.spread_density), applied=sp_ref is not None) if s.spread_density else None,
                 runtime_s=round(time.time() - t0, 1),
@@ -6138,6 +6186,8 @@ ROOM_TIME = (30.0, 180.0)                       # s: make room's budget, 1.5x th
                                                 # left over) - past the run-time target: fitting comes first (L0)
 ROOM_TRIES = 40                                 # evaluation mode: its tries per copy left over (reproducible)
 RESHAPE_TIME = (10.0, 60.0)                     # s: reshape's budget, 0.5x the greedy time within this
+CS_ORIENTS = 6                                  # cross-section pass: orientations (distinct kernels) a relocation
+                                                # searches - its own, equally good ones, the lock's other up directions
 RESHAPE_N = 40                                  # reshape: at most this many parts around and above the copy move
 RESHAPE_XY = 20.0                               # mm: ... whose XY boxes come this close to its own
 ROOM_CORNER_W = 0.5                             # make room: pull towards the try's corner (per the free span, x and y)
@@ -6635,7 +6685,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
     # floor - stood up or tilted, the parts above it put back around it; judged by J. Before the cross-section pass,
     # which then smooths the layers around it
     reshape = None
-    if placed and settings.loosen != "off":
+    if placed:
         fc = FloorCompactor(pk, work, placed, unplaced, log, progress, cancel, seed=settings.seed + 91, ctx=ctx)
         if fc.reshape_candidates():
             trs = time.time()
@@ -6645,7 +6695,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
             pk.timing["reshape"] = time.time() - trs
             reshape = dict(kept=kept, tries=tries, parts=names, runtime_s=round(time.time() - trs, 1),
                            budget_s=None if b_rs is None else round(b_rs, 1))
-            log(f"  reshape: {kept} cop{'y' if kept == 1 else 'ies'} loosened for the fused area ({tries} tries in "
+            log(f"  reshape: {kept} cop{'y' if kept == 1 else 'ies'} turned for the fused area ({tries} tries in "
                 f"{reshape['runtime_s']} s)" + (f": {', '.join(names)}" if names else ""))
             if kept:
                 placed, unplaced = fc.placed, fc.unplaced
