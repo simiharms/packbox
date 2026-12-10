@@ -7,12 +7,19 @@ and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
 changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
 
-## What 6.4 changed (2026-12-10, research release)
+## What knapsack 7 changed in the engine (research of 2026-12-10)
 
 The owner (2026-12-10): "go with the research. Implement the research. I want it to be especially more aware of part
 placement in large cavities etc." The research comparison (knapsack against the packing, levelling and vendor
-literature, with its ranked improvements) is implemented change by change, each behind a module switch and measured
-over seeds.
+literature, with its ranked improvements) goes straight into knapsack 7; there is no separate 6.x research release.
+Each change sits behind a module switch and is measured over seeds in evaluation mode (`optimizer_evals`, one
+worker) in the packing mode of knapsack 7: every part upright with the operator's tilt, turned about Z only, the
+settings pinned by `knapsack_v7.pin_settings`. Compaction and the cross-section pass keep their time budgets, so the
+J after them can differ by a move between two runs - the optimizer's J beside it does not; for small effects the
+bench gives them room (`compact_time` and `cs_time` 600). In 7.0: the cavity-aware placement and the optimizer work.
+Not in 7.0: the research items on compaction, cross-section moves and very full builds.
+
+### The bench and the optimizer's provenance
 
 * **Measure before changing: a multi-seed bench and the optimizer's provenance** (research item 1; parallel tempering
   ladders are tuned from swap statistics: Katzgraber 2006, Syed 2022). `bench_seeds.py` packs built-in synthetic jobs
@@ -39,6 +46,18 @@ over seeds.
   the outer pairs: mix 2 / 4 and 2 / 4, cavity 0 / 4 and 1 / 4) - a hint that the ladder is too wide in the middle,
   not acted on at two seeds. In the roomy `cavity` job only 1-4 of the 34 small parts went into a cavity: the baseline of the
   cavity work.
+
+### Cavity-aware placement
+
+(Entry to be written with its measurements in the knapsack 7 mode. The code: `knapsack_core` `CAVITY_PREFER` and its
+constants, `DEC_EXACT_RERANK`, `DEC_ABOVE_TOP`, `DEC_J_WEIGHTS`, `DEC_CONTACT`; tests `test/test_research_place.py`.
+The values of the switches are provisional until that entry gives the numbers.)
+
+### Optimizer
+
+(Entry to be written with its measurements in the knapsack 7 mode. The code: `knapsack_optimizer` `OPT_EXACT_PEEK`,
+`OPT_DIVERSE_FINISH`, `OPT_COARSE_POSE`, `OPT_ADAPTIVE_LADDER`, `knapsack_core.COARSE_POSE_R`; tests
+`test/test_research_search.py`. The values of the switches are provisional until that entry gives the numbers.)
 
 ## What 6.3 changed after the owner's builds of 2026-12-07
 
