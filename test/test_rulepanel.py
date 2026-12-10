@@ -333,6 +333,28 @@ class HighlightTest(unittest.TestCase):
             if material != "PA12":
                 np.testing.assert_array_equal(rp.rule_faces(t, np.eye(3), "O-MATSURF", ctx), want, err_msg=material)
 
+    def test_tiger_faces_at_R_and_at_the_first_turn(self):
+        """rule_faces judges in R itself (a placed copy's pose, for the reports); the panel shows O-TIGER where it
+        judges it, at the packer's first turn: a small PA12W plate standing with its big faces towards +-Y has tiger
+        faces in R, and the packer's first turn (same footprint, less tiger) turns them towards X, so only its two
+        small end faces (4.5 % of the surface) face +-Y there"""
+        t = kind_part("plate")
+        R = rot("x", 90.0)
+        s = settings("PA12W")
+        at_R = rp.rule_faces(t, R, "O-TIGER", settings=s)
+        self.assertGreater(float(t.mesh.area_faces[at_R].sum() / t.mesh.area), 0.8)
+        row = rows_by_id(rp.panel(t, R, s, full=True))["O-TIGER"]
+        self.assertEqual(row["status"], "green")
+        at_P0 = rp.bits_decode(row["highlight"]["bits"], len(t.mesh.faces))
+        self.assertTrue(at_P0.any())
+        self.assertFalse((at_P0 & at_R).any(), "the big faces no longer face +-Y")
+        self.assertAlmostEqual(float(t.mesh.area_faces[at_P0].sum() / t.mesh.area), row["value"], places=3)
+        self.assertLess(row["value"], 0.05)
+
+    def test_no_negative_zero(self):
+        out = rp.panel(kind_part("rod_long"), np.eye(3), settings(), full=True)
+        self.assertNotIn("-0.0,", json.dumps(out["rules"]))
+
     def test_bits_round_trip(self):
         rng = np.random.default_rng(3)
         for n in (1, 7, 8, 9, 1000, 28813):
@@ -474,6 +496,16 @@ class SurfaceSidesTest(unittest.TestCase):
         g = rp.face_grades(t, np.eye(3), settings("PA12W"))
         down_flat = t.mesh.face_normals[:, 2] < -0.99
         self.assertTrue(np.all(g[down_flat] == rp.GRADE_INDEX["material"]))
+
+    def test_context_of_another_R_is_not_reused(self):
+        t = kind_part("plate")
+        ctx = rp.context(t, np.eye(3), settings("PA12W"))
+        a = rp.face_grades(t, rot("x", 180.0), ctx=ctx)
+        b = rp.face_grades(t, rot("x", 180.0), settings("PA12W"))
+        np.testing.assert_array_equal(a, b)
+        self.assertEqual({d["side"]: d["facing"] for d in rp.surface_sides(t, rot("x", 180.0), ctx=ctx)}["+Z"], "down")
+        f = rp.fits_any(t, rot("x", 90.0), ctx=ctx)
+        self.assertAlmostEqual(f["need_mm"][2], 60.0, places=1)
 
     def test_material_grade_uses_the_panel_highlight(self):
         t = kind_part("hollow_box")
