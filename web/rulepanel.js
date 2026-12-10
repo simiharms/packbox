@@ -8,8 +8,10 @@
    - Status is never colour alone: an icon and the word (✕ red, ▲ yellow, ✓ green, … while a rule waits for the full
      rating). The red limits are knapsack defaults (PB), not HP numbers; the tooltip says so.
    - Click a row: its faces are highlighted in the 3D view (onHighlight(row) / onHighlight(null)); click again or Esc
-     clears it; hover shows it until the pointer leaves (only when the pointer moves: a row re-sorted under a resting
-     pointer does not take it). A row shows a "faces" or "axis" glyph when it has a highlight.
+     clears it (the hover of that row stays off until the pointer leaves it); hover shows it until the pointer leaves
+     (only when the pointer moves: a row re-sorted under a resting pointer does not take it). A row shows a "faces",
+     "axis" or "part" glyph when it has a highlight, and "no faces" when the rule has no face to show at this tilt
+     (such a row does not highlight: it would only grey the part).
    - Expand ▸ for the guide text, what knapsack measures with the green and red limits, the fix and all sources. */
 import { esc, fmt } from './util.js';
 
@@ -48,19 +50,23 @@ export function shortValue(r) {
   return Number.isFinite(v) ? fmt(v, Math.abs(v) < 10 ? 2 : 0) : '–';
 }
 const glyph = (h) => (!h ? '' : h.kind === 'axis' ? 'axis' : h.kind === 'part' ? 'part' : 'faces');
+/* a highlight with nothing to paint: the full rating found no face for it at this tilt (n = 0). An axis or the whole
+   part is still drawn (the arrow, the box) */
+const empty = (h) => !!h && h.n === 0 && h.kind !== 'axis' && h.kind !== 'part';
+const PENDING_NOTE = 'waiting for the full rating (on release)';
 
 export class RulePanel {
   /* host: the panel body; head: the element of the counts; o: {onHighlight(row|null), openRule(id)} */
   constructor(host, head, o = {}) {
     this.host = host; this.head = head; this.o = o;
-    this.rows = new Map(); this.data = null; this.active = null; this.hover = null; this.order = [];
+    this.rows = new Map(); this.data = null; this.active = null; this.hover = null; this.muted = null; this.order = [];
     host.addEventListener('click', (e) => this._click(e));
     // hover follows the pointer's own moves only: rows re-sorted under a resting pointer do not take the highlight
     host.addEventListener('pointermove', (e) => this._hover(e.target.closest?.('.rb-row') || null));
     host.addEventListener('pointerleave', () => this._hover(null));
   }
   clear(msg = '') {
-    this.rows.clear(); this.data = null; this.active = null; this.hover = null; this.order = [];
+    this.rows.clear(); this.data = null; this.active = null; this.hover = null; this.muted = null; this.order = [];
     this.host.innerHTML = msg ? `<p class="muted small rb-msg">${msg}</p>` : '';
     this.head.innerHTML = '';
   }
@@ -71,7 +77,10 @@ export class RulePanel {
     this.data = d;
     const c = d.counts || {};
     this.head.innerHTML = ['red', 'yellow', 'green'].map((k) => `<span class="rb-count ${STATUS[k][2]}" aria-label="${c[k] || 0} ${k}">`
-      + `${STATUS[k][0]} ${c[k] || 0}</span>`).join('');
+      + `${STATUS[k][0]} ${c[k] || 0}</span>`).join('')
+      // the rules that wait for the full rating (while a ring is dragged) have their own count: the others do not
+      // seem to drop and come back
+      + (c.pending ? `<span class="rb-count pending" title="${esc(PENDING_NOTE)}" aria-label="${c.pending} ${esc(PENDING_NOTE)}">… ${c.pending}</span>` : '');
     const list = d.rules || [];
     let ul = this.host.querySelector('ul.rb-list');
     if (!ul) {
@@ -136,8 +145,13 @@ export class RulePanel {
     const kind = r.source_kind ? ({ USER: 'owner', PB: 'knapsack default', other: '' }[r.source_kind] ?? r.source_kind) : sourceKind(src);
     const k = li.querySelector('.rb-kind');
     k.textContent = kind; k.className = `rb-kind kind-${kind.replace(/\s+/g, '-').toLowerCase()}`; k.classList.toggle('hidden', !kind);
-    const g = glyph(r.highlight), gl = li.querySelector('.rb-glyph');
-    gl.textContent = g ? `[${g}]` : ''; gl.title = g ? 'click the row to show this in the 3D view' : '';
+    // nothing to paint at this tilt: known from a full rating (n), kept through the quick ratings of a drag
+    const h = r.highlight || null;
+    li._empty = h && h.n !== undefined ? empty(h) : !!(h && li._empty);
+    const g = li._empty ? '' : glyph(h), gl = li.querySelector('.rb-glyph');
+    gl.textContent = g ? `[${g}]` : li._empty ? '[no faces]' : '';
+    gl.title = g ? 'click the row to show this in the 3D view' : li._empty ? (h.note || 'no faces to show at this tilt') : '';
+    gl.classList.toggle('none', li._empty);
     const tn = li.querySelector('.rb-turn');
     tn.textContent = r.spin === 'turn' ? '≈ turn' : '';
     tn.title = r.spin === 'turn' ? (r.turn_note || 'the packer may choose another turn about Z; the reports show the final one') : '';
@@ -168,17 +182,24 @@ export class RulePanel {
       return;
     }
     if (!e.target.closest('.rb-main')) return;
-    this.setActive(this.active?.id === li._r.id ? null : li._r);
+    if (this.active?.id === li._r.id) {
+      // released by a second click: the pointer still rests on the row, and its hover must not keep the highlight
+      this.hover = null; this.muted = li._r.id; this.setActive(null);
+    } else { this.muted = null; this.setActive(li._r); }
   }
+  /* a row with something to show in the 3D view */
+  _shows(r) { return !!r?.highlight && !this.rows.get(r.id)?._empty; }
   _hover(li) {
-    const r = li?._r && li._r.highlight ? li._r : null;
+    const id = li?._r?.id || null;
+    if (this.muted && id !== this.muted) this.muted = null;         // the pointer left the row a click had cleared
+    const r = id && id !== this.muted && this._shows(li._r) ? li._r : null;
     if ((this.hover?.id || null) === (r?.id || null)) return;
     this.hover = r;
     this.o.onHighlight?.(this.highlighted);
   }
   /* the clicked rule (null: none) */
   setActive(r) {
-    this.active = r && r.highlight ? r : null;
+    this.active = r && this._shows(r) ? r : null;
     this.rows.forEach((li, id) => li.classList.toggle('on', this.active?.id === id));
     this.o.onHighlight?.(this.highlighted);
   }
