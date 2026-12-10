@@ -271,8 +271,9 @@ _FOLD = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe
 
 
 def ascii_fold(text: str) -> str:
-    """ASCII form of a text: ä -> ae, ö -> oe, ü -> ue, Ä -> Ae, Ö -> Oe, Ü -> Ue, ß -> ss (and a few letters NFKD
-    keeps whole: ø -> o, æ -> ae, ł -> l), then NFKD with the accents stripped; anything else non-ASCII is dropped.
+    """ASCII form of a text: ä -> ae, ö -> oe, ü -> ue, Ä -> Ae, Ö -> Oe, Ü -> Ue, ß -> ss (and a few letters
+    NFKD keeps whole: ø -> o, æ -> ae, ł -> l), then NFKD with the accents stripped; anything else non-ASCII is
+    dropped.
     'Jürgen Größe' -> 'Juergen Groesse', 'Chloé' -> 'Chloe'."""
     s = unicodedata.normalize("NFC", str(text)).translate(_FOLD)
     s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))

@@ -39,7 +39,8 @@ RECOGNISED = [
     ("pa12_hp-Anna_Muster-100001_O1-123.stl", ANY, "Anna Muster", ANY, "100001_O1", "123", "stl"),
     ("pa12_hp-Anna_Muster-100001_O1-bracket-100009_O2-x.stl",
      ANY, "Anna Muster", ANY, "100001_O1", "bracket-100009_O2-x", "stl"),
-    ("pa12_hp-O'Neil_Muster-100001_O1-bracket.stl", ANY, "O'Neil Muster", "o'neil muster|100001", ANY, "bracket", "stl"),
+    ("pa12_hp-O'Neil_Muster-100001_O1-bracket.stl",
+     ANY, "O'Neil Muster", "o'neil muster|100001", ANY, "bracket", "stl"),
     ("pa12_hp-Anna_Muster-100001_O1-bracket", ANY, ANY, ANY, ANY, "bracket", ""),
     ("pa12_hp-Anna_Muster-100001_O1-bracket.stl.stl", ANY, ANY, ANY, ANY, "bracket.stl", "stl"),
     ("beb5aadf-1-pa12_hp-Anna_Muster-100001_O1-bracket.stl",
@@ -353,7 +354,8 @@ class GroupingTest(unittest.TestCase):
         keys = [kn.parse_file_name(n).consumer_key for n in names]
         self.assertEqual(keys, ["anna muster|100777", "anna muster|100001", "ben beispiel|100002"])
         rows = kc.consumer_table([(n, n) for n in names])
-        self.assertEqual([r["display"] for r in rows], ["Anna Muster · 100001", "Anna Muster · 100777", "Ben Beispiel"])
+        self.assertEqual([r["display"] for r in rows],
+                         ["Anna Muster · 100001", "Anna Muster · 100777", "Ben Beispiel"])
         self.assertEqual([r["code"] for r in rows], ["A", "B", "C"])
         zips = kn.consumer_pdf_names("build_20261210_1432", rows)
         self.assertEqual(zips, {"anna muster|100001": "build_20261210_1432_Anna_Muster_100001.pdf",
