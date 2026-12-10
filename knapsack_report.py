@@ -1747,7 +1747,8 @@ def _issue_view(i):
 
 # =========================================================================== knapsack 7: unpacking (spec 5.8)
 UNPACK_TW, UNPACK_TH = 34.0, 30.0
-UNPACK_MAX_THUMBS = 40
+UNPACK_MAX_THUMBS = 40                              # pictures on the unpacking page: at most this many ...
+UNPACK_BUDGET_S = 10.0                              # ... within this time; the rows after them are text only
 
 
 def _unpacking(job):
@@ -1855,7 +1856,7 @@ def page_unpacking(doc, job, marks):
         y0 = p.y
         p.text(MX + 2.0, y0 + 5.0, str(r.get("step", k + 1)), 11.0, "bold", INK)
         tx = MX + 9.0
-        if host is not None and guest is not None and k < UNPACK_MAX_THUMBS and time.time() - t0 < 20.0:
+        if host is not None and guest is not None and k < UNPACK_MAX_THUMBS and time.time() - t0 < UNPACK_BUDGET_S:
             try:
                 th = unpack_thumb(job, host, guest, r)
             except Exception:
@@ -1930,17 +1931,27 @@ def page_unpacking(doc, job, marks):
 
 # =========================================================================== knapsack 7: sorting checklists (5.10)
 CHECK_ROWS, CHECK_ROW_H, CHECK_PIC = 12, 17.0, 14.0
+THUMBS_BUDGET_S = 20.0                              # checklist pictures of one report; then a box glyph
 CHECK_BOX, CHECK_BOX_GAP, CHECK_BOXES_LINE = 3.0, 0.45, 8
 _THUMBS = {}                                        # (id(mesh), faces, rounded R, colour, tier) -> (mesh, image)
 _THUMBS_MAX = 400
+
+
+def _thumb_key(t, R, rgb, tier=0, size=CHECK_PIC):
+    return (id(t.mesh), len(t.mesh.faces), np.round(np.asarray(R, float), 3).tobytes(),
+            tuple(round(float(c), 3) for c in _rgb(rgb)), int(tier or 0), float(size))
+
+
+def _thumb_cached(t, R, rgb, tier=0, size=CHECK_PIC):
+    hit = _THUMBS.get(_thumb_key(t, R, rgb, tier, size))
+    return hit is not None and hit[0] is t.mesh
 
 
 def part_thumb(t, R, rgb, tier=0, size=CHECK_PIC):
     """the part alone in orientation R, iso camera from the front right, in rgb with its texture tier: a render_view
     result (no lines), cached across the build report and the consumer reports by template mesh and rounded R"""
     R = np.asarray(R, float)
-    key = (id(t.mesh), len(t.mesh.faces), np.round(R, 3).tobytes(), tuple(round(float(c), 3) for c in _rgb(rgb)),
-           int(tier or 0), float(size))
+    key = _thumb_key(t, R, rgb, tier, size)
     hit = _THUMBS.get(key)
     if hit is not None and hit[0] is t.mesh:
         return hit[1]
@@ -1984,6 +1995,7 @@ def page_sorting(doc, job, marks):
     rows = [r for r in job.consumers if r.get("key") is not None] + \
            [r for r in job.consumers if r.get("key") is None]
     first = True
+    doc.thumb_t0 = time.time()
     for r in rows:
         ents = _consumer_parts(job, r.get("key"))
         if not ents:
@@ -2039,12 +2051,15 @@ def _checklist_row(doc, p, job, e, x, y, w, step, caged):
     t, cps = e["t"], e["cps"]
     ty = doc.ty
     p.rect(x, y + 0.6, w, CHECK_ROW_H - 1.2, fc="#f9fafb", ec=LINE, lw=0.4, r=1.0)
-    if cps:
+    cached = cps and _thumb_cached(t, cps[0].R, job.color_of(t), job.texture_of(t))
+    if cps and (cached or time.time() - getattr(doc, "thumb_t0", time.time()) < THUMBS_BUDGET_S):
         try:
             v = part_thumb(t, cps[0].R, job.color_of(t), job.texture_of(t))
             draw_view(p, x + 1.2, y + 1.5, CHECK_PIC, CHECK_PIC, v)
         except Exception:
             log.exception("checklist picture of %s", t.name)
+    elif cps:                                           # past the time budget: a box glyph in the part's colour
+        consumer_swatch(p, x + 4.0, y + 12.0, job.color_of(t), job.texture_of(t), s=8.0)
     tx = x + CHECK_PIC + 3.0
     lab = job.part_label(t)
     vol = _vol_of(job, t)
