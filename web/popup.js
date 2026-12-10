@@ -157,7 +157,7 @@ export function editPart(part, { queue = null } = {}) {
     const R0 = part.rules?.R ? part.rules.R.map((r) => r.slice()) : I3.map((r) => r.slice());
     cur = { part, qty: part.qty, grouping: part.rules?.grouping === 'grouped' ? 'grouped' : 'scattered', resolve,
       R0, R: R0, hist: [], dragFrom: null, prep: null, obj: null, cg: null, data: null, full: null, mask: null, hl: null,
-      bits: new Map(), ptr: null, box0: null, noPanel: false };
+      bits: new Map(), borders: new Map(), ptr: null, box0: null, noPanel: false };
     rater.reset(); turner.attach([]); turner.clearGhost(); setFaceDown(false);
     legend.hidden.clear(); legend.hide(); $('pd-tip').classList.add('hidden');
     panel.clear('rating this orientation …');
@@ -267,7 +267,7 @@ function turnDrag(R, ring) {
   c.R = R;
   showTilt(R);
   showRingLabel(ring);
-  if (c.hl?.highlight?.kind === 'axis') drawHighlightOverlay(c);
+  if (['axis', 'part'].includes(c.hl?.highlight?.kind) || c.hl?.highlight?.outline) drawHighlightOverlay(c);   // follow the part
   if (!c.noPanel) rater.rate(R, false, c);
 }
 /* to rotation R: the end of a drag (the mesh is there already), a keyboard turn, Face down, Undo, Reset */
@@ -332,7 +332,7 @@ function rated(d, q) {
     const n = c.prep ? c.prep.g.attributes.position.count / 3 : d.faces;
     c.mask = d.mask && d.faces === n ? decodeMask(d.mask) : c.mask;
     c.issues = d.issues || c.issues;
-    c.bits.clear();
+    c.bits.clear(); c.borders.clear();
   }
   panel.update(d, { sort: q.full });
   // a full rating brings the face bits of the highlighted rule in this pose (O-XSEC and O-HEIGHT change with R)
@@ -417,6 +417,9 @@ function repaint(c) {
 /* the arrow of an 'axis' highlight (the axis of the part turned by R) and the box of a 'part' one */
 function drawHighlightOverlay(c) {
   if (!view) return;
+  view.overlay.children.forEach((o) => {           // what the last overlay made (an arrow's geometries are shared by three)
+    if (o.userData.own) { o.geometry.dispose(); o.material.dispose(); } else if (o.type === 'ArrowHelper') { o.line.material.dispose(); o.cone.material.dispose(); }
+  });
   view.overlay.clear();
   const h = c?.hl?.highlight;
   if (!h || !c.obj) { view.invalidate(); return; }
@@ -434,10 +437,43 @@ function drawHighlightOverlay(c) {
   }
   if (h.kind === 'part' || h.outline) {
     const bh = new THREE.Box3Helper(b, col);
-    bh.raycast = () => {}; bh.userData.noAO = true;
+    bh.raycast = () => {}; bh.userData.noAO = true; bh.userData.own = true;
     view.overlay.add(bh);
+    // the border of the highlighted faces (O-XSEC: the outline of the part at its largest fused area), drawn on top
+    const border = h.bits && c.prep ? borderOf(c) : null;
+    if (border?.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(border, 3));
+      const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: col, depthTest: false }));
+      l.matrixAutoUpdate = false; l.matrix.copy(c.obj.matrixWorld); l.renderOrder = 11;
+      l.raycast = () => {}; l.userData.noAO = true; l.userData.own = true;
+      view.overlay.add(l);
+    }
   }
   view.invalidate();
+}
+/* the border edges of the highlighted faces of c.hl (edges used by one of them only), part coordinates; cached until
+   the next full rating (the faces of O-XSEC change with R) */
+function borderOf(c) {
+  const id = c.hl.id, pos = c.prep.g.attributes.position.array, n = pos.length / 9;
+  if (c.borders.has(id)) return c.borders.get(id);
+  let bits = c.bits.get(id);
+  if (!bits) { bits = decodeBits(c.hl.highlight.bits, n); c.bits.set(id, bits); }
+  const key = (k) => `${pos[k].toFixed(4)},${pos[k + 1].toFixed(4)},${pos[k + 2].toFixed(4)}`;
+  const seen = new Map();
+  for (let f = 0; f < n; f++) {
+    if (!bits[f]) continue;
+    for (let e = 0; e < 3; e++) {
+      const a = 9 * f + 3 * e, b = 9 * f + 3 * ((e + 1) % 3), ka = key(a), kb = key(b), k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const x = seen.get(k);
+      if (x) x.n++; else seen.set(k, { n: 1, a, b });
+    }
+  }
+  const out = [];
+  for (const { n: m, a, b } of seen.values()) if (m === 1) out.push(pos[a], pos[a + 1], pos[a + 2], pos[b], pos[b + 1], pos[b + 2]);
+  const arr = new Float32Array(out);
+  c.borders.set(id, arr);
+  return arr;
 }
 
 /* keys while the dialog is open: T / Y turn ±90° about X / Y (Shift: the other way), G rings, F face down, Ctrl+Z
