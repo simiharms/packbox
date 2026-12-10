@@ -15,9 +15,13 @@ analysis (t.info), hp_penalty, issue_map and the packer's turns about Z (v7_turn
 Status of a rule (spec 3.4), in this order: green when the value meets the audit's PASS limit (knapsack_audit, the
 same numbers, so the panel and the audit never disagree on green); red when the value is beyond the red limit and the
 rule weighs at least 0.5 for this part (the audit's weight gate); yellow otherwise. The red limits are knapsack
-defaults (PB), not HP numbers. Rules that change with a turn about Z (O-LONGY, O-TIGER and, for a small plate, the
-"on its side along Y" half of O-WARP) are judged at the packer's first turn - the first pose of v7_order that fits
-the box - and carry spin "turn": the packer may still choose another turn, and the reports show the final one.
+defaults (PB), not HP numbers. One exception to "the audit's PASS": O-HEIGHT. The panel compares the height with the
+lowest the part can lie (the rule book's candidate orientations, spec 3.4), so it tells the operator when a tilt
+stands the part taller than needed; the audit of knapsack 7 compares a placed copy with the part's own turns about Z,
+which all have one height, and so passes every tilt. Rules that change with a turn about Z (O-LONGY, O-TIGER and, for
+a small plate, the "on its side along Y" half of O-WARP) are judged at the packer's first turn - the first pose of
+v7_order that fits the box - and carry spin "turn": the packer may still choose another turn, and the reports show
+the final one.
 
 R is the operator's rotation (rules 'R', part (CAD) frame -> build frame). Tilts are reported with knapsack_v7.tilt_of.
 Face selections and masks are in the face order of the part's mesh (= /api/part/<uid>/mesh.glb). With full=False (sent
@@ -39,25 +43,19 @@ import knapsack_v7 as v7
 
 RAMP_FULL_FACES = 50_000          # full=False leaves O-RAMP out above this many faces (its slices cost 30-300 ms)
 RED_WEIGHT = 0.5                  # a rule turns red only when it weighs this much for the part (audit judge)
+HEIGHT_SLACK = 0.05               # O-HEIGHT is green up to this much (of the part's length) above the lowest it can lie
 HEADLINE_SHARE = 0.10             # surface_sides: the worst grade covering this share of a side is its headline
 STATUS_RANK = {"red": 0, "yellow": 1, "green": 2, None: 3}
 TURN_NOTE = "the packer may choose another turn about Z; the reports show the final one"
 RED_SOURCE = "knapsack default (PB): HP gives no number for the red limit"
 PENDING_TEXT = "…"
-NO_FACES = "no faces to show at this tilt"
+NO_FACES = "no faces to show at this tilt"            # a condition rule whose measure is 0 (it is then green)
+NO_FACES_FOUND = "the faces of this rule could not be found on the mesh"
 
 
 # ============================================================================ small helpers
 def _pct(v, d=1):
     return f"{100.0 * float(v):.{d}f} %"
-
-
-def _deg(v, d=0):
-    return f"{float(v):.{d}f}°"
-
-
-def _r(v, n=4):
-    return None if v is None else round(float(v), n)
 
 
 def _from_vertical(v):
@@ -117,8 +115,9 @@ def _rule(rid):
     return rb.RULE_BY_ID.get(rid, {})
 
 
-def _issue(key):
-    return rb.ISSUES[rb.ISSUE_BIT[key]]
+def _unit(v):
+    """a direction for the JSON: 6 decimals, no negative zero"""
+    return [round(float(x), 6) + 0.0 for x in v]
 
 
 # ============================================================================ settings and the request context
@@ -156,12 +155,19 @@ class Ctx(SimpleNamespace):
         return value
 
 
+def _rotation(R):
+    """R projected to the nearest rotation; None is the part as imported (the identity); ValueError for anything that
+    is not a finite 3 x 3 matrix, a mirror image or a degenerate matrix"""
+    return np.eye(3) if R is None else rb.nearest_rotation(R)
+
+
 def context(t, R, settings=None, full=True):
-    """the context of a request for part t in the operator's rotation R (projected to the nearest rotation; ValueError
-    for a mirror image or a non-finite matrix). settings: as settings_of. full=False: no O-XSEC and, above
-    RAMP_FULL_FACES faces, no O-RAMP in the terms."""
+    """the context of a request for part t in the operator's rotation R (projected to the nearest rotation; None = as
+    imported; ValueError for a mirror image or a non-finite matrix). settings: as settings_of. full=False: no O-XSEC
+    and, above RAMP_FULL_FACES faces, no O-RAMP in the terms. t's analysis (t.info) is used as it is: the app rates a
+    clone reclassified for the request's thresholds (knapsack_app.rate_part); analyze runs only when t has none."""
     s = settings_of(settings)
-    R = rb.nearest_rotation(R)
+    R = _rotation(R)
     if not getattr(t, "info", None):
         rb.analyze(t, s)
     prio = rb.part_weights(t, s)
@@ -252,10 +258,19 @@ def spin_terms(ctx, P):
     return {k: round(float(v), 3) for k, v in out.items()}
 
 
-def _turn_deg(P, R):
-    """the turn about Z (deg, 0 <= a < 360) that takes the operator's heading R to pose P"""
+def _turn_raw(P, R):
+    """the turn about Z (deg) that takes the operator's heading R to pose P, exactly as knapsack_rules.v7_order
+    computes it: the operator's own heading can come out as 360.0 instead of 0.0 when rounding noise puts the angle a
+    hair below 0. _fast_order must sort as v7_order does, noise included; change the two together."""
     S = np.asarray(P, float) @ np.asarray(R, float).T
     return math.degrees(math.atan2(S[1, 0], S[0, 0])) % 360.0
+
+
+def _turn_deg(P, R):
+    """the turn about Z (deg, 0 <= a < 360) that takes the operator's heading R to pose P, for display: the
+    operator's own heading is 0, never 360"""
+    a = _turn_raw(P, R)
+    return 0.0 if a > 360.0 - 1e-6 else a
 
 
 def _fast_order(ctx, poses, ext):
@@ -265,7 +280,7 @@ def _fast_order(ctx, poses, ext):
     w_long, w_tiger = _spin_weights(ctx)
     foot = [float(e[0] * e[1]) for e in ext]
     f0 = max(min(foot), 1e-12)
-    ang = [_turn_deg(P, ctx.R) for P in poses]
+    ang = [_turn_raw(P, ctx.R) for P in poses]
     quarter = [min(abs((x - q + 180.0) % 360.0 - 180.0) for q in rb.V7_QUARTERS) < 1e-6 for x in ang]
     spin = [0.0] * len(poses)
     if w_long > 0 or w_tiger > 0:
@@ -340,11 +355,33 @@ def _lazy_turns(ctx):
 _LAZY.update(turns=_lazy_turns, outline=_outline)
 
 
+def _same(ctx, R):
+    return ctx is not None and float(np.abs(np.asarray(ctx.R) - _rotation(R)).max()) <= 1e-9
+
+
+def _grid_fits(ext, s):
+    """can a part of size ext (x, y, z mm) be placed on the packer's voxel grid (Packer.__init__, Packer.kernel)? The
+    grid has floor(box / pitch) cells per axis, each wall takes ceil(wall / pitch) of them, and the part takes
+    floor(size / pitch) + 1. So the packer needs up to about a grid step more room than the millimetre test of
+    Packer._fits, per wall and for the part."""
+    p = pc.grid_pitch(s)
+    box = np.array([float(x) for x in s.box])
+    walls = np.array([2 * math.ceil(float(s.wall_xy) / p), 2 * math.ceil(float(s.wall_xy) / p),
+                      math.ceil(float(s.wall_z) / p) + math.ceil(float(s.wall_top) / p)])
+    cells = np.floor(box / p) - walls
+    return bool(np.all(np.floor(np.asarray(ext, float) / p) + 1 <= cells))
+
+
 def fits_any(t, R, settings=None, ctx=None):
     """does part t at the operator's tilt R fit the usable box (box minus the walls, as Packer._fits) in any of its
-    turns about Z (v7_turns at the settings' orient_level)? {any_turn, best_turn_deg (the turn about Z of the packer's
-    first pose that fits, else of the pose that misses least), need_mm (that pose's x, y, z size), room_mm, text}"""
-    ctx = ctx if ctx is not None else context(t, R, settings, full=False)
+    turns about Z (v7_turns at the settings' orient_level)? {any_turn, tight, best_turn_deg (the turn about Z of the
+    packer's first pose that fits, else of the pose that misses least; 0 <= a < 360), need_mm (that pose's x, y, z
+    size), room_mm, text}. any_turn is the packer's own millimetre test, which decides the poses it tries. tight: the
+    part passes that test, but in no turn the packer's voxel grid (_grid_fits), which needs up to a few millimetres
+    more; such a part may stay unplaced, and text says so. text is empty when the part fits with room to spare.
+    ctx: a context of the same R to reuse."""
+    if not _same(ctx, R):
+        ctx = context(t, R, settings if settings is not None else (ctx.s if ctx is not None else None), full=False)
     tr = ctx.turns
     if tr.any_fit:
         k = tr.k0
@@ -355,14 +392,22 @@ def fits_any(t, R, settings=None, ctx=None):
     if not tr.any_fit:
         d = int(np.argmax(e - tr.room))
         text = f"does not fit the box in any turn about Z ({e[d]:.0f} > {tr.room[d]:.0f} mm)"
-    return dict(any_turn=bool(tr.any_fit), best_turn_deg=round(_turn_deg(tr.poses[k], ctx.R), 1),
+    tight = bool(tr.any_fit) and not any(_grid_fits(tr.ext[i], ctx.s) for i in range(len(tr.poses)) if tr.fit[i])
+    if tight:
+        text = (f"fits the box only just in every turn about Z: the packer works on a {pc.grid_pitch(ctx.s):.1f} mm "
+                "grid and may leave it unplaced")
+    turn = round(_turn_deg(tr.poses[k], ctx.R), 1)
+    return dict(any_turn=bool(tr.any_fit), tight=tight, best_turn_deg=0.0 if turn >= 360.0 else turn,
                 need_mm=[round(float(x), 1) for x in e], room_mm=[round(float(x), 1) for x in tr.room], text=text)
 
 
 # ============================================================================ face selections (rule_faces)
 def _cache(t):
-    """the part-frame face selections of a template (they depend on the mesh and its analysis only)"""
-    key = (id(t.mesh), len(t.mesh.faces), id(t.info))
+    """the part-frame face selections of a template (they depend on the mesh and the axes of its analysis only)"""
+    info = t.info or {}
+    axes = tuple(np.round(np.asarray(info.get(k) if info.get(k) is not None else 0.0, float).ravel(), 9).tolist()
+                 for k in ("_obb_axes", "_long_axis", "_mid_axis", "_thin_axis", "_rib_up"))
+    key = (id(t.mesh), len(t.mesh.faces), len(t.mesh.vertices), axes, info.get("length"))
     c = getattr(t, "_rp_faces", None)
     if c is None or c.get("_key") != key:
         c = {"_key": key}
@@ -376,8 +421,10 @@ def _mask_bit(ctx, key):
 
 def _counted(ctx):
     """the near-horizontal faces hp_penalty's top / first / last / bleed terms count: weight 1 below 2 deg, fading to
-    0 at the up-facing stair limit"""
-    return ctx.ang < ctx.th_up
+    0 at the up-facing stair limit. Below the limit by more than the engine's angle tolerance, as the issue map's
+    stair bit: a face tilted exactly to the limit counts nothing, and the rounding of R must not select it (a PA12FR
+    top tilted 25 deg would otherwise be a material face, and get the material grade, by noise)."""
+    return rb._below(ctx.ang, ctx.th_up)
 
 
 def _plate_faces(ctx):
@@ -502,14 +549,26 @@ def _sel_xsec(ctx):
     return ctx.slab[0]
 
 
-def _sel_height(ctx):
+def _sel_ends(ctx, band):
+    """the faces at the part's two ends at R: at each end the faces that lie wholly within band mm of it (a cup
+    standing upright: its bottom disc and its rim, not the wall whose triangles span the whole height); an end without
+    such a face (the part starts or ends on an edge or a corner) gets the faces that reach into its band instead"""
     lo, hi = ctx.zf
-    return (lo <= ctx.zmin + 1.0) | (hi >= ctx.zmax - 1.0)
+    bottom = hi <= ctx.zmin + band
+    if not bottom.any():
+        bottom = lo <= ctx.zmin + band
+    top = lo >= ctx.zmax - band
+    if not top.any():
+        top = hi >= ctx.zmax - band
+    return bottom | top
+
+
+def _sel_height(ctx):
+    return _sel_ends(ctx, 1.0)
 
 
 def _sel_ramp(ctx):
-    lo, hi = ctx.zf
-    return (lo <= ctx.zmin + ctx.band) | (hi >= ctx.zmax - ctx.band)
+    return _sel_ends(ctx, ctx.band)
 
 
 def _sel_first(ctx):
@@ -529,24 +588,56 @@ def _sel_bleed(ctx):
     return ctx.down & _counted(ctx) & (gmin > ctx.zmin + ctx.band)
 
 
-def _sel_tiger(ctx):
-    """faces facing the front or the rear (+-Y) at the packer's first turn P0, as the audit's O-TIGER measures them"""
-    P0 = ctx.turns.P0
-    return (np.abs(ctx.n @ P0[1]) > 0.9) & (np.abs(ctx.nz) < 0.5)
+def _sel_tiger(ctx, P=None):
+    """faces facing the front or the rear (+-Y) in pose P (default R), as the audit's O-TIGER measures them; the panel
+    asks at the packer's first turn"""
+    P = ctx.R if P is None else P
+    return (np.abs(ctx.n @ np.asarray(P, float)[1]) > 0.9) & (np.abs(ctx.nz) < 0.5)
 
 
 def matsurf_faces(ctx):
-    """the faces of the material's surface rule O-MATSURF at R (spec 3.4 / 6.5): PA12W down & flat, PA12FR up & flat,
-    TPU every horizontal face (all within 5 deg of horizontal, as hp_penalty's matsurf term); none for other
-    materials"""
+    """the faces of the material's surface rule O-MATSURF at R (spec 3.4 / 6.5), the faces its measure counts: PA12W
+    down & flat and TPU every horizontal face (within 5 deg of horizontal, hp_penalty's matsurf term); PA12FR the
+    up-facing faces flatter than the stair limit (its measure is hp_penalty's top term, so a flat top tilted 12 deg
+    still counts and still shows); none for other materials"""
     flat5 = rb._below(ctx.ang, 5.0)
     if ctx.material == "PA12W":
         return ctx.down & flat5
     if ctx.material == "PA12FR":
-        return ctx.up & flat5
+        return ctx.up & _counted(ctx)
     if ctx.material == "TPU":
         return flat5
     return np.zeros(ctx.nf, bool)
+
+
+def _thin_regions(ctx):
+    """the faces of the part's thin regions (analyze's _thin_faces: fine details and thin walls), the faces O-SMALL
+    weighs by their height. Not cached: they change with the thin-wall setting, not with the mesh."""
+    sel = np.zeros(ctx.nf, bool)
+    tf = ctx.info.get("_thin_faces")
+    if tf is not None and len(tf):
+        sel[np.asarray(tf, int)] = True
+    return sel
+
+
+def _sel_thinwall(ctx):
+    """the faces O-THINWALL's measure counts: thin regions standing within 15 deg of vertical. The issue map's
+    thinwall bit leaves out a plate's own big faces; the measure (the audit's) does not, so a thin plate on its edge is
+    red and these are the faces that make it so."""
+    return _thin_regions(ctx) & (np.abs(ctx.nz) < math.sin(math.radians(15.0)))
+
+
+def _hole_faces(ctx):
+    """the faces of the part's holes and cylinders (knapsack_rules.cylinder_patches, the patches behind the issue
+    map's hole bit) at any tilt: O-HOLES judges their axes. Empty when the mesh shows no cylindrical patch (the axes
+    of a STEP part come from its CAD faces)."""
+    c = _cache(ctx.t)
+    if "holes" not in c:
+        sel = np.zeros(ctx.nf, bool)
+        for _, f, _ in rb.cylinder_patches(ctx.t):
+            sel[np.asarray(f, int)] = True
+        c["holes"] = sel
+    return c["holes"]
 
 
 FACE_SELECT = {
@@ -561,28 +652,32 @@ FACE_SELECT = {
     "O-WARP": _plate_faces,
     "O-LONG": _long_sides,
     "O-LONGY": _long_sides,
-    "O-HOLES": lambda c: _mask_bit(c, "hole"),
-    "O-SMALL": lambda c: _mask_bit(c, "smallup"),
-    "O-THINWALL": lambda c: _mask_bit(c, "thinwall"),
+    "O-HOLES": _hole_faces,                              # the issue map's hole bit: only above 15 deg (the rule is
+    "O-SMALL": _thin_regions,                            #   yellow from 10); its smallup bit: only faces facing up
+    "O-THINWALL": _sel_thinwall,
     "O-RIBS": _rib_face,
     "O-HOLLOW": _inner_shells,
     "O-DENSE": _dense_faces,
     "O-TIGER": _sel_tiger,
     "O-MATSURF": matsurf_faces,
 }
-# selections that depend only on the mesh and its analysis (part frame): cached per template, the same at any R
-PART_FRAME = ("O-WARP", "O-LONG", "O-LONGY", "O-RIBS", "O-HOLLOW", "O-DENSE")
+# selections that depend only on the mesh and its analysis (part frame): the same at any R (O-DENSE: per box axis)
+PART_FRAME = ("O-WARP", "O-LONG", "O-LONGY", "O-HOLES", "O-SMALL", "O-RIBS", "O-HOLLOW", "O-DENSE")
+# the panel shows a turn rule's faces where it judges the rule: at the packer's first turn (rule_faces: at R itself)
+PANEL_SELECT = dict(FACE_SELECT, **{"O-TIGER": lambda c: _sel_tiger(c, c.turns.P0)})
 
 
 def rule_faces(t, R, rule_id, ctx=None, settings=None):
     """the faces rule rule_id concerns for part t in rotation R, as a bool per face (the order of the part's mesh):
-    the faces behind the panel's highlight and the reports' marks. Selections by a condition (stair band, flat top,
-    first / last area, overhang, holes, thin regions, tiger stripes, material surface) are empty when nothing meets
-    it; selections by a feature (plate faces, long sides, rib face, inner shells, box-axis faces, first / last band,
-    lowest / highest faces, the largest-area slab) are not. ctx: a context(t, R, settings) to reuse (it must be for
-    the same R); KeyError for a rule without a selection."""
+    the faces behind the panel's highlight and the reports' marks, judged in R itself (for a placed copy: its pose;
+    the panel shows O-TIGER at the packer's first turn instead, PANEL_SELECT). Selections by a condition (stair band,
+    flat top, first / last area, overhang, thin vertical walls, tiger stripes, material surface) are the faces the
+    rule's measure counts, so they are empty only when the measure is 0; selections by a feature (plate faces, long
+    sides, holes and cylinders, thin regions, rib face, inner shells, box-axis faces, first / last band, lowest /
+    highest faces, the largest-area slab) show the feature at any tilt. ctx: a context(t, R, settings) to reuse
+    (another R builds a new one); KeyError for a rule without a selection."""
     fn = FACE_SELECT[rule_id]
-    if ctx is None or np.abs(np.asarray(ctx.R) - rb.nearest_rotation(R)).max() > 1e-9:
+    if not _same(ctx, R):
         ctx = context(t, R, settings if settings is not None else (ctx.s if ctx is not None else None), full=True)
     return np.asarray(fn(ctx), bool)
 
@@ -639,12 +734,17 @@ def _faces_hl(c):
     return {"kind": "faces"}
 
 
+def _xray_hl(c):
+    """faces inside the part (O-HOLLOW's inner shells): the client switches to its X-ray mode while they are shown"""
+    return {"kind": "faces", "xray": True}
+
+
 def _axis_hl(axis_key, label):
     def hl(c):
         ax = np.asarray(c.info[axis_key], float)
         if (c.R @ ax)[2] < 0:                            # the arrow points up (or along) in the build
             ax = -ax
-        return {"kind": "axis", "axis": [round(float(x), 6) for x in ax], "label": label}
+        return {"kind": "axis", "axis": _unit(ax), "label": label}
     return hl
 
 
@@ -766,7 +866,7 @@ def _m_dense(c):
 
 
 def _m_tiger(c):
-    sel = _sel_tiger(c)
+    sel = _sel_tiger(c, c.turns.P0)
     v = float(c.a[sel].sum() / c.A)
     return v, f"{_pct(v)} of the surface facing front or rear (±Y) at the packer's first turn"
 
@@ -806,7 +906,7 @@ def _hl_xsec(c):
 
 def _hl_dense(c):
     _, ax = _dense_axis(c)
-    return {"kind": "axis", "axis": [round(float(x), 6) for x in ax], "label": "box axis closest to vertical"}
+    return {"kind": "axis", "axis": _unit(ax), "label": "box axis closest to vertical"}
 
 
 def _ramp_applies(t, s):
@@ -867,20 +967,26 @@ CHECKS = [
           doc=dict(applies="always", measure="xsec term (full=1 only)", green="≤ 0.05", red="> 0.15",
                    highlight="faces crossing the 2 mm slab of the largest fused area, plus the part outline")),
     Check(id="O-HEIGHT", terms=("height",), applies=_always, measure=_m_height,
-          green=lambda v, c: v <= lowest_height(c.t) + 0.05, red=lambda v, c: False,
-          green_text=lambda c: f"≤ {lowest_height(c.t) + 0.05:.2f} of its length (lowest + 0.05)",
+          green=lambda v, c: v <= lowest_height(c.t) + HEIGHT_SLACK, red=lambda v, c: False,
+          green_text=lambda c: f"≤ {lowest_height(c.t) + HEIGHT_SLACK:.2f} of its length (the lowest the part can "
+                               f"lie + {HEIGHT_SLACK:.2f})",
           red_text="never red (productivity, L5)", highlight=_hl_height,
           change="lay the part lower: its smallest dimension upright",
           doc=dict(applies="always", measure="part height in Z / length against the lowest over "
-                   "candidate_orientations(t, 'fast')", green="≤ lowest + 0.05", red="never (productivity, L5)",
-                   highlight="faces within 1 mm of the lowest and the highest point, plus a dimension line")),
+                   "candidate_orientations(t, 'fast')",
+                   green="≤ lowest + 0.05. Not the audit's PASS in knapsack 7: the audit compares a copy with the "
+                         "part's own turns about Z, which all have one height, so it passes every tilt",
+                   red="never (productivity, L5)",
+                   highlight="faces lying within 1 mm of the lowest and the highest point (an end on an edge or a "
+                             "corner: the faces reaching into that 1 mm), plus a dimension line")),
     Check(id="O-RAMP", terms=("ramp",), applies=_ramp_applies, measure=_m_ramp, green=lambda v, c: v <= 0.50,
           red=lambda v, c: False, green_text="≤ 0.50", red_text="never red (a soft rule; the audit says INFO)",
           highlight=_faces_hl, needs_full=lambda c: c.nf > RAMP_FULL_FACES,
           change="tilt the part so it starts and ends on an edge or a corner, beyond the stair limit",
           doc=dict(applies="watertight and a weight > 0", measure=f"ramp term (full=1 only above {RAMP_FULL_FACES} faces)",
                    green="≤ 0.50", red="never (soft rule, audit INFO)",
-                   highlight="faces within the first and the last band")),
+                   highlight="faces lying within the first and the last band (an end on an edge or a corner: the "
+                             "faces reaching into its band)")),
     Check(id="O-WARP", terms=("warp",), applies=_info("plate", "not flat & thin"), measure=_m_warp, green=_g_warp,
           red=lambda v, c: 10.0 < v < 80.0,
           green_text=lambda c: ("flat (thin axis ≤ 3° from vertical)" if _warp_big(c) else
@@ -914,25 +1020,26 @@ CHECKS = [
                    highlight="axis _long_axis and the long sides")),
     Check(id="O-HOLES", terms=("cyl",), applies=_holes_applies, measure=_m_holes, green=lambda v, c: v <= 10.0,
           red=lambda v, c: v > 15.0, green_text="≤ 10°", red_text="> 15° (where the issue map flags hole faces)",
-          highlight=_mask_hl("hole"), change="stand the hole axes upright",
+          highlight=_faces_hl, change="stand the hole axes upright",
           doc=dict(applies="info._cyl and not long_thin", measure="worst hole / cylinder axis from vertical",
-                   green="≤ 10°", red="> 15°", highlight="mask hole")),
+                   green="≤ 10°", red="> 15°",
+                   highlight="faces of the holes and cylinders (cylinder_patches), at any tilt")),
     Check(id="O-SMALL", terms=("smallup",),
           applies=lambda t, s: (_thin_faces_of(t), "" if _thin_faces_of(t) else
                                 "no thin regions (<= thin_wall_mm) detected"),
           measure=_m_small, green=lambda v, c: v <= 0.0, red=lambda v, c: v > 0.30, green_text="≤ 0 (pointing down)",
-          red_text="> 0.30", highlight=_mask_hl("smallup"), change="turn the fine details face down",
+          red_text="> 0.30", highlight=_faces_hl, change="turn the fine details face down",
           doc=dict(applies="_thin_faces non-empty", measure="thin-region height score s", green="≤ 0", red="> 0.30",
-                   highlight="mask smallup")),
+                   highlight="faces of the thin regions (_thin_faces), at any tilt")),
     Check(id="O-THINWALL", terms=("thinwall",),
           applies=lambda t, s: ((_thin_faces_of(t) and (t.info or {}).get("thin_share", 0) >= 0.05),
                                 "" if (_thin_faces_of(t) and (t.info or {}).get("thin_share", 0) >= 0.05)
                                 else "thin-wall share below 5 %"),
           measure=_m_thinwall, green=lambda v, c: v <= 0.25, red=lambda v, c: v > 0.50,
-          green_text="≤ 25 % within 15° of vertical", red_text="> 50 %", highlight=_mask_hl("thinwall"),
+          green_text="≤ 25 % within 15° of vertical", red_text="> 50 %", highlight=_faces_hl,
           change="tilt the thin walls more than 15° from vertical",
           doc=dict(applies="thin_share ≥ 5 %", measure="share of thin walls within 15° of vertical", green="≤ 25 %",
-                   red="> 50 %", highlight="mask thinwall")),
+                   red="> 50 %", highlight="faces the measure counts: thin regions within 15° of vertical")),
     Check(id="O-RIBS", terms=("ribs",),
           applies=lambda t, s: ((t.info or {}).get("_rib_up") is not None,
                                 "" if (t.info or {}).get("_rib_up") is not None else "not a ribbed flat part"),
@@ -941,8 +1048,9 @@ CHECKS = [
           highlight=_axis_hl("_rib_up", "big flat face normal"), change="turn the ribs down (the big flat face up)",
           doc=dict(applies="_rib_up", measure="z of the big flat face normal", green="≥ 0.87", red="< 0.50",
                    highlight="axis _rib_up and the big flat face")),
-    _share_check("O-HOLLOW", "hollow", 0.05, 0.15, "horizontal area (enclosed cavity: hot spots)", _faces_hl,
-                 "hollow term: horizontal area share", "faces of the inner shells (drawn through X-ray)",
+    _share_check("O-HOLLOW", "hollow", 0.05, 0.15, "horizontal area (enclosed cavity: hot spots)", _xray_hl,
+                 "hollow term: horizontal area share",
+                 "faces of the inner shells (xray: true, the client draws them through the X-ray mode)",
                  applies=_info("hollow", "no enclosed cavity"), doc_applies="info.hollow",
                  change="tilt the part so the large faces of the cavity are not horizontal"),
     Check(id="O-DENSE", terms=("dense",),
@@ -972,7 +1080,8 @@ CHECKS = [
                             "TPU": "tilt large flat areas by more than 5°: no large horizontal cross-sections"}[c.material],
           doc=dict(applies="material PA12W / PA12FR / TPU", measure="PA12W matsurf; PA12FR top; TPU matsurf",
                    green="≤ 2 % / 10 % / 10 %", red="> 6 % / 25 % / 25 %",
-                   highlight="PA12W down & flat; PA12FR up & flat; TPU |nz| > cos 5°")),
+                   highlight="faces the measure counts: PA12W down, within 5° of horizontal; PA12FR up, flatter "
+                             "than the stair limit; TPU up and down, within 5° of horizontal")),
 ]
 CHECK_BY_ID = {c.id: c for c in CHECKS}
 
@@ -1033,14 +1142,18 @@ def judge(chk, ctx):
     return row
 
 
-def _highlight(chk, ctx):
+def _highlight(chk, ctx, status="green"):
+    """the highlight of a row: the check's kind (and axis, label, ...) plus, with full=True, the faces as bits and
+    their number n. n is 0 only for a rule about a condition that no face meets (its measure is then 0 and the row
+    green, note NO_FACES) and for a feature the mesh does not show (O-HOLES of a part whose cylinders are known from
+    its CAD faces only, note NO_FACES_FOUND)"""
     hl = dict(chk.highlight(ctx))
     if ctx.full:
-        sel = np.asarray(FACE_SELECT[chk.id](ctx), bool)
+        sel = np.asarray(PANEL_SELECT[chk.id](ctx), bool)
         hl["bits"] = bits_b64(sel)
         hl["n"] = int(sel.sum())
         if not hl["n"]:
-            hl["note"] = NO_FACES
+            hl["note"] = NO_FACES if status == "green" and chk.id not in PART_FRAME else NO_FACES_FOUND
     return hl
 
 
@@ -1060,7 +1173,7 @@ def panel(t, R, settings=None, full=True):
             na.append(dict(id=chk.id, title=_rule(chk.id).get("title", chk.id), reason=reason))
             continue
         row = judge(chk, ctx)
-        row["highlight"] = _highlight(chk, ctx)
+        row["highlight"] = _highlight(chk, ctx, row["status"])
         rows.append(row)
     pos = {c.id: i for i, c in enumerate(CHECKS)}
     rows.sort(key=lambda r: (STATUS_RANK.get(r["status"], 3), -(r["contribution"] or 0.0), pos[r["id"]]))
@@ -1089,8 +1202,9 @@ GRADES = [
     dict(key="steps", icon="▲", severity="warn", words="visible layer steps", rule="O-STAIR", color="#eda100",
          cond="issue map bit stair"),
     dict(key="material", icon="▲", severity="warn", words="material surface", rule="O-MATSURF", color="#eda100",
-         cond="the build's material only (the O-MATSURF faces): TPU |nz| > cos 5° (up and down); PA12W down & flat "
-              "(nz < -cos 5°); PA12FR up & flat (nz > cos 5°)"),
+         cond="the build's material only (the O-MATSURF faces): TPU within 5° of horizontal, up and down; PA12W "
+              "within 5° of horizontal, facing down; PA12FR facing up, flatter than the stair limit (in practice its "
+              "exactly flat tops: a tilted one is graded steps first)"),
     dict(key="flat_top", icon="▲", severity="warn", words="possible sinks / marks on the flat top", rule="O-CAPIL",
          color="#eda100", cond="issue map bit capil, facing up"),
     dict(key="flat_start", icon="▲", severity="warn", words="flat first layers: may warp slightly", rule="O-FIRST",
@@ -1131,8 +1245,9 @@ def grade_sources(key, material="PA12"):
 def face_grades(t, R, settings=None, ctx=None):
     """the expected surface grade of every face of part t in rotation R (index into GRADES, int8 per face), from the
     issue map's bits, the material rule's faces (matsurf_faces, the panel's O-MATSURF highlight) and the face normals
-    turned by R"""
-    ctx = ctx if ctx is not None else context(t, R, settings, full=False)
+    turned by R. ctx: a context of the same R to reuse."""
+    if not _same(ctx, R):
+        ctx = context(t, R, settings if settings is not None else (ctx.s if ctx is not None else None), full=False)
     m = ctx.mask
     bit = lambda key: ((m >> np.uint16(rb.ISSUE_BIT[key])) & 1).astype(bool)
     capil = bit("capil")
@@ -1157,8 +1272,10 @@ def surface_sides(t, R, settings=None, ctx=None):
     area, in the order +Z, −Z, +X, −X, +Y, −Y:
       side, area_share (of the part), facing ('up' / 'down' / 'vertical': the area-weighted mean normal turned by R,
       z > 0.5 / < -0.5), angle_deg (that side's surface angle from horizontal), grades {grade key: share of the side},
-      headline (the first grade in GRADES order covering >= 10 % of the side), icon, severity, text, sources"""
-    ctx = ctx if ctx is not None else context(t, R, settings, full=False)
+      headline (the first grade in GRADES order covering >= 10 % of the side), icon, severity, text, sources.
+    ctx: a context of the same R to reuse (face_grades' issue map)."""
+    if not _same(ctx, R):
+        ctx = context(t, R, settings if settings is not None else (ctx.s if ctx is not None else None), full=False)
     g = face_grades(t, ctx.R, ctx.s, ctx)
     n, a = ctx.n, ctx.a
     dom = np.argmax(np.abs(n), axis=1)
