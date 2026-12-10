@@ -97,6 +97,7 @@ view.boxGroup.visible = store.get('boxlines', true);
    The default is Consumers when the build has at least one named consumer, else Parts; a choice of the operator is
    kept until the page is loaded again. */
 let colorMode = 'parts', colorChosen = false, partIss = null;
+let cardsMode = 'parts';                                   // the colour mode the part cards were drawn in
 const legend = new IssueLegend($('issue-legend'), () => recolorIssues(false));
 document.querySelectorAll('#colormode button').forEach((b) => (b.onclick = () => { colorChosen = true; setColorMode(b.dataset.v); }));
 /* the legend sits right, just below the view toolbar (which wraps on narrow windows) */
@@ -115,6 +116,7 @@ function defaultColorMode() {
 function setColorMode(m) {
   if (m === 'issues' && step !== 'parts') m = 'consumers';
   colorMode = m; syncTools(); hideTip();
+  if (cardsMode !== colorMode && parts.length) renderParts();    // the cards' dots and thumbnails follow the mode
   if (step === 'parts') {
     if (m === 'issues') {
       if (currentPreview && !currentPreview.loading) preview(currentPreview, true);
@@ -259,8 +261,16 @@ $('section-btn').onclick = () => toggleSection();
 $('section-off').onclick = () => toggleSection(false);
 $('section').oninput = (e) => { view.section.h = +e.target.value; view.applySection(); };
 
+/* a key typed into a field belongs to the field. A radio or a checkbox takes only the arrows and the space bar, so the
+   shortcuts keep working after a click on one (Copies: scattered / grouped in the part dialog) */
+function keyOfField(e) {
+  const el = e.target.closest?.('input, select, textarea');
+  if (!el) return false;
+  if (el.tagName === 'INPUT' && (el.type === 'radio' || el.type === 'checkbox')) return e.key.startsWith('Arrow') || e.key === ' ';
+  return true;
+}
 document.addEventListener('keydown', (e) => {
-  if (e.target.closest && e.target.closest('input, select, textarea')) return;
+  if (keyOfField(e)) return;
   const k = e.key.toLowerCase();
   if ($('part-dlg').open) {                                     // the part dialog: its keys (Ctrl+Z: undo)
     if (e.altKey) return;
@@ -304,6 +314,7 @@ function setStep(s) {
   // colour modes: Parts / Consumers in the Parts and Result steps; Issues in the Parts step only
   $('colormode-group').classList.toggle('hidden', s !== 'parts' && s !== 'result'); $('hint-i').classList.toggle('hidden', s !== 'parts');
   if (s !== prev) { if (colorMode === 'issues' && s !== 'parts') colorMode = 'consumers'; defaultColorMode(); syncTools(); }
+  if (s === 'parts' && cardsMode !== colorMode && parts.length) renderParts();
   if (s !== 'parts') { legend.hide(); hideTip(); }
   if (s !== 'result') consLegend.hide();
   if (s !== prev && currentPreview && !currentPreview.loading && colorMode === 'issues') {   // the part preview follows
@@ -342,8 +353,8 @@ document.querySelectorAll('#steps button').forEach((b) => (b.onclick = () => set
 document.querySelectorAll('[data-goto-step]').forEach((b) => (b.onclick = () => setStep(b.dataset.gotoStep)));
 
 /* ================================================================== settings: build and run. knapsack 7 pins the goal
-   mix, the quality, the search, LOOSEN and the relaxed orientation (the server applies knapsack_v7.V7_PINNED); the
-   browser sends only what it shows */
+   mix, the quality and the search and turns the orientation tolerances off (the server applies knapsack_v7.V7_PINNED);
+   the browser sends only what it shows */
 const SETTINGS_IDS = ['bx', 'by', 'bz', 'material', 'profile', 'gap', 'wxy', 'wz', 'wtop', 'dense-gap', 'cage-vol', 'cage-bar',
   'cage-gap', 'dense-wall', 'big-part', 'thin-wall', 'nest-min', 'orient', 'opt', 'attempts', 'workers', 'compact-time', 'csx',
   'j1', 'j5', 'peakx', 'meshstep', 'spread-lo', 'spread-hi', 'gstag'];
@@ -371,7 +382,10 @@ const RUNTIME_HINT = {
   quick: 'The shorter budgets: the global optimizer gets about the time of the first placement (20–180 s), compaction a third of it (10–60 s); a few parts in a roomy box get a fraction of them.',
 };
 
+/* the text on the pinned settings for the turn step chosen now (the server writes one per "Turns about Z" level) */
+const pinnedText = () => CFG.pinned_texts?.[$('orient').value] || CFG.pinned_text || '';
 function syncOutputs() {
+  $('pinned-hint').textContent = `${pinnedText()} The goal mix, the quality, the search and the orientation tolerances have no setting in knapsack 7.`;
   $('gap-v').textContent = `${(+$('gap').value).toFixed(1)} mm`;
   $('wxy-v').textContent = `${$('wxy').value} mm`;
   $('wz-v').textContent = `${$('wz').value} mm`;
@@ -528,7 +542,7 @@ function renderJobSummary() {
       + ` · ${s.nest_cavities ? `parts inside cavities (openings from ${fmt(s.nest_min_cavity_mm, 0)} mm)` : 'no parts inside cavities'}`],
     ['Run', `${esc(CFG.run_times?.[s.run_time] || s.run_time)} · turns about Z in ${CFG.turn_steps?.[s.orient_level] ?? '?'}° steps`
       + ` · fused-area limits ${Math.round(100 * s.jump_1mm)} % / 1 mm, ${Math.round(100 * s.jump_5mm)} % / 5 mm, peak ${s.peak_x}×`],
-    ['Fixed', esc(CFG.pinned_text || '')],
+    ['Fixed', esc(pinnedText())],
   ];
   $('job-summary').innerHTML = `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
   renderPrecheck();
@@ -585,6 +599,13 @@ function consumerChipOf(p) {
   if (f.recognised) return `<span class="cchip off" title="quantity 0: not in this build"><b class="ccode">·</b><span class="cname">${esc(f.consumer)}</span></span>`;
   return chipHtml(null);
 }
+/* the colour of a part's card (the dot of its name, its thumbnail), as the 3D view shows the part: its consumer's in
+   the Consumers colour mode, else its own. A source colour: partColor() gives the theme's step */
+function cardColor(p) {
+  if (colorMode !== 'consumers') return p.color;
+  const row = consumerRow(p);
+  return isUnassigned(row) ? consumerColor(row) : row.color;
+}
 function partChips(p) {
   const f = p.file || {}, out = [];
   if (f.volume) out.push(`<span class="chip vol" title="volume number (order and position) from the file name">${esc(f.volume)}</span>`);
@@ -593,8 +614,10 @@ function partChips(p) {
   out.push(`<span class="chip tilt" title="tilt from the imported orientation (set in the part dialog)">tilt ${fmt(t, t % 1 ? 1 : 0)}°</span>`);
   if (p._counts) {
     const c = p._counts;
-    out.push(`<span class="chip rb" title="rule book in your orientation: ${c.red || 0} red, ${c.yellow || 0} yellow, ${c.green || 0} green">`
-      + `<span class="bad">✕ ${c.red || 0}</span> <span class="warn-t">▲ ${c.yellow || 0}</span></span>`);
+    // the quick rating leaves the slow rules open (O-XSEC): their count is shown, the part dialog rates them
+    const open = c.pending ? `, ${c.pending} rated in the part dialog (Orient)` : '';
+    out.push(`<span class="chip rb" title="rule book in your orientation: ${c.red || 0} red, ${c.yellow || 0} yellow, ${c.green || 0} green${open}">`
+      + `<span class="bad">✕ ${c.red || 0}</span> <span class="warn-t">▲ ${c.yellow || 0}</span>${c.pending ? ` <span class="muted">… ${c.pending}</span>` : ''}</span>`);
   }
   const mc = cons.material?.[p.uid];
   if (mc?.status === 'mismatch') {
@@ -610,7 +633,7 @@ function cardHtml(p) {
   return `
       <div class="thumb" title="show in the build view">${p.thumb ? `<img src="${p.thumb}" alt="">` : '<i class="spin"></i>'}</div>
       <div class="pbody">
-        <div class="pname"><i class="swatch" style="background:${partColor(p.color)}"></i>${esc(f.recognised ? f.part : p.name)}</div>
+        <div class="pname"><i class="swatch" style="background:${partColor(cardColor(p))}"></i>${esc(f.recognised ? f.part : p.name)}</div>
         <div class="pcons">${consumerChipOf(p)}</div>
         <div class="pmeta"><span class="nowrap">${i.dims.join(' × ')} mm</span>${i.volume_cm3 ? ` · <span class="nowrap">${i.volume_cm3} cm³</span>` : ''}</div>
         <div class="chips">${partChips(p)}</div>
@@ -626,6 +649,7 @@ function cardHtml(p) {
 function renderParts() {
   const box = $('parts');
   box.innerHTML = '';
+  cardsMode = colorMode;
   $('parts-head').classList.toggle('hidden', parts.length === 0);
   $('parts-empty').classList.toggle('hidden', parts.length > 0);
   $('group-cards').checked = groupCards.get();
@@ -679,19 +703,21 @@ function partCard(p) {
   el.querySelector('.thumb').onclick = () => preview(p);
   el.querySelector('.pbody').onclick = () => preview(p);
   el.ondblclick = (e) => { if (!e.target.closest('button, input')) queueEdit([p]); };
-  if (!p.thumb && !p._thumbing) makeThumb(p);
+  if ((!p.thumb || p._thumbColor !== cardColor(p)) && !p._thumbing) makeThumb(p);   // the old picture stays until then
   return el;
 }
 $('group-cards').onchange = (e) => { groupCards.set(e.target.checked); renderParts(); };
 async function makeThumb(p) {
   p._thumbing = true;
   try {
-    const prep = await partGeometry(p.uid);
-    p.thumb = await thumbs.render(prep, p.color, p.rules?.R);
+    const prep = await partGeometry(p.uid), col = cardColor(p);
+    p.thumb = await thumbs.render(prep, col, p.rules?.R);
+    p._thumbColor = col;
     const img = p._el?.querySelector('.thumb');
     if (img) img.innerHTML = `<img src="${p.thumb}" alt="">`;
   } catch { /* thumbnail is optional */ }
   p._thumbing = false;
+  if (p.thumb && p._thumbColor !== cardColor(p) && parts.includes(p)) makeThumb(p);   // the colour mode changed meanwhile
 }
 function renderCount() {
   const total = parts.reduce((a, p) => a + (p.loading ? 0 : +p.qty || 0), 0), n = parts.filter((p) => !p.loading).length;
@@ -850,7 +876,7 @@ document.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) up
 
 /* ================================================================== packing job and build room */
 function pill(text, cls) { const el = $('status-pill'); el.textContent = text; el.title = text; el.className = 'pill ' + (cls || ''); }
-let logLen = 0, placeT0 = null, placeRun = null, frameTimer = null, jobTemplates = [];
+let logLen = 0, placeT0 = null, frameTimer = null, jobTemplates = [];
 
 /* Execute: the Build ID checked, then a warning (never a block) when part types fit the box in no turn about Z */
 async function execute() {
@@ -871,8 +897,11 @@ async function execute() {
   let d;
   starting = true; syncNav();                         // the request is on its way: a double click sends no second one
   try { d = await api('/api/pack', { body: payload }); } catch (e) {
-    pill(e.message, 'err');
-    if (/build ID/i.test(e.message)) { $('build-id-msg').className = 'hint small bad'; $('build-id-msg').textContent = e.message; }
+    // a refused build ID: the full text goes under the field (a long pill would cover the step bar)
+    if (/build ID/i.test(e.message)) {
+      $('build-id-msg').className = 'hint small bad'; $('build-id-msg').textContent = e.message;
+      $('build-id').focus(); pill('build ID refused', 'err');
+    } else pill(e.message, 'err');
     return;
   } finally { starting = false; syncNav(); }
   buildIdTouched = false;                              // the next run gets a new default
@@ -893,7 +922,7 @@ function motionColor(key) {
 }
 function startJob(id, framesSupported) {
   job = { id, frames: [], fnext: 0, supported: framesSupported, t0: performance.now(), last: null, fails: 0 };
-  logLen = 0; placeT0 = null; placeRun = null; $('log').textContent = '';
+  logLen = 0; placeT0 = null; $('log').textContent = '';
   stopReplay(); motion.forget(); motionJob = id; motionColors = {};
   $('density-label').classList.add('hidden'); setLabel('');
   view.section.pinned = false; view.section.temp = null; view.applySection();
@@ -964,19 +993,14 @@ function stageOf(d) {
   const s = d?.progress?.stage || f?.stage || 'placing';
   return STAGE_ALIAS[s] || s;
 }
-/* a relaxed orientation search (copies that fit in no allowed orientation) runs the placement and the optimizer
-   again: progress.relaxed = {step, steps, delta, copies, parts} while it runs */
-const relaxTag = (rx) => (rx ? ` · relaxed ${rx.step}/${rx.steps}` : '');
 function renderStages(d) {
-  const cur = d ? stageOf(d) : 'placing', idx = STAGES.findIndex(([k]) => k === cur), rx = d?.progress?.relaxed;
-  $('stages').innerHTML = STAGES.map(([k, t], i) => `<li class="${i < idx ? 'done' : i === idx ? 'on' : ''}">${esc(t)}${i === idx ? esc(relaxTag(rx)) : ''}</li>`).join('');
-  $('hud-stage').textContent = (STAGES.find(([k]) => k === cur) || [0, cur])[1] + relaxTag(rx);
+  const cur = d ? stageOf(d) : 'placing', idx = STAGES.findIndex(([k]) => k === cur);
+  $('stages').innerHTML = STAGES.map(([k, t], i) => `<li class="${i < idx ? 'done' : i === idx ? 'on' : ''}">${esc(t)}</li>`).join('');
+  $('hud-stage').textContent = (STAGES.find(([k]) => k === cur) || [0, cur])[1];
 }
 function progressText(d) {
-  const pr = d?.progress || {}, el = d?.elapsed || 0, rx = pr.relaxed;
+  const pr = d?.progress || {}, el = d?.elapsed || 0;
   let frac = 0, txt = '', left = null;
-  const run = rx ? `relaxed ${rx.step}` : 'first';           // the time estimate of a placement run starts with it
-  if (pr.stage === 'placing' && placeRun !== run) { placeRun = run; placeT0 = null; }
   if (pr.stage === 'cage') txt = `building the small-parts cage (${pr.part})`;
   else if (pr.stage === 'orienting') txt = `orientations · ${(pr.index ?? 0) + 1}/${pr.total ?? '?'}${pr.part ? ` · ${pr.part}` : ''}`;
   else if (pr.stage === 'scarcity') txt = 'compact pre-pack: is the build volume scarce?';
@@ -1002,12 +1026,6 @@ function progressText(d) {
     txt = `cross-section optimizer${pr.total ? ` · ${(pr.index ?? 0) + 1}/${pr.total}` : ''}`;
   } else if (pr.stage === 'writing' || pr.stage === 'final') { frac = 0.99; left = 3; txt = 'final check, 3D view and report'; }
   else txt = pr.stage ? esc(pr.stage) : 'starting …';
-  if (rx && (pr.stage === 'placing' || pr.stage === 'optimizing')) {
-    // the bar stays between the optimizer and compaction; the text says why the parts are placed again
-    frac = 0.6 + 0.2 * (pr.stage === 'placing' ? 0.5 * (frac / 0.6) : 0.5 + 2.5 * (frac - 0.6));
-    txt = `relaxed orientation search ${rx.step}/${rx.steps} (tolerance ${rx.delta}): ${rx.copies} cop${rx.copies === 1 ? 'y' : 'ies'} did not fit`
-      + `${rx.parts?.length ? ` – ${esc([].concat(rx.parts).join(', '))}` : ''} · ${txt}`;
-  }
   if (left !== null) frac = Math.max(frac, el / (el + left));
   return { frac: Math.min(frac, 0.995), txt: `${txt} · ${mmss(el)} elapsed${left !== null ? ` · ≈ ${mmss(left)} left` : ''}` };
 }
@@ -1129,8 +1147,9 @@ function renderPanels(s) {
   renderNesting(s);
   renderConflicts(s);
   $('advice').innerHTML = (s.advice || []).map((a) => `<li>${esc(a).replace(/^(CONFLICT[^:]*:)/, '<b class="bad">$1</b>')}</li>`).join('') || '<li class="muted">–</li>';
-  showDensityLabel(s);
-  if (view.content.userData.kind === 'result') setLabel(resultLabel(s));
+  // the labels over the view belong to the result model: not over an empty box after a reload (the app opens on
+  // another step; loadResultModel sets them when the result is shown)
+  if (view.content.userData.kind === 'result') { showDensityLabel(s); setLabel(resultLabel(s)); }
 }
 const resultLabel = (s) => `<b>Result ${esc(s.build?.id || '')}</b> — ${s.placed}/${s.requested} parts · min gap ${fmt(s.min_gap_mm, 1)} mm · height ${fmt(s.used_height_mm, 0)} mm${(s.consumers || []).length ? ` · ${plural((s.consumers || []).filter((r) => !isUnassigned(r)).length, 'consumer', 'consumers')}` : ''}`;
 /* downloads: STEP / 3MF / PNG / the reports are made when pressed; the 3D view file and the report tables are ready */
@@ -1228,8 +1247,8 @@ function objectiveTiers(o) {
   const tile = (b, t, tip) => `<div class="stat" title="${esc(tip)}"><b>${b}</b><span>${t}\u00a0ⓘ</span></div>`;
   return `<div class="bigstats">${tile(fmt(tr.J0, 0), 'J0 fit', `L0: ${fmt(OBJ_UNPLACED, 0)} per part that did not fit`)}`
     + tile(fmt(tr.J1, 0), 'J1 requirements', 'L1 in whole units: 500 per base level of a grouped family beyond the levels it needs, '
-      + '200 per grouped copy outside the family\'s up axis, 200 + 10 per unit of penalty above the lock for each copy in a relaxed orientation'
-      + (tr.J1 > 0 ? ` – here: grouped families ${fmt(j1.group, 0)}, relaxed copies ${fmt(j1.quality, 0)}` : ''))
+      + '200 per grouped copy outside the family\'s up axis'
+      + (tr.J1 > 0 ? ` – here: grouped families ${fmt(j1.group, 0)}${+j1.quality ? `, other requirements ${fmt(j1.quality, 0)}` : ''}` : ''))
     + tile(fmt(tr.Js, 1), `Js soft (< ${fmt(cap, 0)})`, `L2–L5: the continuous terms add up to r = ${fmt(tr.r, 1)}, compressed to `
       + `${fmt(cap, 0)} r / (${fmt(cap, 0)} + r): no soft term can pay for a J1 unit or a part`) + '</div>'
     + (tr.Js > 0 ? `<p class="muted small">Soft block by term: contribution to J (they add up to Js) · raw = the term in r, before the soft cap</p>`
@@ -1243,8 +1262,7 @@ function renderObjective(s) {
   $('obj-j').textContent = o?.J != null ? `J = ${fmt(o.J, 1)}${o.tiers ? ' = J0 + J1 + Js' : ''}` : '';
   $('obj-terms').innerHTML = (o?.terms && o.tiers ? objectiveTiers(o)
     : o?.terms ? barRows(Object.entries(o.terms).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: esc(k), value: +v || 0 })), { dec: 1 }) : '')
-    // the stages and their J; a relaxed orientation search shows as "previous best (relaxed 0.35)" (its start: the
-    // best solution so far, decoded again), "optimizer (relaxed 0.35)"
+    // the stages and their J
     + (o?.stages?.length ? `<p class="muted small">stages: ${o.stages.map((x) => `${esc(x.stage)} <b>${fmt(x.J, 1)}</b>`).join(' → ')}</p>` : '');
   $('opt-trace').innerHTML = opt ? `<div class="muted small">${esc(opt.method || 'optimizer')}${opt.chains ? ` · ${opt.chains} chains` : ''}${opt.evaluations ? ` · ${opt.evaluations} layouts` : ''}${opt.runtime_s ? ` · ${fmt(opt.runtime_s, 0)} s` : ''}${opt.J_greedy != null ? ` · J ${fmt(opt.J_greedy, 1)} (greedy) → ${fmt(opt.J_final, 1)}` : ''}</div>`
     + sparkline((opt.trace || []).map((t) => [t[0], t[1]]), { label: 'best objective over time' }) : '';
@@ -1386,7 +1404,7 @@ async function init() {
   $('company').value = CFG.company || '';
   if (CFG.company_arg) { $('company').disabled = true; $('company').title = 'set with --company for this session'; }
   syncLogo();
-  $('pinned-hint').textContent = `${CFG.pinned_text || ''} The goal mix, the quality, the search and the orientation tolerances have no setting in knapsack 7.`;
+  syncOutputs();
   initRules(rb, { shares: () => goalShares('balanced', null, CFG.emphasis_presets) });
   initIssues(rb);
   initPopup(CFG, { buildSettings: gatherSettings, badges, openRules, consumerChip: (p) => consumerChipOf(p)

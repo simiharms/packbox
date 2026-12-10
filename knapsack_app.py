@@ -932,6 +932,8 @@ class Handler(BaseHTTPRequestHandler):
                     # knapsack 7
                     v7=True, pinned={k: v for k, v in v7.V7_PINNED.items() if k not in ("learned_weights",)},
                     pinned_text=v7.pinned_text(), turn_steps=dict(pr.V7_STEP),
+                    # the same text per "Turns about Z" level: the browser shows the one of the step chosen now
+                    pinned_texts={lvl: v7.pinned_text(pc.Settings(orient_level=lvl)) for lvl in pr.V7_STEP},
                     consumer_reports=_capable("knapsack_report_consumer", "write_consumer_reports") is not None,
                     rulebook_panel=_capable("knapsack_rulepanel", "panel") is not None,
                     fit_check=_capable("knapsack_rulepanel", "fits_any") is not None,

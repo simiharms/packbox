@@ -357,6 +357,11 @@ class AppV7Test(unittest.TestCase):
         for k in ("consumer_reports", "logo", "turn_steps", "pinned", "rulebook_panel"):
             self.assertIn(k, c)
         self.assertEqual(c["turn_steps"], {"fast": 90.0, "normal": 45.0, "thorough": 15.0})
+        # the text on the pinned settings names the step of each "Turns about Z" level
+        self.assertEqual(set(c["pinned_texts"]), set(c["turn_steps"]))
+        for lvl, step in c["turn_steps"].items():
+            self.assertIn(f"({step:g}° steps)", c["pinned_texts"][lvl])
+        self.assertEqual(c["pinned_texts"]["normal"], c["pinned_text"])
         self.assertEqual(c["cage_source"], "(generated cage)")      # the cage keeps its own look in Consumers mode
         self.assertNotIn("priority", c["settings_groups"]["build"])
         self.assertNotIn("relax_orientation", c["settings_groups"]["run"])
