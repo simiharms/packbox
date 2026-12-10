@@ -1240,15 +1240,32 @@ def _views(job):
     out = {}
     specs = {"iso": (_Camera(24, -55), CW, 118.0), "top": (_Camera(90, -90), 86.0, 70.0), "front": (_Camera(0, -90), 86.0, 70.0)}
     for k, (cam, w_mm, h_mm) in specs.items():
-        corners = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], float)
+        vb = iso_box(job) if k == "iso" else (X, Y, Z)
+        corners = np.array([[x, y, z] for x in (0, vb[0]) for y in (0, vb[1]) for z in (0, vb[2])], float)
         sx, sy, _ = cam.project(corners)
         px = max(np.ptp(sx) * 1.06 / (w_mm / 25.4 * VIEW_DPI), np.ptp(sy) * 1.06 / (h_mm / 25.4 * VIEW_DPI))
         t0 = time.time()
-        out[k] = render_view(items, job.box, cam, px, ss=2, walls=walls, keep=True, item_textures=tex)
+        out[k] = render_view(items, job.box, cam, px, ss=2, walls=walls, keep=True, item_textures=tex, view_box=vb)
         out[k]["cam"] = cam
+        out[k]["cut_z"] = float(vb[2]) if vb[2] < Z - 1e-6 else None
         out[k]["time"] = time.time() - t0
     job._views_cache = out
     return out
+
+
+def iso_box(job):
+    """the box the build report's iso view is framed on: the whole box, or - when the build fills less than about
+    half of its height - the box cut above the build, so the parts and their issue markers are drawn larger (the
+    captions name the cut)"""
+    X, Y, Z = job.box
+    zc = max((job.height or 0.0) * 1.12 + 8.0, 0.30 * X)
+    return (X, Y, zc) if job.placed and zc < 0.6 * Z else (X, Y, Z)
+
+
+def _cut_text(view, box):
+    """' · the box is shown up to 154 of its 380 mm' for a view framed on a cut box, else ''"""
+    z = (view or {}).get("cut_z")
+    return f"  ·  the box is shown up to {z:.0f} of its {box[2]:g} mm (the build is lower)" if z else ""
 
 
 # =========================================================================== part terms (largest rule terms)
@@ -1563,51 +1580,82 @@ def page_overview(doc, job, views, marks):
     for i, (lab, val, st, stt, sub_) in enumerate(tiles):
         tile(p, MX + i * (tw + gx), p.y, tw, th, lab, val, sub_, st, stt)
     p.y += th + 5.0
-    # the iso view with its markers (left) and the consumer legend (right)
-    vw, vh = 122.0, 104.0
+    # the iso view with its markers and the consumer legend: beside the view, or - a low build is framed on the box
+    # cut above it and drawn over the whole width - in columns under it
     ytop = p.y
-    if views and "iso" in views:
+    iso = views.get("iso") if views else None
+    wide = False
+    if iso is not None:
+        xa, xb, ya, yb = iso["extent"]
+        wide = (xb - xa) / max(yb - ya, 1e-9) >= 1.45
+    vw, vh = (CW + 8.0, 104.0) if wide else (122.0, 104.0)
+    if iso is not None:
+        if wide:
+            vh = min(110.0, (vw - 2 * RAIL_PAD) * (yb - ya) / (xb - xa))
         _marked_main(doc, p, job, views, marks, "iso", MX - 4.0, ytop, vw, vh)
         more = list(marks["pending"].get("iso", {}).get("images") or [])
-        p.text(MX, ytop + vh + 3.4, "ISO VIEW, coloured by consumer  ·  issues best seen from this side"
-               + ("  ·  crowded spots and further markers: zoomed views (dashed frames)" if more else ""),
-               6.4, "normal", MUTED)
+        cap = ("ISO VIEW, coloured by consumer  ·  issues best seen from this side"
+               + ("  ·  crowded spots: zoomed views (dashed frames)" if more else "") + _cut_text(iso, job.box))
+        yc = p.para(MX, ytop + vh + 3.4, CW if wide else vw - 6.0, cap, 6.4, color=MUTED)
     else:
         p.rect(MX, ytop, vw - 6, vh, fc="#f7f8fa", r=2)
         p.text(MX + vw / 2, ytop + vh / 2, "no placed parts to show", 8, "normal", MUTED, ha="center")
-    lx, lwid = MX + vw + 2.0, CW - vw - 2.0
-    yy = ytop + 3.0
-    p.text(lx, yy, "Consumers", 9.0, "bold", INK)
-    yy += 5.2
+        yc = ytop + vh + 3.4
     counts = _cons_counts(job)
     rows = named + ([unassigned] if unassigned else [])
-    room = int((vh - 26.0) // 7.6)
-    for r in rows[:room]:
-        tyn, ncp = counts.get(r.get("key"), (0, 0))
-        consumer_swatch(p, lx, yy, r.get("color"), r.get("texture", 0))
-        p.text(lx + 5.0, yy, r.get("code", "–"), 7.4, "bold", INK)
-        nm = r.get("display") if r.get("key") is not None else "Unassigned"
-        nm_l = doc.ty.wrap(nm, lwid - 11.0, 7.2)
-        p.text(lx + 10.5, yy, nm_l[0] + (" ..." if len(nm_l) > 1 else ""), 7.2, "normal", INK)
-        p.text(lx + 10.5, yy + 3.3, f"{tyn} type{'' if tyn == 1 else 's'} · {ncp} cop{'y' if ncp == 1 else 'ies'}",
-               6.4, "normal", MUTED)
-        yy += 7.6
-    if len(rows) > room:
-        p.para(lx, yy, lwid, f"+ {len(rows) - room} more: the sorting checklists list every consumer.", 6.4,
-               color=MUTED)
-        yy += 6.0
     note = None
     try:
         import knapsack_consumers as kc
         note = kc.legend_note(job.consumers)
     except Exception:
         pass
-    if note:
-        yy = p.para(lx, yy, lwid, note, 6.2, color=WARN) + 1.0
-    yy = max(yy + 2.0, ytop + vh - 16.0)
-    krm.legend_markers(p, lx, yy, size=6.2) if lwid > 60 else _legend_markers_stacked(p, lx, yy)
-    p.text(lx, yy + 14.0, "Numbers = issue list, page 2", 6.4, "normal", MUTED)
-    p.y = ytop + vh + 7.0
+
+    def cons_row(r, x, y, w):
+        tyn, ncp = counts.get(r.get("key"), (0, 0))
+        consumer_swatch(p, x, y, r.get("color"), r.get("texture", 0))
+        p.text(x + 5.0, y, r.get("code", "–"), 7.4, "bold", INK)
+        nm = r.get("display") if r.get("key") is not None else "Unassigned"
+        nm_l = doc.ty.wrap(nm, w - 11.0, 7.2)
+        p.text(x + 10.5, y, nm_l[0] + (" ..." if len(nm_l) > 1 else ""), 7.2, "normal", INK)
+        p.text(x + 10.5, y + 3.3, f"{tyn} type{'' if tyn == 1 else 's'} · {ncp} cop{'y' if ncp == 1 else 'ies'}",
+               6.4, "normal", MUTED)
+
+    if wide:
+        ncol, cwid = 3, CW / 3
+        yy = yc + 3.0
+        p.text(MX, yy, "Consumers", 9.0, "bold", INK)
+        x_m = krm.legend_markers(p, MX + 30.0, yy, size=6.2)
+        p.text(x_m + 2.0, yy, "Numbers = issue list, page 2", 6.4, "normal", MUTED)
+        yy += 5.6
+        room = 3 * ncol
+        for k, r in enumerate(rows[:room]):
+            cons_row(r, MX + (k % ncol) * cwid, yy + (k // ncol) * 7.6, cwid - 3.0)
+        yy += ((min(len(rows), room) + ncol - 1) // ncol) * 7.6
+        if len(rows) > room:
+            p.text(MX, yy, f"+ {len(rows) - room} more: the sorting checklists list every consumer.", 6.4, "normal", MUTED)
+            yy += 4.0
+        if note:
+            yy = p.para(MX, yy, CW, note, 6.2, color=WARN) + 1.0
+        p.y = yy
+    else:
+        lx, lwid = MX + vw + 2.0, CW - vw - 2.0
+        yy = ytop + 3.0
+        p.text(lx, yy, "Consumers", 9.0, "bold", INK)
+        yy += 5.2
+        room = int((vh - 26.0) // 7.6)
+        for r in rows[:room]:
+            cons_row(r, lx, yy, lwid)
+            yy += 7.6
+        if len(rows) > room:
+            p.para(lx, yy, lwid, f"+ {len(rows) - room} more: the sorting checklists list every consumer.", 6.4,
+                   color=MUTED)
+            yy += 6.0
+        if note:
+            yy = p.para(lx, yy, lwid, note, 6.2, color=WARN) + 1.0
+        yy = max(yy + 2.0, ytop + vh - 16.0)
+        krm.legend_markers(p, lx, yy, size=6.2) if lwid > 60 else _legend_markers_stacked(p, lx, yy)
+        p.text(lx, yy + 14.0, "Numbers = issue list, page 2", 6.4, "normal", MUTED)
+        p.y = max(ytop + vh + 7.0, yc + 1.0)
     # not placed
     if job.unplaced_t:
         per = {}
@@ -1707,7 +1755,7 @@ def page_issue_list(doc, job, views, marks):
         doc.cur.note_box("No issue of status FAIL, WARN, CHECK or ERROR in this build.", "PASS")
     else:
         cols = [_Col("n", "#", 7, "right", weight="bold"), _Col("sev", "Sev.", 15), _Col("c", "Consumer", 27),
-                _Col("part", "Part · copies", 29), _Col("w", "Where (x, y, z mm)", 20), _Col("v", "View", 13),
+                _Col("part", "Part · copies", 29), _Col("w", "Where x, y, z", 20), _Col("v", "View", 13),
                 _Col("r", "Rule", 21, weight=doc.ty.semibold), _Col("what", "What / action", 46)]
         rows = []
         for i in iss:
@@ -2193,8 +2241,9 @@ def page_views(doc, job, views):
         return
     doc.need(112.0)
     p = doc.cur
-    draw_view(p, MX, p.y, CW, 106.0, views["iso"], "isometric (front right)")
-    p.y += 113.0
+    iw, ih = view_rect(views["iso"], MX, p.y, CW, 106.0)[2:]
+    draw_view(p, MX, p.y, CW, ih, views["iso"], "isometric (front right)" + _cut_text(views["iso"], job.box))
+    p.y += ih + 7.0
     doc.need(86.0)
     p = doc.cur
     draw_view(p, MX, p.y, 87.0, 74.0, views["top"], "top (X right, Y up)")
@@ -4884,6 +4933,7 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
     rc = {"font.family": doc.ty.families, "pdf.fonttype": doc.ty.fonttype, "axes.unicode_minus": False,
           "pdf.compression": 9, "font.size": 7.0, "axes.titlesize": 7.0, "legend.fontsize": 6.4}
     timing = {}
+    failed = []                                         # the steps and sections that raised (last_info['failed'])
     with matplotlib.rc_context(rc):
         views = None
         if job.placed:
@@ -4893,11 +4943,13 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
                 timing["views"] = time.time() - tv
             except Exception:
                 log.exception("build views failed")
+                failed.append("build views")
                 views = None
         try:
             terms = _copy_terms(job)
         except Exception:
             log.exception("part terms failed")
+            failed.append("part terms")
             terms = {}
         ta = time.time()
         rows, how = _audit_rows(audit, summary, placed, unplaced, templates, settings)
@@ -4909,6 +4961,7 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
             timing["marks"] = time.time() - tm
         except Exception:
             log.exception("issue markers failed")
+            failed.append("issue markers")
             marks = dict(issues=[], views=views or {}, pending={}, drawn={})
 
         def section(fn, *a, name=""):
@@ -4918,6 +4971,7 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
                 fn(doc, job, *a)
             except Exception as e:
                 log.exception("report section %s failed", name)
+                failed.append(name)
                 if len(doc.pages) == n0:
                     doc.page(name, "Report")
                 doc.need(20)
@@ -4937,6 +4991,7 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
             timing["issues"] = time.time() - ti
         except Exception:
             log.exception("print-risk areas failed")
+            failed.append("print-risk pictures")
             issues = []
         section(page_issues, issues, name="Print-risk areas")
         section(lambda d, j: page_audit(d, j, rows, how), name="Rule audit")
@@ -4959,6 +5014,7 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
                                       part_views_seconds=round(timing.get("issues", 0.0), 2),
                                       marks_seconds=round(timing.get("marks", 0.0), 2), timing=timing,
                                       log=list(doc.log), toc=list(doc.toc), issues=marks["issues"], drawn=drawn,
+                                      failed=failed,
                                       drawn_by_view={k: [list(x) for x in v] for k, v in marks.get("drawn", {}).items()})
     return str(path)
 

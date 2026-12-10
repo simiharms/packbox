@@ -778,7 +778,8 @@ def _render(cj, key):
 
 def _labels(p, view, rect, labels, size=6.4):
     """copy labels (text) at the centre of each copy's visible pixels (else its projected box centre), moved off each
-    other with a leader (the part report's labeller)"""
+    other with a leader (the part report's labeller). A copy that its label would hide (it shows less than three
+    label areas) gets the label beside it, with a leader to a dot on the copy."""
     ix, iy, iw, ih = rect
     xa, xb, ya, yb = view["extent"]
     sc = iw / (xb - xa)
@@ -799,8 +800,11 @@ def _labels(p, view, rect, labels, size=6.4):
         free = lambda bx_, by_: (iy <= by_ and by_ + bh <= iy + ih and ix <= bx_ and bx_ + tw <= ix + iw and not any(
             bx_ < b[0] + b[2] and b[0] < bx_ + tw and by_ < b[1] + b[3] and b[1] < by_ + bh for b in boxes))
         bx, by = px_ - tw / 2, py_ - bh / 2
-        cands = [(0.0, 0.0)] + [(0.0, sg * kk * (bh + 0.4)) for kk in (1, 2, 3) for sg in (-1, 1)] \
-            + [(sg * (tw + 0.6), dy) for dy in (0.0, -(bh + 0.4), bh + 0.4) for sg in (1, -1)]
+        small = cnt * (view["px"] / view["ss"] * sc) ** 2 < 3.0 * tw * bh
+        gap = 1.4 if small else 0.0
+        off = [(0.0, sg * (kk * (bh + 0.4) + gap)) for kk in (1, 2, 3) for sg in (-1, 1)] \
+            + [(sg * (tw + 0.6 + gap), dy) for dy in (0.0, -(bh + 0.4), bh + 0.4) for sg in (1, -1)]
+        cands = off + [(0.0, 0.0)] if small else [(0.0, 0.0)] + off
         dx, dy = next(((dx, dy) for dx, dy in cands if free(bx + dx, by + dy)), (0.0, 0.0))
         if dx or dy:
             ov.plot([px_, bx + dx + tw / 2], [py_, by + dy + bh / 2], color=INK, lw=0.4, zorder=5)

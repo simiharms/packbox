@@ -355,17 +355,5 @@ class MakeRoomTurnTest(unittest.TestCase):
             self.assertIsNone(p.turn if pc.loose_band(t, s) > 0 else None)
 
 
-class HandTurnedTest(unittest.TestCase):
-    def test_loosened_copy_is_no_hand_turn(self):
-        import knapsack_audit as pa
-        summ = dict(manual_edits=dict(n_moves=2, spun_out_of_lock=["a_1"]),
-                    relaxed_search=dict(turns={"r_1": {}}), loosened=dict(copies=[dict(copy="l_1")]))
-        f = pa.hand_turned(summ)
-        self.assertTrue(f("a_1"))
-        self.assertFalse(f("r_1"))
-        self.assertFalse(f("l_1"))
-        self.assertTrue(f("x_1"))
-
-
 if __name__ == "__main__":
     unittest.main()

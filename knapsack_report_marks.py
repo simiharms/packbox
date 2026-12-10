@@ -11,7 +11,8 @@ knapsack_report_marks - the numbered issue markers of the build report (knapsack
 Every issue with a position gets exactly one numbered marker, in the view that shows it best (iso, then top, then
 front); the same number is used in the issue list, on the fused-area chart and on the unpacking page. An issue without
 a position (the whole build, unplaced copies) is listed only. A view holds at most 30 markers; the rest go to overflow
-views of the same camera, and a crowded spot (more than 12 markers within 40 x 40 mm of the page) gets a zoomed crop.
+views of the same camera, and a crowded spot (more than 12 markers within 40 x 40 mm of the page, or more than 6
+within 15 x 15 mm) gets a zoomed crop. The further issues of one copy point at different spots of it.
 
 Marker layout (layout_markers): each label is a circle of 2.4 mm radius placed greedily in issue order (severity
 first) at 7, 11 or 15 mm from its anchor, up-right first; a label keeps 5.6 mm from every other label and 3 mm from
@@ -60,6 +61,7 @@ RAIL_GAP = 4.0                       # the margin rail's centre line from the im
 RAIL_STEP = 5.8
 MAX_PER_IMAGE = 30
 CLUSTER_MM, CLUSTER_N = 40.0, 12     # more than 12 anchors within a 40 x 40 mm square: a zoomed crop
+KNOT_MM, KNOT_N = 15.0, 6            # and more than 6 within 15 x 15 mm: their labels would hide the parts around
 ZOOM_PAD = 10.0                      # mm around a zoomed cluster
 HEIGHT_MERGE_MM = 5.0                # fused-area violations within 5 mm of each other: one issue
 
@@ -98,18 +100,81 @@ def _fix_of(rid, bit=None):
     return d["fix"] if d else ""
 
 
-def _what(row):
-    v, e = str(row.get("value") or "").strip(), str(row.get("expected") or "").strip()
-    s = v + (f" (expected {e})" if e and e not in ("-", "") else "")
-    return s[:220]
+TILT_ACTION = "change the part's tilt in the part dialog (its rule panel shows this rule)"
 
 
-def _action(row, rid, bit=None):
+def _relabel(job, text):
+    """an audit text with the copies and part types named as the report names them ('B cover-plate 1' for the copy
+    name 'pa12_hp-Ben_Beispiel-100002_O1-cover-plate_1'): the audit writes file stems"""
+    rx, names = getattr(job, "_relabel", (None, None))
+    if names is None:
+        names = {p.name: job.label_of(p) for p in job.placed}
+        for t, c in job.unplaced_t:
+            names.setdefault(f"{t.name}_{c}", f"{job.code_of(t)} {job.part_label(t)} {c}".strip())
+        for t in job.templates:
+            names.setdefault(t.name, f"{job.code_of(t)} {job.part_label(t)}".strip())
+        import re
+        rx = re.compile("|".join(re.escape(k) for k in sorted(names, key=len, reverse=True))) if names else None
+        try:
+            job._relabel = (rx, names)
+        except Exception:
+            pass
+    return rx.sub(lambda m: names[m.group(0)], text) if rx is not None and text else text
+
+
+def _clip(s, n):
+    return s if len(s) <= n else s[:n].rstrip() + " ..."
+
+
+def _value(job, row):
+    return _clip(_relabel(job, str(row.get("value") or "").strip()), 220)
+
+
+def _expected(row):
+    e = str(row.get("expected") or "").strip()
+    return f" (expected {e})" if e and e not in ("-", "") else ""
+
+
+def _what(job, row):
+    return _value(job, row) + _expected(row)
+
+
+def _action(job, row, rid, bit=None):
+    """what to do about a row: the rule book's fix; for an orientation rule without one the operator's own remedy
+    (in knapsack 7 the operator sets the tilt, so the audit's notes on the packer's choice do not apply); else the
+    audit's note"""
     fix = _fix_of(rid, bit)
     if fix:
         return fix
-    note = str(row.get("note") or "").strip()
-    return note[:200] + (" ..." if len(note) > 200 else "")
+    if rid.startswith("O-"):
+        return TILT_ACTION
+    return _clip(_relabel(job, str(row.get("note") or "").strip()), 200)
+
+
+def _edge_text(job, row, cps):
+    """P-EDGE for the copies of one part type: each copy's distance to the nearest side wall (the audit's one row
+    lists every part in the band)"""
+    X, Y = job.box[0], job.box[1]
+    ds = []
+    for q in sorted(cps, key=lambda q: q.copy):
+        lo, hi = kr._bounds(q)
+        ds.append((q.copy, float(min(lo[0], lo[1], X - hi[0], Y - hi[1]))))
+    n = len(ds)
+    return (f"{n} cop{'y' if n == 1 else 'ies'} close to a side wall: " + ", ".join(
+        f"copy {c} at {d:.1f} mm" for c, d in ds[:6]) + (" ..." if n > 6 else ""))
+
+
+def _row_subject(job, row, by_name):
+    """(template, copies) of a row that names its subject in the 'part' field only (FLOOR: 'could drop 52 mm' of a
+    copy, 'its bounding box fits' of an unplaced part type), else (None, [])"""
+    part = str(row.get("part") or "").strip()
+    if part in by_name:
+        return by_name[part].template, [part]
+    best = None
+    for t in job.templates:
+        if part == t.name or part.startswith((t.name + " (", t.name + ": ")):
+            best = t if best is None or len(t.name) > len(best.name) else best
+    return best, []
 
 
 def worse(a, b):
@@ -141,10 +206,10 @@ def collect_issues(job, rows):
         if rid in HEIGHT_RULES:
             height_rows.append((st, r))
             continue
-        if rid in GAP_RULES and isinstance(r.get("pairs"), list) and (r["pairs"] or not r.get("copies")):
-            for pr in r["pairs"]:
-                if not (isinstance(pr, (list, tuple)) and len(pr) >= 4):
-                    continue
+        pairs = [pr for pr in (r.get("pairs") if isinstance(r.get("pairs"), list) else [])
+                 if isinstance(pr, (list, tuple)) and len(pr) >= 4] if rid in GAP_RULES else []
+        if pairs:                                       # a flagged gap row without a pair (a build gap set below
+            for pr in pairs:                            # 5 mm, no pair too close) is listed like any other row
                 a, b, d, need = str(pr[0]), str(pr[1]), kr._num(pr[2]), kr._num(pr[3])
                 pk = frozenset((a, b))
                 if pk in pair_of:                       # the same pair from another gap rule: one issue, the larger
@@ -180,19 +245,32 @@ def collect_issues(job, rows):
                 t = by_name[cs[0]].template
                 cage = job.is_cage(t)
                 key = (rid, id(t), kind, st)
+                val = _edge_text(job, r, [by_name[c] for c in cs]) if rid == "P-EDGE" else _value(job, r)
                 if key in merged:
                     have = merged[key]["copies"]
                     have.extend(c for c in cs if c not in have)
+                    merged[key]["values"].setdefault(val, []).extend(cs)
                     continue
                 iss = _issue(severity=st, rule=rid, title=rule_title(rid), kind=kind, bit=RULE_BIT.get(rid),
                              template=t.name, copies=list(cs), consumer="build" if cage else job.consumer_key(t),
-                             what=_what(r), action=_action(r, rid, RULE_BIT.get(rid)), source=short_source(rid),
-                             nested=rid == "P-NEST")
+                             what=val + _expected(r), action=_action(job, r, rid, RULE_BIT.get(rid)),
+                             source=short_source(rid), nested=rid == "P-NEST", values={val: list(cs)},
+                             expected=_expected(r))
                 merged[key] = iss
                 out.append(iss)
             continue
-        out.append(_issue(severity=st, rule=rid, title=rule_title(rid), kind="build", consumer="build",
-                          what=_what(r), action=_action(r, rid), source=short_source(rid), nested=rid == "P-NEST"))
+        t, cs = _row_subject(job, r, by_name)             # a build-level row (no marker); its part named when it has one
+        out.append(_issue(severity=st, rule=rid, title=rule_title(rid), kind="build", copies=cs,
+                          template=t.name if t is not None else None,
+                          consumer="build" if t is None or job.is_cage(t) else job.consumer_key(t),
+                          what=_what(job, r), action=_action(job, r, rid), source=short_source(rid),
+                          nested=rid == "P-NEST"))
+    for iss in merged.values():                         # copies of one part type with different values: each value
+        vals, exp = iss.pop("values"), iss.pop("expected")   # with its copies (the first three), the expected once
+        if len(vals) > 1:
+            num = lambda cs: ", ".join(str(by_name[c].copy) for c in cs)
+            iss["what"] = "; ".join(f"cop{'y' if len(cs) == 1 else 'ies'} {num(cs)}: {w}"
+                                    for w, cs in list(vals.items())[:3]) + (" ..." if len(vals) > 3 else "") + exp
     out += _height_issues(job, height_rows)
     # unplaced copies, per part type
     unpl = {}
@@ -247,7 +325,7 @@ def _height_issues(job, height_rows):
                   key=lambda v: kr._num(v["z_mm"]))
     if not viol:
         return [_issue(severity=st, rule=str(r.get("rule")), title=rule_title(r.get("rule")), kind="build",
-                       consumer="build", what=_what(r), action=_action(r, str(r.get("rule"))),
+                       consumer="build", what=_what(job, r), action=_action(job, r, str(r.get("rule"))),
                        source=short_source(r.get("rule"))) for st, r in height_rows]
     clusters, cur = [], [viol[0]]
     for v in viol[1:]:
@@ -332,18 +410,26 @@ def _fcl_obj(p):
     return fcl.CollisionObject(b, fcl.Transform(np.asarray(p.R, float), np.asarray(p.t, float)))
 
 
-def pair_point(pa, pb):
-    """the anchor of a gap issue: the midpoint of the nearest points of the two copies (FCL, as the audit measures);
-    the midpoint between the two boxes' closest faces when that fails"""
+def pair_ends(pa, pb):
+    """the nearest points of two copies, one on each (FCL, as the audit measures); (None, None) when that fails"""
     try:
         import fcl
         r = fcl.DistanceResult()
         d = fcl.distance(_fcl_obj(pa), _fcl_obj(pb), fcl.DistanceRequest(enable_nearest_points=True), r)
         a, b = np.asarray(r.nearest_points[0], float), np.asarray(r.nearest_points[1], float)
         if d >= 0 and np.all(np.isfinite(a)) and np.all(np.isfinite(b)):
-            return (a + b) / 2.0
+            return a, b
     except Exception as ex:
         log.debug("nearest points of %s / %s: %s", pa.name, pb.name, ex)
+    return None, None
+
+
+def pair_point(pa, pb, ends=None):
+    """the anchor of a gap issue: the midpoint of the nearest points of the two copies (pair_ends); the midpoint
+    between the two boxes' closest faces when that fails"""
+    a, b = ends if ends is not None else pair_ends(pa, pb)
+    if a is not None:
+        return (a + b) / 2.0
     la, ha = _bounds(pa)
     lb, hb = _bounds(pb)
     out = np.zeros(3)
@@ -377,9 +463,26 @@ def seen_at(view, P, items):
     return bool(np.isin(cid[r0:r1, c0:c1], list(items)).any())
 
 
-def visible_point(view, k, centres, counts, min_px=12):
+def pair_seen(view, P, ends, ks, counts, min_px=12):
+    """is the gap between two copies (items ks) in view: its anchor P (the midpoint of the nearest points) lies on
+    one of them, or one of the nearest points shows on its own copy, or - a gap wider than a few pixels - the anchor
+    lies in the open (no third part in front of it) and both copies are in view"""
+    if seen_at(view, P, set(ks)):
+        return True
+    if any(e is not None and seen_at(view, e, {k}) for e, k in zip(ends, ks)):
+        return True
+    cid = view.get("cid")
+    if cid is None or min(counts[k] for k in ks) < min_px:
+        return False
+    _, (r, c) = to_pixel(view, P)
+    return bool(0 <= r < cid.shape[0] and 0 <= c < cid.shape[1] and cid[r, c] < 0)
+
+
+def visible_point(view, k, centres, counts, min_px=12, taken=()):
     """screen mm of the visible pixel of item k nearest the centroid of its visible pixels, or None when fewer than
-    min_px supersampled pixels of it are visible"""
+    min_px supersampled pixels of it are visible. taken: the points other issues of this copy already point at; the
+    next one gets the visible pixel of the copy farthest from them (and off its outline when it can), so the arrows
+    of several issues of one copy end side by side and not in one point."""
     if counts[k] < min_px or not np.all(np.isfinite(centres[k])):
         return None
     xa, xb, ya, yb = view["extent"]
@@ -389,13 +492,23 @@ def visible_point(view, k, centres, counts, min_px=12):
     cx, cy = centres[k]
     r, c = int((yb - cy) / ps), int((cx - xa) / ps)
     H, W = cid.shape
-    if 0 <= r < H and 0 <= c < W and cid[r, c] == k:
+    if not taken and 0 <= r < H and 0 <= c < W and cid[r, c] == k:
         return float(cx), float(cy)
     jj, ii = np.nonzero(cid == k)
     if not len(jj):
         return None
+    if taken:
+        ol = view.get("outline")
+        inner = ~ol[jj, ii] if ol is not None else np.ones(len(jj), bool)
+        if inner.sum() >= min_px:
+            jj, ii = jj[inner], ii[inner]
     px_, py_ = xa + (ii + 0.5) * ps, yb - (jj + 0.5) * ps
-    j = int(np.argmin((px_ - cx) ** 2 + (py_ - cy) ** 2))
+    if taken:
+        T = np.asarray(taken, float)
+        d2 = ((px_[:, None] - T[None, :, 0]) ** 2 + (py_[:, None] - T[None, :, 1]) ** 2).min(1)
+        j = int(np.argmax(d2))
+    else:
+        j = int(np.argmin((px_ - cx) ** 2 + (py_ - cy) ** 2))
     return float(px_[j]), float(py_[j])
 
 
@@ -404,11 +517,14 @@ def anchor_issues(job, issues, views, im_cache=None):
     5.4). views: the report's iso / top / front renders (keep=True, one item per job.placed in order). The marker copy
     of a face or copy issue is its copy with the most visible pixels in the iso view (then top, then front). The view
     is the first of iso, top, front that shows the anchor; none: the iso view with a hollow marker (view 'hidden').
+    A gap pair is shown by the first view in which its gap is in view (pair_seen): a pair 14 mm apart in the open
+    has its anchor on the floor between the two, and is no hidden issue.
     Height issues always go to the front view, at the box's front-left vertical edge (x = y = 0) at their height."""
     im_cache = {} if im_cache is None else im_cache
     idx = {p.name: k for k, p in enumerate(job.placed)}
     vs = [v for v in VIEW_ORDER if views and v in views and views[v].get("cid") is not None]
     cnt = {v: kr.item_centres(views[v], len(job.placed)) for v in vs}
+    taken = {}                                          # (view, item): the points its copy issues point at
     for iss in issues:
         kind = iss["kind"]
         if kind in ("build", "unplaced"):
@@ -424,7 +540,8 @@ def anchor_issues(job, issues, views, im_cache=None):
             if len(ks) < 2:
                 continue
             pa, pb = job.placed[ks[0]], job.placed[ks[1]]
-            P = pair_point(pa, pb)
+            ends = pair_ends(pa, pb)
+            P = pair_point(pa, pb, ends)
             iss.update(anchor_mm=[round(float(x), 2) for x in P], marker_copy=pa.name)
             items = set(ks)
         else:
@@ -450,12 +567,14 @@ def anchor_issues(job, issues, views, im_cache=None):
         done = False
         for v in vs:
             if kind == "copy":
-                sp = visible_point(views[v], next(iter(items)), *cnt[v])
+                k = next(iter(items))
+                sp = visible_point(views[v], k, *cnt[v], taken=taken.get((v, k), ()))
                 if sp is not None:
+                    taken.setdefault((v, k), []).append(sp)
                     iss.update(view=v, view_key=v, visible=True, screen=sp)
                     done = True
                     break
-            elif seen_at(views[v], P, items):
+            elif pair_seen(views[v], P, ends, ks[:2], cnt[v][1]) if kind == "pair" else seen_at(views[v], P, items):
                 iss.update(view=v, view_key=v, visible=True, screen=to_pixel(views[v], P)[0])
                 done = True
                 break
@@ -597,7 +716,8 @@ layout_markers.bounds = layout_bounds
 
 def place_view(rect, anchors, zoom_max_h=None):
     """the images of one view (spec 5.5): anchors [(x, y)] in page mm on the main image rect (x, y, w, h), in issue
-    order. Clusters (more than CLUSTER_N anchors within a CLUSTER_MM square) get zoomed crops; the rest goes to the main
+    order. Clusters (more than CLUSTER_N anchors within a CLUSTER_MM square, or more than KNOT_N within a KNOT_MM
+    square) get zoomed crops; the rest goes to the main
     image and, beyond MAX_PER_IMAGE, to overflow images of the same camera. An image whose layout cannot keep the rules
     for every label is split in two (issue order) until it can, so every marker keeps them. Returns [dict(kind 'main' |
     'overflow' | 'zoom', k (1, 2, ... per kind), idx (anchor indices), crop (x0, y0, x1, y1) in the main image's page
@@ -607,17 +727,18 @@ def place_view(rect, anchors, zoom_max_h=None):
     A = np.asarray(anchors, float).reshape(-1, 2)
     rest = list(range(len(A)))
     clusters = []
-    half = CLUSTER_MM / 2.0
-    while len(rest) > CLUSTER_N:
-        R_ = A[rest]
-        inside = (np.abs(R_[:, None, 0] - R_[None, :, 0]) <= half) & (np.abs(R_[:, None, 1] - R_[None, :, 1]) <= half)
-        cnt = inside.sum(1)
-        j = int(np.argmax(cnt))
-        if cnt[j] <= CLUSTER_N:
-            break
-        members = [rest[k] for k in np.flatnonzero(inside[j])]
-        clusters.append(sorted(members))
-        rest = [i for i in rest if i not in set(members)]
+    for size, n_max in ((CLUSTER_MM, CLUSTER_N), (KNOT_MM, KNOT_N)):
+        half = size / 2.0
+        while len(rest) > n_max:
+            R_ = A[rest]
+            inside = (np.abs(R_[:, None, 0] - R_[None, :, 0]) <= half) & (np.abs(R_[:, None, 1] - R_[None, :, 1]) <= half)
+            cnt = inside.sum(1)
+            j = int(np.argmax(cnt))
+            if cnt[j] <= n_max:
+                break
+            members = [rest[k] for k in np.flatnonzero(inside[j])]
+            clusters.append(sorted(members))
+            rest = [i for i in rest if i not in set(members)]
     cap = zoom_max_h or h
 
     def full(ch):
