@@ -819,6 +819,29 @@ class SurfaceSidesTest(unittest.TestCase):
         down_flat = t.mesh.face_normals[:, 2] < -0.99
         self.assertTrue(np.all(g[down_flat] == rp.GRADE_INDEX["material"]))
 
+    def test_pa12fr_top_at_the_stair_limit_is_no_material_face(self):
+        """PA12FR's material faces are the up-facing ones flatter than the stair limit. A flat top tilted exactly to
+        the limit counts nothing in the measure: it is no material face and gets no material grade, whatever the
+        rounding of R. A degree flatter it shows in the panel and is graded steps first; lying flat it is the side's
+        material headline."""
+        t = kind_part("plate")
+        s = settings("PA12FR")
+        th = rp.context(t, np.eye(3), s).th_up
+        for R in (rot("x", th), rot("x", -th), rot("y", th), rot("zx", 30.0, th), np.round(rot("x", th), 6)):
+            for d in rp.surface_sides(t, R, s):
+                self.assertNotIn("material", d["grades"], d["side"])
+            row = rows_by_id(rp.panel(t, R, s, full=True))["O-MATSURF"]
+            self.assertEqual((row["status"], row["value"], row["highlight"]["n"], row["highlight"].get("note")),
+                             ("green", 0.0, 0, rp.NO_FACES))
+        near = rot("x", th - 1.0)
+        top = self.sides(t, "PA12FR", near)["+Z"]
+        self.assertEqual(top["headline"], "steps")
+        self.assertNotIn("material", top["grades"])
+        self.assertGreater(rows_by_id(rp.panel(t, near, s, full=True))["O-MATSURF"]["highlight"]["n"], 0)
+        flat = self.sides(t, "PA12FR")
+        self.assertEqual(flat["+Z"]["headline"], "material")
+        self.assertNotIn("material", flat["−Z"]["grades"])
+
     def test_context_of_another_R_is_not_reused(self):
         t = kind_part("plate")
         ctx = rp.context(t, np.eye(3), settings("PA12W"))

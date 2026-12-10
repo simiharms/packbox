@@ -18,9 +18,10 @@ rule weighs at least 0.5 for this part (the audit's weight gate); yellow otherwi
 defaults (PB), not HP numbers. One exception to "the audit's PASS": O-HEIGHT. The panel compares the height with the
 lowest the part can lie (the rule book's candidate orientations, spec 3.4), so it tells the operator when a tilt
 stands the part taller than needed; the audit of knapsack 7 compares a placed copy with the part's own turns about Z,
-which all have one height, and so passes every tilt. Rules that change with a turn about Z (O-LONGY, O-TIGER and, for a small plate, the
-"on its side along Y" half of O-WARP) are judged at the packer's first turn - the first pose of v7_order that fits
-the box - and carry spin "turn": the packer may still choose another turn, and the reports show the final one.
+which all have one height, and so passes every tilt. Rules that change with a turn about Z (O-LONGY, O-TIGER and, for
+a small plate, the "on its side along Y" half of O-WARP) are judged at the packer's first turn - the first pose of
+v7_order that fits the box - and carry spin "turn": the packer may still choose another turn, and the reports show
+the final one.
 
 R is the operator's rotation (rules 'R', part (CAD) frame -> build frame). Tilts are reported with knapsack_v7.tilt_of.
 Face selections and masks are in the face order of the part's mesh (= /api/part/<uid>/mesh.glb). With full=False (sent
@@ -420,8 +421,10 @@ def _mask_bit(ctx, key):
 
 def _counted(ctx):
     """the near-horizontal faces hp_penalty's top / first / last / bleed terms count: weight 1 below 2 deg, fading to
-    0 at the up-facing stair limit"""
-    return ctx.ang < ctx.th_up
+    0 at the up-facing stair limit. Below the limit by more than the engine's angle tolerance, as the issue map's
+    stair bit: a face tilted exactly to the limit counts nothing, and the rounding of R must not select it (a PA12FR
+    top tilted 25 deg would otherwise be a material face, and get the material grade, by noise)."""
+    return rb._below(ctx.ang, ctx.th_up)
 
 
 def _plate_faces(ctx):
