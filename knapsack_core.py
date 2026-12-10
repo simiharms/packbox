@@ -2285,29 +2285,30 @@ class Packer:
     def cavity_room(self, t, i, th, ih, r):
         """P-NEST large cavities: the anchors, relative to the host kernel's anchor (template th, orientation ih), where
         kernel i of t lies in a large cavity of the host (cavity_large: at least CAVITY_SHARE of its voxels) without
-        touching the host dilated by r (nest_room - its quick 'no' first, _room_probe). Cached on t per host kernel, so
-        a copy that fits in no cavity costs at most the probe once per pack."""
+        touching the host dilated by r. Cached on t per host kernel and copy kernel (orientations with the same kernel
+        share it), so a copy that fits in no cavity costs at most the counts once per pack."""
         Kh, _, _, hh, _ = self.kernel(th, ih)
+        K, _, _, hk, _ = self.kernel(t, i)
         op = self.cavity_opening()
-        key = ("cavroom", hh, int(r), i, round(op, 3))
+        key = ("cavroom", hh, int(r), hk, round(op, 3))
         if key not in t.kernels:
             out = np.zeros((0, 3), int)
-            K = self.kernel(t, i)[0]
             need = CAVITY_SHARE * float(np.count_nonzero(K))
-            # quick 'no's: the cavity holds fewer voxels than the share needs, or the copy meets the host dilated by r
-            # at every anchor in its box (_room_probe, as nest_room); else one correlation for the share and one for
-            # the room
+            # quick 'no': the cavity holds fewer voxels than the share needs; else one correlation for the share and,
+            # where it holds, one for the room (host-sized grids: a few ms - _room_probe's probing costs more where a
+            # copy fits, the usual case here, and the count already says no for most pairs)
             if np.all(np.array(K.shape) <= np.array(Kh.shape)) and self.cavity_count(th, ih) >= need:
-                D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
-                if _room_probe(D, K):
-                    out = np.argwhere((corr_valid(self.cavity_large(th, ih), K) >= need - 0.5) & (corr_valid(D, K) < 0.5))
+                sh = corr_valid(self.cavity_large(th, ih), K) >= need - 0.5
+                if sh.any():
+                    D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
+                    out = np.argwhere(sh & (corr_valid(D, K) < 0.5))
             t.kernels[key] = out
         return t.kernels[key]
 
     def cavity_snug(self, t, i, th, ih, r):
         """CAVITY_PREFER: the bonus factor of each anchor of cavity_room(t, i, th, ih, r) (_snug), cached with it"""
-        Kh, _, _, hh, _ = self.kernel(th, ih)
-        key = ("cavsnug", hh, int(r), i, round(self.cavity_opening(), 3), CAVITY_SNUG, CAVITY_SNUG_MM)
+        hh, hk = self.kernel(th, ih)[3], self.kernel(t, i)[3]
+        key = ("cavsnug", hh, int(r), hk, round(self.cavity_opening(), 3), CAVITY_SNUG, CAVITY_SNUG_MM)
         if key not in t.kernels:
             rel = self.cavity_room(t, i, th, ih, r)
             t.kernels[key] = self._snug(rel) if len(rel) else np.zeros(0)
@@ -2318,7 +2319,7 @@ class Packer:
         valid correlation's shape): the bonus factor of cavity_snug where the copy lies in a large cavity with room,
         0 elsewhere; None: nowhere. Cached with it - Packer.run looks anchors up host by host, nothing merged per copy"""
         Kh, _, _, hh, _ = self.kernel(th, ih)
-        key = ("cavgrid", hh, int(r), i, round(self.cavity_opening(), 3), CAVITY_SNUG, CAVITY_SNUG_MM)
+        key = ("cavgrid", hh, int(r), self.kernel(t, i)[3], round(self.cavity_opening(), 3), CAVITY_SNUG, CAVITY_SNUG_MM)
         if key not in t.kernels:
             rel = self.cavity_room(t, i, th, ih, r)
             S = None

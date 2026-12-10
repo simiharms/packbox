@@ -265,6 +265,25 @@ class CavityTest(unittest.TestCase):
         finally:
             pc.CAVITY_MIN_OPENING_MM = old
 
+    def test_cavity_grid(self):
+        """cavity_grid: cavity_room as a grid over the anchors relative to the host's, its value the snug factor (1 in
+        a corner on the cavity's floor, 1 - CAVITY_SNUG in its middle), 0 elsewhere - the lookup Packer.run uses"""
+        s = settings(box=(200.0, 200.0, 120.0), gap=5.0)
+        pk = pc.Packer(s, log=None)
+        box, cup = stl("open_box_120x120x70.stl", 1), stl("cup_46x46x30.stl", 1)
+        for t in (box, cup):
+            pk.prepare(t)
+        ib, ic = int(np.argmin(box.penalty[:box.n_free])), int(np.argmin(cup.penalty[:cup.n_free]))
+        r = pk.tight_r(5.0)
+        rel = pk.cavity_room(cup, ic, box, ib, r)
+        S = pk.cavity_grid(cup, ic, box, ib, r)
+        self.assertGreater(len(rel), 0)
+        self.assertEqual(int(np.count_nonzero(S)), len(rel))
+        np.testing.assert_allclose(S[rel[:, 0], rel[:, 1], rel[:, 2]], pk.cavity_snug(cup, ic, box, ib, r), rtol=1e-6)
+        self.assertAlmostEqual(float(S.max()), 1.0, places=6)
+        self.assertGreaterEqual(float(S[S > 0].min()), 1.0 - pc.CAVITY_SNUG - 1e-6)
+        self.assertEqual(S.shape, tuple(np.array(pk.kernel(box, ib)[0].shape) - pk.kernel(cup, ic)[0].shape + 1))
+
     def test_roomy_build_nests(self):
         """a roomy build: the cups go into the open box beside them instead of onto the floor (6.3: the floor, lowest
         first); every nested cup comes out (nesting_check) and keeps its gap"""
