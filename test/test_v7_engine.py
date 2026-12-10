@@ -89,6 +89,24 @@ class V7TurnsTest(unittest.TestCase):
         Rs = pr.v7_turns(self.box, rot("z", 20.0), "normal")
         self.assertEqual(sorted(round(angle_of(R, np.eye(3)), 6) % 90.0 for R in Rs[:4]), [0.0] * 4)
 
+    def test_snap_keeps_the_tightest_heading(self):
+        """a long bar tilted so that its best heading lies 0.45 deg off the operator's grid: snapping it onto the grid
+        would cost about 15 % of footprint, so the best heading keeps its own orbit (within the same maxima)"""
+        bar = part("bar300", trimesh.creation.box((300.0, 12.0, 10.0)))
+        B = rot("x", 27.0) @ rot("y", 1.0)
+        th0 = pr.min_area_rect_heading((pr._hull_points(bar) @ B.T)[:, :2])
+        self.assertLess(min(th0 % 90.0, 90.0 - th0 % 90.0), pr.V7_SNAP_DEG)      # inside the snap window
+        best = min(foot(bar, pr._rz(a) @ B) for a in np.arange(0.0, 90.0, 0.01))
+        self.assertGreater(foot(bar, B), best * 1.1)                              # the grid's heading is much wider
+        for level, most in dict(fast=8, normal=12, thorough=28).items():
+            Rs = pr.v7_turns(bar, B, level)
+            self.assertLessEqual(foot(bar, Rs[0]), best * (1.0 + pr.V7_SNAP_FOOT), level)
+            self.assertLessEqual(len(Rs), most, level)
+            self.assertTrue(any(np.allclose(R, B, atol=1e-9) for R in Rs), level)  # the operator's heading stays
+            for R in Rs:
+                for a in (90.0, 180.0, 270.0):
+                    self.assertTrue(any(np.allclose(pr._rz(a) @ R, X, atol=1e-9) for X in Rs), (level, a))
+
     def test_longy_breaks_the_tie(self):
         """a long bar: its four quarter turns have one footprint; v7_order puts the long axis along Y (O-LONGY), the
         set's own order keeps the operator's heading first"""
@@ -133,6 +151,27 @@ class V7TurnsTest(unittest.TestCase):
             self.assertTrue(np.isinf(t.pen_lock))
         self.assertLess(len(bar.orients), 12)                    # the bar along Y does not fit: dropped, not appended
         self.assertEqual(len(plate.orients), 12)
+
+    def test_packer_orders_with_v7_order(self):
+        """E1b: Packer._rulebook_candidates re-sorts the set with v7_order. A long bar as imported: v7_turns puts the
+        operator's heading (long axis along X) first, the packer's first candidate lies along build Y (O-LONGY). A
+        plate standing on its edge on a PA12W build: v7_turns puts its big faces towards Y first, the packer turns them
+        away (O-TIGER)"""
+        s = v7.pin_settings(pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0))))
+        bar = part("bar", trimesh.creation.box((150.0, 10.0, 8.0)))
+        self.assertTrue(bar.info["long_thin"])
+        first = pr.v7_turns(bar, np.eye(3), s.orient_level)[0]
+        pc.Packer(s, log=None).orientations(bar)
+        long_y = lambda R: abs((R @ np.array(bar.info["_long_axis"]))[1]) > 0.999
+        self.assertFalse(long_y(first))
+        self.assertTrue(long_y(bar.orients[0]))
+        sw = v7.pin_settings(pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0), material="PA12W")))
+        B = rot("x", 90.0)
+        plate = part("plate", trimesh.creation.box((80.0, 60.0, 4.0)), B=B)
+        big_y = lambda R: abs((R @ np.array([0.0, 0.0, 1.0]))[1]) > 0.999         # the plate's normal along build Y
+        self.assertTrue(big_y(pr.v7_turns(plate, B, sw.orient_level)[0]))
+        pc.Packer(sw, log=None).orientations(plate)
+        self.assertFalse(big_y(plate.orients[0]))
 
     def test_cage_gets_no_v7_turns(self):
         cage = pc.Template(name="small_parts_cage", source=pc.CAGE_SRC, mesh=trimesh.creation.box((30.0, 30.0, 20.0)),
@@ -182,6 +221,20 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(v7.coerce_rules(dict(orientation="upright", grouping="scattered", R=None)),
                          dict(orientation="upright", grouping="scattered"))
 
+    def test_rotation_problem(self):
+        """rotation_problem says why coerce_rules drops an R (the command line logs it), and nothing for an R it keeps
+        or the identity"""
+        for ok in (None, np.eye(3).tolist(), rot("xz", 27.0, 20.0).tolist(), np.round(rot("x", 27.0), 4).tolist()):
+            self.assertIsNone(v7.rotation_problem(ok), ok)
+        bad = {"scaled": (1.1 * rot("x", 27.0)).tolist(),
+               "mirror": (rot("x", 27.0) @ np.diag([1.0, 1.0, -1.0])).tolist(),
+               "point mirror": (-np.eye(3)).tolist(), "skewed": [[1, 2, 3]] * 3, "text": "x", "short": [1, 2],
+               "nan": [[float("nan")] * 3] * 3}
+        for what, R in bad.items():
+            self.assertIsNotNone(v7.rotation_problem(R), what)
+            self.assertNotIn("R", v7.coerce_rules(dict(R=R)), what)
+        self.assertIn("mirror", v7.rotation_problem(bad["mirror"]))
+
     def test_pin_settings(self):
         lines = []
         s = pc.Settings.from_dict(dict(quality=0.9, priority="look", loosen="more", search="exact", learn_log=True,
@@ -202,12 +255,74 @@ class RulesTest(unittest.TestCase):
         self.assertIsNotNone(v7.build_id_error("build_100001", ["pa12_hp-Anna_Muster-100001_O1-bracket.stl"]))
         self.assertEqual(v7.sanitize_build_id("bäu 1"), "baeu_1")
 
+    def test_default_build_id_passes_the_privacy_check(self):
+        """the default ID's date or time can equal an order number of the job (3-10 digits): the default then takes
+        another form that passes; a format error's suggestion passes the privacy check too"""
+        from datetime import datetime
+        now = datetime(2026, 12, 10, 14, 32, 5)
+        files = ["pa12_hp-Ben_Beispiel-20261210_O1-clip.stl", "pa12_hp-Anna_Muster-100001_O1-bracket.stl"]
+        self.assertEqual(v7.default_build_id(now), "build_20261210_1432")
+        self.assertEqual(v7.default_build_id(now, []), "build_20261210_1432")
+        self.assertIsNotNone(v7.build_id_error("build_20261210_1432", files))
+        self.assertIsNotNone(v7.build_id_error("build_20261210_143205", files))
+        self.assertEqual(v7.default_build_id(now, files), "build_202612101432")
+        self.assertIsNone(v7.build_id_error(v7.default_build_id(now, files), files))
+        self.assertEqual(v7.default_build_id(now, files[1:]), "build_20261210_1432")
+        msg = v7.build_id_error("Anna Muster run", files)
+        self.assertIn("For example: ", msg)
+        example = msg.split("For example: ")[1]
+        self.assertNotIn("Muster", example)
+        self.assertIsNone(v7.build_id_error(example, files))
+        self.assertTrue(v7.build_id_error("Anna Muster run").endswith("For example: Anna_Muster_run"))
+
 
 # ============================================================================ packed jobs
 def write_mesh(mesh, folder, name):
     p = Path(folder) / name
     mesh.export(str(p))
     return p
+
+
+class BenchGateTest(unittest.TestCase):
+    """the decision rule of tools/bench_v7.py (spec 2.10) on made-up results: no packing"""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(REPO / "tools"))
+        import bench_v7
+        cls.b = bench_v7
+
+    @staticmethod
+    def res(side, seed, placed, variant="", h=100.0):
+        return dict(side=side, build="B", seed=seed, variant=variant, placed=placed, requested=10, height_mm=h,
+                    density=0.05, jumps_n=0, jumps_worst=0.0, xsec=0.0, runtime_s=10.0)
+
+    def test_rule_1_per_build_and_seed(self):
+        v = "fast-q0.5-normal"
+        ref = [self.res("ref63", 0, 10), self.res("ref63", 1, 9), self.res("ref63", 2, 10)]
+        # one copy fewer on seed 0, one more on seed 1: the sums are equal, the variant still fails rule 1
+        rows, pick, lines = self.b.decide(ref + [self.res("v7", 0, 9, v), self.res("v7", 1, 10, v),
+                                                 self.res("v7", 2, 10, v)], ["B"], [0, 1, 2], [v])
+        self.assertIsNone(pick, lines)
+        self.assertEqual(rows[1]["fewer"], ["B (seed 0)"])
+        rows, pick, lines = self.b.decide(ref + [self.res("v7", sd, 10, v, h=99.0) for sd in (0, 1, 2)],
+                                          ["B"], [0, 1, 2], [v])
+        self.assertEqual(pick, v, lines)
+
+    def test_no_decision_without_every_reference(self):
+        v = "fast-q0.5-normal"
+        failed = dict(side="ref63", build="B", seed=1, variant="", error="timeout after 3600 s")
+        ref = [self.res("ref63", 0, 10), failed, self.res("ref63", 2, 10)]
+        rows, pick, lines = self.b.decide(ref + [self.res("v7", 0, 9, v), self.res("v7", 1, 10, v),
+                                                 self.res("v7", 2, 10, v)], ["B"], [0, 1, 2], [v])
+        self.assertIsNone(pick)
+        self.assertIn("no decision", lines[0])
+        self.assertIn("B seed 1", lines[0])
+
+    def test_builds_that_pack_the_same_job_count_once(self):
+        builds, same = self.b.distinct_builds(["orient_relax", "orient_norelax", "v7_bars12"])
+        self.assertEqual(builds, ["orient_relax", "v7_bars12"])
+        self.assertEqual(same, [("orient_norelax", "orient_relax")])
 
 
 class TiltPackTest(unittest.TestCase):

@@ -118,8 +118,12 @@ def main(argv=None):
         cfg.update({k: v for k, v in job.items() if k != "items"})
         if "wall" in job:
             cfg.setdefault("wall_xy", job["wall"]); cfg.setdefault("wall_z", job["wall"])
-        items += [(base / it["file"], int(it.get("qty", 1)), v7.coerce_rules(it.get("rules")), it.get("name"))
-                  for it in job.get("items", [])]
+        for it in job.get("items", []):
+            rules = it.get("rules") if isinstance(it.get("rules"), dict) else {}
+            why = v7.rotation_problem(rules.get("R"))
+            if why:                                           # coerce_rules drops it: the operator's tilt is lost
+                print(f"knapsack 7: {it['file']}: the rules' R is {why} - the part is packed as imported (tilt 0)")
+            items.append((base / it["file"], int(it.get("qty", 1)), v7.coerce_rules(rules), it.get("name")))
     cli = dict(box=a.box, gap=a.gap, quality=a.quality, priority=a.priority, grouping=a.grouping,
                orient_level=a.orient, attempts=a.attempts, pitch=a.pitch, search=a.search, workers=a.workers,
                dense_wall=a.dense_wall, dense_gap=a.dense_gap,
@@ -164,10 +168,11 @@ def main(argv=None):
         sys.exit("error: give the box size with --box X Y Z (or in the job file)")
     log = (lambda m: print(m) if m.startswith("knapsack") else None) if a.quiet else print
     settings = v7.pin_settings(pc.Settings.from_dict(cfg), given={k for k, v in cfg.items() if v is not None}, log=log)
-    build_id = a.build_id if a.build_id is not None else v7.default_build_id()
-    problem = v7.build_id_error(build_id)                     # the format first, before the parts are loaded
+    names = [Path(str(p)).name for p, q, _, _ in items if q > 0]
+    build_id = a.build_id if a.build_id is not None else v7.default_build_id(file_names=names)
+    problem = v7.build_id_error(build_id, names)              # checked before the parts are loaded
     if problem:
-        sys.exit(f"error: --build-id {build_id}: {problem}")
+        sys.exit(f"error: {_build_id_what(a.build_id, build_id)}: {problem}")
     if a.logo and not Path(a.logo).is_file():
         print(f"knapsack: --logo {a.logo}: no such file - the reports are written without a logo")
     meta = dict(build_id=build_id, printer=printer_of(settings.box), material_check=a.material_check, logo=a.logo,
@@ -179,12 +184,17 @@ def main(argv=None):
             templates += pc.load_file(p, q, a.step_mode, rules, nm)
     if not templates:
         sys.exit("error: no input parts")
-    problem = v7.build_id_error(build_id, [Path(str(t.source)).name for t in templates])
+    names = sorted({Path(str(t.source)).name for t in templates})
+    if a.build_id is None and v7.build_id_error(build_id, names):
+        build_id = meta["build_id"] = v7.default_build_id(file_names=names)
+    problem = v7.build_id_error(build_id, names)
     if problem:                                               # the build ID is printed in every consumer's report
-        sys.exit(f"error: --build-id {build_id}: {problem}")
+        sys.exit(f"error: {_build_id_what(a.build_id, build_id)}: {problem}")
     summary, placed, unplaced = pc.pack(templates, settings, a.out, a.mesh_in_step, not a.no_preview, log=log,
                                         formats=tuple(f.strip().lower() for f in a.formats.split(",") if f.strip()))
     v7.enrich_summary(summary, placed, unplaced, templates, settings, meta)
+    b = summary["build"]                                      # the report writers' meta, as the app's report_meta()
+    meta.update(build_id=b["id"], printer=b["printer"], packed_at=b["packed_at"])
     print(f"knapsack: build {build_id}")
     for r in summary.get("material_check") or []:
         if r["status"] == "mismatch":
@@ -216,6 +226,13 @@ def main(argv=None):
     if failed:
         return 3                                              # asked for and not written: a script must not assume it exists
     return 0 if not unplaced else 2
+
+
+def _build_id_what(given, build_id):
+    """the subject of a build-ID error: the option the operator gave, or the default ID made for them"""
+    if given is not None:
+        return f"--build-id {build_id}"
+    return f"the default build ID {build_id} (give another one with --build-id)"
 
 
 def printer_of(box):

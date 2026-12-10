@@ -17,18 +17,22 @@ Builds: the testbench's holistic builds (testbench.HOLISTIC: synthetic test part
 build's own box, material, profile, floor mode and limits) plus three made for knapsack 7: 40 small parts with random
 tilts, 12 long bars (O-LONGY), a roomy mixed build with two open hosts. Synthetic meshes only (knapsack_testparts,
 trimesh, the trap fixtures of test/traps). Settings the knapsack 7 pins are left at the 6.3 defaults on the reference
-side and set by the variant on the v7 side.
+side and set by the variant on the v7 side; a testbench build that then packs the same job as an earlier one
+(orient_norelax: orient_relax without relax_orientation) is left out, so no job counts twice in the means.
 Metrics per build and seed: copies placed, used height, packing density, P-JUMPS violations (count, worst value / limit),
 cross-section score (J's fused-area term, objective terms_raw 'jumps'), run time.
 Decision rule (spec 2.10):
-  1. a variant may not place fewer copies than the 6.3 reference on any build (summed over the seeds);
+  0. no decision while a 6.3 reference job of the chosen builds and seeds is missing or failed (a later run with the
+     same OUT retries failed jobs);
+  1. a variant may not place fewer copies than the 6.3 reference on any build, each seed compared with its own 6.3
+     result;
   2. among those, the lowest mean used height (relative to the reference, averaged over the builds); within 2 % of
      it the fewest P-JUMPS violations; within that the shortest run time;
   3. if the chosen variant is worse than the reference by more than 3 % in mean height or mean density: STOP and report
      to the owner before merging (the lost relaxed / leftover steps are the first suspect).
 Every job packs in its own process, one after the other (python tools/bench_v7.py --worker JOB.json); results are
-appended to OUT/results.jsonl and reused by a later run with the same OUT (--fresh starts over). The table is printed
-and written to OUT/table.md (for NOTES.md).
+appended to OUT/results.jsonl and reused by a later run with the same OUT, failed jobs excepted (--fresh starts over).
+The table is printed and written to OUT/table.md (for NOTES.md).
 """
 from __future__ import annotations
 
@@ -118,6 +122,13 @@ def all_build_names():
     return list(holistic_builds()) + list(V7_BUILDS)
 
 
+def _settings(st):
+    """a build's settings for both sides: without the keys knapsack 7 pins, with the box (default DEFAULT_BOX)"""
+    st = {k: v for k, v in dict(st).items() if k not in PINNED_KEYS}
+    st["box"] = [float(x) for x in st.get("box", DEFAULT_BOX)]
+    return st
+
+
 def make_build(name, parts):
     """(items [{file, qty, rules}], settings) of a build; the meshes are written into parts once"""
     parts.mkdir(parents=True, exist_ok=True)
@@ -132,10 +143,31 @@ def make_build(name, parts):
             if not f.exists():
                 tp.make(kind, parts, ("stl",), name=f"h_{kind}")
             items.append(_item(f, qty, None, (rules or {}).get("grouping")))
-    st = {k: v for k, v in dict(st).items() if k not in PINNED_KEYS}
-    st.setdefault("box", DEFAULT_BOX)
-    st["box"] = [float(x) for x in st["box"]]
-    return items, st
+    return items, _settings(st)
+
+
+def build_key(name):
+    """what a build packs on both sides (parts, quantities, grouping, settings without the pinned keys): two builds
+    with one key are the same job"""
+    if name in V7_BUILDS:
+        return ("v7", name)
+    spec, st, _ = holistic_builds()[name]
+    return (json.dumps([[kind, int(qty), (rules or {}).get("grouping")] for kind, qty, rules in spec]),
+            json.dumps(_settings(st), sort_keys=True, default=str))
+
+
+def distinct_builds(builds):
+    """(the builds without the ones that pack the same job as an earlier one, [(left out, same as)]): once the pinned
+    keys are removed, orient_norelax is orient_relax, and packing it again would count that job twice in the means"""
+    seen, out, same = {}, [], []
+    for b in builds:
+        k = build_key(b)
+        if k in seen:
+            same.append((b, seen[k]))
+        else:
+            seen[k] = b
+            out.append(b)
+    return out, same
 
 
 # ============================================================================ one job (worker process)
@@ -197,7 +229,7 @@ def run_jobs(a, builds, seeds, variants):
     print(f"bench_v7: {len(jobs)} jobs ({len(builds)} builds x {len(seeds)} seeds x {len(sides)} sides)", flush=True)
     for n, (b, sd, side, repo, v) in enumerate(jobs, 1):
         key = (side, b, sd, v or "")
-        if key in done:
+        if key in done and "error" not in done[key]:     # a failed job is tried again
             continue
         items, st = make_build(b, parts)
         jd = out / "jobs" / f"{b}_s{sd}_{side}{'_' + v if v else ''}"
@@ -233,23 +265,24 @@ def _mean(xs):
 
 
 def decide(results, builds, seeds, variants):
-    """the table rows (reference first, then the variants) and the decision (spec 2.10)"""
-    ok = [r for r in results if "error" not in r]
+    """the table rows (reference first, then the variants) and the decision (spec 2.10). Rule 1 compares every build
+    and seed with its own 6.3 result; there is no decision while a 6.3 job of the builds and seeds has no result (it
+    failed or did not run), because a variant could then place fewer copies where the reference is unknown"""
+    ok = [r for r in results if "error" not in r and r["build"] in builds and r["seed"] in seeds]
     ref = {(r["build"], r["seed"]): r for r in ok if r["side"] == "ref63"}
+    ref_gaps = [(b, sd) for b in builds for sd in seeds if (b, sd) not in ref]
     rows = []
     for name in ["ref63"] + list(variants):
         rs = [r for r in ok if (r["side"] == "ref63" if name == "ref63" else (r["side"] == "v7" and r["variant"] == name))]
         per = {}
         for b in builds:
-            br = [r for r in rs if r["build"] == b]
-            pairs = [(r, ref.get((b, r["seed"]))) for r in br]
-            pairs = [(r, q) for r, q in pairs if q is not None]
-            per[b] = dict(n=len(br), placed=sum(r["placed"] for r in br), ref_placed=sum(q["placed"] for _, q in pairs),
+            pairs = [(r, ref[(b, r["seed"])]) for r in rs if r["build"] == b and (b, r["seed"]) in ref]
+            per[b] = dict(fewer=sorted(r["seed"] for r, q in pairs if r["placed"] < q["placed"]),
                           h_ratio=_mean([r["height_mm"] / q["height_mm"] for r, q in pairs if q["height_mm"] > 0]),
                           d_ratio=_mean([r["density"] / q["density"] for r, q in pairs if q["density"] > 0]))
         missing = sum(1 for b in builds for sd in seeds if not any(r["build"] == b and r["seed"] == sd for r in rs))
-        fewer = [b for b in builds if per[b]["n"] and per[b]["placed"] < per[b]["ref_placed"]]
-        errors = sum(1 for r in results if "error" in r
+        fewer = [f"{b} (seed {', '.join(map(str, per[b]['fewer']))})" for b in builds if per[b]["fewer"]]
+        errors = sum(1 for r in results if "error" in r and r["build"] in builds and r["seed"] in seeds
                      and (r["side"] == "ref63" if name == "ref63" else r["variant"] == name))
         rows.append(dict(name=name, jobs=len(rs), missing=missing, placed=sum(r["placed"] for r in rs),
                          requested=sum(r["requested"] for r in rs), fewer=fewer,
@@ -257,15 +290,21 @@ def decide(results, builds, seeds, variants):
                          h_ratio=_mean([per[b]["h_ratio"] for b in builds]), d_ratio=_mean([per[b]["d_ratio"] for b in builds]),
                          jumps_n=sum(r["jumps_n"] for r in rs), jumps_worst=max((r["jumps_worst"] for r in rs), default=0.0),
                          xsec=_mean([r["xsec"] for r in rs]), runtime_s=sum(r["runtime_s"] for r in rs), errors=errors))
+    if ref_gaps:
+        return rows, None, [f"no decision: the 6.3 reference has no result for {len(ref_gaps)} job(s) ("
+                            + ", ".join(f"{b} seed {sd}" for b, sd in ref_gaps) + "); rule 1 compares every build and "
+                            "seed with its own 6.3 result. Run again with the same --out: failed jobs are retried"]
     cand = [r for r in rows[1:] if not r["fewer"] and not r["missing"] and not r["errors"] and r["h_ratio"] is not None]
     lines = []
     if not cand:
-        return rows, None, ["no variant qualifies (rule 1: fewer copies than 6.3 on some build, or jobs missing)"]
+        return rows, None, ["no variant qualifies (rule 1: fewer copies than 6.3 on some build and seed, or jobs "
+                            "missing or failed)"]
     best_h = min(r["h_ratio"] for r in cand)
     near = [r for r in cand if r["h_ratio"] <= best_h * 1.02]
     fewest = min(r["jumps_n"] for r in near)
     pick = min((r for r in near if r["jumps_n"] == fewest), key=lambda r: r["runtime_s"])
-    lines.append(f"rule 1: {len(cand)} of {len(rows) - 1} variants place no fewer copies than 6.3 on any build")
+    lines.append(f"rule 1: {len(cand)} of {len(rows) - 1} variants place no fewer copies than 6.3 on any build and "
+                 f"seed")
     lines.append(f"rule 2: lowest mean height ratio {best_h:.4f}; within 2 %: {', '.join(r['name'] for r in near)}; "
                  f"fewest P-JUMPS violations {fewest}; shortest run time -> {pick['name']}")
     stop = pick["h_ratio"] > 1.03 or (pick["d_ratio"] is not None and pick["d_ratio"] < 0.97)
@@ -326,6 +365,9 @@ def main(argv=None):
     unknown += [v for v in variants if v not in VARIANTS]
     if unknown:
         ap.error(f"unknown build / variant: {', '.join(unknown)} (--list)")
+    builds, same = distinct_builds(builds)
+    for b, other in same:
+        print(f"bench_v7: {b} packs the same job as {other} once the pinned keys are removed - left out", flush=True)
     seeds = [int(x) for x in a.seeds.split(",") if x.strip()]
     results = run_jobs(a, builds, seeds, variants)
     rows, pick, lines = decide(results, builds, seeds, variants)

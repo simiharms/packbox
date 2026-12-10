@@ -1755,7 +1755,8 @@ def allowed_candidates(t, level: str) -> list[np.ndarray]:
 # terms (O-LONGY, O-TIGER). Neither is a penalty: no lock and no filter ever drops a turn.
 CAGE_SRC = "(generated cage)"    # the source of the small-parts cage templates (knapsack_core imports it from here)
 V7_STEP = {"fast": 90.0, "normal": 45.0, "thorough": 15.0}   # deg between the turns, per Settings.orient_level
-V7_SNAP_DEG = 0.5                # a best heading this close to the operator's grid snaps onto it (0, 90, 180, 270 exact)
+V7_SNAP_DEG = 0.5                # a best heading this close to the operator's grid snaps onto it (0, 90, 180, 270
+V7_SNAP_FOOT = 0.005             # exact), unless the grid's footprint there is more than 0.5 % larger (long parts)
 V7_QUARTERS = (0.0, 90.0, 180.0, 270.0)
 
 
@@ -1801,8 +1802,10 @@ def v7_turns(t, B, level="normal") -> list[np.ndarray]:
     heading th0 of the tilted part on a grid of V7_STEP[level] degrees, plus the operator's own heading and its quarter
     turns, as Rz(a) @ B. Ordered by footprint (smallest first, then the operator's quarter turns, then the angle); at
     most 8 / 12 / 28 poses (fast / normal / thorough), 4 / 8 / 24 when the best heading lies on the operator's grid
-    (snapped within V7_SNAP_DEG). No box: poses that cannot fit it are dropped by the packer's fit filter. Cached on t
-    (t._v7_turns) per B and level."""
+    (snapped within V7_SNAP_DEG). The snap is skipped when the grid's heading there has a footprint more than
+    V7_SNAP_FOOT larger than th0's: a long tilted part loses up to ~15 % of its tightest box over half a degree, so
+    th0 then keeps its own orbit next to the operator's (within the same maxima). No box: poses that cannot fit it are
+    dropped by the packer's fit filter. Cached on t (t._v7_turns) per B and level."""
     B = np.asarray(np.eye(3) if B is None else B, float).reshape(3, 3)
     key = (tuple(np.round(B, 9).ravel().tolist()), str(level))
     hit = getattr(t, "_v7_turns", None)
@@ -1812,12 +1815,15 @@ def v7_turns(t, B, level="normal") -> list[np.ndarray]:
     P = (_hull_points(t) @ B.T)[:, :2]                   # the tilted part seen from above
     th0 = min_area_rect_heading(P)
     r = th0 % step
-    if min(r, step - r) < V7_SNAP_DEG:
-        th0 = 0.0                                        # the grid then holds 0, 90, 180 and 270 exactly
+    if min(r, step - r) < V7_SNAP_DEG:                   # the grid's nearest heading (a multiple of step) ...
+        g = th0 - r if r <= step - r else th0 - r + step
+        f_g, f_0 = _v7_footprints(t, [_rz(g) @ B, _rz(th0) @ B])
+        if f_g <= f_0 * (1.0 + V7_SNAP_FOOT):            # ... is as tight: the grid then holds 0, 90, 180 and 270
+            th0 = 0.0
     angles = []
     for a in [(th0 + k * step) % 360.0 for k in range(int(round(360.0 / step)))] + list(V7_QUARTERS):
-        if a not in angles:                              # after the snap the two orbits are equal or >= 0.5 deg apart
-            angles.append(a)
+        if a not in angles:                              # after a snap the two orbits are equal; without one they
+            angles.append(a)                             #   differ in angle (and in footprint by > V7_SNAP_FOOT)
     poses = [_rz(a) @ B for a in angles]
     foot = _v7_footprints(t, poses)
     f0 = max(min(foot), 1e-12)

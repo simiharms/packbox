@@ -4,7 +4,8 @@ turns it about Z.
 
   coerce_rules    the per-part rules of knapsack 7: orientation 'upright' in the operator's rotation (rules 'R', set with
                   the rings of the part dialog) and the grouping; every other part setting is dropped (knapsack 6 job
-                  files, old app payloads). The one place for the app and the command line.
+                  files, old app payloads). The one place for the app and the command line. rotation_problem says
+                  why an R that is not a rotation was dropped (the part is then packed as imported).
   V7_PINNED       the build settings knapsack 7 fixes (no learning, no relaxed orientations, no LOOSEN, the goal mix
   pin_settings    and the quality); pin_settings applies them on every path (app, command line, testbench).
   tilt_of         the tilt readout of a rotation: the angle between the part's CAD +Z and the build's up axis, and
@@ -41,6 +42,25 @@ def _rot(v):
     U, _, Vt = np.linalg.svd(R)
     R = U @ Vt
     return [[round(float(x), 9) for x in row] for row in R]
+
+
+def rotation_problem(v):
+    """None when v (a part's rules 'R') is absent or a rotation that coerce_rules keeps (the identity included), else
+    why coerce_rules drops it: the part is then packed as imported (tilt 0), and the operator should be told"""
+    if v is None:
+        return None
+    try:
+        R = np.asarray(v, float).reshape(3, 3)
+    except (TypeError, ValueError):
+        return "not a 3 x 3 matrix"
+    if not np.all(np.isfinite(R)):
+        return "not a finite matrix"
+    orthonormal = np.abs(R @ R.T - np.eye(3)).max() <= 1e-3
+    if orthonormal and np.linalg.det(R) < 0:
+        return "a mirror image, not a rotation"
+    if not orthonormal or np.linalg.det(R) < 0.5:
+        return "not a rotation (scaled or skewed)"
+    return None
 
 
 def coerce_rules(p):
@@ -95,9 +115,16 @@ BUILD_ID_FORMAT = (f"The build ID must be 1-{BUILD_ID_MAX} characters of A-Z, a-
                    f"starting with a dot.")
 
 
-def default_build_id(now=None):
-    """build_YYYYMMDD_HHMM in local time (never the output file name, which is often a customer's file name)"""
-    return (now or datetime.now()).strftime("build_%Y%m%d_%H%M")
+def default_build_id(now=None, file_names=None):
+    """build_YYYYMMDD_HHMM in local time (never the output file name, which is often a customer's file name). With the
+    job's file_names, the first of these that passes the privacy check (an order number has 3-10 digits, so the date
+    or the time can be one): build_YYYYMMDD_HHMM, build_YYYYMMDD_HHMMSS, build_YYYYMMDDHHMM (12 digits, never an
+    order number); the first form when all fail (build_id_error then says why)"""
+    now = now or datetime.now()
+    forms = [now.strftime(f) for f in ("build_%Y%m%d_%H%M", "build_%Y%m%d_%H%M%S", "build_%Y%m%d%H%M")]
+    if file_names is None:
+        return forms[0]
+    return next((b for b in forms if build_id_error(b, file_names) is None), forms[0])
 
 
 def sanitize_build_id(text):
@@ -114,14 +141,18 @@ def sanitize_build_id(text):
 
 
 def build_id_error(build_id, file_names=()):
-    """None when build_id may be used, else the message: the format (BUILD_ID_FORMAT), then the privacy check of
-    knapsack_names.build_id_problem (a consumer's name or order number of the job's files would appear in every
-    consumer's report)"""
-    b = str(build_id or "")
-    if not _BUILD_ID_RE.fullmatch(b) or b.startswith("."):
-        return f"{BUILD_ID_FORMAT} For example: {sanitize_build_id(b)}"
+    """None when build_id may be used, else the message: the format (BUILD_ID_FORMAT, with a suggestion that passes
+    both checks), then the privacy check of knapsack_names.build_id_problem (a consumer's name or order number of the
+    job's files would appear in every consumer's report)"""
     import knapsack_names as kn
-    return kn.build_id_problem(b, [str(f) for f in file_names])
+    b, names = str(build_id or ""), [str(f) for f in file_names or ()]
+    if not _BUILD_ID_RE.fullmatch(b) or b.startswith("."):
+        for example in (sanitize_build_id(b), default_build_id(), default_build_id(file_names=names)):
+            if (_BUILD_ID_RE.fullmatch(example) and not example.startswith(".")
+                    and kn.build_id_problem(example, names) is None):
+                return f"{BUILD_ID_FORMAT} For example: {example}"
+        return BUILD_ID_FORMAT
+    return kn.build_id_problem(b, names)
 
 
 # ============================================================================ tilt readout
