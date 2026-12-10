@@ -67,9 +67,6 @@ CLIENT_HEADER = "X-Knapsack"
 SIMPLE_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
 JSON_CAP = 32_000_000            # largest JSON request body
 UPLOAD_CAP = 1_000_000_000       # largest part file of an upload
-# face roles of the rule book (the reports' face-role legend; knapsack 7 has no per-part face roles)
-FACE_ROLE_COLORS = pr.FACE_ROLE_COLORS
-FACE_ROLE_LABELS = pr.FACE_ROLE_LABELS
 # the report files a job can export (POST /api/job/<id>/export/<kind>); parts also writes the measurement sheet,
 # consumers one PDF per consumer and their zip
 REPORT_KINDS = ("pdf", "parts", "measure", "consumers")
@@ -926,7 +923,6 @@ class Handler(BaseHTTPRequestHandler):
                     job=STATE.busy, presets=pc.BOX_PRESETS, rules=pc.HP_RULES,
                     emphasis_presets=pc.EMPHASIS_PRESETS, defaults=dataclasses.asdict(pc.Settings()),
                     work=str(STATE.work), rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
-                    face_role_colors=FACE_ROLE_COLORS, face_role_labels=FACE_ROLE_LABELS,
                     floor_modes=FLOOR_MODES, run_times=RUN_TIMES, material_check=MATERIAL_CHECK, frames=FRAMES,
                     upload_cap=UPLOAD_CAP,
                     pdf=importlib.util.find_spec("knapsack_report") is not None,
@@ -942,7 +938,8 @@ class Handler(BaseHTTPRequestHandler):
                     logo=(BRANDING / "logo.png").is_file(), logo_arg=bool(LOGO_ARG), company=company_name(),
                     company_arg=bool(COMPANY_ARG), build_id_max=v7.BUILD_ID_MAX,
                     build_id_message=kn.BUILD_ID_MESSAGE, consumer_unassigned=kc.UNASSIGNED_LEGEND,
-                    consumer_none=[kc.UNASSIGNED_COLOR, kc.UNASSIGNED_COLOR_DARK], unique_consumers=kc.UNIQUE)
+                    consumer_none=[kc.UNASSIGNED_COLOR, kc.UNASSIGNED_COLOR_DARK], unique_consumers=kc.UNIQUE,
+                    cage_source=pr.CAGE_SRC)
 
     def _job_file(self, job_id, kind):
         """GET /api/job/<id>/file/<kind> and /api/job/<id>/consumer/<i>.pdf: a file the job has written"""

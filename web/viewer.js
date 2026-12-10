@@ -65,7 +65,7 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
 /* vertex colours of a glTF file are the 8-bit sRGB part colours of the engine (trimesh face colours), which the
    loader reads as linear values (they showed lighter than the part cards in v4): keep them as the source and write
    a part colour of the palette in the working colour space, in the theme's step (as the build room shows it). Other
-   colours (face roles of the preview, the neutral part of the Learning view) are left as v4 showed them. */
+   colours (e.g. the issue map) are left as they are. */
 function themeVertexColors(g) {
   const a = g.attributes.color;
   if (!a || !a.count) return;

@@ -332,8 +332,9 @@ pre#log, pre#res-log { font: 11.5px/1.45 var(--mono); max-height: 260px; overflo
 .dl.main:hover { background: var(--primary-hover); color: var(--primary-ink); }
 .dl:disabled { opacity: .6; cursor: progress; }
 #dl-err { margin-top: 8px; }
-.fitlist { margin: 8px 0 0; padding-left: 18px; columns: 2; font-size: 12.5px; }
-.fitlist li.short b { color: var(--warn); }
+.fitlist { margin: 8px 0 0; padding-left: 0; list-style: none; font-size: 12.5px; }
+.fitlist li { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; }
+.fitlist li.short b:not(.ccode) { color: var(--warn); }
 #unplaced { color: var(--ink); }
 #res-name { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dgauge { margin: 22px 0 2px; }
@@ -679,7 +680,8 @@ a.rchip:hover { background: var(--accent-soft); color: var(--accent-text); }
 .clrow.on { box-shadow: inset 2px 0 0 var(--accent); }
 .clrow .cname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clrow .ccopies { color: var(--muted); font-variant-numeric: tabular-nums; }
-#parts-head .check { margin-top: 0; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
+#parts-head { flex-wrap: wrap; gap: 6px 12px; } #parts-head h3 { white-space: nowrap; }
+#parts-head .check { margin-top: 0; white-space: nowrap; flex-wrap: nowrap; font-size: 12.5px; color: var(--muted); }
 #parts-head > .row { gap: 12px; align-items: center; flex-wrap: nowrap; }
 .clnote { margin: 6px 4px 2px; font-size: 11.5px; color: var(--warn); }
 .ctab td { vertical-align: middle; } .ctab .num { text-align: right; }
@@ -749,7 +751,7 @@ a.rchip:hover { background: var(--accent-soft); color: var(--accent-text); }
   .pd-body { grid-template-columns: 1fr; grid-template-rows: minmax(320px, 1fr) auto; overflow: auto; }
   .pd-left { border-right: none; border-bottom: 1px solid var(--line); }
   /* the part settings and the rule book sit side by side below the view, so the rule list keeps its height */
-  .pd-side { height: 42vh; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+  .pd-side { height: 40vh; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
   .pd-part { border-bottom: none; border-right: 1px solid var(--line); overflow: auto; }
 }
 @media (max-width: 700px) {

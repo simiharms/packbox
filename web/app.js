@@ -7,7 +7,8 @@ import { initPopup, editPart, partGeometry, forgetGeometry, popupKey } from './p
 import { initIssues, IssueLegend, issueGeometry, paint, decodeMask, faceTip, neutralColor, rotation4 } from './issues.js';
 import { initRules, openRules } from './rulesview.js';
 import { rq, tiltOf } from './rater.js';
-import { ConsumerPainter, ConsumerLegend, chipHtml, swatchHtml, consumerColor, copyConsumerMap, rowByKey, hasNamed, isUnassigned } from './consumers.js';
+import { ConsumerPainter, ConsumerLegend, chipHtml, swatchHtml, consumerColor, copyConsumerMap, rowByKey, hasNamed, isUnassigned,
+  UNASSIGNED_CODE } from './consumers.js';
 import { $, store, esc, api, fmt, mmss, penaltyWord, goalShares, wayText } from './util.js';
 
 let CFG = null, parts = [], step = 'parts', job = null, starting = false, lastResult = null, currentPreview = null;
@@ -132,8 +133,10 @@ function recolorView() {
   if (kind === 'result') {
     if (colorMode === 'consumers' && lastResult) {
       const byKey = rowByKey(lastResult.s.consumers), copy = copyConsumerMap(lastResult.s), missing = [];
+      const cage = new Set((lastResult.s.parts || []).filter((r) => r.source === CFG.cage_source).map((r) => r.part));
       painter.apply((o) => {
         const name = o.name || o.parent?.name || '';
+        if (cage.has(name)) return false;                   // the cage keeps its own neutral look; its contents are coloured
         if (!(name in copy)) missing.push(name);
         return byKey.get(copy[name] ?? null) || byKey.get(null) || null;
       });
@@ -190,6 +193,15 @@ function previewQuery(p) {
 
 function setLabel(html) { const el = $('view-label'); if (!html) { el.classList.add('hidden'); return; } el.innerHTML = html; el.classList.remove('hidden'); }
 
+/* the short name of a copy of the result: the part name of its file and the copy number ("bracket_2"); the copy name
+   is <template>_<n>, and only the template whose name gives exactly that copy name counts (never a prefix match) */
+function copyLabel(s, copy) {
+  for (const t of s.templates || []) {
+    const n = copy.startsWith(`${t.name}_`) ? copy.slice(t.name.length + 1) : '';
+    if (/^\d+$/.test(n)) return t.part_label ? `${t.part_label}_${n}` : copy;
+  }
+  return copy;
+}
 /* ---- hover tooltip: a copy of the result with its consumer (code · name · copy), the part of the preview */
 function hideTip() { $('tip').classList.add('hidden'); document.querySelectorAll('.pcard.hot').forEach((e) => e.classList.remove('hot')); }
 function showTip(hit, ev) {
@@ -201,7 +213,7 @@ function showTip(hit, ev) {
   let html = `<b>${esc(name)}</b>`;
   if (row) {
     const c = rowByKey(lastResult.s.consumers).get(row.consumer ?? null);
-    html = `<b>${esc(c?.code || '–')} · ${esc(c && !isUnassigned(c) ? c.display : 'Unassigned')} · ${esc(name)}</b>`;
+    html = `<b>${esc(c?.code || '–')} · ${esc(c && !isUnassigned(c) ? c.display : 'Unassigned')} · ${esc(copyLabel(lastResult.s, name))}</b>`;
   } else if ((kind === 'preview' || kind === 'issues-part') && currentPreview) {
     const c = consumerRow(currentPreview);
     html = `<b>${esc(c?.code || '–')} · ${esc(c && !isUnassigned(c) ? c.display : 'Unassigned')} · ${esc(currentPreview.name)}</b>`;
@@ -1088,8 +1100,15 @@ function renderPanels(s) {
   $('stats').innerHTML = st.map(([b, t, tip]) => `<div class="stat" ${tip ? `title="${esc(tip)}"` : ''}><b>${b}</b><span>${t}${tip ? ' ⓘ' : ''}</span></div>`).join('');
   const un = $('unplaced');
   if (s.unplaced?.length) {
-    const pp = (s.per_part || []).map((x) => `<li class="${x.placed < x.requested ? 'short' : ''}"><b>${esc(x.name)}</b> ${x.placed} / ${x.requested}</li>`).join('');
-    un.innerHTML = `<b>Not everything fits:</b> ${s.placed} of ${s.requested} parts are in the box, ${s.unplaced.length} did not fit.<ul class="fitlist">${pp}</ul>`;
+    // the part types short of copies, by consumer code and part name (the file name in the tooltip)
+    const tl = new Map((s.templates || []).map((t) => [t.name, t])), byKey = rowByKey(s.consumers);
+    const pp = (s.per_part || []).filter((x) => x.placed < x.requested).map((x) => {
+      const t = tl.get(x.name), c = t ? byKey.get(t.consumer ?? null) : null;
+      return `<li class="short" title="${esc(t?.source || x.name)}"><b class="ccode">${esc(c?.code || UNASSIGNED_CODE)}</b> `
+        + `<b>${esc(t?.part_label || x.name)}</b> ${x.placed} / ${x.requested} placed</li>`;
+    }).join('');
+    un.innerHTML = `<b>Not everything fits:</b> ${s.placed} of ${s.requested} parts are in the box, ${s.unplaced.length} did not fit.`
+      + `<ul class="fitlist">${pp}</ul>`;
     un.classList.remove('hidden');
   } else un.classList.add('hidden');
   // density against the HP56 targets (K5)
@@ -1191,7 +1210,7 @@ function renderCS(s) {
 
 /* the tiered objective (knapsack_core.objective): J = J0 + J1 + Js. objective.terms are contributions to J (they add
    up to J): 'unplaced' is J0, 'quality' and 'group' hold their J1 units (tiers.J1_terms), the continuous terms their
-   share of Js. objective.terms_raw are the same terms uncompressed and without learned multipliers (what enters r). */
+   share of Js. objective.terms_raw are the same terms uncompressed (what enters r). */
 const OBJ_UNPLACED = 1000;                     // knapsack_core.OBJ_W unplaced (J0 per part)
 function objectiveTiers(o) {
   const tr = o.tiers, j1 = tr.J1_terms || {}, raw = o.terms_raw || {}, cap = tr.soft_cap ?? 150;
@@ -1207,7 +1226,7 @@ function objectiveTiers(o) {
       + `${fmt(cap, 0)} r / (${fmt(cap, 0)} + r): no soft term can pay for a J1 unit or a part`) + '</div>'
     + (tr.Js > 0 ? `<p class="muted small">Soft block by term: contribution to J (they add up to Js) · raw = the term in r, before the soft cap</p>`
       + barRows(soft.map(([k, v, r]) => ({ label: `${esc(k)}${r != null ? ` <span class="muted small">raw ${fmt(r, 1)}</span>` : ''}`, value: v,
-        title: `${k}: ${fmt(v, 2)} of J${r != null ? `, ${fmt(r, 2)} in r (uncompressed, without learned multipliers)` : ''}` })), { dec: 1 }) : '')
+        title: `${k}: ${fmt(v, 2)} of J${r != null ? `, ${fmt(r, 2)} in r (uncompressed)` : ''}` })), { dec: 1 }) : '')
     + '<p class="muted small">Layouts are compared by (copies not placed, J): fitting every part comes first.</p>';
 }
 function renderObjective(s) {

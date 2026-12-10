@@ -66,13 +66,15 @@ export class ConsumerPainter {
     this.mats.set(k, m);
     return m;
   }
-  /* the meshes of the view's content with their consumer row: rowOf(mesh) -> row (or null: Unassigned) */
+  /* the meshes of the view's content with their consumer row: rowOf(mesh) -> row (or null: Unassigned; false: the mesh
+     keeps its own look, e.g. the small-parts cage) */
   apply(rowOf) {
     this.restore(false);
     this.on = true;
     this.view.content.traverse((o) => {
       if (!o.isMesh || !o.userData.part) return;
       const row = rowOf(o);
+      if (row === false) return;
       o.userData.consumer = row || null;
       o.userData.origMat = o.material; o.userData.origSrc = o.userData.srcColor;
       o.material = this.material(row);
