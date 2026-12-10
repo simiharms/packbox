@@ -1,5 +1,14 @@
 # REPORT workstream notes (knapsack_report.py)
 
+*History of the report writer of knapsack 3 to 6, kept for reference. knapsack 7 changed the build report: it opens
+with the overview, the issue views, the unpacking list, the fused area and the sorting checklists, and the pages
+described below follow as the technical pages; the cover, the "learned" and "manual edits" notes and the face-role
+sections are gone, and `write_report_pdf` takes `meta` (build ID, printer, logo, company). The consumer reports are
+new (`knapsack_report_consumer.py`). The README (Reports) describes both. The sample report named below
+(`docs/sample_report.pdf` of `example_job.json` with `docs/report_page*.png`) was replaced by the knapsack 7 samples;
+how they are made is in the README. The part reports section still holds, without the per-part settings knapsack 7
+removed.*
+
 ## Progress log
 * v5.0 final (branch v5, the review fixes merged, 2026-10-19): docs/sample_report.pdf and docs/report_page1-16.png made
   again with the same command (`--run-time quick --seed 0 --workers 1`, then `pdftoppm -r 80 -png`): 15 / 16 placed
