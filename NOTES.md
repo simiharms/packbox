@@ -7,6 +7,39 @@ and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
 changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
 
+## What 6.4 changed (2026-12-10, research release)
+
+The owner (2026-12-10): "go with the research. Implement the research. I want it to be especially more aware of part
+placement in large cavities etc." The research comparison (knapsack against the packing, levelling and vendor
+literature, with its ranked improvements) is implemented change by change, each behind a module switch and measured
+over seeds.
+
+* **Measure before changing: a multi-seed bench and the optimizer's provenance** (research item 1; parallel tempering
+  ladders are tuned from swap statistics: Katzgraber 2006, Syed 2022). `bench_seeds.py` packs built-in synthetic jobs
+  (`mix`, `cavity` - an open box, a bowl, a tube and a frame with 34 small parts that fit their cavities -,
+  `cavity_scarce`, `scarce`, `clips`, `overfull`) or a job file (`templates(pc)`, optional `settings()`) over seeds
+  and variants (`name:knapsack_core.CONST=value,s.FIELD=value`), one subprocess per run, one at a time, evaluation
+  mode by default, and prints per job and variant the median and IQR (min-max below 5 seeds) of placed, J, height,
+  density, the interior 1 mm / 5 mm jumps, peak, nested copies, extra family levels, run time, and the median paired
+  difference to the first variant (seeds better / worse); `--repo` measures another checkout. The optimizer records
+  (`knapsack_optimizer.PROVENANCE`, on; bookkeeping only) the replica swaps tried / accepted per temperature pair and
+  where the winner came from - finish candidate, chain, temperature rank, round, move, strategy gene (floor weight,
+  corner bias, thermal multiplier including 0, room look-ahead), placement-policy genes - or the start layout kept;
+  summary `optimizer.provenance`, a run-log line, the bench's table and one sentence beside the finish line of the
+  report. Proof run (`mix`, `cavity`, seeds 0-1, 60 evaluations, 1 worker, provenance on vs off): the same layouts
+  (mix: 32/32, J 22.0 [21.8-22.1], height 73.1 [71.4-74.7] mm, 5.1 %, 1 mm 26 %, 5 mm 29 %, peak 1.37, 118 s, both
+  ways; cavity: 38/38, J 47.5 [47.3-47.6], 92.0 mm, 7.1 %, 1 mm 64 %, 5 mm 57 %, peak 2.39, 1 / 4 copies nested, 104
+  vs 102 s) except one pair (cavity seed 1: J 47.606 / 47.620): the optimizer's result was identical in all four
+  pairs, the cross-section pass was cut by its time budget. Evaluation mode fixes the optimizer only; compaction and
+  the cross-section pass keep their time budgets (the bench's column `cut` counts the stages the clock stopped: the
+  pass in 6 of 8 proof runs) - for small effects give them room (`--settings '{"compact_time": 600, "cs_time":
+  600}'`: cavity seed 1 twice, both passes converged, J 47.598 both times, 149 / 138 s instead of 104 s). First answers: the optimizer beat the start layout in 4 of 4 runs; the winners came from the coldest
+  temperature (mix: chain 1, the extent-order start, round 4, insert / gene moves; cavity: chain 0, rounds 5 / 1),
+  none from a thermal-0 decode (the open question of 6.3); the middle temperature pair never swapped (0 of 12 tries;
+  the outer pairs: mix 2 / 4 and 2 / 4, cavity 0 / 4 and 1 / 4) - a hint that the ladder is too wide in the middle,
+  not acted on at two seeds. In the roomy `cavity` job only 1-4 of the 34 small parts went into a cavity: the baseline of the
+  cavity work.
+
 ## What 6.3 changed after the owner's builds of 2026-12-07
 
 Two builds of the owner, two reports. 15:44: 35 parts (frames, covers) at 1.3 % density, the cross-section pass had

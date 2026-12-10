@@ -25,8 +25,9 @@ Options
   --settings JSON  Settings fields for every run, over the job's own
   --evals N        Settings.optimizer_evals, default 200: evaluation mode - the optimizer's result is the same for a seed
                    on any machine, under any load and for any number of workers; 0 = time mode (the machine's speed and
-                   load decide how far the search gets: not reproducible). The later stages (compaction, cross-section)
-                   keep their own budgets
+                   load decide how far the search gets: not reproducible). Compaction and the cross-section pass keep
+                   their time budgets: a run they cut (column 'cut') can differ by a move between two runs - give them
+                   room for small effects: --settings '{"compact_time": 600, "cs_time": 600}' (they stop converged)
   --workers N      Settings.workers, default 1 (a run with N > 1 starts N optimizer processes)
   --repo PATH      the checkout whose engine is imported (default: the folder of this file)
   --job-file PATH  a python file with templates(pc) -> [Template] and optionally settings() -> dict (or a dict
@@ -74,7 +75,8 @@ COLUMNS = [("placed", "placed", "{:.0f}", False), ("unplaced", "unpl", "{:.0f}",
            ("height", "height", "{:.1f}", True), ("density", "dens%", "{:.2f}", None),
            ("max1_in", "1mm%", "{:.0f}", True), ("max5_in", "5mm%", "{:.0f}", True), ("peak", "peak", "{:.2f}", True),
            ("nested", "nested", "{:.0f}", None), ("levels_extra", "lv+", "{:.0f}", True),
-           ("runtime", "time s", "{:.0f}", True), ("evaluations", "evals", "{:.0f}", None)]
+           ("runtime", "time s", "{:.0f}", True), ("evaluations", "evals", "{:.0f}", None),
+           ("time_cut", "cut", "{:.0f}", None)]
 
 
 # =========================================================================== CLI helpers
@@ -304,6 +306,9 @@ def run_metrics(summ, placed, unplaced, runtime, pc):
         h = str(row.get("host", "")).rsplit("_", 1)[0]
         hosts[h] = hosts.get(h, 0) + 1
     dens = (summ.get("density") or {}).get("used")
+    # the later stages keep their time budgets in evaluation mode: a run they cut is not reproducible to the move
+    comp = summ.get("compaction") or {}
+    cut = [k for k, v in (("compaction", comp.get("stopped_by")), ("cross_section", cs.get("stopped_by"))) if v == "time"]
     rec = dict(requested=summ.get("requested"), placed=summ.get("placed"), unplaced=len(summ.get("unplaced") or []),
                unplaced_names=list(summ.get("unplaced") or []),
                J=_r(obj.get("J")), terms={k: _r(v) for k, v in (obj.get("terms") or {}).items()},
@@ -330,6 +335,7 @@ def run_metrics(summ, placed, unplaced, runtime, pc):
                                   score_before=cs.get("score_before"), score_after=cs.get("score_after"),
                                   moves=cs.get("moves"), reverted=cs.get("reverted"), stopped_by=cs.get("stopped_by")),
                relaxed_steps=len(((summ.get("relaxed_search") or {}).get("steps")) or []),
+               time_cut=len(cut), time_cut_stages=cut, compaction_stopped_by=comp.get("stopped_by"),
                engine=summ.get("engine"))
     return rec
 

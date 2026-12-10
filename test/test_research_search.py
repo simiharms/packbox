@@ -250,6 +250,10 @@ class BenchTest(unittest.TestCase):
         self.assertEqual((rec["placed"], rec["unplaced"], rec["J"], rec["nested"], rec["levels_extra"]),
                          (2, 1, 5.0, 0, 0))
         self.assertIsNone(rec["optimizer"]["provenance"])
+        self.assertEqual(rec["time_cut"], 0)
+        rec = bs.run_metrics(dict(compaction=dict(stopped_by="converged"), cross_section=dict(stopped_by="time")),
+                             [], [], 1.0, pc)
+        self.assertEqual((rec["time_cut"], rec["time_cut_stages"]), (1, ["cross_section"]))
         json.dumps(rec)
 
 
