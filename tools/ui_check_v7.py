@@ -246,76 +246,84 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
   await page.click('#build-id-new');
   await page.$eval('#side', (e) => { e.scrollTop = 0; });
   await shot(page, 'ui_v7_4_run.png');
-  if (!C.pack) { await finish(browser); return; }
-  // ---- Execute (asks first: the bar fits in no turn about Z)
-  await page.click('#nav-next');
-  await page.waitForTimeout(1500);
-  check('4b run: Execute asks before packing an unfit part', dialogs.some((m) => /do not fit the box in any turn about Z/.test(m)), dialogs.join(' | '));
-  await page.waitForSelector('#result-body:not(.hidden)', { timeout: 900000 });
-  await page.waitForFunction(async () => (await import('/web/app.js')).debugView().kind === 'result', null, { timeout: 120000 });
-  await page.waitForTimeout(2500);
-  // ---- 5 result
-  let v = await dview(page);
-  check('1 menu: no Review this run card in the Result', !(await page.$('#edit-card')));
-  check('5 result: colour mode Consumers', v.colorMode === 'consumers', v.colorMode);
-  const expect = Object.fromEntries(v.parts), wrong = v.meshes.filter((m) => !(m.name in expect) || (expect[m.name] ?? null) !== (m.consumer ?? null));
-  check('5 result: every copy in its own consumer colour (summary.parts)', v.meshes.length > 0 && wrong.length === 0,
-    `${v.meshes.length} copies${wrong.length ? '; wrong: ' + wrong.map((m) => m.name).join(', ') : ''}`);
-  const dup = v.meshes.filter((m) => /bracket/.test(m.name));
-  check('5 result: the duplicate upload keeps its consumer', dup.length >= 2 && dup.every((m) => m.code === 'A'), dup.map((m) => `${m.name}:${m.code}`).join(' '));
-  const un = v.meshes.filter((m) => m.consumer === null);
-  check('5 result: pa12.stl and the near-miss are Unassigned', un.length >= 2, un.map((m) => m.name).join(' '));
-  await shot(page, 'ui_v7_5_result_consumers.png');
-  const lrow = await page.$('#consumer-legend .clrow');
-  if (lrow) {
-    await lrow.hover(); await page.waitForTimeout(500);
-    v = await dview(page);
-    const first = await lrow.getAttribute('data-k');
-    const dim = v.meshes.filter((m) => (m.consumer ?? '–') !== first);
-    check('5 result: legend hover dims the others', dim.length > 0 && dim.every((m) => m.opacity <= 0.16), `${dim.length} dimmed`);
-    await shot(page, 'ui_v7_5b_legend_hover.png');
-    await page.mouse.move(5, 400);
-  } else check('5 result: legend', false, 'no legend');
-  // the consumer zip
-  await page.$eval('#downloads', (e) => e.scrollIntoView());
-  const btn = await page.$('#downloads button[data-k="consumers"]');
-  if (btn) {
-    const dl = page.waitForEvent('download', { timeout: 300000 }).catch(() => null);
-    await btn.click();
-    const d = await dl;
-    if (d) {
-      const p = path.join(C.tmp, 'consumers.zip'); await d.saveAs(p);
-      const head = fs.readFileSync(p).subarray(0, 2).toString('latin1');
-      check('5 result: the consumer zip downloads', head === 'PK', `${d.suggestedFilename()} ${fs.statSync(p).size} bytes`);
-    } else check('5 result: the consumer zip downloads', false, await page.textContent('#dl-err'));
-    await page.waitForTimeout(800);
-  } else check('5 result: consumer zip button', false);
-  await shot(page, 'ui_v7_6_downloads.png');
-  // light theme, 1920 x 1080
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.click('#theme'); await page.waitForTimeout(1200);
-  await shot(page, 'ui_v7_5c_result_light_1920.png');
-  await page.click('#steps [data-step="parts"]'); await page.waitForTimeout(800);
-  await page.click('.pcard:has(.pname:text("bracket")) .edit'); await waitDialogReady(page);
-  await page.waitForTimeout(1500);
-  await shot(page, 'ui_v7_2_dialog.png');
-  await page.click('#pd-cancel');
-  await page.click('#theme'); await page.setViewportSize({ width: 1280, height: 800 }); await page.waitForTimeout(500);
-  // ---- stripes for consumer 9 (a 9-consumer fixture; Parts step, no packing)
-  page.removeAllListeners('dialog'); page.on('dialog', (d) => d.accept());
-  await page.click('#clear-parts'); await page.waitForTimeout(1500);
-  await page.setInputFiles('#file', C.nine.map((f) => file(path.join(C.fx, 'nine', f))));
-  await waitDialogReady(page); await page.click('#pd-apply');
-  await page.waitForFunction(() => !document.querySelector('#part-dlg[open]'));
-  await page.waitForTimeout(2000);
-  const nineCodes = await page.$$eval('#consumer-sum .cchip', (els) => els.map((e) => [e.querySelector('.ccode').textContent, e.querySelector('.cswatch').style.background]));
-  const ninth = nineCodes.find((x) => x[0] === 'I');
-  check('5 result: consumer 9 (code I) has stripes in its swatch', !!ninth && /repeating-linear-gradient/.test(ninth[1]), ninth ? ninth[1].slice(0, 60) : nineCodes.map((x) => x[0]).join(''));
-  await page.click('.pcard:has(.ccode:text-is("I")) .pbody'); await page.waitForTimeout(1500);
-  v = await dview(page);
-  check('5 result: consumer 9 is drawn with stripes in the 3D view', v.meshes.some((m) => m.stripes), JSON.stringify(v.meshes.map((m) => m.code)));
-  await shot(page, 'ui_v7_7_stripes.png');
+  if (C.pack) await result(page);
+  await stripes(page);
   await finish(browser);
+
+  async function result(page) {
+    // ---- Execute (asks first: the bar fits in no turn about Z)
+    await page.click('#nav-next');
+    await page.waitForTimeout(1500);
+    check('4b run: Execute asks before packing an unfit part', dialogs.some((m) => /do not fit the box in any turn about Z/.test(m)), dialogs.join(' | '));
+    await page.waitForSelector('#result-body:not(.hidden)', { timeout: 900000 });
+    await page.waitForFunction(async () => (await import('/web/app.js')).debugView().kind === 'result', null, { timeout: 120000 });
+    await page.waitForTimeout(2500);
+    // ---- 5 result
+    let v = await dview(page);
+    check('1 menu: no Review this run card in the Result', !(await page.$('#edit-card')));
+    check('5 result: colour mode Consumers', v.colorMode === 'consumers', v.colorMode);
+    const expect = Object.fromEntries(v.parts), wrong = v.meshes.filter((m) => !(m.name in expect) || (expect[m.name] ?? null) !== (m.consumer ?? null));
+    check('5 result: every copy in its own consumer colour (summary.parts)', v.meshes.length > 0 && wrong.length === 0,
+      `${v.meshes.length} copies${wrong.length ? '; wrong: ' + wrong.map((m) => m.name).join(', ') : ''}`);
+    const dup = v.meshes.filter((m) => m.name.startsWith(C.duplicate.replace(/\.stl$/, '')));
+    check('5 result: the duplicate upload keeps its consumer', dup.length >= 2 && dup.every((m) => m.code === 'A'), dup.map((m) => `${m.name}:${m.code}`).join(' '));
+    const un = v.meshes.filter((m) => m.consumer === null);
+    check('5 result: pa12.stl and the near-miss are Unassigned', un.length >= 2, un.map((m) => m.name).join(' '));
+    await shot(page, 'ui_v7_5_result_consumers.png');
+    const lrow = await page.$('#consumer-legend .clrow');
+    if (lrow) {
+      await lrow.hover(); await page.waitForTimeout(500);
+      v = await dview(page);
+      const first = await lrow.getAttribute('data-k');
+      const dim = v.meshes.filter((m) => (m.consumer ?? '–') !== first);
+      check('5 result: legend hover dims the others', dim.length > 0 && dim.every((m) => m.opacity <= 0.16), `${dim.length} dimmed`);
+      await shot(page, 'ui_v7_5b_legend_hover.png');
+      await page.mouse.move(5, 400);
+    } else check('5 result: legend', false, 'no legend');
+    // the consumer zip
+    await page.$eval('#downloads', (e) => e.scrollIntoView());
+    const btn = await page.$('#downloads button[data-k="consumers"]');
+    if (btn) {
+      const dl = page.waitForEvent('download', { timeout: 300000 }).catch(() => null);
+      await btn.click();
+      const d = await dl;
+      if (d) {
+        const p = path.join(C.tmp, 'consumers.zip'); await d.saveAs(p);
+        const head = fs.readFileSync(p).subarray(0, 2).toString('latin1');
+        check('5 result: the consumer zip downloads', head === 'PK', `${d.suggestedFilename()} ${fs.statSync(p).size} bytes`);
+      } else check('5 result: the consumer zip downloads', false, await page.textContent('#dl-err'));
+      await page.waitForTimeout(800);
+    } else check('5 result: consumer zip button', false);
+    await shot(page, 'ui_v7_6_downloads.png');
+    // light theme, 1920 x 1080
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.click('#theme'); await page.waitForTimeout(1200);
+    await shot(page, 'ui_v7_5c_result_light_1920.png');
+    await page.click('#steps [data-step="parts"]'); await page.waitForTimeout(800);
+    await page.click('.pcard:has(.pname:text("bracket")) .edit'); await waitDialogReady(page);
+    await page.waitForTimeout(1500);
+    await shot(page, 'ui_v7_2_dialog.png');
+    await page.click('#pd-cancel');
+    await page.click('#theme'); await page.setViewportSize({ width: 1280, height: 800 }); await page.waitForTimeout(500);
+  }
+
+  // ---- stripes for consumer 9 (a 9-consumer fixture; Parts step, no packing)
+  async function stripes(page) {
+    page.removeAllListeners('dialog'); page.on('dialog', (d) => d.accept());
+    await page.click('#steps [data-step="parts"]'); await page.waitForTimeout(800);
+    await page.click('#clear-parts'); await page.waitForTimeout(1500);
+    await page.setInputFiles('#file', C.nine.map((f) => file(path.join(C.fx, 'nine', f))));
+    await waitDialogReady(page); await page.click('#pd-apply');
+    await page.waitForFunction(() => !document.querySelector('#part-dlg[open]'));
+    await page.waitForTimeout(2000);
+    const nineCodes = await page.$$eval('#consumer-sum .cchip', (els) => els.map((e) => [e.querySelector('.ccode').textContent, e.querySelector('.cswatch').style.background]));
+    const ninth = nineCodes.find((x) => x[0] === 'I');
+    check('5 result: consumer 9 (code I) has stripes in its swatch', !!ninth && /repeating-linear-gradient/.test(ninth[1]), ninth ? ninth[1].slice(0, 60) : nineCodes.map((x) => x[0]).join(''));
+    await page.click('.pcard:has(.ccode:text-is("I")) .pbody'); await page.waitForTimeout(1500);
+    const vs = await dview(page);
+    check('5 result: consumer 9 is drawn with stripes in the 3D view', vs.meshes.some((m) => m.stripes), JSON.stringify(vs.meshes.map((m) => m.code)));
+    await shot(page, 'ui_v7_7_stripes.png');
+  }
 
   async function finish(b) {
     const noise = errors.filter((e) => !/GL Driver Message|GPU stall/.test(e));

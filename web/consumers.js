@@ -46,7 +46,7 @@ export class ConsumerPainter {
   /* the material of a consumer row (one per row and theme; the viewer's part material, so the section and x-ray looks
      apply, with screen-space stripes for texture tiers 1 and 2) */
   material(row) {
-    const k = `${row?.key ?? '–'}|${isDark() ? 'd' : 'l'}`;
+    const k = `${row?.key ?? '–'}|${row?.color}|${row?.texture}|${isDark() ? 'd' : 'l'}`;   // a key can change code and colour
     let m = this.mats.get(k);
     if (m) return m;
     const hex = consumerColor(row), tier = isUnassigned(row) ? 0 : +row?.texture || 0;
