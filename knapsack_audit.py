@@ -1640,7 +1640,7 @@ class _Audit:
             note = (f"least stair-stepping of any candidate {100 * smin:.1f} %: the best orientation trades it against other "
                     f"rules" if smin < sb - STAIR_SLACK else "")
             if not ok:
-                why = ("relaxed orientation" if relaxed and above else "turned out of the lock by hand" if hand else
+                why = ("relaxed orientation" if relaxed and above else
                        f"within the quality tolerance {tol:.2f} (quality {q:.2f})")
                 note = why + ("; " + note if note else "")
             self.add("ORI-lock", label + ": stair", "PASS" if ok else "WARN",
