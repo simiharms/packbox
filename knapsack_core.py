@@ -33,7 +33,7 @@ import trimesh
 import fcl
 import scipy.fft
 import scipy.signal
-from scipy.ndimage import binary_dilation, distance_transform_edt, label
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, label
 from scipy.spatial.transform import Rotation as Rot
 
 SUPPORTED = {".step", ".stp", ".stl", ".3mf"}
@@ -506,18 +506,21 @@ class FreeSpace:
 
     Exact, and much cheaper than correlating the whole box: above the highest occupied slice `zcut` nothing can
     collide, so the FFT only spans the grid up to zcut. Of the free region above zcut only the first `n_above`
-    slices are returned (every placement score is monotone in c there, so higher positions never rank better);
-    n_above=None returns all of them.
+    slices are returned; n_above=None returns all of them. Two slices suffice only for a placement score that is
+    monotone in c (gravity and the raise terms alone): the thermal, group and room terms are not, and Packer.run
+    then asks for TH_GROW_MM + one layer (DEC_ABOVE_TOP, research 6.4 item 3: the decoder may buy height for
+    continuity within the growth guard), with top_max (a voxel layer) capping the listed copies' tops there - never
+    below the two slices.
     No padding in x and y (as corr_valid): an anchor a in [lo, hi - k] reads the grid at a .. a + k - 1 < hi <= N and
     lands at a + k - 1 < N in the circular correlation, so no index wraps. The larger-gap check reads raw r voxels
     beyond the kernel on each side: it pads only as far as that reaches past the grid (walls thinner than r). Along z
     the grid is cut at zcut, and the FFT length (zfast) covers zcut + the kernel's height."""
 
     def __init__(self, occ, lo, hi, kmax, raw=None, r=0, n_above=2, timing=None, zcut=None, kspec=None, gspec=None,
-                 gver=None):
+                 gver=None, top_max=None):
         N = self.N = np.array(occ.shape)
         self.lo, self.hi = np.asarray(lo, int), np.asarray(hi, int)
-        self.r, self.n_above, self.timing = r, n_above, timing
+        self.r, self.n_above, self.timing, self.top_max = r, n_above, timing, top_max
         self.kmax, self.raw = np.asarray(kmax, int), raw          # positions() is exact for kernels up to kmax
         self.kspec = kspec
         lo, hi = self.lo, self.hi
@@ -590,6 +593,8 @@ class FreeSpace:
                 self.timing["fft_n"] = self.timing.get("fft_n", 0) + 1
         c0 = max(zcut, int(lo[2]))
         c1 = int(pmax[2]) + 1 if self.n_above is None else min(int(pmax[2]) + 1, c0 + self.n_above)
+        if self.top_max is not None and self.n_above is not None and self.n_above > 2:
+            c1 = min(c1, max(min(c1, c0 + 2), int(math.floor(self.top_max)) - int(ks[2]) + 1))
         return FreeSet(lo, pmax, None if bad is None else ~bad, c0, c1)   # above zcut the whole interior is free
 
 
@@ -615,6 +620,19 @@ class FreeSet:
                 parts.append(self._above())
             self._all = np.vstack(parts) if len(parts) > 1 else (parts[0] if parts else np.zeros((0, 3), int))
         return self._all
+
+    def contains(self, F):
+        """which anchors of F (rows a, b, c) are free"""
+        F = np.asarray(F, int).reshape(-1, 3)
+        out = np.zeros(len(F), bool)
+        if not len(F) or np.any(self.pmax < self.lo):
+            return out
+        inb = np.all((F >= self.lo) & (F <= self.pmax), axis=1)
+        if self.mask is not None:
+            r = F - self.lo
+            m = inb & (r[:, 2] < self.mask.shape[2])
+            out[m] = self.mask[r[m, 0], r[m, 1], r[m, 2]]
+        return out | (inb & (F[:, 2] >= self.c0) & (F[:, 2] < self.c1))
 
     def count(self):
         n = 0 if self.mask is None else int(np.count_nonzero(self.mask))
@@ -677,6 +695,11 @@ class OutOfTime(Exception):
 #     frees it in the FCL sweep. Every stage that moves parts (compaction, level merge and snap, cross-section pass,
 #     settle) goes through _try / check. The optimizer's coarse decoder does not test the way out (NEST_COARSE): its
 #     grid closes too many; every layout it proposes is decoded exactly before it counts.
+#   large cavities (CAVITY_PREFER, knapsack 6.4, USER 2026-12-10): a copy that can lie in an open cavity of a placed
+#     host (Packer.cavity_large: what the host encloses along a straight line, open, behind an opening of at least
+#     max(nest_min_cavity_mm, CAVITY_MIN_OPENING_MM)) gets a bonus there, snug against the cavity's walls and floor, and
+#     its positions there at the tight spacing as candidates beside the usual ones - every position is still confirmed
+#     by _try (exact gap, way out); the coarse decoder keeps its own grid's cavities and tests their way out on it.
 #   final check (nesting_check, also the audit's test): every pair with overlapping boxes is swept exactly with FCL;
 #     a pair that cannot come apart is a broken L0 rule, and so is a set of parts that cannot be taken apart part by
 #     part (take_apart: three rings linked as a set, no two of them linked). detangle_ok() is the pair test for two
@@ -1345,6 +1368,145 @@ def jumps_summary(A, L1, A_ref=None, L5=JUMP_5MM, PX=PEAK_X, A_pk=None):
                 cost=round(jt["cost"], 4), violations=viol, ok=not any(v["kind"] != "taper" for v in viol))
 
 
+def jump_cost_rows(X, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X, A_pk=None, top=None):
+    """jump_terms(row, ...)['cost'] of every row of X (profiles on the build's CS_DZ grid), vectorised: the same
+    windows, peaks, start / finish and gaps (test_research_place checks the equality). top (slice index, optional):
+    the hull is held open up to top - windows into the empty slices below it count as jumps and the finish is judged
+    there (the decoder's expected build top H_ref: empty layers below it will be filled; a forced proxy while the
+    final top is unknown); gaps stay those of the profile's own hull. Research 6.4 item 2b (sparrow's pattern: a
+    cheap proxy for many candidates, the exact measure for the few best)."""
+    X = np.atleast_2d(np.asarray(X, float))
+    n, Z = X.shape
+    nzm = X > 1e-6
+    has = nzm.any(1)
+    z0 = np.where(has, nzm.argmax(1), 0)
+    z1 = np.where(has, Z - nzm[:, ::-1].argmax(1), 0)
+    zz = np.arange(Z)[None, :]
+    hull = (zz >= z0[:, None]) & (zz < z1[:, None])
+    if A_ref:
+        m = np.full(n, float(A_ref))
+    else:
+        m = (X * hull).sum(1) / np.maximum(z1 - z0, 1)
+    m = np.maximum(m, 1e-12)
+    m_pk = np.maximum(m, float(A_pk)) if A_pk else m
+    e1 = np.maximum(z1, int(top)) if top is not None else z1
+    cost = np.zeros(n)
+    for k, lim in ((1, L1), (5, L5)):
+        if Z <= k:
+            continue
+        x0, x1 = X[:, :-k], X[:, k:]
+        r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), REL_FLOOR * m[:, None])
+        zw = zz[:, k:]                                           # window (z - k, z), interior: both ends in the hull
+        v = np.maximum(r - lim, 0.0) * ((zw - k >= z0[:, None]) & (zw < e1[:, None]))
+        cost += (v * v).sum(1)
+    ratio = X / np.maximum(m_pk, 1e-9)[:, None]
+    cost += PEAK_W * (np.maximum(ratio - PX, 0.0) ** 2 * hull).sum(1) * CS_DZ
+    k_on = max(1, int(round(ONSET_MM / CS_DZ)))
+    ends = (hull & (zz < z0[:, None] + k_on)).astype(float) + \
+        ((zz >= z0[:, None]) & (zz < e1[:, None]) & (zz >= e1[:, None] - k_on))
+    cost += ONSET_W * (np.maximum(ratio - ONSET_X, 0.0) ** 2 * ends).sum(1) * CS_DZ
+    low = (X < 0.02 * m[:, None]) & hull                         # gaps: > 5 mm of near-zero area inside the hull
+    d = np.diff(np.pad(low, ((0, 0), (1, 1))).astype(np.int8), axis=1)
+    rs, cs = np.nonzero(d == 1)
+    _, ce = np.nonzero(d == -1)
+    long_ = (ce - cs) * CS_DZ > 5.0
+    cost += np.bincount(rs[long_], minlength=n)
+    cost[~has] = 0.0
+    return cost
+
+
+class ProfileCost:
+    """P-JUMPS while placing and moving (research 6.4 items 2 and 4): the change of the build's fused-area profile
+    cost when a copy's area profile is added to it (or taken out of it) at a bottom z. One model for the decoder
+    (Packer.run) and the compaction, pulled out of Packer.run's thermal() closure (6.3).
+      layer model (ProfileCost.layers): the build's fused area per voxel layer (Packer.layer_area units), windows of 1
+        and k5 layers (about 1 mm / 5 mm), peaks and the start / end against the density target's reference area; below
+        the expected build top `end` every window counts (empty layers there will be filled), above it a window into
+        empty powder is the build's end, not a jump - sweep() gives the change for every bottom layer at once
+      J model (ProfileCost.j): the build's 1 mm profile (build_profile) and J's own cost, jump_terms exactly
+        (jump_cost_rows), optionally with the hull held open up to an expected top (top_mm) - change() / rows()
+    peak_w / onset_w: J's PEAK_W / ONSET_W (DEC_J_WEIGHTS; 6.3's decoder weighed them 1, 4x J's)."""
+
+    def __init__(self, kind, **kw):
+        self.kind = kind
+        self.__dict__.update(kw)
+
+    @classmethod
+    def layers(cls, ctx, pitch, floor, end, Z, j_weights=None, settings=None):
+        """the decoder's layer model on a grid of pitch (mm) with Z layers: floor = first layer above the floor
+        clearance, end = the expected build top (layers, float); settings: the limits' source (default ctx's)"""
+        jw = DEC_J_WEIGHTS if j_weights is None else j_weights
+        s = settings or ctx.settings
+        ref = float(ctx.A_ref) / pitch ** 2 if ctx.A_ref else 0.0
+        return cls("layers", pitch=float(pitch), ref=ref,
+                   ref_pk=max(ref, float(ctx.A_pk or 0.0) / pitch ** 2) if ref else 0.0,
+                   k_on=max(1, int(round(ONSET_MM / pitch))), k5=max(2, int(round(5.0 / pitch))), floor=int(floor),
+                   end=float(end), Z=int(Z), L1=float(ctx.L1), L5=float(s.jump_5mm), PX=float(s.peak_x),
+                   peak_w=PEAK_W if jw else 1.0, onset_w=ONSET_W if jw else 1.0)
+
+    @classmethod
+    def j(cls, ctx, top_mm=None):
+        """J's model: the build profile per CS_DZ (ctx.nz slices), the job's limits (ctx.L1, ctx.jt_kw)"""
+        return cls("j", nz=int(ctx.nz), L1=float(ctx.L1), kw=dict(ctx.jt_kw),
+                   top=None if top_mm is None else int(math.ceil(float(top_mm) / CS_DZ - 1e-9)))
+
+    @property
+    def active(self):
+        return self.kind == "j" or self.ref > 0
+
+    # ---- layer model
+    def _f(self, x, idx):
+        """peaks everywhere, and the start (first k_on layers above the floor) and the end (from the expected top on)
+        against the reference area - a big flat part is no cheaper on top of the build"""
+        ends = ((idx >= self.floor) & (idx < self.floor + self.k_on)) | (idx >= self.end - self.k_on)
+        return (self.peak_w * np.maximum(x / self.ref_pk - self.PX, 0.0) ** 2
+                + ends * (self.onset_w * np.maximum(x / self.ref_pk - ONSET_X, 0.0) ** 2))
+
+    def _jc(self, x, idx, k, lim):
+        """windows of k layers, as jump_terms' 1 mm / 5 mm"""
+        x0, x1, e = x[:, :-k], x[:, k:], idx[:, k:]
+        r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), REL_FLOOR * self.ref)
+        return (np.maximum(r - lim, 0.0) ** 2 * (((x0 > 1e-6) & (x1 > 1e-6)) | (e < self.end)) * (e > self.floor)).sum(1)
+
+    def _window(self, base, add, zs):
+        """the cost change of adding profile add (sign included) with its bottom at each layer of zs"""
+        L, k5 = len(add), self.k5
+        idx = np.asarray(zs, int)[:, None] + np.arange(-k5, L + k5)[None, :]
+        b = np.where(idx >= 0, np.r_[base, np.zeros(L + k5)][np.maximum(idx, 0)], 0.0)
+        new = b + np.r_[np.zeros(k5), add, np.zeros(k5)][None, :]
+        return ((self._f(new, idx) - self._f(b, idx)).sum(1) * self.pitch + self._jc(new, idx, 1, self.L1)
+                - self._jc(b, idx, 1, self.L1) + self._jc(new, idx, k5, self.L5) - self._jc(b, idx, k5, self.L5))
+
+    def sweep(self, base, prof):
+        """layer model: the increase of the cost for every bottom layer z in [0, Z) of a part with layer areas prof
+        (6.3's thermal(); with peak_w = onset_w = 1 the very same numbers)"""
+        return self._window(base, prof, np.arange(self.Z))
+
+    # ---- both models
+    def change(self, base, prof, z, sign=1.0):
+        """the cost change of adding (sign +1) or removing (sign -1, base holding the copy) a copy at bottom z: layer
+        model - prof its layer areas, z its bottom layer(s); J model - prof its CS_FINE area profile (orient_profile),
+        z its bottom(s) in mm. z scalar: a float, else an array"""
+        zs = np.atleast_1d(z)
+        if self.kind == "layers":
+            out = self._window(np.asarray(base, float), sign * np.asarray(prof, float), zs)
+        else:
+            P = np.stack([profile_at(prof, float(zb), self.nz) for zb in zs])
+            out = self.rows(base, sign * P)
+        return float(out[0]) if np.ndim(z) == 0 else out
+
+    def cost(self, A):
+        """J model: the cost of the profile(s) A (jump_terms' cost, with the hull held open up to top)"""
+        return jump_cost_rows(np.maximum(np.atleast_2d(A), 0.0), self.L1, top=self.top, **self.kw)
+
+    def rows(self, base, P, base_cost=None):
+        """J model: the cost change of each added (or, negative, removed) full-length profile row of P (base_cost: the
+        cost of base, when the caller keeps it)"""
+        base = np.asarray(base, float)
+        c0 = float(self.cost(base)[0]) if base_cost is None else float(base_cost)
+        return self.cost(base[None, :] + np.atleast_2d(P)) - c0
+
+
 def _colmap(p, vol):
     """(volume per XY column, column centres x, column centres y) of a placed part, from its voxel kernel; a part
     without a kernel spreads its volume evenly over its bounding box"""
@@ -1794,6 +1956,43 @@ LEVEL_ROOM = True                   # U-GROUP: a copy opens no level whose layer
 TH_GROW_MM = 10.0                   # ... buys at most this much height above the relaxed cap H_cap (Packer.run)
 TH_CAP = 2.5                        # ... saturated below TH_CAP (after every coefficient): the thermal pull (L4) can
                                     # never outweigh a grouped copy's level step (3 x PLACE_GROUP_W level, U-GROUP L1)
+# knapsack 6.4, the research release (USER 2026-12-10: "go with the research. Implement the research. I want it to be
+# especially more aware of part placement in large cavities"): the placement decoder (Packer.run). Every switch is a
+# module attribute, so a bench can turn it off (knapsack_core.DEC_J_WEIGHTS = False).
+DEC_J_WEIGHTS = False               # the decoder's profile cost (ProfileCost) weighs peaks and start / end as J does
+                                    # (PEAK_W, ONSET_W = 0.25) instead of 1, 4x J's (research item 2a). Off: measured,
+                                    # the first layout's J rose on 3 of 5 jobs (mix 37.3 -> 49.6, peaks 1.7 -> 2.0x) -
+                                    # a greedy decoder must steer harder against peaks than J weighs the finished one
+DEC_EXACT_RERANK = True             # the best RERANK_N positions of an orientation re-ranked by J's own cost change on
+                                    # the 1 mm profile (jump_cost_rows), while the thermal term is on (item 2b; sparrow)
+RERANK_N = 12
+RERANK_TOP = True                   # ... the hull held open up to the expected build top H_ref (the decoder's proxy)
+DEC_ABOVE_TOP = True                # free anchors up to TH_GROW_MM + one full-resolution layer above the dilated top while
+                                    # the score is not monotone in z (thermal, group, room), never above H_cap +
+                                    # TH_GROW_MM; 2 layers for a monotone score (item 3; Magics 'distribute in height')
+# P-NEST large cavities (USER 2026-12-10; Cui et al. 2023 spectral packing fills concavities, Magics / Netfabb nest
+# small parts in hollow ones): a copy that can lie in an open cavity of a placed part (a host at least as large on every
+# axis, the cavity's opening at least CAVITY_MIN_OPENING_MM) gets those positions as candidates - at the packer's
+# spacing (the normal free space) and at the tight one (tight_r, exact-checked) - and a bonus there, so it takes no new
+# floor area and raises nothing while a host has room. Never strong enough for an L0 / L1 term (bonus <= CAVITY_W).
+CAVITY_PREFER = True
+CAVITY_MIN_OPENING_MM = 30.0        # 'large cavity': an opening of at least max(nest_min_cavity_mm, this)
+CAVITY_SHARE = 0.5                  # ... a position is in a cavity when this share of the copy's voxels lies in it
+CAVITY_W = 0.6                      # ... bonus (placement score units; gravity spans gw over the box height), and the
+                                    # copy's gravity above its host's bottom is waived there (it raises nothing) ...
+CAVITY_ROOMY = 0.3                  # ... x (CAVITY_ROOMY + (1 - CAVITY_ROOMY) x the height's scarcity) ...
+CAVITY_REF_MM = 40.0                # ... x min(1, cube root of the copy's box volume / CAVITY_REF_MM): a big guest saves more
+CAVITY_VERIFY = 12                  # ... tight-spacing cavity positions per orientation added to the candidates
+CAVITY_SNUG = 0.5                   # ... the bonus falls by up to this share away from the cavity's walls and floor (a
+CAVITY_SNUG_MM = 10.0               # ... full step CAVITY_SNUG_MM from them): guests go to its corners, the middle stays
+                                    # free for the next one (DBLF inside the host; Cui 2023's proximity, local)
+CAVITY_COARSE_WAYOUT = True         # the coarse decoder (no way-out test, NEST_COARSE) tests a cavity position's way out
+                                    # of its hosts on its grid, so it proposes no nest the exact decode must refuse
+DEC_CONTACT = False                 # contact term for scarce builds (Cui 2023's proximity, item 15): one more correlation
+                                    # of the copy with a one-voxel shell around the placed parts and the walls
+CONTACT_W = 0.3                     # ... bonus x the share of the copy's surface voxels touching the shell ...
+CONTACT_SCH = 0.7                   # ... ramping in above this height scarcity (floor mode 'always': full); off in roomy
+                                    # builds (HP56: space parts out)
 ORIENT_TIE = 0.05                   # orientations within this penalty of the best count as equally good
 ORIENT_RELAX = 1.5                  # quality 0: tolerance above the best orientation (falls to 0 at quality 0.5)
 RELAX_STEPS = (0.35, 0.9)           # tolerances of the relaxed searches (copies that fit in no allowed orientation)
@@ -2050,6 +2249,83 @@ class Packer:
                 D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
                 t.kernels[key] = np.argwhere(corr_valid(D, K) < 0.5) if _room_probe(D, K) else np.zeros((0, 3), int)
         return t.kernels[key]
+
+    def cavity_opening(self):
+        """mm: the smallest opening of a 'large' cavity (CAVITY_PREFER)"""
+        return max(float(getattr(self.s, "nest_min_cavity_mm", 0.0) or 0.0), CAVITY_MIN_OPENING_MM)
+
+    def cavity_large(self, t, i):
+        """P-NEST large cavities (CAVITY_PREFER, USER 2026-12-10): the voxels of kernel i's box that the part encloses
+        along a straight line (line_fill: its cavities and concavities, Cui 2023) and that are open - not the part's
+        kernel (narrow openings already sealed, closed voids filled) and not behind an opening narrower than
+        cavity_opening() (seal_cavities at that radius). Cached per orientation (Z spins: their own kernels)."""
+        op = self.cavity_opening()
+        key = ("cavL", i, round(op, 3))
+        if key not in t.kernels:
+            Ke = self.kernel(t, i)[0]
+            C = line_fill(Ke) & ~Ke
+            if C.any():
+                rho = int(math.ceil(op / (2.0 * self.pitch) - 1e-9))
+                if rho > 0:
+                    C &= ~seal_cavities(Ke, rho)
+            t.kernels[key] = C
+        return t.kernels[key]
+
+    def cavity_room(self, t, i, th, ih, r):
+        """P-NEST large cavities: the anchors, relative to the host kernel's anchor (template th, orientation ih), where
+        kernel i of t lies in a large cavity of the host (cavity_large: at least CAVITY_SHARE of its voxels) without
+        touching the host dilated by r (nest_room - its quick 'no' first, _room_probe). Cached on t per host kernel, so
+        a copy that fits in no cavity costs at most the probe once per pack."""
+        Kh, _, _, hh, _ = self.kernel(th, ih)
+        op = self.cavity_opening()
+        key = ("cavroom", hh, int(r), i, round(op, 3))
+        if key not in t.kernels:
+            out = np.zeros((0, 3), int)
+            K = self.kernel(t, i)[0]
+            if np.all(np.array(K.shape) <= np.array(Kh.shape)):
+                C = self.cavity_large(th, ih)
+                need = CAVITY_SHARE * float(np.count_nonzero(K))
+                # quick 'no': the cavity holds fewer voxels than the share needs; else one correlation for the share and
+                # one for the room (the host dilated by r, as nest_room) at the anchors that pass it
+                if float(np.count_nonzero(C)) >= need:
+                    cand = np.argwhere(corr_valid(C, K) >= need - 0.5)
+                    if len(cand):
+                        D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
+                        F = corr_valid(D, K)
+                        out = cand[F[cand[:, 0], cand[:, 1], cand[:, 2]] < 0.5]
+            t.kernels[key] = out
+        return t.kernels[key]
+
+    def cavity_snug(self, t, i, th, ih, r):
+        """CAVITY_PREFER: the bonus factor of each anchor of cavity_room(t, i, th, ih, r) (_snug), cached with it"""
+        Kh, _, _, hh, _ = self.kernel(th, ih)
+        key = ("cavsnug", hh, int(r), i, round(self.cavity_opening(), 3), CAVITY_SNUG, CAVITY_SNUG_MM)
+        if key not in t.kernels:
+            rel = self.cavity_room(t, i, th, ih, r)
+            t.kernels[key] = self._snug(rel) if len(rel) else np.zeros(0)
+        return t.kernels[key]
+
+    def _snug(self, A):
+        """CAVITY_PREFER: per anchor of A (rows a, b, c: the anchors of a copy in the large cavities of one host) the
+        bonus factor 1 - CAVITY_SNUG x f, f = how far it lies from the edges of A along x and y and above the edge
+        below it (the cavity's walls and floor at the tight spacing), each capped at CAVITY_SNUG_MM, mean of the three:
+        1 in a corner on the floor, 1 - CAVITY_SNUG in the middle"""
+        lo = A.min(0)
+        L = np.zeros(A.max(0) - lo + 1, bool)
+        L[A[:, 0] - lo[0], A[:, 1] - lo[1], A[:, 2] - lo[2]] = True
+        cap = max(1.0, CAVITY_SNUG_MM / self.pitch)
+
+        def run(ax, both=True):
+            """distance (voxels, 1 = at the edge) of each member to the nearest non-member along axis ax"""
+            M = np.moveaxis(L, ax, 0)
+            n = M.shape[0]
+            ar = np.arange(n).reshape((-1,) + (1,) * (M.ndim - 1))
+            d = ar - np.maximum.accumulate(np.where(~M, ar, -1), axis=0)
+            if both:
+                d = np.minimum(d, np.minimum.accumulate(np.where(~M, ar, n)[::-1], axis=0)[::-1] - ar)
+            return np.moveaxis(d, 0, ax)
+        f = sum(np.minimum(run(ax, ax < 2) - 1, cap) for ax in range(3)) / (3.0 * cap)
+        return (1.0 - CAVITY_SNUG * f[A[:, 0] - lo[0], A[:, 1] - lo[1], A[:, 2] - lo[2]]).astype(float)
 
     def prepare(self, t: Template):
         """surface samples at this pitch, FCL model and orientation candidates of a template (each only once)"""
@@ -2573,40 +2849,50 @@ class Packer:
         span = np.maximum(self.in_hi - self.in_lo, 1)
         band_w = max(BAND_MM - s.wall_xy, 1.0)
         H_ref = wz + ctx.H_min / self.pitch                       # expected build top (voxels): P-LOW lowest quarter
-        # thermal term (jump_terms in the voxel grid): reference area per layer in voxel cells, onset layers; peaks,
-        # start and finish against the larger of it and the density target's middle (A_pk), as J (USER 2026-12-07)
-        T_vox = float(ctx.A_ref) / self.pitch ** 2 if ctx.A_ref else 0.0
-        T_pk = max(T_vox, float(ctx.A_pk or 0.0) / self.pitch ** 2) if T_vox else 0.0
-        k_on = max(1, int(round(ONSET_MM / self.pitch)))
-        k5 = max(2, int(round(5.0 / self.pitch)))                 # the 5 mm window of jump_terms in voxel layers
+        # thermal term (jump_terms in the voxel grid, ProfileCost.layers - 6.3's thermal() closure): reference area per
+        # layer in voxel cells, onset layers; peaks, start and finish against the larger of it and the density target's
+        # middle (A_pk), as J (USER 2026-12-07); their weights J's (DEC_J_WEIGHTS)
+        pcost = ProfileCost.layers(ctx, self.pitch, wz, H_ref, int(N[2]), settings=s)
+        T_vox, k_on = pcost.ref, pcost.k_on
 
         def thermal(prof):
             """increase of the thermal cost of the layer profile for every bottom layer z of a part: peak / onset
             (mm units) and the jumps over L1 between neighbouring layers and over jump_5mm across k5 layers (about
-            5 mm), from below the part to above it. Below the expected build top H_ref every window counts (empty layers there will be filled);
-            above it a window into empty powder is the build's end, not a jump."""
-            L, Z = len(prof), int(N[2])
-            idx = np.arange(Z)[:, None] + np.arange(-k5, L + k5)[None, :]
-            base = np.where(idx >= 0, np.r_[layer, np.zeros(L + k5)][np.maximum(idx, 0)], 0.0)
-            new = base + np.r_[np.zeros(k5), prof, np.zeros(k5)][None, :]
-            # as jump_terms: peaks everywhere, and the start (first ONSET_MM) and the end (from the expected build
-            # top H_ref on) against 1 x the reference area - a big flat part is no cheaper on top of the build
-            ends = ((idx >= wz) & (idx < wz + k_on)) | (idx >= H_ref - k_on)
-            f = lambda x: (np.maximum(x / T_pk - float(s.peak_x), 0.0) ** 2
-                           + ends * np.maximum(x / T_pk - ONSET_X, 0.0) ** 2)
-            def jc(x, k, lim):                              # windows of k layers, as jump_terms' 1 mm / 5 mm
-                x0, x1, e = x[:, :-k], x[:, k:], idx[:, k:]
-                r = np.abs(x1 - x0) / np.maximum(np.maximum(x0, x1), REL_FLOOR * T_vox)
-                return (np.maximum(r - lim, 0.0) ** 2 * (((x0 > 1e-6) & (x1 > 1e-6)) | (e < H_ref)) * (e > wz)).sum(1)
-            L5 = float(s.jump_5mm)
-            return ((f(new) - f(base)).sum(1) * self.pitch + jc(new, 1, ctx.L1) - jc(base, 1, ctx.L1)
-                    + jc(new, k5, L5) - jc(base, k5, L5))
+            5 mm), from below the part to above it. Below the expected build top H_ref every window counts (empty
+            layers there will be filled); above it a window into empty powder is the build's end, not a jump."""
+            return pcost.sweep(layer, prof)
+        # DEC_EXACT_RERANK: J's own cost on the build's 1 mm profile (A1, built when first needed, then kept up to date)
+        pj = ProfileCost.j(ctx, top_mm=H_ref * self.pitch if RERANK_TOP else None) \
+            if DEC_EXACT_RERANK and T_vox > 0 else None
+        A1 = [None, None]                                         # the 1 mm profile and its cost (pj)
+
+        def prof1():
+            if A1[0] is None:
+                A1[0] = build_profile(placed, ctx.nz)
+            if A1[1] is None:
+                A1[1] = float(pj.cost(A1[0])[0])
+            return A1[0]
         H_cap = wz + ctx.H_cap / self.pitch if math.isfinite(ctx.H_cap) else float("inf")
         if not math.isfinite(H_cap):
             W_CAP = 0.0
         # spectra of occ / raw (and of the coarse grid) while no copy is stamped: a copy that found no place, the
         # relaxed fallback or a larger kernel correlate the same grids again (grid version = copies placed)
         gsp = SpectrumCache(n=4)
+        tgrid = {}                                                # gap -> [copies stamped, grid] (tight_occ)
+
+        def tight_occ(g):
+            """P-NEST precise cavities: the walls and every placed part dilated by the pair's tight radius (tight_r) for
+            a copy of gap g - kept from copy to copy, each placed part stamped once (the grid tight_positions built for
+            every copy anew; the same content)"""
+            e = tgrid.get(g)
+            if e is None:
+                e = tgrid[g] = [0, self.walls(np.zeros(self.N, bool))]
+            for p in placed[e[0]:]:
+                if p.abc is not None:
+                    rp = self.tight_r(max(g, float(p.gap_req)))
+                    self._stamp(e[1], self.dilated(p.template, p.orient_index, rp), np.array(p.abc) - rp)
+            e[0] = len(placed)
+            return e[1]
 
         def tick():
             if self.cancel():
@@ -2668,6 +2954,7 @@ class Packer:
                     # levels where the family had no room: a stand-in split 7 levels instead of 4, 0 with this and
                     # the room check of _room_score)
                     th_cache[i] = (thermal(prof), thermal(m * prof) if m > 1 else None)
+                    th_m[i] = m
                 g1, gm = th_cache[i]
                 out = g1[np.minimum(zi, len(g1) - 1)]
                 if gm is not None:
@@ -2676,6 +2963,176 @@ class Packer:
                     elo = orient_ext(t, i)[0]
                     zb = feas[:, 2] * self.pitch + (elo - self.kernel(t, i)[1])[2]
                     out = np.where(self._level_of(fam, zb)[1], out, gm[np.minimum(zi, len(gm) - 1)])
+                return out
+            th_m = {}                                     # orientation -> the level multiplier of level_thermal
+
+            def th_bound(i):
+                """the thermal term's lower bound of orientation i (entry's): its best layer, saturated"""
+                level_thermal(i, np.zeros((1, 3), int))
+                gmin = th_w * min(float(x.min()) for x in th_cache[i] if x is not None)
+                return min(0.0, TH_CAP * gmin / (TH_CAP + abs(gmin)))
+
+            def rerank(i, feas, sc):
+                """DEC_EXACT_RERANK (research 6.4 item 2b): the voxel thermal term of these few positions replaced by
+                J's own cost change on the build's 1 mm profile (orient_profile at each position's exact bottom, x the
+                level multiplier of level_thermal; jump_cost_rows with the hull held open up to the expected top),
+                weighed and saturated alike and never below the orientation's bound (the search order stays exact)"""
+                if pj is None or not th_w or not len(feas):
+                    return sc
+                tr_ = time.time()
+                th_v = th_w * level_thermal(i, feas)
+                m = th_m.get(i, 1)
+                mult = np.ones(len(feas))
+                if m > 1:
+                    if fam is None:
+                        mult[:] = m
+                    else:
+                        zb0 = feas[:, 2] * self.pitch + (orient_ext(t, i)[0] - self.kernel(t, i)[1])[2]
+                        mult = np.where(self._level_of(fam, zb0)[1], 1.0, float(m))
+                _, _, tr0, vlo_, _ = self.pose(t, i, np.zeros(3), lim_lo, lim_hi)
+                elo, ehi = orient_ext(t, i)
+                z0 = feas[:, 2] * self.pitch + float(tr0[2])          # the pose's clamp along z, vectorised
+                zb = elo[2] + z0 + np.maximum(lim_lo[2] - (elo[2] + z0), 0.0) - np.maximum(ehi[2] + z0 - lim_hi[2], 0.0)
+                key = np.round(zb, 6) + 1e6 * mult
+                uk, first, inv = np.unique(key, return_index=True, return_inverse=True)
+                prof = orient_profile(t, i)
+                P = np.stack([mult[b] * profile_at(prof, float(zb[b]), ctx.nz) for b in first])
+                th_x = th_w * pj.rows(prof1(), P, A1[1])[inv]
+                sat = lambda x: TH_CAP * x / (TH_CAP + np.abs(x))
+                out = sc - sat(th_v) + np.maximum(sat(th_x), th_bound(i))
+                self.timing["rerank"] = self.timing.get("rerank", 0.0) + time.time() - tr_
+                self.timing["rerank_n"] = self.timing.get("rerank_n", 0) + len(feas)
+                return out
+
+            def push(i, F, S):
+                """candidates F of orientation i with their scores S onto the heap (re-ranked: DEC_EXACT_RERANK)"""
+                S = rerank(i, F, S)
+                for v, b in zip(S, F):
+                    heapq.heappush(heap, (float(v), i, tuple(int(x) for x in b)))
+            # P-NEST large cavities (CAVITY_PREFER): the bonus of a position in an open cavity of a placed host - not
+            # for a thin & long or critical part (P-LOW / U-CRIT, L2: its floor walls decide)
+            cav_w = 0.0
+            if CAVITY_PREFER and placed and getattr(s, "nest_cavities", True) and not pc_["floor"]:
+                cav_w = CAVITY_W * (CAVITY_ROOMY + (1.0 - CAVITY_ROOMY) * (1.0 if s.floor_mode == "always" else ctx.sch))
+            cav = {}
+
+            def cav_info(i):
+                """CAVITY_PREFER: orientation i's absolute anchors in a large cavity of a placed host (cavity_room, hosts
+                at least as large on every axis, at the pair's tight radius), a lookup grid over their box, the hosts,
+                and the bonus there (cav_w x the copy's size: min(1, cube root of its box volume / CAVITY_REF_MM));
+                None: no such anchor"""
+                if i not in cav:
+                    K = self.kernel(t, i)[0]
+                    ks = np.array(K.shape)
+                    out, fac, hz, hosts = [], [], [], []
+                    for p in placed:
+                        if p.abc is None:
+                            continue
+                        kq = np.array(self.kernel(p.template, p.orient_index)[0].shape)
+                        if np.any(kq < ks):
+                            continue
+                        r_ = self.tight_r(max(g_t, float(p.gap_req)))
+                        rel = self.cavity_room(t, i, p.template, p.orient_index, r_)
+                        if len(rel):
+                            out.append(rel + np.asarray(p.abc, int))
+                            fac.append(self.cavity_snug(t, i, p.template, p.orient_index, r_))
+                            hz.append(np.full(len(rel), int(p.abc[2])))
+                            hosts.append(p)
+                    A = np.vstack(out) if out else np.zeros((0, 3), int)
+                    F = np.concatenate(fac) if fac else np.zeros(0)
+                    Z0 = np.concatenate(hz) if hz else np.zeros(0, int)
+                    keep = np.all((A >= self.in_lo) & (A <= self.in_hi - ks), axis=1)
+                    A, F, Z0 = A[keep], F[keep], Z0[keep]
+                    if not len(A):
+                        cav[i] = None
+                    else:
+                        fk = (A[:, 0] * int(N[1]) + A[:, 1]) * int(N[2]) + A[:, 2]     # flat keys
+                        o_ = np.lexsort((Z0, -F, fk))                 # sorted by key, the best factor first
+                        fk, F, A, Z0 = fk[o_], F[o_], A[o_], Z0[o_]
+                        u_ = np.r_[True, fk[1:] != fk[:-1]]           # an anchor in two hosts: its best factor
+                        fk, F, A, Z0 = fk[u_], F[u_], A[u_], Z0[u_]
+                        M = np.zeros(int(np.prod(N)), bool)           # flat lookup over the grid (one gather)
+                        M[fk] = True
+                        e0, e1 = orient_ext(t, i)
+                        v = float(np.prod(np.maximum(e1 - e0, 1e-3))) ** (1.0 / 3.0)
+                        cav[i] = dict(anchors=A, M=M, keys=fk, snug=F, z0=Z0, hosts=hosts,
+                                      w=cav_w * min(1.0, max(0.1, v / CAVITY_REF_MM)))
+                return cav[i]
+
+            def in_cavity(i, feas):
+                """which anchors of orientation i lie in a large cavity of a placed host (cav_info)"""
+                c = cav_info(i) if cav_w else None
+                if c is None or not len(feas):
+                    return np.zeros(len(feas), bool)
+                return c["M"][(feas[:, 0] * int(N[1]) + feas[:, 1]) * int(N[2]) + feas[:, 2]]
+
+            def cav_bonus(i, feas):
+                """CAVITY_PREFER: the bonus of each anchor in a large cavity - snug against its walls and floor - and
+                the gravity of its height above its host's bottom: inside a host a copy raises nothing, so it is as low
+                as on the host's own floor (in a scarce build gravity would otherwise send it to any free floor)"""
+                c = cav_info(i)
+                out = np.zeros(len(feas))
+                sel = np.flatnonzero(in_cavity(i, feas))
+                if len(sel):
+                    f = feas[sel]
+                    k = np.searchsorted(c["keys"], (f[:, 0] * int(N[1]) + f[:, 1]) * int(N[2]) + f[:, 2])
+                    out[sel] = c["w"] * c["snug"][k] + gw * np.maximum(f[:, 2] - c["z0"][k], 0) / N[2]
+                return out
+
+            def cav_maybe(i):
+                """a cheap 'maybe' of cav_info(i) (mono): a placed host at least as large on every axis whose large
+                cavities hold the share of the copy's voxels"""
+                K = self.kernel(t, i)[0]
+                need = CAVITY_SHARE * float(np.count_nonzero(K))
+                for p in placed:
+                    if p.abc is None:
+                        continue
+                    if np.all(np.array(self.kernel(p.template, p.orient_index)[0].shape) >= np.array(K.shape)) and \
+                            float(np.count_nonzero(self.cavity_large(p.template, p.orient_index))) >= need:
+                        return True
+                return False
+            # DEC_CONTACT (Cui 2023's proximity, research item 15): only while the height is scarce
+            ct_w = 0.0
+            if DEC_CONTACT and placed:
+                sch_c = 1.0 if s.floor_mode == "always" else ctx.sch
+                ct_w = CONTACT_W * float(np.clip((sch_c - CONTACT_SCH) / max(1e-9, 1.0 - CONTACT_SCH), 0.0, 1.0))
+            ct = {}
+
+            def contact(i, feas):
+                """DEC_CONTACT: the share of kernel i's surface voxels that touch a one-voxel shell around the placed
+                parts (dilated by their gaps) and the walls - one more correlation per orientation (its spectrum cached)"""
+                out = np.zeros(len(feas))
+                if not len(feas):
+                    return out
+                if "S" not in ct:
+                    tc_ = time.time()
+                    zc = min(int(N[2]), max(top_occ, int(self.w_lo[2])) + 1)
+                    O = occ[:, :, :zc] > 0.5
+                    ct["S"] = (binary_dilation(O) & ~O, zc)
+                    self.timing["contact"] = self.timing.get("contact", 0.0) + time.time() - tc_
+                Sg, zc = ct["S"]
+                if i not in ct:
+                    tc_ = time.time()
+                    K = self.kernel(t, i)[0]
+                    key = ("surf", i)
+                    if key not in t.kernels:
+                        t.kernels[key] = float(max(1, np.count_nonzero(K & ~binary_erosion(K, border_value=0))))
+                    fs = [scipy.fft.next_fast_len(int(N[0]), real=True), scipy.fft.next_fast_len(int(N[1]), real=True),
+                          zfast(zc + K.shape[2] - 1)]
+                    FS = ct.get(("F", tuple(fs)))
+                    if FS is None:
+                        FS = ct[("F", tuple(fs))] = _rfftn(Sg.astype(np.float32), fs)
+                    C = _irfftn(FS * self.kspec.kernel(K, fs), fs)
+                    ct[i] = (C, np.array(K.shape) - 1, t.kernels[key], zc)
+                    self.timing["contact"] = self.timing.get("contact", 0.0) + time.time() - tc_
+                C, o, ns, zc = ct[i]
+                sel = np.flatnonzero(feas[:, 2] <= zc)
+                if len(sel):
+                    q_ = feas[sel] + o
+                    ok_ = np.all(q_ < np.array(C.shape), axis=1)
+                    v = np.zeros(len(sel))
+                    v[ok_] = np.maximum(C[q_[ok_, 0], q_[ok_, 1], q_[ok_, 2]], 0.0)
+                    out[sel] = np.minimum(v / ns, 1.0)
                 return out
             pm, anc = PLACE_POLICIES[policy[n]] if policy is not None else (1.0, None)
             if anc is not None:                              # anchor corner of the free floor (voxels)
@@ -2750,12 +3207,7 @@ class Packer:
                 if not boxes:
                     return np.zeros((0, 3), int)
                 if tight["occ"] is None:
-                    occ_t = self.walls(np.zeros(self.N, bool))
-                    for p in placed:
-                        if p.abc is not None:
-                            rp = self.tight_r(max(g_t, float(p.gap_req)))
-                            self._stamp(occ_t, self.dilated(p.template, p.orient_index, rp), np.array(p.abc) - rp)
-                    tight["occ"] = occ_t
+                    tight["occ"] = tight_occ(g_t)
                 out = []
                 for lo_, hi_ in boxes:
                     sub = tight["occ"][lo_[0]:hi_[0], lo_[1]:hi_[1], lo_[2]:hi_[2]]
@@ -2770,6 +3222,31 @@ class Packer:
                     f = f[~M[f[:, 0], f[:, 1], f[:, 2]]]
                 return f
 
+            cav_done = set()
+
+            def cav_tight(i, c):
+                """CAVITY_PREFER: orientation i's anchors in the large cavities of the placed hosts (cav_info) that are
+                free when every placed part is dilated by the pair's tight radius (tight_occ, one small correlation per
+                host box) and not free at the packer's spacing (those are candidates already)"""
+                K = self.kernel(t, i)[0]
+                occ_t = tight_occ(g_t)
+                out = []
+                for p in c["hosts"]:
+                    b = np.asarray(p.abc, int)
+                    lo_ = np.maximum(b, self.in_lo)
+                    hi_ = np.minimum(b + np.array(self.kernel(p.template, p.orient_index)[0].shape), self.in_hi)
+                    if np.any(hi_ - lo_ < np.array(K.shape)):
+                        continue
+                    sub = occ_t[lo_[0]:hi_[0], lo_[1]:hi_[1], lo_[2]:hi_[2]]
+                    if sub.all():
+                        continue
+                    out.append(np.argwhere(corr_valid(sub, K) < 0.5) + lo_)
+                if not out:
+                    return np.zeros((0, 3), int)
+                f = np.unique(np.vstack(out), axis=0)
+                f = f[in_cavity(i, f)]
+                return f[~free(i).contains(f)] if len(f) else f
+
             def free(i):
                 """the free voxel positions of orientation i for this copy (FreeSet; the main search and the room
                 look-ahead share them); a kernel larger than the FFT size of space (a Z spin of the first copy's
@@ -2781,8 +3258,9 @@ class Packer:
                         pos_cache[i] = FreeSet(np.zeros(3, int), -np.ones(3, int))
                         return pos_cache[i]
                     if not space.fits(K.shape):
-                        sp = FreeSpace(occ, self.in_lo, self.in_hi, K.shape, space.raw, r_t, n_above=2,
-                                       timing=self.timing, zcut=space.zcut, kspec=self.kspec, gspec=gsp, gver=len(placed))
+                        sp = FreeSpace(occ, self.in_lo, self.in_hi, K.shape, space.raw, r_t, n_above=n_up,
+                                       timing=self.timing, zcut=space.zcut, kspec=self.kspec, gspec=gsp, gver=len(placed),
+                                       top_max=top_max)
                     pos_cache[i] = sp.free(K, self.dilated(t, i, r_t) if sp.Fraw is not None else None)
                 return pos_cache[i]
 
@@ -2869,6 +3347,11 @@ class Packer:
                     sc = sc + 2.0 * swing * self.pitch / TH_GROW_MM * over
                     if z_low is not None:
                         sc = sc + 2.0 * swing * np.clip((feas[:, 2] - z_low) / k_on, 0.0, 1.0)
+                if cav_w:                                    # CAVITY_PREFER: in a large cavity of a placed host
+                    if cav_info(i) is not None:
+                        sc = sc - cav_bonus(i, feas)
+                if ct_w:                                     # DEC_CONTACT: touching the placed parts / walls
+                    sc = sc - ct_w * contact(i, feas)
                 if fam is not None:                          # grouped family: neighbourhood, one level, no array
                     sc = sc + self._group_score(t, i, fam, feas, cx, cy)
                 if ahead and room_w and pc_["grouped"] and t.qty > copies[ti]:  # leave the level room for the next
@@ -2878,10 +3361,22 @@ class Packer:
             # score() is monotone in c without the thermal, group and room terms (and with non-negative weights): only
             # the lowest free anchors of each (a, b) column can rank best (Packer._lowest_top, exact). mono_c: without
             # the room look-ahead (score(..., ahead=False): the coarse ranking)
+            # (a cavity bonus or the contact term: neither - CAVITY_PREFER, DEC_CONTACT; the coarse orientation ranking
+            # keeps the lowest anchors with a cavity bonus: a column through a host's open cavity has its lowest free
+            # anchor in the cavity)
             mono_c = (MONO_ANCHORS and fam is None and gw > 0 and W_RAISE >= 0
                       and not th_w
-                      and not (q_t > 0 and pc_["low"] and q_t * prio["low"] < 0))
-            mono = mono_c and not (room_w and pc_["grouped"] and t.qty > copies[ti])
+                      and not (q_t > 0 and pc_["low"] and q_t * prio["low"] < 0)
+                      and not ct_w)
+            cav_on = bool(cav_w) and mono_c and any(cav_maybe(i) for _, i in todo)
+            mono = mono_c and not cav_on and not (room_w and pc_["grouped"] and t.qty > copies[ti])
+            # DEC_ABOVE_TOP (research 6.4 item 3): the score is not monotone in z with the thermal, group or room term -
+            # the free anchors up to TH_GROW_MM + one full-resolution layer above the dilated top (the same height in mm
+            # on the coarse grid), their tops never above H_cap + TH_GROW_MM (the growth guard's reach); 2 layers else
+            n_up, top_max = 2, None
+            if DEC_ABOVE_TOP and (th_w or fam is not None or (room_w and pc_["grouped"] and t.qty > copies[ti])):
+                n_up = max(2, int(math.ceil((TH_GROW_MM + float(self.approx or self.pitch)) / self.pitch - 1e-9)))
+                top_max = H_cap + TH_GROW_MM / self.pitch if math.isfinite(H_cap) else None
             # an earlier copy of this part found no place with the same orientations, and the box only fills up
             # during one run: no search again (keeps the run time bounded when copies do not fit). With a family /
             # gene orientation (primary) one key covers all of the copy's orientations, its relaxed fallback ids
@@ -2905,9 +3400,9 @@ class Packer:
             def free_space(ent):
                 big_gap = g_t > base_gap + 1e-9 and placed          # this part needs a larger gap than its neighbours
                 return FreeSpace(occ, self.in_lo, self.in_hi, np.max([self.kernel(t, i)[0].shape for _, i in ent], axis=0),
-                                 raw if big_gap else None, r_t, n_above=2, timing=self.timing,
+                                 raw if big_gap else None, r_t, n_above=n_up, timing=self.timing,
                                  zcut=min(int(N[2]), max(top_occ, top_cur + r_t if big_gap else 0)), kspec=self.kspec,
-                                 gspec=gsp, gver=len(placed))
+                                 gspec=gsp, gver=len(placed), top_max=top_max)
             space = free_space(todo) if todo else None
             heap, verified, oi = [], 0, -1
             pages = {}                                        # orientation -> its scored positions beyond the top k
@@ -2930,7 +3425,7 @@ class Packer:
                 rs = packer_spacing(g_t, self.pitch, "safe")
                 K = self.kernel(t, i)[0]
                 sp = FreeSpace(safe["occ"], self.in_lo, self.in_hi, K.shape, raw if g_t > base_gap + 1e-9 else None, rs,
-                               n_above=2, timing=self.timing, kspec=self.kspec)
+                               n_above=n_up, timing=self.timing, kspec=self.kspec, top_max=top_max)
                 return sp.free(K, self.dilated(t, i, rs) if sp.Fraw is not None else None).all()
 
             def banned(i, abc):
@@ -2962,7 +3457,7 @@ class Packer:
                     if i in bans and banned(i, pos):
                         continue
                     pg["used"].add(b); pg["left"] -= 1
-                    heapq.heappush(heap, (float(pg["sc"][b]), i, pos))
+                    push(i, pg["feas"][b:b + 1], pg["sc"][b:b + 1])
                     return
             while True:                                      # over todo, which the relaxed fallback may extend
                 oi += 1
@@ -2978,6 +3473,14 @@ class Packer:
                     verified += 1
                     tv = time.time()
                     res = self._try(t, i, abc, placed, lim_lo, lim_hi, g_t, exact)
+                    if res is not None and not exact and cav_w and CAVITY_COARSE_WAYOUT and \
+                            in_cavity(i, np.asarray([abc], int))[0]:
+                        # the coarse decoder tests no way out (NEST_COARSE): a nest in a large cavity is tested
+                        # against its hosts on this grid, so it proposes none the exact decode must refuse
+                        hs = self._neighbours(t, i, abc, cav_info(i)["hosts"])
+                        by = self._extraction(t, i, abc, hs, g_t, exact=False)[1] if hs else None
+                        if by is not None:
+                            self.fail, self.fail_by, res = "trap", by, None
                     self.timing["verify"] = self.timing.get("verify", 0.0) + time.time() - tv
                     if res is None:
                         if self.fail == "trap":
@@ -2999,8 +3502,8 @@ class Packer:
                                 if len(f):
                                     sc = score(f, i, self.kernel(t, i)[2])
                                     k = min(topk, len(sc))
-                                    for b in np.argpartition(sc, k - 1)[:k]:
-                                        heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in f[b])))
+                                    b = np.argpartition(sc, k - 1)[:k]
+                                    push(i, f[b], sc[b])
                                 self.timing["safe"] = self.timing.get("safe", 0.0) + time.time() - tt
                                 self.timing["safe_n"] = self.timing.get("safe_n", 0) + 1
                         continue
@@ -3024,8 +3527,13 @@ class Packer:
                     if exact and not in_lock(t, i):
                         pl.turn = self._turn(t, searched, placed, "decode", vlo)
                     placed.append(pl); ok = True
+                    if A1[0] is not None:                    # DEC_EXACT_RERANK: the build's 1 mm profile
+                        A1[0] += profile_at(orient_profile(t, i), float(vlo[2]), ctx.nz)
+                        A1[1] = None
                     if i in tight["feas"] and bool((tight["feas"][i] == np.asarray(abc)).all(axis=1).any()):
                         self.timing["nest_tight_placed_n"] = self.timing.get("nest_tight_placed_n", 0) + 1
+                    if cav_w and in_cavity(i, np.asarray([abc], int))[0]:
+                        self.timing["cavity_placed_n"] = self.timing.get("cavity_placed_n", 0) + 1
                     top_cur = max(top_cur, int(abc[2]) + K.shape[2])
                     top_occ = max(top_occ, int(abc[2]) + K.shape[2] + r_t)
                     self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {pl.name:28s} gap {min(d, 9999):6.1f} mm"
@@ -3090,8 +3598,7 @@ class Packer:
                     sc = score(feas, i, cen)
                     k = min(topk, len(sc))
                     top = np.argpartition(sc, k - 1)[:k]
-                    for b in top:
-                        heapq.heappush(heap, (float(sc[b]), i, tuple(int(x) for x in feas[b])))
+                    push(i, feas[top], sc[top])
                     if len(sc) > k:
                         pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used={int(b) for b in top}, left=NEST_EXTRA)
                 if (fam is not None and exact and not self.approx and NEST_TIGHT and getattr(s, "nest_cavities", True)
@@ -3107,10 +3614,31 @@ class Packer:
                         tight["feas"][i] = tf
                         sct = score(tf, i, cen)
                         kt = min(NEST_TIGHT_VERIFY, len(sct))
-                        for b in np.argpartition(sct, kt - 1)[:kt]:
-                            heapq.heappush(heap, (float(sct[b]), i, tuple(int(x) for x in tf[b])))
+                        b = np.argpartition(sct, kt - 1)[:kt]
+                        push(i, tf[b], sct[b])
                     self.timing["nest_tight"] = self.timing.get("nest_tight", 0.0) + time.time() - tt
                     self.timing["nest_tight_n"] = self.timing.get("nest_tight_n", 0) + 1
+                if (cav_w and exact and not self.approx and fam is None and NEST_TIGHT and i not in tight["done"]
+                        and i not in cav_done):
+                    # CAVITY_PREFER: the copy's positions in the large cavities of the placed hosts at the tight
+                    # spacing (tight_r: the packer's own spacing closes many of them) compete with the others by the
+                    # same score, the CAVITY_VERIFY best besides the usual ones - not only after every orientation
+                    # failed; exact gap and way out confirmed by _try. The coarse decoder keeps its own grid's
+                    # cavities (its spacing, the bonus and its way-out test of the hosts): a tight position there
+                    # has no exact check to confirm it
+                    cav_done.add(i)
+                    c_ = cav_info(i)
+                    if c_ is not None:
+                        tt = time.time()
+                        tf = cav_tight(i, c_)
+                        if len(tf):
+                            tight["feas"][i] = tf
+                            sct = score(tf, i, cen)
+                            kt = min(CAVITY_VERIFY, len(sct))
+                            b = np.argpartition(sct, kt - 1)[:kt]
+                            push(i, tf[b], sct[b])
+                        self.timing["cavity_tight"] = self.timing.get("cavity_tight", 0.0) + time.time() - tt
+                        self.timing["cavity_tight_n"] = self.timing.get("cavity_tight_n", 0) + 1
             if not ok:
                 unplaced.append((t, copies[ti]))
                 failed.add(fkey)
