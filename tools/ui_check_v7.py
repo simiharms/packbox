@@ -21,11 +21,14 @@ Checks (each prints PASS / FAIL; the exit code is 1 when one fails or the page l
   3 panel     rows red -> yellow -> green after the release; a rule with no faces at this tilt says so and takes no
               highlight; O-STAIR isolates its mask (one snap step back: 15°); a second click or Esc clears it; O-XSEC
               paints its faces and outlines them; an axis rule (O-LONG on a bar) draws its arrow and paints its faces;
-              the keys work after a click on a Copies radio; at 1000 px the panel stacks below the view
+              the keys work after a click on a Copies radio; at 1000 px the panel stacks below the view; O-HOLLOW
+              shows the inner faces of a hollow part through the X-ray mode, which goes back off with the highlight;
+              the banner of a part that fits the box only just
   4 parts     cards grouped by consumer, chips with the code, the card dots in the consumer colours, the material chip
               of a TPU file on a PA12 build, the near-miss chip of a name that cannot be read
-  4b run      the pre-check rows, the text on the fixed settings names the chosen turn step, Execute asks before it
-              packs a part that fits in no turn, the Build ID default build_YYYYMMDD_HHMM in local time
+  4b run      the pre-check rows (also the one of a part that fits only just), the text on the fixed settings names
+              the chosen turn step, Execute asks before it packs a part that fits in no turn, the Build ID default
+              build_YYYYMMDD_HHMM in local time
   5 result    colour mode Consumers; every copy in its own consumer's colour (through summary.parts, also for an
               unassigned pa12.stl next to pa12_hp-... files and a duplicate upload); the hover tip "B · Ben Beispiel ·
               pin_1"; the legend hover dims the others; the consumer zip downloads; stripes for consumer 9 (a
@@ -52,6 +55,8 @@ DUPLICATE = "pa12_hp-Anna_Muster-100001_O1-bracket.stl"      # uploaded twice: p
 NINE = ([f"pa12_hp-Anna_Muster-{100010 + k}_O1-tab.stl" for k in range(6)]
         + ["pa12_hp-Ben_Beispiel-100002_O2-tab.stl", "pa12_hp-Chloé_Exemple-100003_O3-tab.stl",
            "pa12_hp-Jürgen_Größe-100004_O2-tab.stl"])
+# a box with an enclosed cavity (O-HOLLOW) and a post 0.2 mm lower than the room of the default box (a tight fit)
+EXTRAS = ["pa12_hp-Ben_Beispiel-100002_O3-housing.stl", "pa12_hp-Chloé_Exemple-100003_O4-post.stl"]
 
 
 def make_fixtures(folder: Path):
@@ -64,6 +69,12 @@ def make_fixtures(folder: Path):
     nine.mkdir(exist_ok=True)
     for k, name in enumerate(NINE):
         trimesh.creation.box((10 + k, 10, 6)).export(nine / name)
+    extras = folder / "extras"
+    extras.mkdir(exist_ok=True)
+    cavity = trimesh.creation.box((28, 28, 18))
+    cavity.invert()
+    trimesh.util.concatenate([trimesh.creation.box((40, 40, 30)), cavity]).export(extras / EXTRAS[0])
+    trimesh.creation.box((20, 20, 359.8)).export(extras / EXTRAS[1])
     return folder
 
 
@@ -289,6 +300,7 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
   await shot(page, 'ui_v7_4_run.png');
   if (C.pack) await result(page);
   await stripes(page);
+  await extras(page);
   await finish(browser);
 
   async function result(page) {
@@ -374,6 +386,45 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
     await shot(page, 'ui_v7_7_stripes.png');
   }
 
+  // ---- a hollow part and a part that fits the box only just (their dialogs, then the Run step; no packing)
+  async function extras(page) {
+    await page.click('#clear-parts'); await page.waitForTimeout(1500);
+    await page.setInputFiles('#file', C.extras.map((f) => file(path.join(C.fx, 'extras', f))));
+    for (let k = 0; k < C.extras.length; k++) {
+      await waitDialogReady(page);
+      await page.waitForSelector('#pd-rb .rb-row', { timeout: 60000 });
+      await page.waitForTimeout(1500);
+      const name = await page.textContent('#pd-name');
+      if (/housing/.test(name)) {
+        const row = await page.$('#pd-rb .rb-row[data-id="O-HOLLOW"] .rb-main');
+        if (row) {
+          const before = (await dbg(page)).xray;
+          await row.click(); await page.waitForTimeout(900);
+          const s = await dbg(page);
+          check('3 panel: O-HOLLOW shows the inner faces through the X-ray mode', before === false && s.highlight === 'O-HOLLOW' && s.xray === true && s.accentFaces > 0,
+            JSON.stringify({ before, hl: s.highlight, xray: s.xray, faces: s.accentFaces }));
+          await shot(page, 'ui_v7_2f_hollow_xray.png');
+          await page.keyboard.press('Escape'); await page.waitForTimeout(500);
+          check('3 panel: the X-ray mode goes back off with the highlight', (await dbg(page)).xray === false);
+        } else check('3 panel: O-HOLLOW row on the hollow part', false, (await rowsStatus(page)).map((r) => r[0]).join(' '));
+      } else {
+        const w = await page.$eval('#pd-fitwarn', (e) => [e.classList.contains('hidden'), e.classList.contains('tight'), e.textContent]);
+        check('3 panel: the banner of a part that fits the box only just', !w[0] && w[1] && /only just/.test(w[2]), `${name}: ${w[2]}`);
+        await shot(page, 'ui_v7_2g_tight_fit.png');
+      }
+      await page.click(k + 1 < C.extras.length ? '#pd-next' : '#pd-apply');
+      await page.waitForTimeout(700);
+    }
+    await page.waitForFunction(() => !document.querySelector('#part-dlg[open]'));
+    await page.click('#steps [data-step="run"]');
+    await page.waitForSelector('#precheck .pre-rows', { timeout: 60000 });
+    await page.waitForTimeout(800);
+    const pre = (await page.textContent('#precheck')).replace(/\s+/g, ' ');
+    check('4b run: the pre-check names the part that fits only just', /1 part type fits the box only just and may stay unplaced: [A-Z] post/.test(pre), pre.slice(0, 200));
+    await page.$eval('#precheck', (e) => e.scrollIntoView({ block: 'center' }));
+    await shot(page, 'ui_v7_4b_precheck_tight.png');
+  }
+
   async function finish(b) {
     const noise = errors.filter((e) => !/GL Driver Message|GPU stall/.test(e));
     check('no console errors', noise.length === 0, noise.slice(0, 5).join(' | '));
@@ -402,7 +453,7 @@ def main(argv=None):
     proc = start_server(tmp, port, a.extra_path)
     try:
         cfg = dict(base=f"http://127.0.0.1:{port}/", fx=str(fx), shots=str(shots), tmp=str(tmp), dpr=a.dpr, pack=a.pack,
-                   main=[n for n, _, _ in MAIN], duplicate=DUPLICATE, nine=NINE,
+                   main=[n for n, _, _ in MAIN], duplicate=DUPLICATE, nine=NINE, extras=EXTRAS,
                    tilt_cases=str(ROOT / "test" / "data" / "tilt_cases.json"))
         js = tmp / "ui_check_v7.js"
         js.write_text(JS)

@@ -643,14 +643,15 @@ def consumers_json(material=None, mode="warn"):
 
 def precheck_json(settings, mode="warn"):
     """the Run step's pre-check of the uploaded parts with a quantity > 0 (spec 3.7): the part types that fit the box
-    in no turn about Z (knapsack_rulepanel.fits_any over the v7 turns of the operator's tilt), the files whose name
-    says another material than the build's and the files that look like consumer names but could not be read. A
+    in no turn about Z (knapsack_rulepanel.fits_any over the v7 turns of the operator's tilt), the part types that fit
+    it only just ('tight': the packer's grid needs a few millimetres more and may leave them unplaced), the files whose
+    name says another material than the build's and the files that look like consumer names but could not be read. A
     warning, never a block: Execute asks before it packs a build with unfit parts."""
     used = STATE.used_parts()
     rows = kc.consumer_table([(t.uid, Path(str(t.source)).name) for t in used])
     code = {k: r["code"] for r in rows for k in r["templates"]}
     fits_any = _capable("knapsack_rulepanel", "fits_any")
-    out = dict(unfit=[] if fits_any else None, material=[], near_miss=[])
+    out = dict(unfit=[] if fits_any else None, tight=[], material=[], near_miss=[])
     if fits_any is None:
         out["unfit_note"] = "the fit check is not available (knapsack_rulepanel.fits_any is missing)"
     for t in used:
@@ -662,6 +663,8 @@ def precheck_json(settings, mode="warn"):
             if not fit.get("any_turn", True):
                 out["unfit"].append(dict(uid=t.uid, label=label, copies=int(t.qty), need_mm=fit.get("need_mm"),
                                          room_mm=fit.get("room_mm"), text=fit.get("text") or ""))
+            elif fit.get("tight"):
+                out["tight"].append(dict(uid=t.uid, label=label, copies=int(t.qty), text=fit.get("text") or ""))
         mc = kn.material_check(f.material_token, settings.material, mode)
         if mc["status"] == "mismatch":
             out["material"].append(dict(uid=t.uid, label=label, text=mc["text"], family=mc["family"]))
@@ -1192,7 +1195,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _export(self, job_id, kind):
         """POST /api/job/<id>/export/<kind>: write a file of the job (STEP, 3MF, PNG, the operator report, the part
-        reports, the consumer reports) once; later calls answer with the written file"""
+        reports, the consumer reports) once; later calls answer with the written file. 'incomplete' names the steps
+        and sections the operator report was written without (they failed: knapsack_report's last_info)"""
         job = STATE.jobs.get(job_id)
         if job is None or not job.get("summary"):
             return self._json({"error": "no result"}, 404)
@@ -1218,6 +1222,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as ex:
                 return self._json({"error": f"{'PDF report' if kind == 'pdf' else 'part reports'} not available: "
                                             f"knapsack_report could not be loaded ({type(ex).__name__}: {ex})"}, 501)
+        incomplete = []
         with job["export_lock"]:
             t0 = time.time()
             if kind in REPORT_KINDS:
@@ -1229,6 +1234,12 @@ class Handler(BaseHTTPRequestHandler):
                         path = out.parent / (out.stem + "_report.pdf")
                         kw = dict(meta=report_meta(job)) if _takes(kr.write_report_pdf, "meta") else {}
                         f = {"pdf": kr.write_report_pdf(*args, str(path), audit=rows, title=job["name"], **kw) or str(path)}
+                        # the report is written without the steps and sections that raised: say which
+                        info = getattr(kr.write_report_pdf, "last_info", None) or {}
+                        incomplete = [str(x) for x in info.get("failed") or []]
+                        if incomplete:
+                            job["log"].append("PDF report: written without " + ", ".join(incomplete)
+                                              + " (they failed, see the server log)")
                     else:                                 # the part reports and their measurement sheet together
                         path = out.parent / (out.stem + "_parts.pdf")
                         f = {"parts": kr.write_part_report_pdf(*args, str(path), audit=rows, title=job["name"]) or str(path)}
@@ -1244,7 +1255,8 @@ class Handler(BaseHTTPRequestHandler):
             if not f.get(kind) or not Path(f[kind]).exists():
                 return self._json({"error": f"{kind} could not be written (see log)"}, 500)
             files.update(f)
-        return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=round(time.time() - t0, 1)))
+        return self._json(dict(ok=True, url=f"/api/job/{job_id}/file/{kind}", seconds=round(time.time() - t0, 1),
+                               **(dict(incomplete=incomplete) if incomplete else {})))
 
     def _export_consumers(self, job_id, job):
         """the consumer reports (spec 3.9): one PDF per consumer of summary.consumers (and one for the files without a

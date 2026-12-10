@@ -570,6 +570,8 @@ function renderPrecheck() {
       return `${esc(u.label)}${m ? ` (${esc(m[1])})` : k >= 0 ? ` (${fmt(u.need_mm[k], 0)} > ${fmt(u.room_mm[k], 0)} mm)` : ''}`;
     }).join(', ')}</li>`);
   }
+  // parts the packer's own millimetre test lets through, but its grid may not: they can stay unplaced
+  if ((d.tight || []).length) rows.push(`<li class="warn-t" title="${esc(d.tight.map((u) => `${u.label}: ${u.text}`).join('\n'))}">⚠ ${plural(d.tight.length, 'part type fits', 'part types fit')} the box only just and may stay unplaced: ${d.tight.map((u) => esc(u.label)).join(', ')}</li>`);
   if (d.material.length) rows.push(`<li class="warn-t" title="${esc(d.material.map((m) => `${m.label}: ${m.text}`).join('\n'))}">⚠ ${plural(d.material.length, 'file says', 'files say')} another material: ${d.material.map((m) => esc(m.label)).join(', ')}</li>`);
   if (d.near_miss.length) rows.push(`<li class="warn-t" title="${esc(d.near_miss.map((m) => `${m.label}: ${m.reason}`).join('\n'))}">⚠ ${plural(d.near_miss.length, 'file looks', 'files look')} like a consumer name but could not be read: ${d.near_miss.map((m) => esc(m.label)).join(', ')}</li>`);
   if (!rows.length) rows.push('<li class="ok-t">✓ every part type fits the box in some turn about Z; no material or file-name warning</li>');
@@ -1072,6 +1074,8 @@ async function exportFile(id, kind, btn) {
     if (kind === 'consumers' && lastResult?.id === id) { lastResult.s.consumer_reports = { n: d.n, files: d.files || [], skipped: d.skipped || [] }; renderConsumers(id, lastResult.s); }
     const a = document.createElement('a'); a.href = d.url; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
     btn.textContent = label.replace(' ⇣', '') + (d.seconds ? ` ✓ ${d.seconds}s` : ' ✓');
+    // the report was written, but a step or section of it failed and is missing
+    if ((d.incomplete || []).length) $('dl-err').textContent = `⚠ ${REPORTS[kind] || kind} written without: ${d.incomplete.join(', ')} (they failed, see the log).`;
   } catch (e) { btn.textContent = label; $('dl-err').textContent = `⚠ ${e.message}`; }
   btn.disabled = false;
 }
@@ -1165,7 +1169,10 @@ function renderDownloads(id, s) {
     + '<div id="dl-err" class="bad small" role="status"></div>';
   $('downloads').querySelectorAll('button.dl').forEach((b) => (b.onclick = () => exportFile(id, b.dataset.k, b)));
 }
-/* the Consumers card: code, name, copies placed / requested, issues, and the PDF of each once the zip is written */
+/* the Consumers card: code, name, copies placed / requested, issues, and the PDF of each once the zip is written. A
+   consumer whose report was not written shows the writer's reason: a short one in its row, a long one (the privacy
+   check's) in a line under the table */
+const longReason = (r) => String(r?.reason || '').length > 30;
 function renderConsumers(id, s) {
   const rows = s.consumers || [], rep = s.consumer_reports || null;
   $('cons-card').classList.toggle('hidden', !rows.length);
@@ -1181,10 +1188,11 @@ function renderConsumers(id, s) {
   $('cons-list').innerHTML = `<table class="tbl ctab"><tr><th>consumer</th><th>copies</th><th>issues</th><th>report</th></tr>${rows.map((r, i) => {
     const key = isUnassigned(r) ? 'u' : String(i), file = pdf.get(key), sk = skipped.get(r.code), is = issues(r);
     const link = file ? `<a href="/api/job/${id}/consumer/${key}.pdf" target="_blank" rel="noopener">PDF</a>`
-      : sk ? `<span class="bad" title="${esc(sk.reason || '')}">✕ ${esc(sk.reason || 'not written')}</span>` : '<span class="muted">after the zip</span>';
+      : sk ? `<span class="bad" title="${esc(sk.reason || '')}">✕ ${esc(longReason(sk) ? 'not written' : sk.reason || 'not written')}</span>` : '<span class="muted">after the zip</span>';
     return `<tr><td>${chipHtml(r)}</td><td class="num">${r.copies_placed ?? '–'} / ${r.copies_requested ?? '–'}</td>`
       + `<td class="num" title="${esc(is.title)}">${is.n ? `<span class="warn-t">${is.n}</span>` : '0'}</td><td>${link}</td></tr>`;
-  }).join('')}</table>${legendNote(rows) ? `<p class="hint small">${esc(legendNote(rows))}</p>` : ''}`;
+  }).join('')}</table>${(rep?.skipped || []).filter(longReason).map((r) => `<p class="bad small cons-skip">✕ <b>${esc(r.code || '')}</b> ${esc(r.display || '')}: ${esc(r.reason)}</p>`).join('')}`
+    + `${legendNote(rows) ? `<p class="hint small">${esc(legendNote(rows))}</p>` : ''}`;
 }
 let loadedResult = null;
 async function loadResultModel() {

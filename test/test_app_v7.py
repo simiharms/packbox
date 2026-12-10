@@ -223,8 +223,20 @@ class AppV7Test(unittest.TestCase):
         else:
             self.assertEqual([u["uid"] for u in d["unfit"]], [bar])
             self.assertGreater(max(d["unfit"][0]["need_mm"]), 360)
+            self.assertEqual(d["tight"], [])
         d, _ = self.call("GET", "/api/precheck?material_check=off&settings=" + urllib.request.quote(json.dumps({"material": "PA12"})))
         self.assertEqual(d["material"], [])
+        # a block 50 mm tall in a box with 0.3 mm of spare height: the packer's millimetre test lets it through, its
+        # grid may not (knapsack_rulepanel.fits_any 'tight'); it is a warning of its own, not an unfit part
+        block = self.upload("pa12_hp-Ben_Beispiel-100002_O2-block.stl", stl((60, 40, 50)))["uid"]
+        low = urllib.request.quote(json.dumps({"material": "PA12", "box": [380, 284, 70.3]}))
+        d, _ = self.call("GET", "/api/precheck?material_check=off&settings=" + low)
+        if d["unfit"] is not None:
+            self.assertEqual([(u["uid"], u["label"], u["copies"]) for u in d["tight"]], [(block, "B block", 1)])
+            self.assertIn("may leave it unplaced", d["tight"][0]["text"])
+            self.assertNotIn(block, [u["uid"] for u in d["unfit"]])
+            fits = self.call("GET", f"/api/part/{block}/rulebook?full=0&settings=" + low)[0]["fits"]
+            self.assertEqual((fits["any_turn"], fits["tight"]), (True, True))
         self.clear_parts()
 
     # ------------------------------------------------------------------ packing: meta, build ID

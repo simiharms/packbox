@@ -17,7 +17,8 @@ import { esc, fmt } from './util.js';
 
 const STATUS = { red: ['✕', 'red', 'st-bad'], yellow: ['▲', 'yellow', 'st-warn'], green: ['✓', 'green', 'st-ok'] };
 const ORDER = { red: 0, yellow: 1, green: 2 };
-const LIMIT_NOTE = 'Green = the audit\'s PASS limit (HP or knapsack default); red limits are knapsack defaults (PB), not HP numbers.';
+const LIMIT_NOTE = 'Green = the audit\'s PASS limit (HP or knapsack default; O-HEIGHT instead: close to the lowest the part can lie); '
+  + 'red limits are knapsack defaults (PB), not HP numbers.';
 
 /* the kind of a source by its prefix: HP documents, HP partners, the owner (USER), knapsack defaults (PB) */
 export function sourceKind(s) {

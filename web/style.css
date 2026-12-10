@@ -674,6 +674,7 @@ a.rchip:hover { background: var(--accent-soft); color: var(--accent-text); }
 #parts-head > .row { gap: 12px; align-items: center; flex-wrap: nowrap; }
 .clnote { margin: 6px 4px 2px; font-size: 11.5px; color: var(--warn); }
 .ctab td { vertical-align: middle; } .ctab .num { text-align: right; }
+.cons-skip { margin: 6px 0 0; }
 
 /* ---- Run step: pre-check, build ID; Build step: logo */
 .precheck h4 { margin: 14px 0 4px; font-size: 14px; }
@@ -701,6 +702,7 @@ a.rchip:hover { background: var(--accent-soft); color: var(--accent-text); }
 .ring-label.fade { opacity: 0; }
 .fit-warn { position: absolute; z-index: 3; left: 64px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
   background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad); }
+.fit-warn.tight { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
 .pd-hl { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; padding: 8px 16px; font-size: 12.5px; border-top: 1px solid var(--line); }
 .pd-side { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .pd-part { flex: none; padding: 14px 20px 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }

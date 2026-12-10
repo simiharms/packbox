@@ -7,7 +7,8 @@
      axis, live with every ring move; turns about Z never change it.
    - The rule-book panel (right, web/rulepanel.js): every rule for this part judged in this orientation, live while
      a ring is dragged (GET /api/part/<uid>/rulebook?full=0) and in full on release (full=1); click a rule to see its
-     faces (and its axis) in the view. A banner says when the part fits the box in no turn about Z.
+     faces (and its axis) in the view; faces inside the part (O-HOLLOW) are shown through the X-ray mode. A banner
+     says when the part fits the box in no turn about Z, or only just (the packer's grid may leave it unplaced).
    - Per part only the quantity and the copies (scattered / grouped). Apply stores {orientation: 'upright', R,
      grouping} and the quantity; "Apply & next part" goes on with the next part. */
 import { Viewer, THREE, VIEWS, prepGeometry, fetchGLB, firstGeometry, viewerColor, partColor } from './viewer.js';
@@ -20,6 +21,7 @@ import { RulePanel } from './rulepanel.js';
 
 let CFG = null, ctx = null, view = null, cur = null, legend = null, turner = null, rater = null, panel = null;
 let issuesOn = store.get('pdIssues', false), pRing = true, pSnap = store.get('pdSnap', true);
+let xrayAuto = null;                 // {id, before}: the highlight shown through the X-ray mode, and the mode before it
 const geoCache = new Map();          // uid -> promise of the prepared geometry of mesh.glb (part coordinates)
 const MINUS = '−';
 const LABEL_MS = 1200, FADE_MS = 200;
@@ -57,7 +59,7 @@ export function initPopup(cfg, context) {
   document.querySelectorAll('#pd-tools [data-view]').forEach((b) => (b.onclick = () => view.setView(b.dataset.view)));
   $('pd-fit').onclick = () => view.fit();
   $('pd-edges').onclick = () => { view.setEdges(!view.showEdges); syncTools(); };
-  $('pd-xray').onclick = () => { view.setXray(!view.xray); syncTools(); };
+  $('pd-xray').onclick = () => toggleXray();
   $('pd-ao').onclick = () => { view.setAO(!view.ao); syncTools(); };
   $('pd-issues').onclick = () => setIssues(!issuesOn);
   $('pd-facedown').onclick = () => setFaceDown(!turner?.armed);
@@ -110,6 +112,20 @@ function ensureViewer() {
     const r = $('pd-view').getBoundingClientRect();
     if (cur) cur.ptr = [e.clientX - r.left, e.clientY - r.top];
   });
+}
+
+/* the operator's own X-ray switch: it stands, also after a highlight that had switched the mode on */
+function toggleXray() { if (xrayAuto) xrayAuto.before = null; view.setXray(!view.xray); syncTools(); }
+/* a highlight of faces inside the part (highlight.xray: O-HOLLOW's inner shells) cannot be seen from outside: the
+   X-ray mode goes on when it is shown, and back to what it was when the highlight ends */
+function syncHighlightXray(c) {
+  if (!view) return;
+  const id = c?.hl?.highlight?.xray ? c.hl.id : null;
+  if ((xrayAuto?.id || null) === id) return;
+  if (xrayAuto && xrayAuto.before !== null && view.xray !== xrayAuto.before) view.setXray(xrayAuto.before);
+  xrayAuto = id ? { id, before: view.xray } : null;
+  if (id && !view.xray) view.setXray(true);
+  syncTools();
 }
 
 function syncTools() {
@@ -212,6 +228,7 @@ function close(how) {
   }
   cur = null;
   rater.reset(); turner.attach([]); turner.clearGhost();
+  syncHighlightXray(null);
   view.setContent(null);
   legend.hide(); $('pd-tip').classList.add('hidden'); panel.clear(); hideRingLabel(true);
   c.cg?.g.dispose();
@@ -337,10 +354,13 @@ function rated(d, q) {
   panel.update(d, { sort: q.full });
   // a full rating brings the face bits of the highlighted rule in this pose (O-XSEC and O-HEIGHT change with R)
   if (q.full && c.hl) c.hl = (d.rules || []).find((r) => r.id === c.hl.id) || null;
-  const f = d.fits;
-  const warn = f && f.any_turn === false;
-  $('pd-fitwarn').classList.toggle('hidden', !warn);
-  if (warn) $('pd-fitwarn').textContent = `⚠ ${f.text && /^does not fit/.test(f.text) ? f.text : `does not fit the box in any turn about Z${fitText(f)}`}`;
+  // the banner: the part fits the box in no turn about Z, or only just (fits.tight: the packer may leave it unplaced)
+  const f = d.fits, el = $('pd-fitwarn');
+  const warn = !!f && f.any_turn === false, tight = !!f && !warn && f.tight === true;
+  el.classList.toggle('hidden', !warn && !tight);
+  el.classList.toggle('tight', tight);
+  if (warn) el.textContent = `⚠ ${f.text && /^does not fit/.test(f.text) ? f.text : `does not fit the box in any turn about Z${fitText(f)}`}`;
+  else if (tight) el.textContent = `⚠ ${f.text || 'fits the box only just in every turn about Z: the packer may leave it unplaced'}`;
   if (q.full && q.latest) repaint(c);
 }
 function fitText(f) {
@@ -373,6 +393,7 @@ function setLook(c, prep, vertexColors) {
 }
 function repaint(c) {
   if (!c?.obj || !c.prep) return;
+  syncHighlightXray(c);
   const h = c.hl?.highlight;
   $('pd-tip').classList.add('hidden');
   c.cg ||= colorGeometry(c.prep);
@@ -488,7 +509,7 @@ export function popupKey(k, shift = false, ctrl = false) {
   if (k === '0') { resetTurn(); return true; }
   if (['1', '2', '3', '4'].includes(k)) view.setView(VIEWS[+k - 1]);
   else if (k === 'e') view.setEdges(!view.showEdges);
-  else if (k === 'x') view.setXray(!view.xray);
+  else if (k === 'x') toggleXray();
   else if (k === 'a') view.setAO(!view.ao);
   else if (k === 'o') view.setOrtho(!view.isOrtho);
   else if (k === 'i') setIssues(!issuesOn);
@@ -511,7 +532,7 @@ export function debugState() {
     const acc = new THREE.Color(accent());
     for (let f = 0; f < attr.count / 3; f++) if (Math.abs(attr.getX(3 * f) - acc.r) + Math.abs(attr.getY(3 * f) - acc.g) + Math.abs(attr.getZ(3 * f) - acc.b) < 1e-3) painted++;
   }
-  return { open: true, R: c.R, rings: pRing, snap: pSnap, handles, highlight: c.hl ? c.hl.id : null, overlay: view.overlay.children.length,
+  return { open: true, R: c.R, rings: pRing, snap: pSnap, handles, highlight: c.hl ? c.hl.id : null, overlay: view.overlay.children.length, xray: view.xray,
     vertexColors: !!c.obj?.material.vertexColors, accentFaces: painted, gizmo: view.host.dataset.gizmo || '' };
 }
 /* the client point (page coordinates) of the X or Y ring at angle t (radians) */
