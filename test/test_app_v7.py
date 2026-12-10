@@ -31,8 +31,11 @@ PACK = [("pa12_hp-Anna_Muster-100001_O1-bracket.stl", (30, 20, 10)), ("pa12_hp-B
 SETTINGS = dict(box=[150, 120, 100], run_time="quick", optimizer_time=2, compact=False, cross_section=False, attempts=1,
                 workers=1, orient_level="fast", seed=0)
 BUILD = "test_build_1"
-REMOVED_GET = ["/api/learn/status", "/api/share/status", "/api/job/x/flag", "/api/job/x/rate"]
-REMOVED_POST = ["/api/job/x/edit/save", "/api/part/x/region", "/api/learn/label", "/api/share/send", "/api/job/x/flag"]
+# routes knapsack 7 dropped; {job} and {uid} are filled with a real job and a real part: with made-up ids a route that
+# still existed would answer 404 as well (unknown job / part), and the test could not fail
+REMOVED_GET = ["/api/learn/status", "/api/share/status", "/api/job/{job}/flag", "/api/job/{job}/rate"]
+REMOVED_POST = ["/api/job/{job}/edit/save", "/api/part/{uid}/region", "/api/learn/label", "/api/share/send",
+                "/api/job/{job}/flag"]
 
 
 def stl(size):
@@ -334,10 +337,16 @@ class AppV7Test(unittest.TestCase):
 
     # ------------------------------------------------------------------ what knapsack 7 removed
     def test_removed_routes(self):
+        uid = self.upload("pa12_hp-Anna_Muster-100001_O2-tab.stl", stl((12, 10, 4)))["uid"]
+        ids = dict(job=self.job, uid=uid)
+        # the ids are real: the routes that stay answer for them
+        self.call("GET", "/api/job/{job}".format(**ids), expect=200)
+        self.call("GET", "/api/part/{uid}/mesh.glb".format(**ids), raw=True, expect=200)
         for p in REMOVED_GET:
-            self.call("GET", p, expect=404)
+            self.call("GET", p.format(**ids), expect=404)
         for p in REMOVED_POST:
-            self.call("POST", p, {}, expect=404)
+            self.call("POST", p.format(**ids), {}, expect=404)
+        self.call("DELETE", f"/api/part/{uid}")
 
     def test_config(self):
         c, _ = self.call("GET", "/api/config")

@@ -1088,12 +1088,20 @@ async function showResult(id, s, go) {
   else if (step === 'result') await loadResultModel();
 }
 let replayFrames = 0;
+/* the HP penalty of the placed copies (the cage aside): mean and highest, from the rows of the summary, which hold the
+   penalty of each copy's final pose. The engine's own s.mean_hp_penalty is 0 for parts the operator oriented. */
+function hpPenaltyOf(s) {
+  const v = (s.parts || []).filter((r) => r.placed !== false && r.source !== CFG.cage_source && r.hp_penalty !== null && r.hp_penalty !== ''
+    && Number.isFinite(+r.hp_penalty)).map((r) => +r.hp_penalty);
+  return v.length ? { mean: v.reduce((x, y) => x + y, 0) / v.length, max: Math.max(...v) } : null;
+}
 /* the figures of the result panel */
 function renderPanels(s) {
-  const J = s.objective?.J;
+  const J = s.objective?.J, hp = hpPenaltyOf(s);
   const st = [[`${s.placed}/${s.requested}`, 'parts placed'], [`${fmt(s.used_height_mm, 0)} mm`, 'used height'],
     [`${((s.density?.used ?? s.fill_ratio) * 100).toFixed(1)} %`, 'packing density', DENSITY_HELP],
-    [`${fmt(s.min_gap_mm, 1)} mm`, 'smallest gap'], [fmt(s.mean_hp_penalty, 2), 'mean HP penalty', HP_PENALTY_HELP],
+    [`${fmt(s.min_gap_mm, 1)} mm`, 'smallest gap'], [fmt(hp ? hp.mean : s.mean_hp_penalty, 2), `mean HP penalty${hp ? ` (max ${fmt(hp.max, 2)})` : ''}`,
+      `${HP_PENALTY_HELP}${hp ? ' Mean and highest value over the placed copies, each in its final pose.' : ''}`],
     J != null ? [fmt(J, 1), 'objective J', 'holistic objective of the layout (DESIGN 3.4), lower is better: J = J0 (1000 per part that did not fit) '
       + '+ J1 (your part requirements in units of 200 / 500) + Js (every soft term, compressed below 150)'] : [`${s.runtime_s}s`, 'run time']];
   if (J != null) st.push([`${s.runtime_s}s`, 'run time']);
@@ -1352,7 +1360,9 @@ async function init() {
   pre.onchange = () => { const v = CFG.presets[pre.value]; if (v) { [$('bx').value, $('by').value, $('bz').value] = v; changed(); } };
   $('material').innerHTML = Object.entries(rb.materials).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
   $('profile').innerHTML = Object.entries(rb.profiles).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
-  $('runtime').innerHTML = Object.entries(CFG.run_times || { normal: 'Normal', quick: 'Quick' }).map(([k, v]) => `<button data-v="${k}">${esc(v)}</button>`).join('');
+  // short labels (the two buttons must fit the side panel); the description is the tooltip and the hint below
+  $('runtime').innerHTML = Object.entries(CFG.run_times || { normal: 'Normal', quick: 'Quick' }).map(([k, v]) => `<button data-v="${k}" title="${esc(v)}">`
+    + `${esc({ normal: 'Normal', quick: 'Quick' }[k] || k)}</button>`).join('');
   $('floormode').innerHTML = Object.keys(CFG.floor_modes).map((k) => `<button data-v="${k}" title="${esc(CFG.floor_modes[k])}">${{ auto: 'Auto (when scarce)', always: 'Always', off: 'Off' }[k] || k}</button>`).join('');
   const d = CFG.defaults;
   const def = { bx: d.box[0], by: d.box[1], bz: d.box[2], material: d.material, profile: d.print_profile, gap: d.gap, wxy: d.wall_xy, wz: d.wall_z,
