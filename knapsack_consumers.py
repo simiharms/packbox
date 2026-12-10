@@ -7,14 +7,16 @@ the Parts step, summary.consumers in the Result).
     import knapsack_consumers as kc
     rows = kc.consumer_table([(t.name, Path(t.source).name) for t in templates if t.source != CAGE_SRC])
     rows[0]   # {"key": "anna muster|100001", "display": "Anna Muster", "code": "A", "index": 0, "slot": 0,
-              #  "texture": "none", "color": "#2a78d6", "color_dark": "#3987e5", "templates": [...], ...}
+              #  "texture": 0, "color": "#2a78d6", "color_dark": "#3987e5", "templates": [...], ...}
 
-A consumer is one consumer_key = (name, order) of knapsack_names. Consumers are ordered by display name (casefold,
-accents folded), then by order number; Unassigned (files without a readable name) is always the last row. Consumer
-k (0-based) gets
+A consumer is one consumer_key = (name, order) of knapsack_names. Consumers are ordered by name (the name part of
+the key, casefolded, accents folded: the same for every spelling of the name, so another spelling of one consumer
+never moves the others), then by order number; Unassigned (files without a readable name) is always the last row.
+Consumer k (0-based) gets
   - the code A ... Z, then AA, AB, ... (unique at any count);
   - the hue slot k % 8 of the 8-colour part palette (light steps; the navy theme's dark steps of style.css --parts);
-  - the texture tier (k // 8) % 3: "none", "45" (45 degree stripes), "135" (135 degree stripes).
+  - the texture tier (k // 8) % 3: 0 none, 1 45 degree stripes, 2 135 degree stripes (TEXTURE_NAMES), as
+    render_view(item_textures=...) and the browser take it.
 So 24 consumers get a unique hue and texture; above 24 the colours repeat (REPEAT_NOTE). Colour never carries
 identity alone (the palette fails the all-pairs colour-blind check), so the code is shown next to every swatch.
 
@@ -31,9 +33,10 @@ import knapsack_names as kn
 PALETTE = [(0.165, 0.471, 0.839), (0.922, 0.408, 0.204), (0.106, 0.686, 0.478), (0.929, 0.631, 0.000), (0.910, 0.482, 0.643), (0.000, 0.514, 0.000), (0.384, 0.314, 0.839), (0.890, 0.286, 0.282)]
 # the same slots as the navy (dark) theme shows them: style.css --parts of the navy block
 PALETTE_DARK = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9", "#e66767"]
-TEXTURES = ("none", "45", "135")        # texture tier (k // 8) % 3: none, 45 degree stripes, 135 degree stripes
+TEXTURE_NAMES = ("none", "45", "135")   # texture tier (k // 8) % 3: 0 none, 1 45 degree stripes, 2 135 degree stripes
+TIERS = len(TEXTURE_NAMES)
 SLOTS = len(PALETTE)
-UNIQUE = SLOTS * len(TEXTURES)          # 24 consumers get a unique colour and texture
+UNIQUE = SLOTS * TIERS                  # 24 consumers get a unique colour and texture
 
 UNASSIGNED_CODE = "–"
 UNASSIGNED_DISPLAY = "Unassigned"
@@ -73,7 +76,7 @@ def consumer_table(entries) -> list[dict]:
       display        "Anna Muster", or "Anna Muster · 100001" when that name comes with several order numbers
       name, name_key, order  the name without the order, its key part ("anna muster") and the order number
       code           "A" ... (Unassigned "–");  index: k (None for Unassigned)
-      slot           k % 8 (None for Unassigned);  texture: "none" | "45" | "135"
+      slot           k % 8 (None for Unassigned);  texture: the tier 0 | 1 | 2 (0 for Unassigned)
       color          light hex of the slot;  color_dark: the navy theme's step
       templates      the template keys of this consumer, sorted
       also_written_as  other spellings of the name in the file names (the display is taken from the alphabetically
@@ -102,7 +105,10 @@ def consumer_table(entries) -> list[dict]:
     orders = {}
     for r in named:
         orders[r["name_key"]] = orders.get(r["name_key"], 0) + 1
-    named.sort(key=lambda r: (kn.ascii_fold(r["name"]).casefold(), r["name"].casefold(), _order_key(r["order"]),
+    # by the name part of the key, not the display: the display is one spelling, and a further file of a consumer
+    # written another way must not change any other consumer's code or colour. Accents folded first, so Émile sorts
+    # near Emil; a name in a script that folds to nothing sorts by its own letters, after the Latin names.
+    named.sort(key=lambda r: (kn.ascii_fold(r["name_key"]).strip() or "\uffff", r["name_key"], _order_key(r["order"]),
                               r["key"]))
     rows = []
     for k, r in enumerate(named):
@@ -111,12 +117,12 @@ def consumer_table(entries) -> list[dict]:
                      "display": f"{r['name']}{ORDER_SEP}{r['order']}" if n > 1 else r["name"],
                      "name": r["name"], "name_key": r["name_key"], "order": r["order"],
                      "code": consumer_code(k), "index": k, "slot": k % SLOTS,
-                     "texture": TEXTURES[(k // SLOTS) % len(TEXTURES)],
+                     "texture": (k // SLOTS) % TIERS,
                      "color": hex_color(PALETTE[k % SLOTS]), "color_dark": PALETTE_DARK[k % SLOTS],
                      "templates": r["templates"], "also_written_as": r["also_written_as"], "orders_of_name": n})
     if unassigned:
         rows.append({"key": None, "display": UNASSIGNED_DISPLAY, "name": None, "name_key": None, "order": None,
-                     "code": UNASSIGNED_CODE, "index": None, "slot": None, "texture": "none",
+                     "code": UNASSIGNED_CODE, "index": None, "slot": None, "texture": 0,
                      "color": UNASSIGNED_COLOR, "color_dark": UNASSIGNED_COLOR_DARK,
                      "templates": sorted(unassigned, key=lambda k: (str(k), repr(k))), "also_written_as": [],
                      "orders_of_name": 0, "legend": UNASSIGNED_LEGEND})

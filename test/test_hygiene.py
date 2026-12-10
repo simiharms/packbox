@@ -49,30 +49,70 @@ def _scan_pattern(pattern, old, new, flags=0):
 
 
 # The parser's patterns for whole texts, unanchored. A match starts only at the start of a word (the same names are
-# found; a start inside a word only repeats the work). The material token "contains a digit" is checked inside the
-# token (in a stem the token ends at the next '-', so the parser's lookahead [^-]*\d sees the same), which keeps a
-# long line without hyphens (minified code) linear. The part name ends at its first non-space character, so a second
-# file name on the same line is found too.
-_MAT = "(?<!\\w)(?=\\w*\\d)" + kn.MAT_D[len("(?=[^-]*\\d)"):]
-assert kn.MAT_D.startswith("(?=[^-]*\\d)")
+# found; a start inside a word only repeats the work). The part name of a full file name ends at its first non-space
+# character, so a second file name on the same line is found too. A near-miss match is accepted as the parser
+# accepts it (kn._near_miss_match); after a rejected one the search goes on inside it, as the parser tries a stem
+# again after each of its first fields.
 SCAN_NAME = _scan_pattern(_scan_pattern(kn.NAME_BODY, "(?P<part>.*\\S.*)", "(?P<part>.*?\\S)").pattern,
                           "(?P<material>", "(?<!\\w)(?P<material>", re.X)
-SCAN_NOVOL = _scan_pattern(kn.NOVOL_RE.pattern, kn.MAT_D, _MAT)
-SCAN_DIGIT = _scan_pattern(kn.DIGIT_RE.pattern, kn.MAT_D, _MAT)
-SCAN_VOL = kn.VOL_RE
+SCAN_NOVOL = _scan_pattern(kn.NOVOL_RE.pattern, "(?P<material>", "(?<!\\w)(?P<material>")
+SCAN_DIGIT = _scan_pattern(kn.DIGIT_RE.pattern, "(?P<material>", "(?<!\\w)(?P<material>")
+SCAN_VOL = re.compile(r"-\s*\d{3,10}_[A-Za-z]{1,3}\d")          # kn.VOL_RE, also with spaces after the '-'
 _CUT = re.compile(r"[\"`\t(),;<>\[\]{}=|]")          # characters that end a file name in code or prose
 _CAPITAL = re.compile(r"[^\W\d_][^\W\d_]+")
 
 
+def _scan(pattern, text, accept):
+    """the matches of a near-miss pattern in a text that accept(m) takes; after a rejected match the search starts
+    again one character further (the pattern's own word-start rule skips the rest of the word)"""
+    out, pos = [], 0
+    while True:
+        m = pattern.search(text, pos)
+        if m is None:
+            return out
+        if accept(m):
+            out.append(m)
+            pos = m.end()
+        else:
+            pos = m.start() + 1
+
+
 def _key_words(name):
-    """the letter runs of a name, casefolded: "O'Neil_Muster" -> ['o', 'neil', 'muster']"""
-    return re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", name).casefold())
+    """the words of a name as the scan compares them: letter runs of two or more letters, casefolded, as the
+    parser's name hints have them ("O'Neil_Muster" -> ('neil', 'muster'))"""
+    return tuple(w.casefold() for w in kn.LETTER_WORD.findall(unicodedata.normalize("NFC", name)))
+
+
+def _known_material(text):
+    """does one of the first fields of a file-name stem name a known material (pa12_hp, ultrasint_tpu01_basf)?"""
+    return any(kn.material_family(f.strip()) for f in text.split("-")[:kn.PREFIX_FIELDS + 1] if f.strip())
+
+
+def _volume_stem(text, pos, end):
+    """the file-name stem around a volume number at text[pos:end]: from the material token (the word before the
+    first '-' of the segment, which ends at a character such as a quote or a bracket) to the first space after the
+    volume field; the extension removed. A name after the volume with a space in it is not read here."""
+    line0 = text.rfind("\n", 0, pos) + 1
+    line1 = text.find("\n", end)
+    line1 = len(text) if line1 < 0 else line1
+    left = max((m.end() for m in _CUT.finditer(text, line0, pos)), default=line0)
+    right = _CUT.search(text, end, line1)
+    seg = text[left:right.start() if right else line1]
+    tail = re.search(r"\s", seg[end - left:])
+    if tail:
+        seg = seg[:end - left + tail.start()]
+    first = seg.find("-")
+    head = seg[:first].rstrip()
+    word = re.split(r"\s", head)[-1] if head else ""
+    seg = word + seg[len(head):] if head else seg
+    return kn._split_name(seg)[1]
 
 
 def found_names(text):
-    """[(line number, kind, name)]: the consumer names in a text. A full file name ('name') always counts; a
-    near-miss find counts when two of its words are capitalised, as names are in the file names (so prose such as
-    'v2-engine and build-' is not taken for a name)."""
+    """[(line number, kind, name)]: the consumer names in a text. A full file name ('name') always counts. A
+    near-miss find counts when its material token names a known material (pa12_hp, any case: the shop's file names),
+    else only when two of its words are capitalised, as names are in file names (so prose such as 'v2-engine and
+    build-' is not taken for a name)."""
     text = unicodedata.normalize("NFC", text)
     starts = [0] + [m.end() for m in re.finditer(r"\n", text)]
 
@@ -90,36 +130,49 @@ def found_names(text):
     for m in SCAN_NAME.finditer(text):
         out.append((line_of(m.start()), "name", kn._display(m["consumer"])))
         spans.append(m.span())
-    near = []
-    for m in SCAN_NOVOL.finditer(text):
-        near.append((m.start(), "no volume", kn._display(m["name"])))
-    for m in SCAN_DIGIT.finditer(text):
+    near = []                                              # (position, kind, name, known material)
+    for m in _scan(SCAN_NOVOL, text, lambda m: kn._near_miss_match(m, False)):
+        near.append((m.start(), "no volume", kn._display(m["name"]), bool(kn.material_family(m["material"]))))
+
+    def digit_ok(m):
         g = m["name"]
-        if any(c.isdigit() for c in g) and kn.LETTER_WORD.search(g):
-            near.append((m.start(), "digits", " ".join(kn.LETTER_WORD.findall(g))))
+        return kn._near_miss_match(m, False) and any(c.isdigit() for c in g) and bool(kn.LETTER_WORD.search(g))
+    for m in _scan(SCAN_DIGIT, text, digit_ok):
+        near.append((m.start(), "digits", " ".join(kn.LETTER_WORD.findall(m["name"])),
+                     bool(kn.material_family(m["material"]))))
     for m in SCAN_VOL.finditer(text):
         if any(a <= m.start() < b for a, b in spans):
             continue                                       # inside a full file name: its consumer is checked
-        seg = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
-        seg = _CUT.split(seg)[-1]
-        hint = kn._volume_hint(seg, len(seg)) if "-" in seg else " ".join(kn.LETTER_WORD.findall(seg))
-        if hint:
-            near.append((m.start(), "volume", hint))
-    for pos, kind, name in near:
-        if sum(1 for w in _CAPITAL.findall(name) if w[0].isupper()) >= 2:
+        stem = _volume_stem(text, m.start(), m.end())
+        reason, hint, _ = kn._near_miss(stem)
+        if reason == kn.NEAR_VOLUME and hint:
+            near.append((m.start(), "volume", hint, _known_material(stem)))
+    for pos, kind, name, known in near:
+        if known or sum(1 for w in _CAPITAL.findall(name) if w[0].isupper()) >= 2:
             out.append((line_of(pos), kind, name))
     return out
 
 
+def _allowed_forms(allow):
+    """the word tuples a found name may have: a whole invented name, or its whole first or last name"""
+    out = set()
+    for a in allow:
+        first, _, last = a.partition(" ")
+        out |= {_key_words(a), _key_words(first), _key_words(last)}
+    return out - {()}
+
+
 def allowed(name, allow=ALLOWED):
-    """a found name is fine when it ends with an invented name ('hp-Anna Muster': a hyphen in the material token,
-    the documented ambiguity) or is made only of words of invented names ('Muster', 'ANNA MUSTER')"""
+    """a found name is fine when it is one of the invented names, or the whole first or last name of one (a name
+    hint can hold only part of a name), compared by words: case, accents kept, '_', '-' and spaces alike. A short
+    lower-case material piece in front ('hp-Anna Muster': a hyphen inside the material token, the documented
+    ambiguity) is dropped first. Words of invented names put together otherwise ('Dora Muster') are not fine."""
+    forms = _allowed_forms(allow)
     words = _key_words(name)
-    names = [_key_words(a) for a in allow]
-    if any(len(words) >= len(a) and words[-len(a):] == a for a in names):
+    if words in forms:
         return True
-    vocab = {w for a in names for w in a}
-    return bool(words) and all(w in vocab for w in words)
+    piece = re.match(r"[a-z]{1,4}-", name)
+    return bool(piece) and _key_words(name[piece.end():]) in forms
 
 
 def masked(name):
@@ -242,13 +295,27 @@ class ScannerTest(unittest.TestCase):
                  "pa12_hp-Chloé_Exemple-100003_O2-hinge-clip.stl", "spacer.stl"]
         near_miss = "pa12_hp-Dora_Probe-bracket.stl"
         digits: pa12_hp-Chloé_Exemple2-bracket.stl, volume: pa12_hp-O'Neil_Muster2-100006_O1-lid.stl
+        lower case: pa12_hp-dora_probe-bracket.stl, hyphenated: pa12_hp-Anna-Lena_Muster-bracket.stl
+        glued: pa12_hp_Ben_Beispiel-100002_O1-lid.stl, after: pa12_hp-100003_O2-Chloé_Exemple.stl
     """
 
     def test_every_form_is_found(self):
         got = {(kind, name) for _, kind, name in found_names(self.FIXTURE)}
         self.assertTrue({("name", "Anna Muster"), ("name", "Ben Beispiel"), ("name", "Chloé Exemple"),
-                         ("no volume", "Dora Probe"), ("digits", "Chloé Exemple"),
-                         ("volume", "Neil Muster")} <= got, got)
+                         ("no volume", "Dora Probe"), ("digits", "Chloé Exemple"), ("volume", "Neil Muster"),
+                         ("no volume", "dora probe"), ("no volume", "Anna-Lena Muster"), ("volume", "Ben Beispiel"),
+                         ("volume", "Chloé Exemple")} <= got, got)
+
+    def test_lower_case_after_a_known_material(self):
+        # a name outside the allowlist (synthetic letters, built here so this file does not hold it) is reported in
+        # any case after a known material token; after a token that names no material only when capitalised
+        other = "zzqx" + "_" + "vyyw"
+        for text, found in ((f"pa12_hp-{other}-bracket.stl", True), (f"PA12_HP-{other.upper()}-bracket.stl", True),
+                            (f"ultrasint_tpu01_basf-{other}2-x.stl", True), (f"pa12_hp-{other}-100001-x.stl", True),
+                            (f"v2-{other}-x", False), (f"v2-{other.title()}-x", True)):
+            with self.subTest(text=text):
+                names = [name for _, _, name in found_names(text)]
+                self.assertEqual(any(not allowed(n) for n in names), found, names)
 
     def test_allowlist(self):
         names = [name for _, _, name in found_names(self.FIXTURE)]
@@ -257,7 +324,8 @@ class ScannerTest(unittest.TestCase):
         # without Ben Beispiel in the allowlist his file name is reported, on its line
         short = tuple(a for a in ALLOWED if a != "Ben Beispiel")
         bad = {(line, kind, name) for line, kind, name in found_names(self.FIXTURE) if not allowed(name, short)}
-        self.assertEqual(bad, {(2, "name", "Ben Beispiel"), (2, "no volume", "Ben Beispiel")})
+        self.assertEqual(bad, {(2, "name", "Ben Beispiel"), (2, "no volume", "Ben Beispiel"),
+                               (7, "volume", "Ben Beispiel")})
         self.assertEqual(masked("Ben Beispiel"), "B** B*******")
 
     def test_spellings_and_forms(self):
@@ -291,10 +359,17 @@ class ScannerTest(unittest.TestCase):
         self.assertEqual(binary_text("x.3mf", b"not a zip"), "")
 
     def test_names_are_not_combined(self):
-        self.assertFalse(allowed("Anna Beispielname"))
-        self.assertFalse(allowed("Probe Hans"))
-        self.assertTrue(allowed("Muster Anna"))
-        self.assertTrue(allowed("Anna Muster-Keller"))
+        # words of the invented names put together otherwise are not invented names
+        for name in ("Dora Muster", "Ben Probe", "Anna Keller", "Lena Probe", "Muster Anna", "Neil Keller",
+                     "Zzqx-Anna Muster", "Anna Muster Zzqx", "Lena", "Keller", "Anna Zzqx"):
+            with self.subTest(name=name):
+                self.assertFalse(allowed(name))
+        # the invented names in any case and spelling, their whole first or last names, and the documented
+        # hyphen inside the material token
+        for name in ("Anna Muster-Keller", "ANNA_MUSTER", "anna-muster", "Jürgen Größe", "JÜRGEN GRÖSSE",
+                     "hp-Anna Muster", "Anna-Lena", "Muster", "Muster-Keller", "Neil Muster", "O'Neil Muster"):
+            with self.subTest(name=name):
+                self.assertTrue(allowed(name))
 
     def test_denylist(self):
         entries = [(1, "Dora Probe"), (3, "Größe")]

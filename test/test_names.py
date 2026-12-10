@@ -7,6 +7,7 @@ independent of t.info, the cage). Every name here is invented.
     python -m unittest discover -s test -p "test_names.py"        (a few seconds: the consumer_of tests load the engine)
 """
 import dataclasses
+import itertools
 import sys
 import time
 import types
@@ -65,7 +66,37 @@ NEAR = [
     ("pa12_hp-Anna_Muster-bracket_holder_left_side_version.stl", {kn.NEAR_NO_VOLUME}, "Anna Muster", ANY),
     ("beb5aadf-1-pa12_hp-Anna_Muster2-bracket.stl", {kn.NEAR_DIGITS}, "Anna Muster", "bracket"),
     ("pa12_hp-Anna_Muster-100001_O1.stl", {kn.NEAR_VOLUME}, "Anna Muster", "file 1"),
+    # widenings of the spec's patterns (knapsack_names, near-miss detector): a hyphenated first name, a name in
+    # capitals joined by '-', a material token without a digit, spaces around the '-'
+    ("pa12_hp-Anna-Lena_Muster-bracket.stl", {kn.NEAR_NO_VOLUME}, "Anna-Lena Muster", "bracket"),
+    ("pa12_hp-Anna-Lena_Muster-100001-bracket.stl", {kn.NEAR_NO_VOLUME}, "Anna-Lena Muster", "bracket"),
+    ("pa12_hp-ANNA-MUSTER-clip.stl", {kn.NEAR_NO_VOLUME}, "ANNA-MUSTER", "clip"),
+    ("pa12_hp-Anna-Lena_Muster2-bracket.stl", {kn.NEAR_DIGITS}, "Anna Lena Muster", "bracket"),
+    ("tpu-Anna_Muster-bracket.stl", {kn.NEAR_NO_VOLUME}, "Anna Muster", "bracket"),
+    ("pa12_hp - Anna_Muster - bracket.stl", {kn.NEAR_NO_VOLUME}, "Anna Muster", "bracket"),
+    ("pa12_hp - Anna_Muster - 100001_O1 - bracket.stl", {kn.NEAR_VOLUME}, "Anna Muster", "bracket"),
+    ("pa12_hp-100001-O1-Anna-Lena_Muster-bracket.stl", {kn.NEAR_NO_VOLUME}, "Anna-Lena Muster", "bracket"),
+    # the name after the volume number: the fields are out of order, so the label is not trusted
+    ("pa12_hp-100001_O1-Anna_Muster.stl", {kn.NEAR_VOLUME}, "Anna Muster", "file 1"),
+    ("pa12_hp-100001_O1-Anna_Muster-bracket.stl", {kn.NEAR_VOLUME}, "Anna Muster", "file 1"),
+    ("pa12_hp-100001_O1-bracket-Anna_Muster.stl", {kn.NEAR_VOLUME}, "Anna Muster", "file 1"),
+    ("pa12_hp_100001_O1_Anna_Muster.stl", {kn.NEAR_VOLUME}, "Anna Muster", "file 1"),
+    # '_' instead of '-' somewhere: glued to the material, between the volume and the part, everywhere
+    ("pa12_hp_Anna_Muster-100001_O1-bracket.stl", {kn.NEAR_VOLUME}, "Anna Muster", "bracket"),
+    ("ultrasint_tpu01_basf_Ben_Beispiel_100002_O1_lid.stl", {kn.NEAR_VOLUME}, "Ben Beispiel", "lid"),
+    ("pa12_hp_anna_muster_100001_O1_x.stl", {kn.NEAR_VOLUME}, "anna muster", "x"),
+    ("pa12_hp-Anna_Muster-100001_O1_bracket.stl", {kn.NEAR_VOLUME}, "Anna Muster", "bracket"),
+    ("pa12_hp-Anna_Muster-100001_O1 bracket.stl", {kn.NEAR_VOLUME}, "Anna Muster", "bracket"),
+    ("pa12_hp-Anna_Muster-100001_O1.bracket.stl", {kn.NEAR_VOLUME}, "Anna Muster", "bracket"),
+    # extra text before something that is not a known material is not taken as a prefix
+    ("PA 12-Anna-Lena_Muster-100005_O2-clip.stl", {kn.NEAR_VOLUME}, "Anna Lena Muster", "clip"),
+    ("pa12_hp-Anna2-Muster-100005_O1-clip.stl", {kn.NEAR_VOLUME}, "Anna Muster", "clip"),
 ]
+
+# names without a consumer that the widenings of the detector must leave plain (part_label = the stem)
+PLAIN_TOO = ["2026-12-bracket_holder-v3.stl", "M8_nut.stl", "lid-v2.3mf", "M8-hex-nut-v2.stl", "M8-hex-nut_x-v2.stl",
+             "pa12_hp-bracket-left-side.stl", "pa12_hp-bracket-v2-left.stl", "pa12_hp_2024_v2.stl",
+             "PA12_HP_bracket_2024_v2.stl", "Part2 - left side - final.stl", "x9-hex_nut.stl"]
 
 TIMING = ["pa12_hp-" + "a" * 200 + "-1", "pa12_hp-" + "a_" * 100 + "-1", "pa12_hp-" + "a." * 100 + "-1",
           "pa12_hp-" + "a-" * 100 + "1", "pa12_hp-" + "a " * 100 + "-1",
@@ -127,6 +158,13 @@ class TableTest(unittest.TestCase):
             self.assertEqual(f.source, "pa12_hp-Anna_Muster-100001_O1-bracket.stl")
             self.assertEqual(f.consumer_key, "anna muster|100001")
 
+    def test_empty_stem(self):
+        for name in (".stl", "dir/", "pa12_hp-Anna_Muster-100001_O1-bracket/", "   .STL", ""):
+            with self.subTest(name=name):
+                f = kn.parse_file_name(name)
+                self.assertFalse(f.recognised)
+                self.assertEqual(f.part_label, "file 1")
+
     def test_unknown_extension_stays_in_the_stem(self):
         f = kn.parse_file_name("pa12_hp-Anna_Muster-100001_O1-bracket.txt")
         self.assertTrue(f.recognised)
@@ -181,6 +219,22 @@ class PrefixTest(unittest.TestCase):
         self.assertIsNone(kn.parse_file_name("pa12_hp-Anna_Muster-100001_O1-bracket.stl").prefix)
         self.assertIsNone(kn.parse_file_name("pa12-hp-Anna_Muster-100001_O1-bracket.stl").prefix)
 
+    def test_the_rest_must_start_with_a_known_material(self):
+        # a hyphenated first name is never read as the material after a prefix: near-miss, not a wrong consumer
+        for name in ("PA 12-Anna-Lena_Muster-100005_O2-clip.stl", "pa12_hp-Anna2-Muster-100005_O1-clip.stl"):
+            with self.subTest(name=name):
+                f = kn.parse_file_name(name)
+                self.assertFalse(f.recognised)
+                self.assertIsNone(f.prefix)
+                self.assertEqual(f.near_miss, kn.NEAR_VOLUME)
+        f = kn.parse_file_name("copy-ultrasint_tpu01_basf-Ben_Beispiel-100002_O1-lid.stl")
+        self.assertEqual((f.recognised, f.prefix, f.consumer_key), (True, "copy", "ben beispiel|100002"))
+
+    def test_leading_hyphen(self):
+        f = kn.parse_file_name("-pa12_hp-Anna_Muster-100001_O1-bracket.stl")
+        self.assertTrue(f.recognised)
+        self.assertEqual(f.prefix, "-")                                  # a chip with text, never an empty one
+
     def test_prefix_and_another_defect_stays_a_near_miss(self):
         f = kn.parse_file_name("beb5aadf-1-pa12_hp-Anna_Muster-bracket.stl")
         self.assertFalse(f.recognised)
@@ -215,9 +269,48 @@ class NearMissTest(unittest.TestCase):
                 if not f.near_miss:
                     continue
                 self.assertTrue(f.name_hint)
-                for w in f.name_hint.split():
+                for w in kn.LETTER_WORD.findall(f.name_hint):
                     self.assertNotIn(w.casefold(), f.part_label.casefold())
                 self.assertNotIn(f.stem, f.part_label)
+
+    def test_label_holds_no_name_and_no_number(self):
+        # every order of name, volume number and part after the material, joined by '-', ' - ' or '_': unless the
+        # name is the last field (open question, spec 4.3) the file is a near-miss whose label holds neither a word
+        # of the name nor the order or volume number
+        names = ["Anna_Muster", "Anna-Lena_Muster", "anna_muster", "Anna_Muster2", "O'Neil_Muster", "ANNA_MUSTER"]
+        for name, part, sep, material in itertools.product(names, ["bracket", "cover_plate", "Halter 2"],
+                                                           ["-", " - ", "_"], ["pa12_hp", "ultrasint_tpu01_basf"]):
+            for fields in itertools.permutations([name, "100001_O1", part]):
+                stem = sep.join((material,) + fields)
+                f = kn.parse_file_name(stem + ".stl")
+                if f.recognised or fields[-1] == name:
+                    continue
+                with self.subTest(stem=stem):
+                    self.assertIsNotNone(f.near_miss)
+                    label = f.part_label.casefold()
+                    for w in ("anna", "lena", "muster", "neil", "100001", "o1"):
+                        self.assertNotIn(w, label)
+
+    def test_label_without_the_order_or_volume(self):
+        for name in ("pa12_hp-Anna_Muster-100001_O1_bracket.stl", "pa12_hp-Anna_Muster-100001_O1 bracket.stl",
+                     "pa12_hp-Anna_Muster-100001_O1.bracket.stl", "pa12_hp-Anna_Muster-100001_bracket.stl"):
+            with self.subTest(name=name):
+                f = kn.parse_file_name(name)
+                self.assertIsNotNone(f.near_miss)
+                self.assertEqual(f.part_label, "bracket")
+        for name in ("pa12_hp-Anna_Muster-bracket_100001_O1_x.stl", "pa12_hp-Anna_Muster2-100001_O1.stl",
+                     "pa12_hp-Anna_Muster-100001_O1.stl"):
+            with self.subTest(name=name):
+                self.assertEqual(kn.parse_file_name(name).part_label, "file 1")
+
+    def test_label_that_may_be_the_name(self):
+        # no name of two words was found where names stand, or the label itself is shaped like a name
+        for name in ("pa12_hp-Muster2_x-100001_O1-bracket.stl", "pa12_hp-Anna_Muster-100001-Ben_Beispiel.stl",
+                     "pa12_hp-Anna_Muster-100001-Ben_Beispiel2.stl", "x-100001_O1-bracket.stl"):
+            with self.subTest(name=name):
+                f = kn.parse_file_name(name)
+                self.assertIsNotNone(f.near_miss)
+                self.assertEqual(f.part_label, "file 1")
 
     def test_label_is_never_a_bare_volume_number(self):
         f = kn.parse_file_name("pa12_hp-Anna_Muster2-100001_O1.stl")
@@ -225,7 +318,7 @@ class NearMissTest(unittest.TestCase):
         self.assertEqual(f.part_label, "file 1")
 
     def test_plain_names_have_no_hint(self):
-        for name in [p[0] for p in PLAIN] + ["2026-12-bracket_holder-v3.stl", "M8_nut.stl", "lid-v2.3mf"]:
+        for name in [p[0] for p in PLAIN] + PLAIN_TOO:
             with self.subTest(name=name):
                 f = kn.parse_file_name(name)
                 self.assertIsNone(f.near_miss)
@@ -257,8 +350,25 @@ class TimingTest(unittest.TestCase):
             f = kn.parse_file_name(name)
         self.assertFalse(f.recognised)
         self.assertIsNone(f.consumer_key)
+        self.assertIsNone(f.near_miss)
+        self.assertEqual(f.part_label, "file 1")                      # no part of an over-long name is printed
+        self.assertEqual(f.part, f.stem)
         self.assertLess(mean_ms(name), 5.0)
-        self.assertTrue(kn.parse_file_name(name[-255:]).source)          # 255 characters are still read
+
+    def test_255_characters_are_read(self):
+        head = "pa12_hp-Anna_Muster-100001_O1-"
+        for n, recognised in ((254, True), (255, True), (256, False)):
+            name = head + "b" * (n - len(head) - len(".stl")) + ".stl"
+            self.assertEqual(len(name), n)
+            with self.subTest(length=n):
+                f = kn.parse_file_name(name)
+                self.assertEqual(f.recognised, recognised)
+                self.assertEqual(f.consumer_key, "anna muster|100001" if recognised else None)
+        # NFD is longer than NFC: the cap counts the NFC name
+        head = "pa12_hp-Jürgen_Größe-100004_O1-"
+        name = unicodedata.normalize("NFD", head + "b" * (255 - len(head) - len(".stl")) + ".stl")
+        self.assertGreater(len(name), 255)
+        self.assertTrue(kn.parse_file_name(name).recognised)
 
 
 class MaterialTest(unittest.TestCase):
@@ -330,7 +440,7 @@ class FileNameTest(unittest.TestCase):
         self.assertEqual(names, {None: "b_unassigned.pdf", "unassigned|100009": "b_Unassigned_100009.pdf"})
 
     def test_names_without_latin_letters(self):
-        self.assertEqual(kn.consumer_pdf_name("b", "Тест Пример"), "b_consumer.pdf")
+        self.assertEqual(kn.consumer_pdf_name("b", "Ж" * 4 + " " + "Ы" * 4), "b_consumer.pdf")    # synthetic letters
         self.assertEqual(kn.consumer_pdf_name("", "Anna Muster"), "build_Anna_Muster.pdf")
 
 
@@ -391,6 +501,20 @@ class BuildIdTest(unittest.TestCase):
             with self.subTest(build_id=bid):
                 self.assertEqual(kn.build_id_problem(bid, files), kn.BUILD_ID_MESSAGE)
         self.assertIsNone(kn.build_id_problem("ju_1", files))                 # words of 3 letters or more only
+
+    def test_near_miss_orders_and_names(self):
+        # an order written without a position, and a name glued to the material, still count
+        self.assertEqual(kn.build_id_problem("build_100001", ["pa12_hp-Anna_Muster-100001-bracket.stl"]),
+                         kn.BUILD_ID_MESSAGE)
+        self.assertEqual(kn.build_id_problem("build_100001", ["pa12_hp-Anna_Muster2-100001_O1-bracket.stl"]),
+                         kn.BUILD_ID_MESSAGE)
+        self.assertEqual(kn.build_id_problem("muster_1", ["pa12_hp_Anna_Muster-100001_O1-bracket.stl"]),
+                         kn.BUILD_ID_MESSAGE)
+        self.assertEqual(kn.build_id_problem("lena_1", ["pa12_hp-Anna-Lena_Muster-bracket.stl"]),
+                         kn.BUILD_ID_MESSAGE)
+        # digits of the part name (the last field) are not an order
+        self.assertIsNone(kn.build_id_problem("build_2024", ["pa12_hp-Anna_Muster-bracket_2024.stl"]))
+        self.assertIsNone(kn.build_id_problem("build_100001", ["bracket-100001.stl"]))     # not a near-miss
 
     def test_one_word_hint_is_not_used(self):
         # a near-miss hint of one word could be any part name; only hints of two or more words count

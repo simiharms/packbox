@@ -50,13 +50,19 @@ NAME_BODY = rf"""
 """
 NAME_RE = re.compile(f"^{NAME_BODY}$", re.X)
 
-# near-miss detector (spec 4.3): a material token that contains a digit, then name-like words
-MAT_D = r"(?=[^-]*\d)[^\W_]+(?:_[^\W_]+)*"
-VOL_RE = re.compile(r"-\d{3,10}_[A-Za-z]{1,3}\d")                          # a volume number somewhere in the stem
-NOVOL_RE = re.compile(rf"(?P<material>{MAT_D})-(?P<name>{W}(?:[_ ]{W})+)-")      # two or more name words, no volume
-DIGIT_RE = re.compile(rf"(?P<material>{MAT_D})-(?P<name>[^\W_]+(?:[_ ][^\W_]+)+)-")  # name words with digits
-LETTER_WORD = re.compile(r"[^\W\d_]{2,}")                                      # a word of two or more letters
-VOLUME_LIKE = re.compile(r"\d{3,10}(?:_[A-Za-z]{1,3}\d{1,4})?")
+# near-miss detector (spec 4.3, widened in _near_miss_match): a material token, then name-like words. The name groups
+# are lazy, so they end at the first '-' after two words: a hyphen joins the first two words ("Anna-Lena_Muster",
+# "ANNA-MUSTER") but the part name after the name is not swallowed.
+MAT = r"[^\W_]+(?:_[^\W_]+)*"                                                  # a material token, as in NAME_RE
+VOL_RE = re.compile(r"-\d{3,10}_[A-Za-z]{1,3}\d{1,4}")                        # a volume number somewhere in the stem
+VOL_GLUED_RE = re.compile(r"[_\s]\d{3,10}_[A-Za-z]{1,3}\d{1,4}")               # the same after '_' or a space
+NOVOL_RE = re.compile(rf"(?P<material>{MAT})-(?P<name>{W}(?:[_\- ]{W})+?)-")    # two or more name words, no volume
+DIGIT_RE = re.compile(rf"(?P<material>{MAT})-(?P<name>[^\W_]+(?:[_\- ][^\W_]+)+?)-")  # name words with digits
+LETTER_WORD = re.compile(r"[^\W\d_]{2,}")                                       # a word of two or more letters
+NAME_SHAPED = re.compile(rf"{W}(?:[_ ]{W}){{1,3}}")                             # two to four name words, no digits
+LEADING_VOLUME = re.compile(r"\d{3,10}(?:_[A-Za-z]{1,3}\d{1,4})?(?:[\s_.]+|$)")  # "100001_O1_" before a part label
+VOLUME_IN = re.compile(r"\d{3,10}_[A-Za-z]{1,3}\d")
+FILE_LABEL = "file 1"            # the part label when nothing safe is left; callers listing several number them
 
 NEAR_VOLUME = "the fields around the volume number could not be read"
 NEAR_NO_VOLUME = "no volume number"
@@ -82,7 +88,8 @@ class FileName:
     order: str | None           # "100001" (provisional name, open question Q2)
     position: str | None        # "O1" (provisional name, open question Q2)
     part: str                   # "bracket"; for an unrecognised name: the stem
-    part_label: str             # what reports may show: part; for a near-miss only the text after the last "-"
+    part_label: str             # what reports may show: part; for a near-miss only the text after the last "-" when
+                                # that is safe, else "file 1" (_near_miss_label); the stem for other unread names
     near_miss: str | None       # None, or why a name-like file could not be read (NEAR_MISS_REASONS)
     name_hint: str | None       # for a near-miss: the name-like words found ("Anna Muster"), for the privacy guard only
     prefix: str | None = None   # extra text before the material that was ignored ("beb5aadf-1"), else None
@@ -113,22 +120,23 @@ def parse_file_name(name: str) -> FileName:
     """the fields of a file name (spec 4.2). Not recognised -> consumer fields None, part = the stem, and the
     near-miss detector decides near_miss / name_hint / part_label."""
     base, stem, ext = _split_name(name)
-    m, prefix = None, None
-    if len(base) <= MAX_NAME:
-        m = NAME_RE.match(stem)
-        if m is None:
-            # extra text before the material (chat attachments, download tools: "beb5aadf-1-pa12_hp-..."): drop the
-            # first one, two, then three '-' fields and match the rest; the first match wins
-            for i in _hyphens(stem, PREFIX_FIELDS):
-                m = NAME_RE.match(stem[i + 1:])
-                if m is not None:
-                    prefix = stem[:i]
-                    break
+    if len(base) > MAX_NAME:
+        # not a real file name: Unassigned without running a pattern, and no part of it is printed
+        return _unrecognised(base, stem, ext, None, None, FILE_LABEL)
+    m, prefix = NAME_RE.match(stem), None
     if m is None:
-        reason, hint = _near_miss(stem) if len(base) <= MAX_NAME else (None, None)
-        label = _near_miss_label(stem, hint) if reason else stem
-        return FileName(base, stem, ext, False, None, None, None, None, None, None, None, None, stem, label, reason,
-                        hint, None)
+        # extra text before the material (chat attachments, download tools: "beb5aadf-1-pa12_hp-..."): drop the
+        # first one, two, then three '-' fields and match the rest; the first match wins. The rest must start with
+        # a known material token, so a hyphenated first name is never read as one ("x-Anna-Lena_Muster-...").
+        for i in _hyphens(stem, PREFIX_FIELDS):
+            m = NAME_RE.match(stem[i + 1:])
+            if m is not None and material_family(m["material"]) is not None:
+                prefix = stem[:i] or "-"
+                break
+            m = None
+    if m is None:
+        reason, hint, label = _near_miss(stem)
+        return _unrecognised(base, stem, ext, reason, hint, label if reason else (stem if stem.strip() else FILE_LABEL))
     raw = m["consumer"]
     display = _display(raw)
     key = _name_key(display)
@@ -136,6 +144,11 @@ def parse_file_name(name: str) -> FileName:
     part = m["part"].strip()
     return FileName(base, stem, ext, True, m["material"], raw, display, key, f"{key}|{order}", f"{order}_{position}",
                     order, position, part, part, None, None, prefix)
+
+
+def _unrecognised(base, stem, ext, reason, hint, label) -> FileName:
+    return FileName(base, stem, ext, False, None, None, None, None, None, None, None, None, stem, label, reason, hint,
+                    None)
 
 
 def _hyphens(stem: str, n: int) -> list[int]:
@@ -148,10 +161,58 @@ def _hyphens(stem: str, n: int) -> list[int]:
 
 
 # =========================================================================== near-miss detector
+# The three tests of spec 4.3, in that order, with these widenings. They only add near-misses: a stem the spec's
+# patterns flag stays a near-miss, and for the spec's cases the reason and hint are the same (a stem with garbled
+# fields can get another reason or a better hint):
+#   - a name whose first two words are joined by '-' ("Anna-Lena_Muster", "ANNA-MUSTER"), after a known material
+#     token only, and joined by '-' alone only when both words are capitalised, so "M8-hex-nut-v2" and
+#     "pa12_hp-bracket-left-side" stay plain part names;
+#   - a material token without a digit that names a known material ("tpu", "pp");
+#   - the fields after a known material in the first field: any token may stand before the name there (misplaced
+#     numbers: "pa12_hp-100001-O1-Anna_Muster-bracket");
+#   - the name words of a volume near-miss are also looked for glued to the material ("pa12_hp_Anna_Muster-...") and
+#     after the volume number ("pa12_hp-100001_O1-Anna_Muster");
+#   - last, after the three tests: a volume number after '_' or a space, in a stem that starts with a known material
+#     ("pa12_hp_Anna_Muster_100001_O1_bracket"); the part label is then the text after the volume number;
+#   - spaces around the '-' between the fields after a known material ("pa12_hp - Anna_Muster - bracket").
+# The last two count only when they find a name of two or more words, so "pa12_hp_2024_v2" stays a plain part name.
+# The part label is the text after the last '-' only when it is safe to print in the shared report (_near_miss_label).
+
 def _material_like(token: str) -> bool:
     """a material token after extra leading text must look like one: a word that starts with a letter and contains a
     digit (pa12, tpu01). Keeps a date or a counter in front of a plain part name from reading as a near-miss."""
     return any(w[:1].isalpha() and any(c.isdigit() for c in w) for w in token.split("_"))
+
+
+def _near_miss_match(m, prefixed: bool, head_known: bool = False) -> bool:
+    """is a NOVOL_RE / DIGIT_RE match a material token followed by a name? The token must contain a digit (after
+    extra leading text: a word with a letter and a digit) or name a known material family. When the stem's first
+    field names a known material (head_known), the fields skipped before a later start are misplaced numbers
+    ("pa12_hp-100001-O1-Anna_Muster-bracket"), so any token counts there. A name with a '-' in it (the spec's
+    patterns join only with '_' or ' ') counts only after a known material and with two letter words, and joined by
+    '-' alone only with both words capitalised, so "M8-hex-nut-v2", "2026-12-bracket_holder-v3",
+    "pa12_hp-bracket-v2-left" and "pa12_hp-bracket-left-side" stay plain part names."""
+    known = material_family(m["material"]) is not None or (prefixed and head_known)
+    if not (known or (_material_like(m["material"]) if prefixed else any(c.isdigit() for c in m["material"]))):
+        return False
+    name = m["name"]
+    if "-" not in name:
+        return True
+    words = LETTER_WORD.findall(name)
+    if not known or len(words) < 2:
+        return False
+    return "_" in name or " " in name or all(w[:1].isupper() for w in words[:2])
+
+
+def _detect_form(stem: str) -> str:
+    """the stem the detector reads: spaces around the '-' between the fields dropped when one of the first fields
+    names a known material ("pa12_hp - Anna_Muster - 100001_O1 - bracket")"""
+    if "-" not in stem or not re.search(r"\s-|-\s", stem):
+        return stem
+    fields = [f.strip() for f in stem.split("-")]
+    if any(material_family(f) for f in fields[:PREFIX_FIELDS + 1] if f and " " not in f):
+        return "-".join(fields)
+    return stem
 
 
 def _starts(stem: str) -> list[int]:
@@ -159,48 +220,129 @@ def _starts(stem: str) -> list[int]:
     return [0] + [i + 1 for i in _hyphens(stem, PREFIX_FIELDS)]
 
 
-def _near_miss(stem: str) -> tuple[str | None, str | None]:
-    """(reason, name_hint) for an unrecognised stem that looks like a consumer file name, else (None, None)"""
-    v = VOL_RE.search(stem)
+def _near_miss(stem: str) -> tuple[str | None, str | None, str | None]:
+    """(reason, name_hint, part_label) for an unrecognised stem that looks like a consumer file name, else
+    (None, None, None). The stem with the spaces around its '-' dropped first, when that finds a name of two or
+    more words."""
+    s = _detect_form(stem)
+    if s != stem:
+        found = _near_miss_in(s)
+        if len(_hint_words(found[1])) >= 2:
+            return found
+    return _near_miss_in(stem)
+
+
+def _near_miss_in(s: str) -> tuple[str | None, str | None, str | None]:
+    v = VOL_RE.search(s)
     if v:
-        return NEAR_VOLUME, _volume_hint(stem, v.start())
-    for s in _starts(stem):
-        m = NOVOL_RE.match(stem[s:])
-        if m and (s == 0 or _material_like(m["material"])):
-            return NEAR_NO_VOLUME, _display(m["name"])
-    for s in _starts(stem):
-        m = DIGIT_RE.match(stem[s:])
-        if m and (s == 0 or _material_like(m["material"])):
+        hint, before = _volume_hint(s, v.start(), v.end())
+        return NEAR_VOLUME, hint, _near_miss_label(s.rsplit("-", 1)[-1], hint, before)
+    head_known = material_family(s.split("-", 1)[0]) is not None
+    for start in _starts(s):
+        m = NOVOL_RE.match(s, start)
+        if m and _near_miss_match(m, start > 0, head_known):
+            hint = _display(m["name"])
+            return NEAR_NO_VOLUME, hint, _near_miss_label(s.rsplit("-", 1)[-1], hint)
+    for start in _starts(s):
+        m = DIGIT_RE.match(s, start)
+        if m and _near_miss_match(m, start > 0, head_known):
             g = m["name"]
             if any(c.isdigit() for c in g) and LETTER_WORD.search(g):
-                return NEAR_DIGITS, " ".join(LETTER_WORD.findall(g))
-    return None, None
+                hint = " ".join(LETTER_WORD.findall(g))
+                return NEAR_DIGITS, hint, _near_miss_label(s.rsplit("-", 1)[-1], hint)
+    v = VOL_GLUED_RE.search(s)
+    if v and _known_material(s):
+        hint, before = _volume_hint(s, v.start(), v.end())
+        if len(_hint_words(hint)) >= 2:
+            rest = s[v.end():]
+            return NEAR_VOLUME, hint, _near_miss_label(rest.rsplit("-", 1)[-1], hint, before)
+    return None, None, None
 
 
-def _volume_hint(stem: str, end: int) -> str | None:
-    """the letter words between the first '-' and the volume number. With extra text before the material (or a
-    hyphen inside it) the name starts after the last field that contains a digit, the last field excepted (a name
-    with a digit, 'Anna_Muster2', is itself the last field)."""
+def _known_material(stem: str) -> bool:
+    """does one of the first fields of a stem (the material, or the field after extra leading text) name a known
+    material family?"""
+    return any(material_family(f.strip()) for f in stem.split("-")[:PREFIX_FIELDS + 1] if f.strip())
+
+
+def _after_material(field: str) -> list[str]:
+    """the letter words of a field, without a material token glued to its front with '_' ("pa12_hp_Anna_Muster" ->
+    Anna, Muster: the material up to its last word that names a material family by itself (pa12, tpu01), then one
+    lower-case material word before a capitalised name, or two-letter ones in one case such as 'hp'). A field
+    without one gives all its letter words ("Anna_Muster2" -> Anna, Muster)."""
+    words = [w for w in re.split(r"[_ ]+", field.strip()) if w]
+    k = max((i for i, w in enumerate(words) if material_family(w)), default=-1)
+    rest = [x for w in words[k + 1:] for x in LETTER_WORD.findall(w)]
+    if k >= 0:
+        caps = [i for i, w in enumerate(rest) if w[:1].isupper()]
+        if caps and caps[0] <= 1:                         # one material word ("hp", "basf") before a capitalised name
+            rest = rest[caps[0]:]
+        while rest and len(rest[0]) == 2 and (rest[0].islower() or rest[0].isupper()):     # "hp", "HP", "fr"
+            rest = rest[1:]
+    return rest
+
+
+def _volume_hint(stem: str, start: int, end: int) -> tuple[str | None, bool]:
+    """(the name words, found before the volume number) of a stem with a volume number at stem[start:end] (from the
+    '-', '_' or space before it). In this order, the first with two or more words wins, else the first with one word
+    (spec: "the letter words between the first '-' and that match"), else None:
+      - between the first '-' and the volume number, after the last field that names a known material (extra text
+        before the material: "beb5aadf-1-pa12_hp-Anna_Muster2-..."), else after the last field with a digit (the
+        field right before the volume excepted: 'Anna_Muster2' is itself that field) unless the first field names
+        a known material (then a digit is a typo in the name: a hyphenated first name with a digit keeps both
+        parts), and without a material glued to the name ("x-pa12_hp_Anna_Muster-...");
+      - glued to the material in the first field ("pa12_hp_Anna_Muster-100001_O1-...");
+      - the first field after the volume number made of two to four name words ("pa12_hp-100001_O1-Anna_Muster").
+    A name found only after the volume number, or a second name-like field after it, means the fields are out of
+    order, so the part label cannot be trusted either (_near_miss_label)."""
     first = stem.find("-")
-    if first < 0 or first >= end:
-        return None
-    fields = stem[first + 1:end].split("-")
-    cut = max((k for k, f in enumerate(fields[:-1]) if any(c.isdigit() for c in f)), default=-1)
-    words = LETTER_WORD.findall(" ".join(fields[cut + 1:]))
-    return " ".join(words) or None
+    found = []
+    if 0 <= first < start:
+        fields = stem[first + 1:start].split("-")
+        cut = max((k for k, f in enumerate(fields) if material_family(f)), default=-1)
+        if cut < 0 and not material_family(stem[:first]):
+            cut = max((k for k, f in enumerate(fields[:-1]) if any(c.isdigit() for c in f)), default=-1)
+        found.append([x for f in fields[cut + 1:] for x in _after_material(f)])
+    else:
+        found.append([])
+    head = stem[:first] if 0 <= first < start else stem[:start]
+    glued = _after_material(head) if material_family(head) else []
+    found.append(glued if len(glued) >= 2 else [])
+    rest = stem[end:].split("-")
+    after = [f for f in [rest[0].lstrip("_ .")] + rest[1:] if _name_shaped(f)]
+    found.append(LETTER_WORD.findall(after[0]) if after else [])
+    k = next((i for i, w in enumerate(found) if len(w) >= 2), None)
+    if k is None:
+        k = 0 if found[0] else None
+    return (" ".join(found[k]), k < 2 and not after) if k is not None else (None, False)
 
 
-def _near_miss_label(stem: str, hint: str | None) -> str:
-    """the part label of a near-miss: the text after the last '-' of the stem, or 'file 1' when that is empty, holds
-    one of the name words or is a bare order / volume number. The shared report never prints the file name or stem.
-    Callers that list several 'file <k>' parts number them."""
-    label = stem.rsplit("-", 1)[-1].strip()
-    if not label or VOLUME_LIKE.fullmatch(label):
-        return "file 1"
-    if hint:
-        words = {w.casefold() for w in LETTER_WORD.findall(hint)}
-        if words & {w.casefold() for w in LETTER_WORD.findall(label)}:
-            return "file 1"
+def _name_shaped(text: str) -> bool:
+    """two to four name words, digits aside ("Anna_Muster", "Anna_Muster2", also "cover_plate")"""
+    return NAME_SHAPED.fullmatch(re.sub(r"\d+", "", text).strip(" _.")) is not None
+
+
+def _hint_words(text: str | None) -> set[str]:
+    """the words of a name hint, casefolded: letter runs of two or more ("Anna-Lena" is two words)"""
+    return {w.casefold() for w in LETTER_WORD.findall(text or "")}
+
+
+def _near_miss_label(text: str, hint: str | None, trusted: bool = True) -> str:
+    """the part label of a near-miss (spec 4.3) from the text after the last '-' of the stem (after the volume number
+    for a stem without '-'), without an order or volume number in front ("100001_O1_bracket" -> "bracket").
+    FILE_LABEL instead when that could still hold the person's name or number: nothing is left; no name of two or
+    more words was found where names stand (before the volume number), so the label itself may be the name; the
+    label shares a word with the name; it holds a volume number; or it is shaped like a name (two to four letter
+    words, digits aside: "Anna_Muster", "Anna_Muster2", also "cover_plate"). The shared report never prints the
+    file name or stem."""
+    label = text.strip(" _.")
+    lead = LEADING_VOLUME.match(label)
+    if lead:
+        label = label[lead.end():].strip(" _.")
+    words = _hint_words(hint)
+    if (not label or not trusted or len(words) < 2 or VOLUME_IN.search(label) or _name_shaped(label)
+            or words & _hint_words(label)):
+        return FILE_LABEL
     return label
 
 
@@ -352,10 +494,21 @@ def _number(s: str) -> str:
     return s.lstrip("0") or "0"
 
 
+def _near_miss_orders(stem: str) -> set[str]:
+    """the order numbers a near-miss stem may hold: the order of any volume number ("100001_O1"), and every run of
+    3-10 digits in the fields between the first and the last ("pa12_hp-Anna_Muster-100001-bracket"); the first field
+    is the material, the last the part name"""
+    out = set(re.findall(r"(?<!\d)(\d{3,10})_[A-Za-z]{1,3}\d", stem))
+    for f in stem.split("-")[1:-1]:
+        out |= set(re.findall(r"(?<!\d)\d{3,10}(?!\d)", f))
+    return out
+
+
 def build_id_problem(build_id: str, file_names: list[str]) -> str | None:
     """None when the build ID is fine, else the message for the operator. The build ID goes into every consumer's
     report and zip entry name, so it may not contain, as a whole token, a name word (3 letters or more) of any
-    consumer in the job (near-miss name hints of two or more words included) or any order number in the job.
+    consumer in the job (near-miss name hints of two or more words included) or any order number in the job (those
+    of near-miss files included).
     Token match, not substring: 'annual_run' is fine next to Anna."""
     tokens = _id_tokens(build_id or "")
     if not tokens:
@@ -366,8 +519,10 @@ def build_id_problem(build_id: str, file_names: list[str]) -> str | None:
         if f.recognised:
             words |= _name_words(f.consumer)
             orders.add(_number(f.order))
-        elif f.near_miss and f.name_hint and len(f.name_hint.split()) >= 2:
-            words |= _name_words(f.name_hint)
+        elif f.near_miss:
+            if len(_hint_words(f.name_hint)) >= 2:
+                words |= _name_words(f.name_hint)
+            orders |= {_number(o) for o in _near_miss_orders(f.stem)}
     if tokens & words or {_number(t) for t in tokens if t.isdigit()} & orders:
         return BUILD_ID_MESSAGE
     return None

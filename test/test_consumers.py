@@ -1,6 +1,7 @@
 """unit tests of the consumer table of knapsack 7 (knapsack_consumers.consumer_table, spec 3.8): order (display name,
-then order number, Unassigned last), codes A ... Z, AA, hue slot k % 8 and texture tier (k // 8) % 3, uniqueness up to
-24 consumers and repeats from the 25th, stability, multi-solid templates, one name with two orders, and the palette
+then order number, Unassigned last), codes A ... Z, AA, hue slot k % 8 and texture tier (k // 8) % 3 (0 / 1 / 2),
+uniqueness up to 24 consumers and repeats from the 25th, stability (input order, a further spelling of a name),
+multi-solid templates, one name with two orders, and the palette
 copy against the engine's (knapsack_core.PALETTE) and the web app's (viewer.js PALETTE_REF, style.css --parts).
 Every name here is invented.
 
@@ -60,6 +61,26 @@ class OrderTest(unittest.TestCase):
         self.assertEqual([r["code"] + " " + r["display"] for r in rows],
                          ["A Anna Muster", "B ben beispiel", "C Chloé Exemple"])
 
+    def test_another_spelling_moves_no_one(self):
+        # a further file of a consumer written another way may change that consumer's display, but no consumer's
+        # code or colour
+        entries = [("a", "pa12_hp-Anna_Muster-100001_O1-knob.stl"),
+                   ("b", "pa12_hp-Anna-Lena_Muster-100005_O1-clip.stl"),
+                   ("c", "pa12_hp-Ben_Beispiel-100002_O1-lid.stl")]
+        looks = lambda rows: {r["key"]: (r["code"], r["color"], r["texture"]) for r in rows}
+        before = looks(kc.consumer_table(entries))
+        for extra in ("pa12_hp-Anna-Muster-100001_O2-lid.stl", "PA12_HP-ANNA_MUSTER-100001_O3-x.stl",
+                      "pa12_hp-anna lena_muster-100005_O1-y.stl"):
+            with self.subTest(extra=extra):
+                self.assertEqual(looks(kc.consumer_table(entries + [("d", extra)])), before)
+
+    def test_names_without_latin_letters_sort_last(self):
+        cyrillic = "Ж" * 4 + "_" + "Ы" * 4                  # synthetic letters, no one's name
+        rows = kc.consumer_table([("x", f"pa12_hp-{cyrillic}-100009_O1-x.stl"),
+                                  ("c", "pa12_hp-Chloé_Exemple-100003_O1-z.stl"),
+                                  ("b", "pa12_hp-Ben_Beispiel-100002_O1-y.stl")])
+        self.assertEqual([r["templates"] for r in rows], [["b"], ["c"], ["x"]])
+
     def test_stable_for_any_input_order(self):
         base = kc.consumer_table(ENTRIES + synthetic(30))
         rnd = random.Random(7)
@@ -87,7 +108,8 @@ class CodeColourTest(unittest.TestCase):
             self.assertEqual(r["index"], k)
             self.assertEqual(r["code"], kc.consumer_code(k))
             self.assertEqual(r["slot"], k % 8)
-            self.assertEqual(r["texture"], ("none", "45", "135")[(k // 8) % 3])
+            self.assertEqual(r["texture"], (k // 8) % 3)                  # the tier render_view takes: 0 / 1 / 2
+            self.assertIs(type(r["texture"]), int)
             self.assertEqual(r["color"], kc.hex_color(kc.PALETTE[k % 8]))
             self.assertEqual(r["color_dark"], kc.PALETTE_DARK[k % 8])
             self.assertRegex(r["color"], r"^#[0-9a-f]{6}$")
@@ -104,7 +126,7 @@ class CodeColourTest(unittest.TestCase):
     def test_unassigned_row(self):
         row = kc.consumer_table([("spacer", "spacer.stl")])[0]
         self.assertEqual((row["key"], row["code"], row["slot"], row["texture"], row["color"], row["color_dark"]),
-                         (None, "–", None, "none", "#9b9b9b", "#aeb4bf"))
+                         (None, "–", None, 0, "#9b9b9b", "#aeb4bf"))
         self.assertEqual(row["legend"], "Unassigned (no consumer in the file name)")
 
 
