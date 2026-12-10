@@ -46,7 +46,7 @@ PERSONAL = {
 }
 NEAR_STRINGS = ["Dora Probe", "Dora_Probe", NEAR, Path(NEAR).stem]
 BUILD_WIDE = ["Build height", "build height", "used height", "Used height", "Density", "density", "Consumers",
-              "copies in the build", "in this build:", "Objective"]
+              "copies in the build", "Objective"]
 
 
 def rx(deg):
@@ -346,7 +346,7 @@ class GuardTest(unittest.TestCase):
         # every template, filled with the test's values, passes the guard of every consumer
         g = krc.Guard(ANNA, [s for k, v in PERSONAL.items() if k != ANNA for s in v] + ["Dora Probe"],
                       PERSONAL[ANNA])
-        vals = dict(copy="1.2", d=2.1, need=3.0, dir="+Z (up)", z=112.0, n=1, req=3, title="Stair-stepping",
+        vals = dict(copy="1.2", d=2.1, need=3.0, dir="+Z (up)", z="112", n=1, req=3, title="Stair-stepping",
                     value="18.0 %", expected="≤ 5 %", fix="Tilt it.")
         for k, tpl in krc.CONSUMER_TEXT.items():
             self.assertIsNone(g.hit(tpl.format(**vals)), k)

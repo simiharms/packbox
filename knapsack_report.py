@@ -1420,7 +1420,7 @@ def _marked_main(doc, p, job, views, marks, key, x, y, w, h, caption=None):
     to_page = lambda sx, sy: (ix + (sx - xa) * sc, iy + (yb - sy) * sc)
     iss = [i for i in marks["issues"] if i.get("view_key") == key and i.get("screen") is not None]
     anchors = [to_page(*i["screen"]) for i in iss]
-    imgs = krm.place_view((ix, iy, iw, ih), anchors, zoom_max_h=120.0)
+    imgs = krm.place_view((ix, iy, iw, ih), anchors, zoom_max_h=ZOOM_MAX_H)
     for img in imgs:
         name = krm.image_name(key, img)
         for k in img["idx"]:
@@ -1433,13 +1433,12 @@ def _marked_main(doc, p, job, views, marks, key, x, y, w, h, caption=None):
                 (x0, y0), (x1, y1) = to_page(ex[0], ey[0]), to_page(ex[1], ey[1])
                 ov.plot([x0, x1], [y0, y1], color=krm.SEV_COLOR.get(i["severity"], WARN), lw=0.9, ls=(0, (2, 1.2)),
                         zorder=6)
-    for img in imgs[1:]:
-        if img["kind"] == "zoom":
-            bx0, by0, bx1, by1 = img["crop"]
-            ov.add_patch(Rectangle((bx0, by0), bx1 - bx0, by1 - by0, fc="none", ec=INK, lw=0.6, ls=(0, (2.5, 1.5)),
-                                   zorder=7))
-            ov.text(bx0 + 0.8, by0 - 0.8, f"zoom {img['k']}", fontsize=6.0, color=INK, fontweight="bold",
-                    fontfamily=doc.ty.families, zorder=7)
+    for box, ks in _locator_groups([img for img in imgs[1:] if img["kind"] == "zoom"]):
+        bx0, by0, bx1, by1 = box
+        ov.add_patch(Rectangle((bx0, by0), bx1 - bx0, by1 - by0, fc="none", ec=INK, lw=0.6, ls=(0, (2.5, 1.5)),
+                               zorder=7))
+        ov.text(bx0 + 0.8, by0 - 0.8, f"zoom {_num_ranges(ks)}", fontsize=6.0, color=INK, fontweight="bold",
+                fontfamily=doc.ty.families, zorder=7)
     drawn = krm.draw_markers(p, imgs[0], iss, ix, iy, ov=ov)
     marks["drawn"].setdefault(key, []).append(drawn)
     marks["pending"][key] = dict(view=v, rect=(ix, iy, iw, ih), images=imgs[1:], issues=iss)
@@ -1448,8 +1447,31 @@ def _marked_main(doc, p, job, views, marks, key, x, y, w, h, caption=None):
     return ix, iy, iw, ih
 
 
-def _marked_extra(doc, job, marks, key):
-    """the overflow views and zoomed crops of view `key` (spec 5.5), each on the flow with its title"""
+ZOOM_MAX_H = 92.0                                   # mm: a zoomed crop's height at most (two fit one page)
+
+
+def _locator_groups(zooms):
+    """[(rect, [zoom numbers])]: the locator rectangles of the zoomed crops on the full view, crops that overlap by
+    more than half of the smaller one drawn as one rectangle (their union) with all their numbers"""
+    groups = []
+    area = lambda b: max(b[2] - b[0], 0.0) * max(b[3] - b[1], 0.0)
+    for img in zooms:
+        b = img["crop"]
+        for g in groups:
+            gb = g[0]
+            ov = area((max(b[0], gb[0]), max(b[1], gb[1]), min(b[2], gb[2]), min(b[3], gb[3])))
+            if ov > 0.5 * min(area(b), area(gb)):
+                g[0] = (min(b[0], gb[0]), min(b[1], gb[1]), max(b[2], gb[2]), max(b[3], gb[3]))
+                g[1].append(img["k"])
+                break
+        else:
+            groups.append([tuple(b), [img["k"]]])
+    return [(tuple(g[0]), g[1]) for g in groups]
+
+
+def _marked_extra(doc, job, marks, key, here=False):
+    """the overflow views and zoomed crops of view `key` (spec 5.5), each on the flow with its title. here: only those
+    that still fit on the current page, in order (the overview's free room); the others stay for the issue pages"""
     krm = _marks_mod()
     pend = marks["pending"].get(key)
     if not pend or not pend["images"]:
@@ -1458,8 +1480,12 @@ def _marked_extra(doc, job, marks, key):
     xa, xb, ya, yb = v["extent"]
     sc = iw / (xb - xa)
     label = {"iso": "ISO VIEW", "top": "TOP VIEW", "front": "FRONT VIEW"}[key]
-    for img in pend["images"]:
+    while pend["images"]:
+        img = pend["images"][0]
         w, h = img["size"]
+        if here and doc.cur.y + h + 11.0 > BOTTOM:
+            return
+        pend["images"].pop(0)
         nums = sorted(iss[k]["n"] for k in img["idx"])
         rng_ = f"issue{'s' if len(nums) > 1 else ''} {_num_ranges(nums)}"
         title = f"{label} (continued): {rng_}" if img["kind"] == "overflow" else f"{label} (zoom {img['k']}): {rng_}"
@@ -1542,9 +1568,9 @@ def page_overview(doc, job, views, marks):
     ytop = p.y
     if views and "iso" in views:
         _marked_main(doc, p, job, views, marks, "iso", MX - 4.0, ytop, vw, vh)
-        more = marks["pending"].get("iso", {}).get("images") or []
+        more = list(marks["pending"].get("iso", {}).get("images") or [])
         p.text(MX, ytop + vh + 3.4, "ISO VIEW, coloured by consumer  ·  issues best seen from this side"
-               + ("  ·  crowded spots and further markers: zoomed views on the Issues pages" if more else ""),
+               + ("  ·  crowded spots and further markers: zoomed views (dashed frames)" if more else ""),
                6.4, "normal", MUTED)
     else:
         p.rect(MX, ytop, vw - 6, vh, fc="#f7f8fa", r=2)
@@ -1596,6 +1622,9 @@ def page_overview(doc, job, views, marks):
         p.note_box("No copy placed, so no consumer report: " + ", ".join(f"{r.get('code')} {r.get('display')}" for r in nop)
                    + ".", "FAIL")
     doc.toc_y = p.y + 1.0
+    p.y += 17.0                                         # the contents (filled in at the end, overview_contents)
+    if views and "iso" in views:                        # the iso view's zoomed crops that fit here: markers on page 1
+        _marked_extra(doc, job, marks, "iso", here=True)
     p.closed = True
     return p
 
