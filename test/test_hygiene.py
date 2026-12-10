@@ -3,6 +3,11 @@ tracked file, a tracked PDF or a commit message. Every text is searched for cons
 reads them - the file-name pattern of knapsack_names (NAME_BODY) without its anchors, and the near-miss patterns -
 and every name found must be one of the invented names of the spec (ALLOWED). Cheap; it runs in every lane.
 
+The texts: every tracked text file, the text of every tracked PDF (pdftotext, skipped when missing), the commit
+messages of the branch, and beyond the spec the paths of the tracked files and the metadata of tracked binary files
+that often carries a source file name (the 80-byte header of a binary STL, the object names and metadata of a 3MF,
+the text chunks of a PNG).
+
 Optional local denylist: when KNAPSACK_PRIVACY_DENYLIST points to a file (one string per line, '#' starts a comment
 line; kept outside the repository and never committed), every listed string is searched case-insensitively in the
 same texts ('_', '-' and spaces count as one separator, accents folded) and must not occur. Real names can be checked
@@ -12,6 +17,8 @@ string. This test holds nothing derived from a real name (a hash of a name is re
     python -m unittest discover -s test -p "test_hygiene.py"        (a few seconds)
     KNAPSACK_PRIVACY_DENYLIST=$HOME/private/denylist.txt python -m unittest discover -s test -p "test_hygiene.py"
 """
+import html
+import io
 import os
 import re
 import shutil
@@ -20,15 +27,17 @@ import sys
 import tempfile
 import unicodedata
 import unittest
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import knapsack_names as kn  # noqa: E402
 
-# the invented names of the spec; nothing else may appear as a consumer name
+# the invented names of the spec; nothing else may appear as a consumer name ("Anna Muster-Keller": the own name
+# that contains a foreign one, spec 7.3 step 7)
 ALLOWED = ("Anna Muster", "Anna-Lena Muster", "Ben Beispiel", "Chloé Exemple", "Dora Probe", "Jürgen Größe",
-           "O'Neil Muster")
+           "O'Neil Muster", "Anna Muster-Keller")
 DENYLIST_ENV = "KNAPSACK_PRIVACY_DENYLIST"
 
 
@@ -151,18 +160,47 @@ def read_denylist(path):
     return out
 
 
+def binary_text(rel, data):
+    """the text a binary file carries in its metadata: the 80-byte header of a binary STL (exporters write the
+    source file name there), the member names, object names and metadata of a 3MF, the text chunks of a PNG"""
+    ext = rel.lower().rsplit(".", 1)[-1]
+    if ext == "stl":
+        return data[:80].replace(b"\0", b" ").decode("latin-1")
+    out = []
+    if ext == "3mf":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for info in z.infolist():
+                    out.append(info.filename)
+                    if info.filename.lower().endswith((".model", ".xml", ".config")):
+                        xml = z.read(info).decode("utf-8", "replace")
+                        out += [html.unescape(v) for v in re.findall(r'\bname="([^"]*)"', xml)]
+                        out += [html.unescape(v) for v in re.findall(r"<metadata[^>]*>([^<]*)</metadata>", xml)]
+        except zipfile.BadZipFile:
+            pass
+    elif ext == "png" and data.startswith(b"\x89PNG"):
+        pos = 8
+        while pos + 8 <= len(data):
+            n, kind = int.from_bytes(data[pos:pos + 4], "big"), data[pos + 4:pos + 8]
+            if kind in (b"tEXt", b"iTXt"):
+                out.append(data[pos + 8:pos + 8 + n].replace(b"\0", b" ").decode("utf-8", "replace"))
+            elif kind == b"IEND":
+                break
+            pos += 12 + n
+    return "\n".join(out)
+
+
 def _git(*args):
     return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, check=True, timeout=120).stdout
 
 
 def repository_texts():
-    """[(label, text)]: every tracked text file (working tree), every tracked PDF's text (pdftotext, when present)
-    and the commit messages of the branch (git log of HEAD)"""
-    out = []
+    """[(label, text)]: every tracked text file (working tree), every tracked PDF's text (pdftotext, when present),
+    the commit messages of the branch (git log of HEAD), the tracked paths and the metadata of binary files"""
+    rels = [r for r in _git("ls-files", "-z").decode("utf-8", "surrogateescape").split("\0") if r]
+    out = [("tracked file names", "\n".join(rels))]
     pdftotext = shutil.which("pdftotext")
-    for rel in _git("ls-files", "-z").decode("utf-8", "surrogateescape").split("\0"):
-        if not rel:
-            continue
+    for rel in rels:
         path = REPO / rel
         if not path.is_file():
             continue
@@ -173,7 +211,10 @@ def repository_texts():
                 out.append((f"{rel} (PDF text)", r.stdout.decode("utf-8", "replace")))
             continue
         if b"\0" in data[:8192]:
-            continue                                       # binary (images, meshes, 3MF)
+            meta = binary_text(rel, data)                  # binary (images, meshes, 3MF): its metadata only
+            if meta:
+                out.append((f"{rel} (metadata)", meta))
+            continue
         try:
             out.append((rel, data.decode("utf-8")))
         except UnicodeDecodeError:
@@ -235,10 +276,25 @@ class ScannerTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(found_names(text), [])
 
+    def test_binary_metadata(self):
+        stl = b"solid pa12_hp-Ben_Beispiel-100002_O1-lid.stl".ljust(80, b"\0") + b"\x01\0\0\0" + b"\0" * 50
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("3D/3dmodel.model", '<model><metadata name="Title">pa12_hp-Dora_Probe-bracket</metadata>'
+                       '<resources><object id="1" name="pa12_hp-O&apos;Neil_Muster-100006_O1-lid_1"/></resources>'
+                       '</model>')
+        chunk = b"tEXt" + "Source\0pa12_hp-Chloé_Exemple-100003_O2-clip.stl".encode("utf-8")
+        png = b"\x89PNG\r\n\x1a\n" + (len(chunk) - 4).to_bytes(4, "big") + chunk + b"\0" * 4 + b"\0\0\0\0IEND"
+        got = {name for rel, data in (("x.stl", stl), ("x.3mf", buf.getvalue()), ("x.png", png))
+               for _, _, name in found_names(binary_text(rel, data))}
+        self.assertLessEqual({"Ben Beispiel", "Dora Probe", "O'Neil Muster", "Chloé Exemple"}, got)
+        self.assertEqual(binary_text("x.3mf", b"not a zip"), "")
+
     def test_names_are_not_combined(self):
         self.assertFalse(allowed("Anna Beispielname"))
         self.assertFalse(allowed("Probe Hans"))
         self.assertTrue(allowed("Muster Anna"))
+        self.assertTrue(allowed("Anna Muster-Keller"))
 
     def test_denylist(self):
         entries = [(1, "Dora Probe"), (3, "Größe")]
@@ -259,6 +315,9 @@ class RepositoryTest(unittest.TestCase):
     def test_sources_are_read(self):
         labels = [label for label, _ in self.texts]
         self.assertIn("knapsack_names.py", labels)
+        self.assertIn("tracked file names", labels)
+        if any(label.lower().endswith((".stl", ".3mf")) for label in self.texts[0][1].splitlines()):
+            self.assertTrue(any(label.endswith("(metadata)") for label in labels))
         self.assertTrue(any(label.startswith("commit ") for label in labels))
         if shutil.which("pdftotext") and any(label.endswith("(PDF text)") for label in labels):
             self.assertTrue(any(text.strip() for label, text in self.texts if label.endswith("(PDF text)")))
