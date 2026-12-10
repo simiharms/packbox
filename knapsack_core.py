@@ -1989,8 +1989,24 @@ CAVITY_VERIFY = 12                  # ... tight-spacing cavity positions per ori
 CAVITY_SNUG = 0.5                   # ... the bonus falls by up to this share away from the cavity's walls and floor (a
 CAVITY_SNUG_MM = 10.0               # ... full step CAVITY_SNUG_MM from them): guests go to its corners, the middle stays
                                     # free for the next one (DBLF inside the host; Cui 2023's proximity, local)
+CAVITY_SNUG_AT = "pack"             # ... the spacing whose room the walls and floor are read from: 'pack' (the packer's
+                                    # own, about the gap: a guest 5 - 9 mm from the walls at a 5 mm gap), 'safe' (the
+                                    # voxels alone keep the gap: 9 - 13 mm, a 112 mm box then holds one 46 mm cup per
+                                    # axis instead of two) or 'tight' (most of its best positions fail the exact gap)
+CAVITY_FLOOR = True                 # a guest's gravity is waived only up to its cavity's floor (the lowest position the
+                                    # host has for it): above that it counts as in the open, so guests fill a cavity
+                                    # from its floor (False: all of it waived - guests hung anywhere in the cavity,
+                                    # under them room no other copy can reach)
 CAVITY_COARSE_WAYOUT = True         # the coarse decoder (no way-out test, NEST_COARSE) tests a cavity position's way out
                                     # of its hosts on its grid, so it proposes no nest the exact decode must refuse
+CAVITY_J_TOL = 0.03                 # the optimizer's choice: of the layouts within this share of the lowest J (and with
+                                    # as few copies left out) the one with the most copies in large cavities - J has
+                                    # no term for a nest, and a roomy build's J moves by a percent with where one small
+                                    # part lies (the block of a two-part build: 65.6 beside its host, 66.1 in it)
+CAVITY_KEEP = True                  # the passes after the decoder (compaction, cross-section) leave a copy that lies
+                                    # in a large cavity in a large cavity, and move a host only where its guests stay
+                                    # in it: their own costs know nothing of the nest (the cross-section pass took the
+                                    # one guest of a roomy build out of its host for 0.5 J)
 DEC_CONTACT = False                 # contact term for scarce builds (Cui 2023's proximity, item 15): one more correlation
                                     # of the copy with a one-voxel shell around the placed parts and the walls
 CONTACT_W = 0.3                     # ... bonus x the share of the copy's surface voxels touching the shell ...
@@ -2296,17 +2312,71 @@ class Packer:
         key = ("cavroom", hh, int(r), hk, round(op, 3))
         if key not in t.kernels:
             out = np.zeros((0, 3), int)
-            need = CAVITY_SHARE * float(np.count_nonzero(K))
-            # quick 'no': the cavity holds fewer voxels than the share needs; else one correlation for the share and,
-            # where it holds, one for the room (host-sized grids: a few ms - _room_probe's probing costs more where a
-            # copy fits, the usual case here, and the count already says no for most pairs)
-            if np.all(np.array(K.shape) <= np.array(Kh.shape)) and self.cavity_count(th, ih) >= need:
-                sh = corr_valid(self.cavity_large(th, ih), K) >= need - 0.5
-                if sh.any():
-                    D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
-                    out = np.argwhere(sh & (corr_valid(D, K) < 0.5))
+            # one correlation for the share (cavity_share) and, where it holds, one for the room (host-sized grids: a
+            # few ms - _room_probe's probing costs more where a copy fits, the usual case here, and the count already
+            # says no for most pairs)
+            sh = self.cavity_share(t, i, th, ih)
+            if sh is not None:
+                D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
+                out = np.argwhere(sh & (corr_valid(D, K) < 0.5))
             t.kernels[key] = out
         return t.kernels[key]
+
+    def cavity_share(self, t, i, th, ih):
+        """P-NEST large cavities: the anchors, as a grid relative to the host kernel's anchor (template th, orientation
+        ih), where at least CAVITY_SHARE of kernel i's voxels lie in a large cavity of the host (cavity_large); None:
+        nowhere. The share alone, no spacing: what 'this copy lies in a large cavity' means for a copy that is placed
+        (cavity_guest, CAVITY_KEEP - the settle pass may have moved it off the voxel anchor it was searched at).
+        Cached on t per host kernel and copy kernel. Quick 'no': a host smaller on an axis, or a cavity that holds
+        fewer voxels than the share needs."""
+        Kh, _, _, hh, _ = self.kernel(th, ih)
+        K, _, _, hk, _ = self.kernel(t, i)
+        key = ("cavshare", hh, hk, round(self.cavity_opening(), 3))
+        if key not in t.kernels:
+            sh = None
+            need = CAVITY_SHARE * float(np.count_nonzero(K))
+            if np.all(np.array(K.shape) <= np.array(Kh.shape)) and self.cavity_count(th, ih) >= need:
+                sh = corr_valid(self.cavity_large(th, ih), K) >= need - 0.5
+                if not sh.any():
+                    sh = None
+            t.kernels[key] = sh
+        return t.kernels[key]
+
+    def cavity_hosts(self, placed):
+        """the placed copies with a large cavity (cavity_count, cached per kernel): most parts have none"""
+        return [p for p in placed if p.abc is not None and self.cavity_count(p.template, p.orient_index) > 0]
+
+    def in_cavity_of(self, t, i, feas, hosts):
+        """which of the anchors feas (rows a, b, c) of orientation i of t lie in a large cavity of one of the placed
+        copies hosts (cavity_share)"""
+        feas = np.asarray(feas, int).reshape(-1, 3)
+        out = np.zeros(len(feas), bool)
+        for p in hosts:
+            if p.abc is None or self.cavity_count(p.template, p.orient_index) <= 0:
+                continue
+            S = self.cavity_share(t, i, p.template, p.orient_index)
+            if S is None:
+                continue
+            rel = feas - np.asarray(p.abc, int)
+            k = np.flatnonzero(np.all((rel >= 0) & (rel < np.array(S.shape)), axis=1))
+            if len(k):
+                out[k] |= S[rel[k, 0], rel[k, 1], rel[k, 2]]
+        return out
+
+    def cavity_guest(self, p, placed):
+        """a placed copy p lies in a large cavity of another placed copy (CAVITY_PREFER; its anchor, cavity_share)"""
+        if p.abc is None:
+            return False
+        return bool(self.in_cavity_of(p.template, p.orient_index, [p.abc], [q for q in placed if q is not p])[0])
+
+    def cavity_guests(self, placed):
+        """the copies of a layout that lie in a large cavity of another copy (cavity_guest); none with CAVITY_PREFER
+        or nest_cavities off"""
+        if not (CAVITY_PREFER and getattr(self.s, "nest_cavities", True)):
+            return []
+        hosts = self.cavity_hosts(placed)
+        return [p for p in placed if p.abc is not None and hosts
+                and self.in_cavity_of(p.template, p.orient_index, [p.abc], [q for q in hosts if q is not p])[0]]
 
     def cavity_snug(self, t, i, th, ih, r):
         """CAVITY_PREFER: the bonus factor of each anchor of cavity_room(t, i, th, ih, r) (_snug), cached with it"""
@@ -3069,8 +3139,10 @@ class Packer:
             cav = {}
             # the placed parts with a large cavity (cavity_count, cached per host kernel): the only hosts cav_info and
             # cav_maybe look at - most parts have none, so a copy pays one cached lookup per placed part
-            cav_hosts = [p for p in placed if p.abc is not None and self.cavity_count(p.template, p.orient_index) > 0] \
-                if cav_w else []
+            cav_hosts = self.cavity_hosts(placed) if cav_w else []
+            # the run's height target before this copy (voxels): the relaxed cap - the compact height plus the
+            # allowance, which holds the spreading height of a roomy build - or the build's top when that is higher
+            cav_top = max(top_cur, H_cap if math.isfinite(H_cap) else H_ref)
 
             def cav_size(i):
                 """CAVITY_PREFER: the bonus' size factor of orientation i - min(1, cube root of its box volume /
@@ -3090,23 +3162,27 @@ class Packer:
                         if np.any(np.array(self.kernel(p.template, p.orient_index)[0].shape) < ks):
                             continue
                         gp = max(g_t, float(p.gap_req))
-                        S = self.cavity_grid(t, i, p.template, p.orient_index, self.tight_r(gp),
-                                             packer_spacing(gp, self.pitch, "safe"))
+                        rs = {"safe": packer_spacing(gp, self.pitch, "safe"), "pack": self.dil_of(gp)}.get(CAVITY_SNUG_AT)
+                        S = self.cavity_grid(t, i, p.template, p.orient_index, self.tight_r(gp), rs)
                         if S is not None:
-                            hs.append((p, np.asarray(p.abc, int), S))
+                            # with the cavity's floor for this copy: the lowest anchor the host has for it
+                            hs.append((p, np.asarray(p.abc, int), S, int(np.argmax(S.any(axis=(0, 1))))))
                     cols = None
                     if hs:                                    # the (a, b) columns of the hosts' anchor boxes: one gather
                         cols = np.zeros((int(N[0]), int(N[1])), bool)    # picks the few anchors worth a lookup
-                        for _, b, S in hs:
+                        for _, b, S, _ in hs:
                             cols[max(b[0], 0):b[0] + S.shape[0], max(b[1], 0):b[1] + S.shape[1]] = True
                     cav[i] = dict(hosts=[h[0] for h in hs], grids=hs, cols=cols, w=cav_w * cav_size(i)) if hs else None
                 return cav[i]
 
             def cav_eval(i, feas):
                 """per anchor of orientation i: in a large cavity of a placed host (cav_info), and the bonus there - snug
-                against its walls and floor (cavity_grid's factor) - with the gravity of its height above its host's
-                bottom: inside a host a copy raises nothing, so it is as low as on the host's own floor (in a scarce
-                build gravity would otherwise send it to any free floor); an anchor in two hosts: the better one"""
+                against its walls and floor (cavity_grid's factor) - with the gravity of the cavity's floor above its
+                host's bottom: on that floor a copy is as low as on the host's own (in a scarce build gravity would
+                otherwise send it to any free floor); above it gravity counts as in the open, so a cavity fills from
+                its floor (CAVITY_FLOOR; off: all of the height above the host's bottom waived - the cups of a roomy
+                build hung 10 - 20 mm above the floor of their box, the room under them lost); an anchor in two
+                hosts: the better one"""
                 inn, bon = np.zeros(len(feas), bool), np.zeros(len(feas))
                 c = cav_info(i) if cav_hosts else None
                 if c is None or not len(feas):
@@ -3115,7 +3191,7 @@ class Packer:
                 if not len(near):
                     return inn, bon
                 fn = feas[near]
-                for p, b, S in c["grids"]:
+                for p, b, S, zf in c["grids"]:
                     rel = fn - b
                     k = np.flatnonzero(np.all((rel >= 0) & (rel < np.array(S.shape)), axis=1))
                     if not len(k):
@@ -3124,7 +3200,8 @@ class Packer:
                     k, f = k[f > 0], f[f > 0]
                     idx = near[k]
                     inn[idx] = True
-                    bon[idx] = np.maximum(bon[idx], c["w"] * f + gw * np.maximum(fn[k, 2] - b[2], 0) / N[2])
+                    up = np.maximum(fn[k, 2] - b[2], 0)
+                    bon[idx] = np.maximum(bon[idx], c["w"] * f + gw * (np.minimum(up, zf) if CAVITY_FLOOR else up) / N[2])
                 return inn, bon
 
             def in_cavity(i, feas):
@@ -3133,10 +3210,12 @@ class Packer:
 
             def cav_bonus(i, feas):
                 """CAVITY_PREFER: the bonus of each anchor (cav_eval) - none above a P-LOW part's band (z_low, L2: the
-                wall of score() stays whole)"""
+                wall of score() stays whole), and none where the copy's top would be above the run's height target
+                (cav_top: a nest is preferred only where it does not raise the build)"""
                 bon = cav_eval(i, feas)[1]
                 if z_low is not None:
                     bon[feas[:, 2] > z_low] = 0.0
+                bon[feas[:, 2] + self.kernel(t, i)[0].shape[2] > cav_top] = 0.0
                 return bon
 
             def cav_maybe(i):
@@ -4455,6 +4534,42 @@ class CountGrids:
         else:
             self._stamps.pop(key, None)
 
+    def cavity_keep(self, k, out=()):
+        """CAVITY_KEEP (P-NEST large cavities): what a pass must keep when it moves copy k - None (nothing: the copy
+        neither lies in a large cavity nor has a guest in one of its own), else f(i, feas, hosts) -> which anchors
+        feas of orientation i keep it: copy k in a large cavity of one of hosts (the copies placed at that moment)
+        when it lies in one now, and every copy that lies in a cavity of k now (its guests; not the copies out, taken
+        out with it) still in a cavity of k. The decoder puts a copy into a host by its bonus; the costs of the
+        passes (jump cost, floor first) do not know it."""
+        pk = self.pk
+        p = self.placed[k]
+        if not (CAVITY_KEEP and CAVITY_PREFER and getattr(pk.s, "nest_cavities", True)) or p.abc is None:
+            return None
+        others = [q for j, q in enumerate(self.placed) if j != k]
+        nested = pk.cavity_guest(p, self.placed)
+        guests = []
+        if pk.cavity_count(p.template, p.orient_index) > 0:
+            guests = [q for j, q in enumerate(self.placed) if j != k and j not in out and q.abc is not None
+                      and pk.in_cavity_of(q.template, q.orient_index, [q.abc], [p])[0]]
+        if not nested and not guests:
+            return None
+        t = p.template
+
+        def keep(i, feas, hosts):
+            feas = np.asarray(feas, int).reshape(-1, 3)
+            m = pk.in_cavity_of(t, i, feas, hosts) if nested else np.ones(len(feas), bool)
+            for g in guests:
+                S = pk.cavity_share(g.template, g.orient_index, t, i)
+                if S is None:
+                    return np.zeros(len(feas), bool)
+                rel = np.asarray(g.abc, int) - feas
+                inb = np.all((rel >= 0) & (rel < np.array(S.shape)), axis=1)
+                mg = np.zeros(len(feas), bool)
+                mg[inb] = S[rel[inb, 0], rel[inb, 1], rel[inb, 2]]
+                m &= mg
+            return m
+        return keep
+
     def zcut(self, r, big_gap):
         """the zcut FreeSpace would find by scanning occ (and raw, for the larger-gap check) in the interior"""
         lo2, hi2 = int(self.pk.in_lo[2]), int(self.pk.in_hi[2])
@@ -4667,6 +4782,16 @@ class CrossSectionOptimizer(CountGrids):
         """cands: list of (i, abc). Returns [(cost, i, abc)] sorted, only moves that raise neither the largest interior
         jump violation nor the largest peak of the fused area, so the reported numbers can only improve."""
         p = self.placed[k]
+        keep = self.cavity_keep(k)
+        if keep is not None and cands:                   # CAVITY_KEEP: a nest stays a nest
+            hosts = [q for j, q in enumerate(self.placed) if j != k]
+            by_i = {}
+            for n_, (i, abc) in enumerate(cands):
+                by_i.setdefault(i, []).append(n_)
+            ok_ = np.zeros(len(cands), bool)
+            for i, ns in by_i.items():
+                ok_[ns] = keep(i, np.array([cands[n_][1] for n_ in ns], int), hosts)
+            cands = [c for c, o_ in zip(cands, ok_) if o_]
         A_wo = self.A - self.C[k]
         c_now, w0 = self.cost(self.A)
         top_wo = float(np.delete(self.tops, k).max()) if len(self.tops) > 1 else 0.0
@@ -5085,13 +5210,18 @@ class FloorCompactor(CountGrids):
                 out.append((i, feas))
         return out
 
-    def _place(self, t, ois, r, gap_req, others, score_fn, zmax_vox=None, tries=8):
-        """best verified position over the orientations ois; returns the _try result + (i, abc) or None"""
+    def _place(self, t, ois, r, gap_req, others, score_fn, zmax_vox=None, tries=8, keep=None):
+        """best verified position over the orientations ois; returns the _try result + (i, abc) or None. keep: only
+        the anchors that keep the copy's nest (cavity_keep)"""
         cands = []
         for i, feas in self._feasible(t, ois, r):
             K = self.pk.kernel(t, i)[0]
             if zmax_vox is not None:
                 feas = feas[feas[:, 2] <= zmax_vox]
+                if not len(feas):
+                    continue
+            if keep is not None:
+                feas = feas[keep(i, feas, others)]
                 if not len(feas):
                     continue
             sc = score_fn(t, i, feas, K)
@@ -5109,7 +5239,7 @@ class FloorCompactor(CountGrids):
         if n_gap >= SAFE_AFTER and rs > r:
             # the packer's spacing is about the gap: its closest positions failed the exact check - the same search
             # with this copy dilated by the safe radius (packer_spacing) against the parts themselves (raw)
-            return self._place(t, ois, rs, gap_req, others, score_fn, zmax_vox, tries)
+            return self._place(t, ois, rs, gap_req, others, score_fn, zmax_vox, tries, keep)
         return None
 
     def _group_term(self, t, k):
@@ -5160,7 +5290,8 @@ class FloorCompactor(CountGrids):
         others = [q for j, q in enumerate(self.placed) if j != k]
         low = lower_only or t.info.get("long_thin") or t.info.get("plate")
         zmax = p.abc[2] if low else None
-        r = self._place(t, ois or self._orients(t, p.orient_index, free), p.r, p.gap_req, others, score_fn, zmax)
+        r = self._place(t, ois or self._orients(t, p.orient_index, free), p.r, p.gap_req, others, score_fn, zmax,
+                        keep=self.cavity_keep(k))
         if r is None:
             return False
         (R, tr, d, obj, vlo, vhi, K), i, abc = r
@@ -5256,6 +5387,7 @@ class FloorCompactor(CountGrids):
         others.sort(key=lambda j: np.linalg.norm((self.placed[j].lo + self.placed[j].hi) / 2 - c0) + self.rng.uniform(0, 80))
         ks = [k] + others[:self.rng.randint(1, 4)]
         saved = {j: self._state(self.placed[j]) for j in ks}
+        keeps = {j: self.cavity_keep(j, ks) for j in ks}     # CAVITY_KEEP: a nest stays a nest
         for j in ks:
             self.stamp(self.placed[j], -1)
         out = set(ks)
@@ -5265,7 +5397,8 @@ class FloorCompactor(CountGrids):
         for j in order:
             p = self.placed[j]; t = p.template
             fixed = [q for jj, q in enumerate(self.placed) if jj not in out]
-            res = self._place(t, self._insert_orients(t, p), p.r, p.gap_req, fixed, self._score_insert(t, H))
+            res = self._place(t, self._insert_orients(t, p), p.r, p.gap_req, fixed, self._score_insert(t, H),
+                              keep=keeps[j])
             if res is None:
                 ok = False
                 break

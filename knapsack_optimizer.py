@@ -1148,6 +1148,27 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             best_sol = Solution(b[1], b[2], b[3], b[7])
             win_k = k
             info["trace"].append([round(time.time() - t0, 2), round(J, 3), round(H, 1), sum(ctx.part(p.template)["count"] for p in pl)])
+    # P-NEST large cavities (knapsack_core.CAVITY_J_TOL): J has no term for a nest, so of the layouts within the
+    # tolerance of the lowest J - the start layout and the decoded candidates that leave as few copies out - the one
+    # with the most copies in large cavities is taken (the lower J among equals, then the earlier one)
+    tol = float(pc.CAVITY_J_TOL or 0.0)
+    if tol > 0 and pc.CAVITY_PREFER and getattr(pk.s, "nest_cavities", True):
+        J_low, n_low = out[0], nu(out[2])
+        field = [(None, J_greedy, placed, unplaced)] + [(k, res[k][0], res[k][1], res[k][2]) for k in sorted(res)
+                                                        if res[k] is not None]
+        field = [e for e in field if nu(e[3]) == n_low and e[1] <= J_low + tol * abs(J_low) + 1e-9]
+        if len(field) > 1:
+            nest = [len(pk.cavity_guests(e[2])) for e in field]
+            n_win = len(pk.cavity_guests(out[1]))
+            j = min(range(len(field)), key=lambda a: (-nest[a], field[a][1], a))
+            if nest[j] > n_win:
+                k, J, pl, un = field[j]
+                log(f"    large cavities: {'the start layout' if k is None else f'candidate {k + 1}'} taken - {nest[j]} "
+                    f"copies in large cavities against {n_win}, J {J:.2f} against {J_low:.2f} (within {100 * tol:g} %)")
+                info["nest_choice"] = dict(candidate=None if k is None else k + 1, nested=int(nest[j]), J=round(float(J), 3),
+                                           nested_lowest_J=int(n_win), lowest_J=round(float(J_low), 3), tolerance=tol)
+                out, win_k = (J, pl, un), k
+                best_sol = Solution(*inits[0]) if k is None else Solution(cands[k][1], cands[k][2], cands[k][3], cands[k][7])
     fr = info.pop("finish_rows", {})
     # per candidate: [k, coarse J, full-resolution J (None: not decoded), s, decoded | stopped (budget) | skipped]
     info["finish"] = dict(candidates=len(cands), decoded=sum(1 for v in res.values() if v is not None),

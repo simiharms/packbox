@@ -462,11 +462,10 @@ class SwitchedOffTest(unittest.TestCase):
 
 
 class CavityTest(unittest.TestCase):
-    @unittest.expectedFailure                       # knapsack 7.0 gate (spec 2.9): passes once lane L6 ports the
-    def test_cavity_when_roomy(self):               # 6.4 cavity-aware placement; L6 removes this mark
+    def test_cavity_when_roomy(self):               # the knapsack 7.0 gate: cavities are used when the build is roomy
         """a roomy box, an open box as the host and one small block, both upright, pinned v7 settings: the block lies
         in the host, the build is no higher than with nest_cavities off, the block has a way out, enrich_summary lists
-        it, and every copy keeps its tilt"""
+        it, and every copy keeps its tilt (knapsack_core.CAVITY_PREFER: without it the block lies beside the host)"""
         res = {}
         with tempfile.TemporaryDirectory() as d:
             host = Path(d) / "pa12_hp-Anna_Muster-100001_O1-tray.stl"
