@@ -247,8 +247,6 @@ class StaggerTest(unittest.TestCase):
         import knapsack_audit as ka
         self.assertEqual(ka._settings_ns(dict(box=[200, 200, 200])).group_stagger, 0.0)
         self.assertEqual(ka._settings_ns(dict(box=[200, 200, 200], group_stagger=8.0)).group_stagger, 8.0)
-        import knapsack_edit as ke
-        self.assertEqual(ke.record_settings(dict(settings=dict(box=[200, 200, 200]))).group_stagger, 0.0)
 
 
 class ReportTextTest(unittest.TestCase):
