@@ -268,7 +268,7 @@ function turnDrag(R, ring) {
   showTilt(R);
   showRingLabel(ring);
   if (c.hl?.highlight?.kind === 'axis') drawHighlightOverlay(c);
-  rater.rate(R, false, c);
+  if (!c.noPanel) rater.rate(R, false, c);
 }
 /* to rotation R: the end of a drag (the mesh is there already), a keyboard turn, Face down, Undo, Reset */
 function turnTo(R, { release = false, ring = null, push = true } = {}) {
@@ -279,7 +279,7 @@ function turnTo(R, { release = false, ring = null, push = true } = {}) {
   placeTurned(c);
   showTilt(R);
   if (ring) { showRingLabel(ring); holdRingLabel(); }
-  rater.rate(R, true, c);
+  if (c.noPanel) refreshIssueMask(c); else rater.rate(R, true, c);
   const b = boxOf([c.obj]);
   if (outOfView(view, b)) fitAround(view, b, c.box0);
   syncTools();
@@ -335,10 +335,12 @@ function rated(d, q) {
     c.bits.clear();
   }
   panel.update(d, { sort: q.full });
+  // a full rating brings the face bits of the highlighted rule in this pose (O-XSEC and O-HEIGHT change with R)
+  if (q.full && c.hl) c.hl = (d.rules || []).find((r) => r.id === c.hl.id) || null;
   const f = d.fits;
   const warn = f && f.any_turn === false;
   $('pd-fitwarn').classList.toggle('hidden', !warn);
-  if (warn) $('pd-fitwarn').textContent = `⚠ does not fit the box in any turn about Z${fitText(f)}`;
+  if (warn) $('pd-fitwarn').textContent = `⚠ ${f.text && /^does not fit/.test(f.text) ? f.text : `does not fit the box in any turn about Z${fitText(f)}`}`;
   if (q.full && q.latest) repaint(c);
 }
 function fitText(f) {
@@ -403,6 +405,7 @@ function repaint(c) {
     strip.innerHTML = `<i class="isw" style="background:${sw}"></i><b>${esc(c.hl.id)}</b> ${esc(c.hl.title || '')}: `
       + `${h.kind === 'mask' ? esc(iss?.label || h.key) : 'the faces this rule judges'}`
       + `${h.kind === 'axis' ? ` · arrow: ${esc(h.label || 'axis')}` : ''}${h.kind === 'part' || h.outline ? ' · box: the whole part' : ''}`
+      + `${h.dimension?.height_mm != null ? ` · height ${fmt(h.dimension.height_mm, 1)} mm` : ''}${h.note ? ` · ${esc(h.note)}` : ''}`
       + `${h.kind === 'mask' && !c.mask ? ' <span class="muted">(after the full rating)</span>' : ''}`
       + ' <span class="muted">· other faces grey · click the rule again or Esc to clear</span>';
     strip.classList.remove('hidden');

@@ -1,10 +1,11 @@
 @echo off
-rem  knapsack launcher for Windows - double-click to start the browser interface (http://127.0.0.1:8765).
-rem  First start: creates a private Python environment in %LOCALAPPDATA%\knapsack\venv and installs the
-rem  packages (a few minutes, ~350 MB download). Close this window to stop knapsack.
+rem  knapsack 7 launcher for Windows - double-click to start the browser interface (http://127.0.0.1:8800).
+rem  First start: creates a private Python environment in %LOCALAPPDATA%\knapsack7\venv and installs the
+rem  packages (a few minutes, ~350 MB download). Close this window to stop knapsack. knapsack 6 keeps its own
+rem  environment and port: both can run at the same time.
 setlocal
 cd /d "%~dp0"
-set "VENV=%LOCALAPPDATA%\knapsack\venv"
+set "VENV=%LOCALAPPDATA%\knapsack7\venv"
 set "PYV=%VENV%\Scripts\python.exe"
 
 if exist "%PYV%" (

@@ -1,3 +1,5 @@
 .claude/worktrees/
 __pycache__/
 *.pyc
+# the company's logo and name for the reports (knapsack 7): never into the public repository
+branding/

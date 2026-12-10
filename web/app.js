@@ -539,8 +539,9 @@ function renderPrecheck() {
   if (d.unfit === null) rows.push(`<li class="muted">${esc(d.unfit_note || 'the fit check is not available')}</li>`);
   else if (d.unfit.length) {
     rows.push(`<li class="bad">⚠ ${plural(d.unfit.length, 'part type fits', 'part types fit')} the box in no turn about Z: ${d.unfit.map((u) => {
+      const m = String(u.text || '').match(/\(([^()]*\d[^()]*)\)\s*$/);       // the measure of the fit check's text
       const k = (u.need_mm || []).findIndex((x, i) => x > ((u.room_mm || [])[i] ?? Infinity));
-      return `${esc(u.label)}${k >= 0 ? ` (${fmt(u.need_mm[k], 0)} > ${fmt(u.room_mm[k], 0)} mm)` : ''}`;
+      return `${esc(u.label)}${m ? ` (${esc(m[1])})` : k >= 0 ? ` (${fmt(u.need_mm[k], 0)} > ${fmt(u.room_mm[k], 0)} mm)` : ''}`;
     }).join(', ')}</li>`);
   }
   if (d.material.length) rows.push(`<li class="warn-t" title="${esc(d.material.map((m) => `${m.label}: ${m.text}`).join('\n'))}">⚠ ${plural(d.material.length, 'file says', 'files say')} another material: ${d.material.map((m) => esc(m.label)).join(', ')}</li>`);
@@ -778,7 +779,7 @@ async function runQueue() {
       await saveRules(p); p.thumb = null; p._countsKey = null;
       renderParts(); refreshConsumers(); preview(p);
     }
-    if (how === 'next' && !editQueue.length) { const q = nextPart(p, null); if (q) editQueue.push(q); n = k + 1; }
+    if (how === 'next' && !editQueue.length) { const q = nextPart(p, null); if (q) { editQueue.push(q); n = 0; k = 0; } }   // the next card: no round count
     if (how !== 'next') editQueue = [];
   }
   editing = false;

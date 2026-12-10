@@ -159,7 +159,7 @@ export class Rater {
 export const rateQuery = (R, full) => `${R ? `R=${rq(R)}&` : ''}mask=${full ? 1 : 0}&xsec=${full ? 1 : 0}`;
 
 /* the problems of the whole part for the IssueLegend: its explain rows without a face (the 'part' rows of
-   /api/part/<uid>/rate; the job and learning endpoints use 'part' for the part's name) */
+   /api/part/<uid>/rate) */
 export const wholePart = (d) => (Array.isArray(d?.part) ? d.part : (d?.explain || []).filter((e) => !e.face && e.contribution > BAR_MIN)
   .map((e) => ({ term: e.term, rule: e.rule, title: e.title, contribution: e.contribution, what: '' })));
 
@@ -196,7 +196,7 @@ export class Turner {
       if (this.tc.visible !== show || this.tc.enabled !== show) { this.tc.visible = show; this.tc.enabled = show; view.dirty = true; }
       if (this.ghostG.visible !== ghost) { this.ghostG.visible = ghost; view.dirty = true; }
       // where the gizmo is on the screen (centre x, y and ring radius in px of the canvas), on the viewer element for
-      // the flows and tests (as the editor's data-edit-*)
+      // the UI check (tools/ui_check_v7.py)
       const g = show ? this.screen() : '';
       if ((view.host.dataset.gizmo || '') !== g) { if (g) view.host.dataset.gizmo = g; else delete view.host.dataset.gizmo; }
     };

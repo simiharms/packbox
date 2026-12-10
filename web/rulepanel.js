@@ -26,10 +26,12 @@ export function sourceKind(s) {
 }
 /* the first source shortened to the document and the page: "HP56 p14 (...)" -> "HP56 p14" */
 export const shortSource = (s) => String(s || '').replace(/\s*\(.*$/, '').split(/[;,]/)[0].trim();
-/* the value of a row, short: the number and unit at the start of value_text ("12.1 % of ..." -> "12.1 %") */
+/* the value of a row, short: the number and unit at the start of value_text ("12.1 % of ..." -> "12.1 %"), else the
+   first number with a unit in it ("closest box axis 15° from vertical" -> "15°") */
 export function shortValue(r) {
   if (r.pending) return '…';
-  const m = String(r.value_text || '').match(/^\s*[-−+]?\d[\d.,]*\s?(%|°|mm|×|x)?/);
+  const t = String(r.value_text || '');
+  const m = t.match(/^\s*[-−+]?\d[\d.,]*\s?(%|°|mm|×)?/) || t.match(/[-−+]?\d[\d.,]*\s?(%|°|mm|×)/);
   if (m) return m[0].trim();
   return r.value === null || r.value === undefined ? '–' : fmt(+r.value, Math.abs(+r.value) < 10 ? 2 : 0);
 }
@@ -117,8 +119,8 @@ export class RulePanel {
     li.querySelector('.rb-lim').textContent = lim;
     li.querySelector('.rb-lim').title = LIMIT_NOTE;
     const src = (r.sources || [])[0] || '';
-    li.querySelector('.rb-src').textContent = shortSource(src);
-    const kind = r.source_kind ? ({ HP: 'HP', 'HP partner': 'HP partner', owner: 'owner', USER: 'owner', PB: 'knapsack default' }[r.source_kind] || r.source_kind) : sourceKind(src);
+    li.querySelector('.rb-src').textContent = r.source || shortSource(src);
+    const kind = r.source_kind ? ({ USER: 'owner', PB: 'knapsack default', other: '' }[r.source_kind] ?? r.source_kind) : sourceKind(src);
     const k = li.querySelector('.rb-kind');
     k.textContent = kind; k.className = `rb-kind kind-${kind.replace(/\s+/g, '-').toLowerCase()}`; k.classList.toggle('hidden', !kind);
     const g = glyph(r.highlight), gl = li.querySelector('.rb-glyph');

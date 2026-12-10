@@ -227,8 +227,11 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
   await shot(page, 'ui_v7_1_parts.png');
   // ---- build and run
   await page.click('#steps [data-step="build"]'); await page.waitForTimeout(600);
-  await page.click('#build-adv summary'); await page.waitForTimeout(300);
+  await page.$eval('#side', (e) => { e.scrollTop = 0; });
   await shot(page, 'ui_v7_3_build.png');
+  await page.click('#build-adv summary'); await page.waitForTimeout(300);
+  await page.$eval('#build-adv', (e) => e.scrollIntoView());
+  await shot(page, 'ui_v7_3b_build_advanced.png');
   await page.click('#steps [data-step="run"]');
   await page.waitForSelector('#precheck .pre-rows', { timeout: 60000 });
   await page.waitForTimeout(800);

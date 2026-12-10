@@ -1,14 +1,15 @@
 #!/bin/bash
-# knapsack launcher for macOS (also works on Linux).
-#   Double-click in Finder, or run in Terminal:   sh ~/Desktop/knapsack/start_knapsack_app.command
-# First start: creates a private Python environment in ~/.knapsack/venv and installs the packages
+# knapsack 7 launcher for macOS (also works on Linux). Runs next to knapsack 6: its own Python environment and port.
+#   Double-click in Finder, or run in Terminal:   sh ~/Desktop/knapsack7/start_knapsack_app.command
+#   The browser opens http://127.0.0.1:8800 (8801-8819 when that port is busy).
+# First start: creates a private Python environment in ~/.knapsack7/venv and installs the packages
 # (a few minutes, ~350 MB download). Later starts take a few seconds. Ctrl+C or closing the window stops knapsack.
 
 cd "$(dirname "$0")" || exit 1
 chmod +x "$0" 2>/dev/null
-VENV="$HOME/.knapsack/venv"
+VENV="$HOME/.knapsack7/venv"          # knapsack 6 has its own environment: a failed setup here never removes it
 PYV="$VENV/bin/python"
-echo "knapsack: launcher in $(pwd)"
+echo "knapsack 7: launcher in $(pwd)"
 
 fail() { echo; echo "knapsack: $1"; echo "Press Enter to close."; read -r _; exit 1; }
 
