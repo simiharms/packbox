@@ -20,10 +20,16 @@ Privacy is enforced on the data path and checked on the output:
   - Issues come from per-rule English templates (CONSUMER_TEXT) filled with the consumer's own copy labels (1.2) and
     numbers only; an audit row's part, value and note (free text with other copies' names) are never read.
   - The views render the consumer's own copies only (other parts are not rasterised: they neither show nor occlude).
+  - A part label or file name that holds another consumer's name or number (a file called 'Anna Muster - spare
+    knob.stl' among the files without a consumer, or a named consumer's file with another name in its part name) is
+    not printed: the part is shown as 'file 2' and its file name is left out (ConsumerJob, Guard.hit strict).
   - Before a page is saved, assert_private collects every string on it (texts, titles, axis and tick labels, legends,
     annotations, table cells) and the PDF metadata, and raises PrivacyError on another consumer's name, raw name,
-    name key, order number, volume number, template or file name, or a near-miss file's name hint. The consumer's
-    own strings are masked out first, so a name contained in the consumer's own name is no hit.
+    name key, order number, volume number, template or file name, or a near-miss file's name hint. Each string is
+    checked, and the page's strings read on as one text, so a name the word wrap split over two lines is found too.
+    Only the consumer's own name and numbers are allowed: a foreign string lying wholly inside one of them (the
+    name Anna Muster inside the own name Anna Muster-Keller) is no hit. File names and part labels are never
+    treated as own.
   - A failing consumer (any exception) gets no PDF and no zip entry; it is listed in 'skipped' with a generic reason
     and the traceback goes to the server log only. The other consumers are still written.
 """
@@ -104,37 +110,71 @@ def _variants(s):
     return {v for v in out if v}
 
 
-def _tok(v):
-    return re.compile(r"(?<![^\W_])" + re.escape(v) + r"(?![^\W_])")
+SHORT_NUMBER = 5                    # an order number of fewer digits is on every page as a measure (150.0 mm)
+SEAM = "\x00"                       # stands between two strings of a page read on as one text
+
+
+def _one(v):
+    """the pattern of one string. A seam between two strings of a page may stand for a space of the string or lie
+    between two of its characters: a name the word wrap split over two lines, or a long token the wrap broke
+    inside a word, still matches."""
+    sp = "[ " + SEAM + "]"
+    return (SEAM + "?").join(sp if c == " " else re.escape(c) for c in v).replace(SEAM + "?" + sp + SEAM + "?", sp)
+
+
+def _any(vs):
+    """one pattern for any of the strings as a whole token; it matches at every start position (group 1 is the
+    text found), so overlapping strings are all seen"""
+    if not vs:
+        return None
+    return re.compile(r"(?<![^\W_])(?=(" + "|".join(_one(v) for v in vs) + r")(?![^\W_]))")
 
 
 class Guard:
-    """the strings one consumer's report may not show (foreign) and its own strings (masked out before searching)"""
+    """the strings one consumer's report may not show (foreign) and the consumer's own name and numbers (own). A
+    foreign string is a hit wherever it stands as a whole token, unless it lies wholly inside an own string."""
 
     def __init__(self, key, foreign, own):
         self.key = key
         self.own = sorted({v for s in own if s for v in _variants(s)}, key=len, reverse=True)
         self.foreign = sorted({v for s in foreign if s for v in _variants(s)}, key=len, reverse=True)
-        self._own = [_tok(v) for v in self.own]
-        self._foreign = [(v, _tok(v)) for v in self.foreign]
+        self._own = _any(self.own)
+        self._strict = _any(self.foreign)
+        self._page = _any([v for v in self.foreign if not (v.isdigit() and len(v) < SHORT_NUMBER)])
 
-    def hit(self, text):
-        """the foreign string found in text (as a whole token, case-insensitive, NFC and ASCII-folded), else None"""
-        if not text or not self.foreign:
+    def _scan(self, t, rx):
+        """the foreign string found in the normalised text t, else None"""
+        own = [m.span(1) for m in self._own.finditer(t)] if self._own is not None else []
+        for m in rx.finditer(t):
+            a, b = m.span(1)
+            if not any(x <= a and b <= y for x, y in own):
+                return next((v for v in self.foreign if re.fullmatch(_one(v), m.group(1))), m.group(1))
+        return None
+
+    def hit(self, text, strict=False):
+        """the foreign string found in text (as a whole token, case-insensitive, NFC and ASCII-folded), else None.
+        On a page an order number of fewer than SHORT_NUMBER digits counts only inside its volume number (it would
+        match every measure); strict=True, for a label or a file name that is then not printed, counts it alone."""
+        rx = self._strict if strict else self._page
+        if not text or rx is None:
             return None
         for t in {_norm(text), _norm(kn.ascii_fold(text))}:
-            for rx in self._own:
-                t = rx.sub(" ¦ ", t)
-            for v, rx in self._foreign:
-                if rx.search(t):
-                    return v
+            v = self._scan(t, rx)
+            if v is not None:
+                return v
         return None
 
     def check(self, strings):
-        for s in strings:
-            v = self.hit(s)
-            if v is not None:
-                raise PrivacyError(self.key, v)
+        """raise PrivacyError when one of the strings shows a foreign string, or when the strings read on as one
+        text do (in the order given, a seam between each two)"""
+        strings = [str(s) for s in strings if s]
+        v = next((v for v in map(self.hit, strings) if v is not None), None)
+        if v is None and len(strings) > 1 and self._page is not None:
+            for fold in (str, kn.ascii_fold):
+                t = SEAM.join(x for x in (_norm(fold(s)) for s in strings) if x)
+                v = self._scan(t, self._page) if v is None else v
+        if v is not None:
+            raise PrivacyError(self.key, v)
 
 
 def page_strings(fig):
@@ -155,20 +195,18 @@ def page_strings(fig):
 
 
 def assert_private(fig, foreign, own, key=None):
-    """raise PrivacyError when a page shows a foreign string (spec 6.2); returns the page's strings. foreign / own:
-    lists of strings, or a Guard as foreign"""
+    """raise PrivacyError when a page shows a foreign string (spec 6.2): in one of its strings, or in its strings
+    read on in drawing order (Guard.check). Returns the page's strings. foreign / own: lists of strings, or a Guard
+    as foreign"""
     g = foreign if isinstance(foreign, Guard) else Guard(key, foreign, own)
     strings = page_strings(fig)
     g.check(strings)
     return strings
 
 
-def _fn_strings(f):
-    """the personal strings of a parsed file name: display, raw name, name key, folded display, order, volume, the
-    file name and its stem"""
-    out = [f.source, f.stem]
-    if f.recognised:
-        out += [f.consumer, f.consumer_raw, f.name_key, kn.ascii_fold(f.consumer or ""), f.order, f.volume]
+def _identity(f):
+    """the personal strings of a recognised file name: display, raw name, name key, folded display, order, volume"""
+    out = [f.consumer, f.consumer_raw, f.name_key, kn.ascii_fold(f.consumer or ""), f.order, f.volume]
     return [x for x in out if x]
 
 
@@ -176,7 +214,8 @@ def guard_sets(job, key):
     """(foreign, own) strings of consumer `key` (None = the shared report) over the build's templates (spec 6.2):
     foreign = every other named consumer's display, raw name, name key, folded display, order number, volume numbers,
     template and file names, plus every near-miss file's name hint (two words or more), file name and stem; own = the
-    consumer's own such strings (for the shared report: the plain unassigned files' names only)"""
+    consumer's own name and numbers only. File names, template names and part labels are never own, and the shared
+    report has no own strings at all: a file without a consumer may be called after a named one."""
     foreign, own = [], []
     every = list(job.templates) + [t for t, _ in job.unplaced_t if all(t is not x for x in job.templates)]
     for t in every:
@@ -184,19 +223,19 @@ def guard_sets(job, key):
             continue
         f = kn.consumer_of(t)
         if f.recognised:
-            strs = _fn_strings(f) + [t.name]
-            (own if f.consumer_key == key else foreign).extend(strs)
+            if key is not None and f.consumer_key == key:
+                own += _identity(f)
+            else:
+                foreign += _identity(f) + [f.source, f.stem, t.name]
         elif f.near_miss:
             if len(kn._hint_words(f.name_hint)) >= 2:
                 foreign.append(f.name_hint)
             foreign += [f.source, f.stem, t.name]
-        elif key is None:
-            own += [f.source, f.stem, t.name]
     for r in job.consumers:
         if r.get("key") is None:
             continue
         strs = [r.get("display"), r.get("name"), r.get("name_key"), r.get("order")] + list(r.get("also_written_as") or [])
-        (own if r.get("key") == key else foreign).extend(x for x in strs if x)
+        (own if key is not None and r.get("key") == key else foreign).extend(x for x in strs if x)
     return foreign, own
 
 
@@ -209,12 +248,14 @@ class ConsumerJob:
     """everything one consumer's pages may use, built from the build report's job; no attribute delegation, so a
     page that asks for anything else fails instead of reading the whole build"""
     __slots__ = ("key", "display", "shared", "parts", "placed", "unplaced", "build", "box", "walls", "material",
-                 "profile", "sns", "issues", "nested", "stair", "material_family", "_views_cache", "own_n", "req_n")
+                 "profile", "sns", "issues", "nested", "stair", "material_family", "_views_cache", "own_n", "req_n",
+                 "guard")
 
     def __init__(self, job, key, cache=None):
         cache = {} if cache is None else cache
         self.key = key
         self.shared = key is None
+        self.guard = Guard(key, *guard_sets(job, key))
         row = job.cons_by_key.get(key)
         self.display = (row or {}).get("display") if key is not None else SHARED_DISPLAY
         if not self.display:
@@ -235,8 +276,11 @@ class ConsumerJob:
             if not cps and not unpl:
                 continue
             info = t.info or {}
-            self.parts.append(dict(k=len(self.parts) + 1, t=t, label=_safe_label(f, t, len(self.parts) + 1),
-                                   file=None if self.shared else f.source, volume=f.volume if f.recognised else None,
+            label, file = _safe_label(f, t, len(self.parts) + 1, self.guard), None if self.shared else f.source
+            if file and self.guard.hit(file, strict=True):
+                file = None                             # the consumer's own file, called after another consumer too
+            self.parts.append(dict(k=len(self.parts) + 1, t=t, label=label,
+                                   file=file, volume=f.volume if f.recognised else None,
                                    cps=cps, unpl=unpl, req=int(getattr(t, "qty", 0) or 0) or len(cps) + len(unpl),
                                    rgb=kc.PALETTE[len(self.parts) % len(kc.PALETTE)],
                                    dims=list(info.get("dims") or []), vol_cm3=kr._num(info.get("volume_cm3"))))
@@ -259,11 +303,14 @@ class ConsumerJob:
         self.issues = consumer_issues(job, self, cache)
 
 
-def _safe_label(f, t, k):
+def _safe_label(f, t, k, guard=None):
     """the part label a report may print: the file's part name; for an unreadable name only its safe end
-    (knapsack_names part_label), numbered when nothing safe is left ('file 2')"""
+    (knapsack_names part_label), numbered when nothing safe is left ('file 2') or when the label holds another
+    consumer's name or number (a file without a consumer called 'Anna Muster - spare knob')"""
     lab = f.part_label or ""
     if f.near_miss and lab == kn.FILE_LABEL:
+        return f"file {k}"
+    if lab and guard is not None and guard.hit(lab, strict=True):
         return f"file {k}"
     return lab or f"file {k}"
 
@@ -1001,9 +1048,7 @@ def write_consumer_report_pdf(summary, placed, unplaced, templates, settings, pa
         cache["audit"] = rows or []
     path = Path(path)
     cj = ConsumerJob(job, consumer_key, cache)
-    foreign, own = guard_sets(job, consumer_key)
-    own += [e["label"] for e in cj.parts]
-    guard = Guard(consumer_key, foreign, own)
+    guard = cj.guard
     company = str(meta.get("company") or "").strip()
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     doc = kr._Doc(cj.build["id"], (f"Prepared by {company}  ·  " if company else "") +
@@ -1044,8 +1089,16 @@ def write_consumer_report_pdf(summary, placed, unplaced, templates, settings, pa
 
 
 SKIP_PRIVACY = "stopped: it would show another consumer's data (a bug, see the server log)"
+SKIP_PRIVACY_WORD = ("stopped by the privacy check: a word or number on its pages is also another consumer's one-word "
+                     "name or order number (see the server log)")
 SKIP_ERROR = "could not be written (see the server log)"
 SKIP_EMPTY = "no copy placed"
+
+
+def skip_reason(e):
+    """the operator's reason for a report the guard stopped: a one-word foreign string (a consumer called by one
+    common word, a number) is the likely cause of a false alarm, so the reason says so; it never names the data"""
+    return SKIP_PRIVACY_WORD if " " not in str(getattr(e, "string", " ")) else SKIP_PRIVACY
 
 
 def write_consumer_reports(summary, placed, unplaced, templates, settings, out_dir, build, audit=None, meta=None,
@@ -1084,9 +1137,9 @@ def write_consumer_reports(summary, placed, unplaced, templates, settings, out_d
             write_consumer_report_pdf(summary, placed, unplaced, templates, settings, path, key, audit=rows, meta=meta,
                                       cache=cache, _job=job)
             files.append(dict(entry, path=str(path)))
-        except PrivacyError:
+        except PrivacyError as e:
             log.error("consumer report %s stopped by the privacy guard:\n%s", r.get("code"), traceback.format_exc())
-            skipped.append(dict(entry, reason=SKIP_PRIVACY))
+            skipped.append(dict(entry, reason=skip_reason(e)))
         except Exception:
             log.error("consumer report %s failed:\n%s", r.get("code"), traceback.format_exc())
             skipped.append(dict(entry, reason=SKIP_ERROR))
