@@ -4594,6 +4594,25 @@ class CountGrids:
         else:
             self._stamps.pop(key, None)
 
+    def cavity_guests_of(self, k):
+        """the indices of the copies that lie in a large cavity of copy k (Packer.in_cavity_of); [] with CAVITY_KEEP,
+        CAVITY_PREFER or nest_cavities off"""
+        pk, p = self.pk, self.placed[k]
+        if not (CAVITY_KEEP and CAVITY_PREFER and getattr(pk.s, "nest_cavities", True)) or p.abc is None \
+                or pk.cavity_count(p.template, p.orient_index) <= 0:
+            return []
+        return [j for j, q in enumerate(self.placed) if j != k and q.abc is not None
+                and pk.in_cavity_of(q.template, q.orient_index, [q.abc], [p])[0]]
+
+    def nest_group(self, k):
+        """CAVITY_KEEP: copy k with its guests and theirs (indices, k first); None when it has none"""
+        grp, todo = [k], [k]
+        while todo:
+            for j in self.cavity_guests_of(todo.pop()):
+                if j not in grp:
+                    grp.append(j); todo.append(j)
+        return grp if len(grp) > 1 else None
+
     def cavity_keep(self, k, out=()):
         """CAVITY_KEEP (P-NEST large cavities): what a pass must keep when it moves copy k - None (nothing: the copy
         neither lies in a large cavity nor has a guest in one of its own), else f(i, feas, hosts) -> which anchors
@@ -4605,12 +4624,8 @@ class CountGrids:
         p = self.placed[k]
         if not (CAVITY_KEEP and CAVITY_PREFER and getattr(pk.s, "nest_cavities", True)) or p.abc is None:
             return None
-        others = [q for j, q in enumerate(self.placed) if j != k]
         nested = pk.cavity_guest(p, self.placed)
-        guests = []
-        if pk.cavity_count(p.template, p.orient_index) > 0:
-            guests = [q for j, q in enumerate(self.placed) if j != k and j not in out and q.abc is not None
-                      and pk.in_cavity_of(q.template, q.orient_index, [q.abc], [p])[0]]
+        guests = [self.placed[j] for j in self.cavity_guests_of(k) if j not in out]
         if not nested and not guests:
             return None
         t = p.template
@@ -5111,7 +5126,7 @@ class CrossSectionOptimizer(CountGrids):
         t0 = time.time()
         n = len(self.placed)
         c0 = cur = self.cost(self.A)[0]
-        moves = dict(vertical=0, relocate=0, family=0)
+        moves = dict(vertical=0, relocate=0, family=0, nest=0)
         best_seen, best_moves = self.best, dict(moves)      # without J per move: the moves up to the lowest J
         for pas in range(8):
             improved, fam_done = False, set()
@@ -5144,6 +5159,20 @@ class CrossSectionOptimizer(CountGrids):
                     ok = self.family_vertical(ks, cur); kind = "family"
                     for j in ks:
                         self.stamp(self.placed[j], +1)
+                elif self.nest_group(k) is not None:
+                    # CAVITY_KEEP: a host moves with its guests, all by the same number of layers (as a level of a
+                    # family) - alone it could only move where they stay in it, a few mm, and the largest fused
+                    # areas of a build with nests, its hosts' floors, stayed where the decoder put them
+                    # (not with a grouped or critical guest: its family's level or the floor holds it)
+                    ks = self.nest_group(k)
+                    ok, kind = False, "nest"
+                    if not any(self.ctx.part(self.placed[j].template)["grouped"]
+                               or self.placed[j].template.rules.get("critical") for j in ks):
+                        for j in ks:
+                            self.stamp(self.placed[j], -1)
+                        ok = self.family_vertical(ks, cur)
+                        for j in ks:
+                            self.stamp(self.placed[j], +1)
                 else:
                     self.stamp(p, -1)
                     ok = self.vertical(k, cur)
