@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>knapsack · MJF build packer</title>
+<title>knapsack 7 · MJF build packer</title>
 <!-- the theme before the first paint: navy (data-theme="dark", the default) or the light theme chosen in this browser -->
 <script>try { if (JSON.parse(localStorage.getItem('knapsack.ui-theme')) === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) { /* storage unavailable */ }</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%222%22 y=%222%22 width=%2212%22 height=%2212%22 rx=%222%22 fill=%22%230a1930%22/%3E%3C/svg%3E">
@@ -26,13 +26,7 @@
   <div class="hdr-right">
     <span id="status-pill" class="pill">ready</span>
     <button id="theme" class="ghost icon-btn" title="switch to the light theme" aria-label="switch to the light theme"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
-    <div class="menu-wrap">
-      <button id="menu-btn" class="ghost icon-btn" title="menu: rule book, learning" aria-haspopup="menu" aria-expanded="false" aria-controls="menu" aria-label="menu"><svg class="ic" viewBox="0 0 24 24"><path d="M4.5 7h15M4.5 12h15M4.5 17h15"/></svg></button>
-      <div id="menu" class="menu hidden" role="menu" aria-label="menu">
-        <button id="rules-btn" role="menuitem"><b>Rule book</b><span>hierarchy, goal weights, conflicts, rules</span></button>
-        <button id="learn-btn" role="menuitem"><b>Learning <em id="learn-badge"></em></b><span>label orientations, print feedback, learned weights</span></button>
-      </div>
-    </div>
+    <button id="rules-btn" class="ghost rb-btn" title="the rule book: every rule, its sources and limits"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h10.5a3 3 0 0 1 3 3v12H8a3 3 0 0 1-3-3z"/><path d="M5 16.5a3 3 0 0 1 3-3h10.5"/></svg><span>Rule book</span></button>
   </div>
 </header>
 
@@ -48,8 +42,10 @@
       </div>
       <div id="parts-head" class="row between hidden">
         <h3>Parts <span id="parts-count" class="muted"></span></h3>
-        <button id="clear-parts" class="ghost small">remove all</button>
+        <div class="row"><label class="check small" title="cards under one header per consumer (from the file names)"><input id="group-cards" type="checkbox"> by consumer</label>
+          <button id="clear-parts" class="ghost small">remove all</button></div>
       </div>
+      <section id="consumer-sum" class="csum hidden" aria-label="consumers"></section>
       <div id="parts"></div>
       <p id="parts-empty" class="hint center">No parts yet. Drop files above.</p>
     </section>
@@ -58,7 +54,7 @@
     <section class="panel" data-panel="build">
       <section class="card">
         <h3>Printer &amp; material</h3>
-        <select id="preset" aria-label="printer preset"></select>
+        <label>Printer <select id="preset" aria-label="printer"></select></label>
         <div class="row three">
           <label>X <input id="bx" type="number" min="10" step="1"></label>
           <label>Y <input id="by" type="number" min="10" step="1"></label>
@@ -89,30 +85,6 @@
         <p class="hint small" id="dist-hint">5 mm between parts (HP56 p5, never below 3 mm: K13); ≥ 10 mm from the side walls (HP56 p39); floor 5 mm and ceiling 10 mm are knapsack defaults: HP gives no number <span class="nowrap">(C-BOX, K15)</span>.</p>
       </section>
 
-      <section class="card">
-        <div class="row between"><h3>Goals</h3><span id="lock-state" class="muted"></span></div>
-        <div class="row">
-          <select id="priority" aria-label="goal preset"></select>
-          <button id="unlock" class="ghost small nowrap" title="unlock the sliders (switches to Custom)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>Edit</button>
-        </div>
-        <div id="goals">
-          <div class="slider goal"><div class="row between"><span><i class="gdot g-look"></i>Look &amp; feel</span><output id="g-look-v"></output></div>
-            <input id="g-look" type="range" min="0" max="100" step="1" aria-label="emphasis look and feel"></div>
-          <div class="slider goal"><div class="row between"><span><i class="gdot g-accuracy"></i>Dimensional accuracy</span><output id="g-accuracy-v"></output></div>
-            <input id="g-accuracy" type="range" min="0" max="100" step="1" aria-label="emphasis dimensional accuracy"></div>
-          <div class="slider goal"><div class="row between"><span><i class="gdot g-mechanical"></i>Mechanical properties</span><output id="g-mechanical-v"></output></div>
-            <input id="g-mechanical" type="range" min="0" max="100" step="1" aria-label="emphasis mechanical properties"></div>
-          <p class="hint small">One mix: the three shares add up to 100 % - moving one bar rebalances the other two. Each
-            share is the factor of that goal's rule weights (a term's weight = Σ share × goal weight).</p>
-        </div>
-        <p id="priority-hint" class="hint"></p>
-        <div class="slider quality">
-          <div class="row between"><span>Quantity ⟷ Quality</span><output id="quality-v"></output></div>
-          <input id="quality" type="range" min="0" max="100" step="5" aria-label="quantity versus quality">
-          <div class="row between ends"><span>max. parts per build</span><span>max. part quality</span></div>
-        </div>
-        <p id="quality-hint" class="hint"></p>
-      </section>
 
       <section class="card">
         <h3>Floor rule</h3>
@@ -142,13 +114,27 @@
         <div class="row"><label>density target <input id="spread-lo" type="number" min="1" max="30" step="0.5" class="tiny"> – <input id="spread-hi" type="number" min="1" max="30" step="0.5" class="tiny"> %</label></div>
       </section>
 
-      <details class="card adv-card">
-        <summary><h3>Class thresholds</h3></summary>
+      <details class="card adv-card" id="build-adv">
+        <summary><h3>Advanced</h3></summary>
+        <h4>Class thresholds</h4>
         <div class="row three">
           <label title="dense: at least 10 % of the material inside walls thicker than this">dense wall (mm) <input id="dense-wall" type="number" min="3" max="40" step="1"></label>
-          <label title="big part (thin & long, flat & thin): longest dimension above this (HP17: 200 mm)">big part (mm) <input id="big-part" type="number" min="50" max="400" step="10"></label>
+          <label title="big part (thin &amp; long, flat &amp; thin): longest dimension above this (HP17: 200 mm)">big part (mm) <input id="big-part" type="number" min="50" max="400" step="10"></label>
           <label title="thin walls and small features: opposite faces closer than this (HP56 p33)">thin wall (mm) <input id="thin-wall" type="number" min="0.5" max="5" step="0.1"></label>
         </div>
+        <h4>Material check</h4>
+        <div class="seg" id="matcheck" role="group" aria-label="material check"><button data-v="warn">Warn</button><button data-v="off">Off</button></div>
+        <p class="hint small">Warn when a file name says another material than this build's (e.g. a TPU file on a PA12 build). Packing goes on either way; the operator report lists it (B-MATERIAL).</p>
+        <h4>Reports</h4>
+        <label>Company name <input id="company" type="text" maxlength="120" placeholder="for the PDF author and the consumer reports' footer" autocomplete="organization"></label>
+        <div class="logo-row">
+          <span class="lbl">Report logo</span>
+          <span id="logo-prev" class="logo-prev"></span>
+          <button id="logo-pick" class="ghost small" type="button">Choose PNG …</button>
+          <button id="logo-del" class="ghost small hidden" type="button">Remove</button>
+          <input id="logo-file" type="file" accept="image/png,image/jpeg" hidden>
+        </div>
+        <p id="logo-msg" class="hint small">PNG with a transparent background, at least 1200 px wide; it goes into the header of every report.</p>
       </details>
     </section>
 
@@ -157,26 +143,23 @@
       <section class="card">
         <div class="row between"><h3>This job</h3><button class="ghost small" data-goto-step="build">edit build</button></div>
         <div id="job-summary"></div>
+        <div id="precheck" class="precheck" aria-live="polite"></div>
       </section>
       <section class="card">
-        <h3>Advanced run settings</h3>
+        <h3>Build ID</h3>
+        <label for="build-id" class="lbl">The build's name on every report and in the consumer reports' file names</label>
+        <div class="row"><input id="build-id" type="text" maxlength="60" spellcheck="false" autocomplete="off" aria-describedby="build-id-msg">
+          <button id="build-id-new" class="ghost small nowrap" type="button" title="a new default: build_ and the local date and time">now</button></div>
+        <p id="build-id-msg" class="hint small">1-60 characters: A-Z a-z 0-9 _ . - · never a consumer's name or order number (it appears in every consumer's report).</p>
+      </section>
+      <section class="card">
+        <h3>Run</h3>
         <span class="lbl" id="runtime-l">Run time</span>
         <div class="seg big" id="runtime" role="group" aria-labelledby="runtime-l"></div>
         <p class="hint small" id="runtime-hint"></p>
-        <label class="check top" title="copies that fit in no orientation the quality filter allows: search again with a larger orientation tolerance (first for those parts, then for all); the better layout by J is kept">
-          <input id="relax" type="checkbox"> <span>Relax orientation only when a part does not fit <span class="muted">(fit before orientation, L0)</span></span></label>
-        <label title="after the searches a part may leave its orientation lock by a little - one of its next-best orientations or a 5-10° tilt - where the whole build gains more than the price the objective charges for it: a lower build when the volume is scarce, a much smoother fused area per layer. Your own requirements (fixed / upright orientation, faces, load axis, critical holes, grouped and critical parts) never loosen; the report names what each loosened copy risks (stair-stepping, rough surfaces, ...)">Loosen orientations for the build
-          <select id="loosen"><option value="auto">when the build gains clearly</option><option value="more">more freely</option><option value="off">off</option></select></label>
-        <label>Orientation search
-          <select id="orient"><option value="fast">fast (24 orientations)</option><option value="normal">normal (~100)</option><option value="thorough">thorough (~200)</option></select></label>
-        <label>Search
-          <select id="search"><option value="fast">fast: coarse pre-selection, ~2–4× faster</option><option value="exact">exact: every orientation at full resolution</option></select></label>
-        <div class="slider"><div class="row between"><span>Global optimizer time</span><output id="opt-v"></output></div>
-          <input id="opt" type="range" min="0" max="300" step="10" aria-label="optimizer time"></div>
-        <div class="row two">
-          <label>Attempts (part orders) <input id="attempts" type="number" min="1" max="32" step="1"></label>
-          <label>Workers (0 = all cores) <input id="workers" type="number" min="0" max="64" step="1"></label>
-        </div>
+        <label>Turns about Z
+          <select id="orient"><option value="fast">90° steps (fast)</option><option value="normal">45° steps (normal)</option><option value="thorough">15° steps (thorough)</option></select></label>
+        <p class="hint small">The packer turns every part about Z only; your tilt stays as you set it in the part dialog.</p>
         <h4>Fused-area limits <a href="#" class="muted small" data-rule="P-JUMPS">P-JUMPS · K24</a></h4>
         <p class="hint small">knapsack defaults: HP56 p6 asks to avoid drastic changes of the printed area per layer but gives no number. The packer, the cross-section optimizer and the result check use these limits.</p>
         <div class="row three">
@@ -184,7 +167,7 @@
           <label title="largest relative change of the fused area within 5 mm">jump / 5 mm (%) <input id="j5" type="number" min="5" max="100" step="5"></label>
           <label title="a layer above this multiple of the reference area is a peak">peak (× ref. area) <input id="peakx" type="number" min="1.05" max="5" step="0.05"></label>
         </div>
-        <label class="check" title="identical copies of a grouped part lie side by side in one orientation; their bottoms may differ by up to this, so their start ramps up instead of making one step of the fused area (your decision of 2026-12-07). 0 = one plane (bottoms within 1 mm, as before)">grouped copies: bottoms staggered up to <input id="gstag" type="number" min="0" max="30" step="1" class="tiny"> mm <span class="muted">(0 = one plane)</span></label>
+        <label class="check" title="identical copies of a grouped part lie side by side with one tilt; their bottoms may differ by up to this, so their start ramps up instead of making one step of the fused area. 0 = one plane (bottoms within 1 mm)">grouped copies: bottoms staggered up to <input id="gstag" type="number" min="0" max="30" step="1" class="tiny"> mm <span class="muted">(0 = one plane)</span></label>
       </section>
       <section class="card">
         <div class="row between"><h3>Compaction</h3><label class="switch"><input id="compact" type="checkbox" aria-label="compaction"><span></span></label></div>
@@ -197,11 +180,18 @@
         <div class="slider" id="csx-wrap"><div class="row between"><span>Extra build height it may use</span><output id="csx-v"></output></div>
           <input id="csx" type="range" min="0" max="60" step="1" aria-label="allowed extra build height"></div>
       </section>
-      <section class="card">
-        <h3>Output</h3>
+      <details class="card adv-card" id="run-adv">
+        <summary><h3>Advanced</h3></summary>
+        <div class="slider"><div class="row between"><span>Global optimizer time</span><output id="opt-v"></output></div>
+          <input id="opt" type="range" min="0" max="300" step="10" aria-label="optimizer time"></div>
+        <div class="row two">
+          <label>Attempts (part orders) <input id="attempts" type="number" min="1" max="32" step="1"></label>
+          <label>Workers (0 = all cores) <input id="workers" type="number" min="0" max="64" step="1"></label>
+        </div>
         <label>Mesh parts in STEP
           <select id="meshstep"><option value="tessellated">AP242 tessellated (compact)</option><option value="brep">faceted solids (large)</option><option value="none">leave out (3MF only)</option></select></label>
-      </section>
+        <p class="hint small" id="pinned-hint"></p>
+      </details>
     </section>
 
     <!-- ============================================================ 4 build room -->
@@ -225,29 +215,15 @@
           <div class="row between"><h3>Result</h3><span id="res-name" class="muted"></span></div>
           <div id="stats"></div>
           <div id="unplaced" class="warn hidden"></div>
-          <p id="relaxed-note" class="hint small hidden"></p>
-<p id="loosened-note" class="hint small hidden"></p>
-        </section>
+                  </section>
 
-        <!-- review the run before exporting: the layout editor (web/editor.js, knapsack_edit) moves parts by hand, the
-             Rate / flag dialog (web/feedback.js, knapsack_learn.flag_run) stores a judgement as learning data -->
-        <section class="card" id="edit-card">
-          <div class="row between"><h3>Review this run</h3><span class="muted">edit layout · rate / flag</span></div>
-          <p id="edit-intro" class="hint small">Move parts by hand with X / Y / Z arrows before you export. Every move is checked like the final check (box clearances, gaps to the neighbours, detangling); a part that breaks one turns red, and export waits until the layout is valid and saved. When the run is in the learning data, every adjustment you make is recorded as a lesson for the model (kept or taken back), saved or not. Rate the run or flag what is wrong: it is kept as learning data on this computer.</p>
-          <div id="edit-panel" class="edit-panel"></div>
-          <div class="row edit-acts">
-            <button id="edit-btn" class="accent-btn" type="button">Edit layout</button>
-            <button id="edit-save" class="primary hidden" type="button">Save layout</button>
-            <button id="edit-discard" class="ghost hidden" type="button">Discard changes</button>
-            <button id="edit-close" class="ghost hidden" type="button">Close editor</button>
-            <button id="flag-btn" type="button" class="linkbtn" hidden>Rate / flag this run</button>
-          </div>
-          <label id="edit-olab-row" class="small edit-olab hidden" title="On save, every part you turned beyond a turn about Z is stored as an orientation label: &quot;the edited orientation prints better than the packed one&quot; (learning data, knapsack_learn orient_edit). Untick it when you turned a part only to make it fit."><input type="checkbox" id="edit-olab" checked> <span id="edit-olab-txt"></span></label>
-          <p id="edit-msg" class="small" role="status"></p>
-        </section>
         <section class="card">
           <h3>Downloads</h3>
           <div id="downloads"></div>
+        </section>
+        <section class="card" id="cons-card">
+          <div class="row between"><h3>Consumers</h3><span id="cons-n" class="muted"></span></div>
+          <div id="cons-list"></div>
         </section>
         <section class="card">
           <div class="row between"><h3>Packing density</h3><span class="muted">B-DENSITY · K5</span></div>
@@ -300,7 +276,7 @@
           <button id="ao-btn" title="depth shading (ambient occlusion): cavities and fine edges (A)">Depth</button>
         </div>
         <div class="group" id="colormode-group">
-          <span class="seg-mini" id="colormode"><button data-v="parts" title="every part in its own colour">Colours</button><button data-v="issues" title="issue map of the selected part in its rule-book orientation: areas that may print badly, one colour per problem (I)">Issues</button></span>
+          <span class="seg-mini" id="colormode"><button data-v="parts" title="every part in its own colour">Parts</button><button data-v="consumers" title="every part in its consumer's colour, with the code letter in the legend (C)">Consumers</button><button data-v="issues" title="issue map of the selected part in your orientation: areas that may print badly, one colour per problem (I)">Issues</button></span>
         </div>
       </div>
       <div id="view-label" class="hidden"></div>
@@ -330,70 +306,67 @@
       <span class="seg-mini" id="rp-speed"><button data-v="1">1×</button><button data-v="4">4×</button><button data-v="16">16×</button><button data-v="0">fit</button></span>
       <button id="rp-close" class="icon light" title="close the replay">×</button>
     </div>
-    <div id="edit-pad" class="edit-pad hidden" role="toolbar" aria-label="move and turn the selected part"></div>
-    <div id="edit-legend" class="issue-legend hidden" aria-label="issue map legend of the selected part"></div>
+    <div id="consumer-legend" class="consumer-legend hidden" aria-label="consumer colours"></div>
     <div id="nav">
       <button id="nav-back" class="stage-btn">◂ Back</button>
       <button id="nav-next" class="primary next">Next ▸</button>
     </div>
-    <div id="nav-hint">drag rotate · right-drag pan · wheel zoom · double-click focus · F fit · 1–4 views · S section · E edges · X x-ray · A depth<span id="hint-i"> · I issues</span></div>
+    <div id="nav-hint">drag rotate · right-drag pan · wheel zoom · double-click focus · F fit · 1–4 views · S section · E edges · X x-ray · A depth · C consumers<span id="hint-i"> · I issues</span></div>
   </section>
 </main>
 
-<!-- ============================================================ part popup -->
+<!-- ============================================================ part dialog (web/popup.js) -->
 <dialog id="part-dlg" aria-labelledby="pd-name">
   <header class="pd-head">
     <span class="swatch big" id="pd-swatch"></span>
-    <div class="pd-title"><h2 id="pd-name" tabindex="-1" autofocus></h2><div id="pd-meta" class="muted"></div><div id="pd-badges" class="badges"></div></div>
+    <div class="pd-title">
+      <div class="pd-line"><h2 id="pd-name" tabindex="-1" autofocus></h2><span id="pd-consumer"></span><span id="pd-badges" class="badges"></span></div>
+      <div id="pd-meta" class="muted"></div>
+    </div>
     <span id="pd-queue" class="pill run hidden"></span>
   </header>
   <div class="pd-body">
     <section class="pd-left">
-      <div class="pd-view">
+      <div id="pd-tools" class="toolbar pd-toolbar">
+        <div class="group"><button data-view="iso" title="isometric (1)">Iso</button><button data-view="top" title="top (2)">Top</button><button data-view="front" title="front (3)">Front</button><button data-view="side" title="right side (4)">Side</button><button id="pd-fit" title="fit">⤢ Fit</button></div>
+        <div class="group"><button id="pd-edges" title="edges (E)">Edges</button><button id="pd-xray" title="x-ray (X)">X-ray</button><button id="pd-ao" title="depth shading (A)">Depth</button><button id="pd-issues" title="issue map: areas that may print badly, one colour per problem (I)">Issues</button></div>
+        <div class="group"><button id="pd-rings" title="rings on / off: drag the X or Y ring to tilt the part (G)">Rings</button><button id="pd-facedown" title="click a face to lay it flat on the floor (F)">Face down</button><button id="pd-snap" title="the rings turn in steps of 15°">Snap 15°</button></div>
+        <div class="group"><button id="pd-undo" title="undo the last turn (Ctrl+Z)">↶ Undo</button><button id="pd-reset" title="back to the orientation of the file (0)">Reset to imported</button></div>
+      </div>
+      <div class="pd-view" id="pd-view">
         <div id="pd-viewer"></div>
-        <div id="pd-tools" class="toolbar">
-          <span class="seg-mini tabs" id="pd-tabs"><button data-pv="part">Part as imported</button><button data-pv="rule">Rule-book orientation</button></span>
-          <div class="group"><button data-view="iso">Iso</button><button data-view="top">Top</button><button data-view="front">Front</button><button data-view="side">Side</button><button id="pd-fit">⤢</button></div>
-          <div class="group"><button id="pd-edges" title="edges (E)">Edges</button><button id="pd-xray" title="x-ray (X)">X-ray</button><button id="pd-ao" title="depth shading (A)">Depth</button></div>
-          <div class="group"><button id="pd-issues" title="issue map: areas that may print badly, one colour per problem (I)">Issues</button></div>
-        </div>
+        <div id="pd-tilt" class="tilt-readout" aria-live="polite"></div>
+        <div id="pd-ring-label" class="ring-label hidden" aria-hidden="true"></div>
         <div id="pd-label" class="vlabel hidden"></div>
-        <div id="pd-busy" class="busy hidden"><i></i>rule book …</div>
+        <div id="pd-fitwarn" class="fit-warn hidden" role="status"></div>
         <div id="pd-legend" class="issue-legend hidden" aria-label="issue map legend"></div>
         <div id="pd-tip" class="hidden"></div>
       </div>
-      <div id="pd-explain" class="pd-explain"></div>
+      <div id="pd-hl" class="pd-hl hidden" aria-live="polite"></div>
     </section>
-    <section class="pd-form">
-      <div class="frow"><span class="fl">Quantity</span>
-        <span class="stepper" id="pd-qtybox"><button data-d="-1" aria-label="one less">−</button><input id="pd-qty" type="number" min="0" max="999" aria-label="quantity"><button data-d="1" aria-label="one more">+</button></span></div>
-      <div class="frow"><span class="fl">Goal</span><select id="pd-goal" aria-label="goal of this part"></select></div>
-      <div id="pd-emph" class="pemph hidden"></div>
-      <div class="frow"><span class="fl">Quality</span>
-        <span class="row"><span class="seg small" id="pd-qmode"><button data-v="build">as build</button><button data-v="own">own</button></span>
-          <input id="pd-q" type="range" min="0" max="100" step="5" aria-label="part quality"><output id="pd-q-v"></output></span></div>
-      <div class="frow"><span class="fl">Gap</span><span class="row"><input id="pd-gap" type="number" min="3" max="50" step="0.5" aria-label="gap of this part"><span class="muted">mm</span></span></div>
-      <div class="frow"><span class="fl">Orientation</span><span class="seg small" id="pd-orient"></span></div>
-      <div class="frow"><span class="fl">Copies</span><span class="col start"><span class="seg small" id="pd-group"><button data-v="scattered" title="default">scattered</button><button data-v="grouped">grouped</button></span>
-        <span class="muted small" id="pd-group-hint"></span></span></div>
-      <div class="frow"><span class="fl"></span><span class="col">
-        <label class="check"><span class="switch"><input id="pd-crit" type="checkbox"><span></span></span> critical part <span class="muted">centred and low (U-CRIT)</span></label>
-        <label class="check"><span class="switch"><input id="pd-holes" type="checkbox"><span></span></span> holes / threads critical <span class="muted">hole axes vertical, as a part requirement <span class="nowrap">(U-HOLES, L1)</span></span></label></span></div>
-      <div class="frow"><span class="fl">Load axis</span><span class="row"><select id="pd-axis" aria-label="main load axis">
-          <option value="none">none</option><option value="x">part X</option><option value="y">part Y</option><option value="z">part Z</option><option value="custom">picked</option></select>
-        <button id="pd-axis-pick" class="ghost small" title="click a face: its normal becomes the load axis">pick</button><span id="pd-axis-v" class="muted small"></span></span></div>
-      <p class="hint small">The direction of the highest service load lies in the XY plane <span class="nowrap">(U-LOAD, your requirement)</span>.</p>
-      <div class="faces-head row between"><h4>Face roles <span id="pd-faces-n" class="muted"></span></h4></div>
-      <div class="row pickrow"><select id="pd-role" aria-label="role of the next picked face"></select><button id="pd-pick" class="accent-btn">＋ Pick a face</button></div>
-      <div id="pd-faces"></div>
-    </section>
+    <aside class="pd-side" id="pd-side">
+      <section class="pd-part">
+        <h4>Part</h4>
+        <div class="frow"><span class="fl">Quantity</span>
+          <span class="stepper" id="pd-qtybox"><button data-d="-1" aria-label="one less">−</button><input id="pd-qty" type="number" min="0" max="999" aria-label="quantity"><button data-d="1" aria-label="one more">+</button></span></div>
+        <div class="frow"><span class="fl">Copies</span>
+          <span class="col start" id="pd-group" role="radiogroup" aria-label="copies">
+            <label class="radio"><input type="radio" name="pd-group" value="scattered"> Scattered <span class="muted">(fill gaps)</span></label>
+            <label class="radio"><input type="radio" name="pd-group" value="grouped"> Grouped <span class="muted">(side by side)</span></label>
+            <span class="muted small" id="pd-group-hint"></span></span></div>
+      </section>
+      <section class="rb-panel" aria-labelledby="pd-rb-title">
+        <div class="rb-head"><h4 id="pd-rb-title">Rule book for this part</h4><span id="pd-rb-counts" class="rb-counts"></span></div>
+        <div id="pd-rb" class="rb-body"></div>
+      </section>
+    </aside>
   </div>
   <footer class="pd-foot">
-    <button id="pd-remove" class="ghost danger-t">Remove part</button>
+    <span class="muted small">T / Y ±90° about X / Y · G rings · F face down · Ctrl+Z undo · 0 imported</span>
     <span class="grow"></span>
-    <button id="pd-rest" class="ghost hidden"></button>
     <button id="pd-cancel" class="ghost big">Cancel</button>
-    <button id="pd-confirm" class="primary big">Confirm</button>
+    <button id="pd-apply" class="primary big">Apply</button>
+    <button id="pd-next" class="ghost big">Apply &amp; next part</button>
   </footer>
 </dialog>
 
@@ -405,106 +378,6 @@
   </div>
   <nav class="seg" id="rules-tabs"><button data-tab="hierarchy">Hierarchy</button><button data-tab="weights">Weights</button><button data-tab="conflicts">Conflicts</button><button data-tab="catalogue">Rules</button></nav>
   <div id="rules-body"></div>
-</dialog>
-<!-- ============================================================ learning view (menu > Learning; web/learn.js) -->
-<dialog id="learn-dlg" aria-labelledby="learn-title">
-  <div class="row between learn-head">
-    <div><h2 id="learn-title">Learning</h2><span id="learn-meta" class="muted"></span></div>
-    <div class="row"><nav class="seg" id="learn-tabs"><button data-tab="label">Label orientations</button><button data-tab="feedback">Print feedback</button><button data-tab="model">Model</button></nav>
-      <button id="learn-close" class="ghost">close</button></div>
-  </div>
-  <!-- a) orientation pairs -->
-  <section class="ltab" data-ltab="label">
-    <div class="row between lbar">
-      <div id="lb-count" class="lcount"></div>
-      <div class="row"><span id="lb-parts-hint" class="muted"></span><button id="lb-log" class="accent-btn" title="record the candidate orientations of the parts of step 1 (no packing), so they can be labelled now">Label the current parts</button></div>
-    </div>
-    <div id="lb-empty" class="lempty hidden"></div>
-    <div id="lb-pair" class="lpair">
-      <div class="lpart-info"><div class="grow"><b id="lb-name"></b> <span id="lb-meta" class="muted"></span></div>
-        <span class="seg small" id="lb-views" aria-label="view of both orientations"><button data-view="iso" class="on">Iso</button><button data-view="top">Top</button><button data-view="front">Front</button><button data-view="side">Side</button><button id="lb-fit" title="fit (F)">⤢</button></span></div>
-      <div class="lsides">
-        <div class="lside" data-side="a">
-          <div class="lview"><div class="lviewer" id="lv-a"></div><div class="lbadges"><span class="lletter">A</span><span class="ltag lturned hidden" id="lb-turned-a">turned by you</span><span class="ltag hidden" id="lb-rej-a">rejected by the quality filter</span></div><div class="busy hidden" id="lb-busy-a"><i></i>loading …</div>
-            <div id="lb-leg-a" class="issue-legend lleg hidden" aria-label="issue map legend of A"></div></div>
-          <div class="lexplain" id="lb-ex-a"></div>
-        </div>
-        <div class="lside" data-side="b">
-          <div class="lview"><div class="lviewer" id="lv-b"></div><div class="lbadges"><span class="lletter">B</span><span class="ltag lturned hidden" id="lb-turned-b">turned by you</span><span class="ltag hidden" id="lb-rej-b">rejected by the quality filter</span></div><div class="busy hidden" id="lb-busy-b"><i></i>loading …</div>
-            <div id="lb-leg-b" class="issue-legend lleg hidden" aria-label="issue map legend of B"></div></div>
-          <div class="lexplain" id="lb-ex-b"></div>
-        </div>
-      </div>
-      <div class="lturn" id="lb-turn" role="toolbar" aria-label="turn a part to show a better orientation"></div>
-      <div class="lask">
-        <div id="lb-ask-pair" class="lask-q">
-        <div class="lq">Which orientation prints this part better? <span class="muted">Z is the build direction, the grid is the floor · or turn one to show a better one</span></div>
-        <div class="lbtns">
-          <button class="primary" data-win="a" title="key A or ←">◂ A is better <kbd>A</kbd></button>
-          <button class="ghost big" data-win="tie" title="key E">Equal <kbd>E</kbd></button>
-          <button class="ghost big" data-win="both_bad" title="key X">Both bad <kbd>X</kbd></button>
-          <button class="primary" data-win="b" title="key B or →">B is better ▸ <kbd>B</kbd></button>
-          <button class="ghost" id="lb-skip" title="key S: another pair">skip <kbd>S</kbd></button>
-        </div>
-        </div>
-        <div id="lb-orient" class="lask-q hidden">
-          <div class="lq" id="lb-oe-q"></div>
-          <div class="lbtns">
-            <button class="primary" data-oe="to" title="store an orientation label: your orientation prints this part better">✓ Save: this orientation is better</button>
-            <button class="ghost big" data-oe="tie" title="store: both print equally well">Equal</button>
-            <button class="ghost big" data-oe="from" id="lb-oe-from"></button>
-            <button class="ghost" id="lb-oe-back" title="drop the turn"></button>
-          </div>
-        </div>
-        <details class="lmore" id="lb-more"><summary>defects of the worse orientation, note (optional)</summary>
-          <div class="chips" id="lb-defects"></div>
-          <input id="lb-note" type="text" maxlength="500" placeholder="note (optional)" aria-label="note">
-        </details>
-        <p id="lb-saved" class="muted small"></p>
-      </div>
-    </div>
-  </section>
-  <!-- b) print feedback -->
-  <section class="ltab" data-ltab="feedback">
-    <div class="lfb">
-      <div class="ljobs"><div class="row between"><h3>Logged builds</h3><span id="fb-n" class="muted"></span></div><div id="fb-jobs"></div><p id="fb-hidden" class="muted small"></p></div>
-      <div class="ljob" id="fb-job"></div>
-    </div>
-  </section>
-  <!-- c) model -->
-  <section class="ltab" data-ltab="model"><div id="md-body" class="lmodel"></div></section>
-  <div id="lt-tip" class="ltip hidden"></div>
-</dialog>
-<!-- ============================================================ training box (Learning > Print feedback > a build; web/training.js) -->
-<dialog id="train-dlg" aria-labelledby="train-title">
-  <div class="row between learn-head">
-    <div><h2 id="train-title">Training box</h2><span id="train-meta" class="muted"></span></div>
-    <div class="row"><button id="train-close" class="ghost" type="button">close</button></div>
-  </div>
-  <div class="tbox">
-    <div class="tview">
-      <div id="train-viewer"></div>
-      <div class="ttl">
-        <div id="train-tools" class="toolbar">
-          <div class="group"><button data-view="iso" title="isometric (1)">Iso</button><button data-view="top" title="top (2)">Top</button><button data-view="front" title="front (3)">Front</button><button data-view="side" title="right side (4)">Side</button><button id="train-fit" title="fit and centre (F)">⤢ Fit</button></div>
-          <div class="group"><button id="train-ortho" title="orthographic / perspective (O)">Ortho</button><button id="train-edges" title="feature edges (E)">Edges</button><button id="train-xray" title="see-through parts with their edges: a part inside another (X)">X-ray</button><button id="train-section" title="section plane: cut the build at a height (S)">Section</button></div>
-          <div id="train-secbar" class="group hidden"><input id="train-sec" type="range" min="0" max="380" step="0.5" aria-label="section height"><output id="train-sec-v"></output></div>
-        </div>
-        <div id="train-label" class="vlabel"></div>
-      </div>
-      <div id="train-busy" class="busy hidden"><i></i>loading the layout …</div>
-      <div id="train-pad" class="edit-pad hidden" role="toolbar" aria-label="move and turn the selected part"></div>
-      <div id="train-legend" class="issue-legend hidden" aria-label="issue map legend of the selected part"></div>
-    </div>
-    <aside class="tside">
-      <p class="hint small">Arrange the logged build by hand until it is better than the packer's layout, then save it as a learning example: the edited layout counts as better than the packed one (a layout-edit label; it stays on this computer). Every adjustment on the way is a lesson too: a move you keep counts as better, a move you take back as worse.</p>
-      <div id="train-panel" class="edit-panel"></div>
-      <div id="train-figs" class="tfigs"></div>
-      <input id="train-note" type="text" maxlength="500" placeholder="what makes your layout better? (optional)" aria-label="note">
-      <div class="row"><button id="train-save" class="primary" type="button" disabled>Save as learning example</button><button id="train-reset" class="ghost" type="button">Reset</button></div>
-      <p id="train-msg" class="small" role="status"></p>
-    </aside>
-  </div>
 </dialog>
 <script type="module" src="/web/app.js"></script>
 </body>

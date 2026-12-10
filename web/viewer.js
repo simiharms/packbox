@@ -752,11 +752,12 @@ export class Thumbnailer {
     this.edgeMat = new THREE.LineBasicMaterial({ color: 0x0d1015, transparent: true, opacity: 0.55 });
     this.queue = Promise.resolve();
   }
-  /* a thumbnail of a part in its colour as the current theme shows it */
-  render(prep, color) {
+  /* a thumbnail of a part in its colour as the current theme shows it, turned by R (rows, part -> build) if given */
+  render(prep, color, R = null) {
     const job = this.queue.then(() => {
       const mesh = new THREE.Mesh(prep.g, new THREE.MeshStandardMaterial({ color: partColor(color), roughness: 0.55, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
       if (prep.e) mesh.add(new THREE.LineSegments(prep.e, this.edgeMat));
+      if (R) { mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().set(...R[0], 0, ...R[1], 0, ...R[2], 0, 0, 0, 0, 1)); mesh.updateMatrixWorld(true); }
       this.scene.add(mesh);
       const b = new THREE.Box3().setFromObject(mesh), c = b.getCenter(new THREE.Vector3());
       const v = basis(DIRS.iso), dir = v.zc;

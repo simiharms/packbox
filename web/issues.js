@@ -58,6 +58,43 @@ export function issueGeometry(prep, mask, hidden) {
   return { g, e: prep.e, plainCap: true };
 }
 
+/* ---- rule highlights of the rule-book panel (spec 3.4): a rule's faces in the accent colour, the others neutral */
+/* the faces of a highlight: base64 of the bits packed per face, little bit order (face i = bit i % 8 of byte i >> 3),
+   n = faces -> Uint8Array of 0 / 1 per face */
+export function decodeBits(b64, n) {
+  const bin = atob(b64 || ''), out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { const b = i >> 3; out[i] = b < bin.length ? (bin.charCodeAt(b) >> (i & 7)) & 1 : 0; }
+  return out;
+}
+/* the neutral of a highlight: the faces a rule does not concern (the x-ray colour mixed into the neutral grey) */
+export function dimColor(xray) {
+  return new THREE.Color(neutralColor()).lerp(new THREE.Color(xray), 0.35);
+}
+/* per-vertex colours of per-face flags: a flagged face in color, every other face in base (THREE.Color or css) */
+export function paintBits(attr, bits, color, base) {
+  const on = new THREE.Color(color), off = new THREE.Color(base);
+  const a = attr.array, n = Math.min(bits.length, a.length / 9);
+  for (let f = 0; f < a.length / 9; f++) {
+    const c = f < n && bits[f] ? on : off;
+    for (let k = 9 * f; k < 9 * f + 9; k += 3) { a[k] = c.r; a[k + 1] = c.g; a[k + 2] = c.b; }
+  }
+  attr.needsUpdate = true;
+}
+/* a prepared geometry with a colour buffer of its own (positions, normals and edges shared), for paint / paintBits */
+export function colorGeometry(prep) {
+  const src = prep.g, g = new THREE.BufferGeometry();
+  g.setAttribute('position', src.attributes.position);
+  g.setAttribute('normal', src.attributes.normal);
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(src.attributes.position.count * 3), 3));
+  if (!src.boundingSphere) src.computeBoundingSphere();
+  if (!src.boundingBox) src.computeBoundingBox();
+  g.boundingSphere = src.boundingSphere; g.boundingBox = src.boundingBox;
+  return { g, e: prep.e, plainCap: true };
+}
+/* only the problem key of a mask shown (a 'mask' highlight): its faces in their issue colour, every other face neutral */
+export const onlyKey = (key) => new Set(ISSUES.map((d) => d.key).filter((k) => k !== key));
+export const issueOf = (key) => ISSUES.find((d) => d.key === key) || null;
+
 /* hover text of one face: every problem with what it means, the fix and the rule id */
 export function faceTip(bits) {
   const rows = faceIssues(bits);

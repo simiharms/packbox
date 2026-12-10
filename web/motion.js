@@ -1,7 +1,7 @@
 /* live part motion of the build room and its replay. The engine sends frames (DESIGN 3.8):
    {seq, t, stage, kind: place | layout | remove, items: [{name, key, m}], best}; m = 4x4 row-major placement of the
    template with that key. Parts glide (position lerp, rotation slerp) from where they are to the new target. */
-import { THREE, prepGeometry, fetchGLB, firstGeometry } from './viewer.js';
+import { THREE, prepGeometry, fetchGLB, firstGeometry, partColor } from './viewer.js';
 
 const DROP_MM = 60;                  // newly placed parts drop in from this height
 
@@ -33,6 +33,14 @@ export class Motion {
     this.best = null; this.stage = ''; this.t = 0; this.v.invalidate();
   }
   get count() { return this.state.size; }
+  /* the colours of the drawn parts again (colorOf changed: the Consumers colour mode on or off) */
+  recolor() {
+    for (const inst of this.inst.values()) {
+      const c = this.colorOf(inst.key);
+      inst.mesh.material.color.set(partColor(c)); inst.mesh.userData.srcColor = c;
+    }
+    this.v.secSig = null; this.v.invalidate();
+  }
   /* another job: its template meshes (the cage above all) are not those of the last one */
   forget() {
     this.reset();

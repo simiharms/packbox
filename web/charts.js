@@ -121,7 +121,6 @@ export function fusedAreaChart(host, cs, summ, { onHover, onPin } = {}) {
     xh.setAttribute('y1', sy(z)); xh.setAttribute('y2', sy(z)); xh.classList.remove('hidden');
     const r1 = at(jc.rj.r1, z, jc.rj.k1), r5 = at(jc.rj.r5, z, jc.rj.k5);
     const near = viol.filter((v) => Math.abs(v.z_mm - z) < 2.5 * dz + 1);
-    // an edited layout (knapsack_edit) compares the packed layout with the edited one: cs.before_label / after_label
     tip.innerHTML = `<b>${z.toFixed(1)} mm</b><br>${cs.before ? `<i class="sw base"></i>${cs.before_label || 'after packing'} ${fmt(cs.before[k], 1)} cm²<br>` : ''}`
       + `<i class="sw now"></i>${cs.before ? cs.after_label || 'after optimizer' : 'fused area'} ${fmt(cs.after[k], 1)} cm²`
       + `<br><i class="sw r1"></i>change per 1 mm ${r1 === null ? '–' : Math.round(100 * r1) + ' %'} <span class="k">(limit ${Math.round(100 * jc.L1)} %)</span>`
