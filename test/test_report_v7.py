@@ -237,13 +237,13 @@ class TextureTest(unittest.TestCase):
         plain = kr.render_view(items, (120.0, 100.0, 60.0), cam, 0.5, keep=True)
         tex = kr.render_view(items, (120.0, 100.0, 60.0), cam, 0.5, keep=True, item_textures=[0, 1])
         diff = np.abs(plain["img"] - tex["img"]).sum(-1) > 1e-6
-        cid = tex["cid"][::tex["ss"], ::tex["ss"]][:diff.shape[0], :diff.shape[1]]
         self.assertTrue(diff.any())
         H, W = diff.shape
+        sub = tex["cid"].reshape(H, tex["ss"], W, tex["ss"]).transpose(0, 2, 1, 3).reshape(H, W, -1)
         jj, ii = np.nonzero(diff)
-        owner = tex["cid"].reshape(H, tex["ss"], W, tex["ss"])[jj, :, ii, :]
-        self.assertTrue(np.all((owner == 1).any(axis=(1, 2))))      # changed pixels belong to item 1 only
-        self.assertFalse(np.any(diff[(cid == 0)]))
+        self.assertTrue(np.all((sub[jj, ii] == 1).any(axis=1)))     # every changed pixel holds item 1
+        self.assertFalse(np.any(diff[(sub == 0).all(axis=2)]))      # pixels of item 0 alone never change
+        self.assertGreater(diff[(sub == 1).all(axis=2)].mean(), 0.2)  # about a third of item 1 is striped
 
 
 if __name__ == "__main__":

@@ -72,8 +72,10 @@ CONSUMER_TEXT = {
     "C-DENSEGAP": "copy {copy} is {d:.1f} mm from another part (minimum {need:.1f} mm for a dense part)",
     "P-NEST": "copy {copy} lies in a cavity of another part; it comes out along {dir} after unpacking",
     "P-NEST:host": "copy {copy} holds a smaller part in its cavity; it is removed at unpacking",
-    "P-JUMPS": ("the fused area changes quickly at z = {z:.0f} mm, inside this part's height: a faint line may show "
-                "on the sides at that height"),
+    "P-JUMPS": ("the fused area changes quickly at z = {z} mm, inside this part's height: a faint line may show on "
+                "the sides at that height"),
+    "P-JUMPS:many": ("the fused area changes quickly at z = {z} mm, inside this part's height: faint lines may show on "
+                     "the sides at those heights"),
     "INV-count": "{n} of {req} copies could not be placed in this build",
     "O-*": "{title}: {value} (expected {expected}). {fix}",
     "*": "Check: {title}",
@@ -413,15 +415,21 @@ def consumer_issues(job, cj, cache):
                             text=CONSUMER_TEXT["P-NEST:host"].format(copy=n["copy"])))
     zs = sorted(z for z in (kr._num(v.get("z_mm")) for v in (job.jumps or {}).get("violations") or []
                             if str(v.get("kind", "")).lower() in ("1mm", "5mm")) if z is not None)
-    for e in cj.parts:
-        said = []
+    for e in cj.parts:                              # one issue per part: every height (5 mm apart) inside its copies
+        said, hit = [], {}
         for z in zs:
-            hit = [q for q in e["cps"] if kr._bounds(q)[0][2] + 0.5 <= z <= kr._bounds(q)[1][2] - 0.5]
-            if not hit or any(abs(z - s) <= 5.0 for s in said):
+            cps = [q for q in e["cps"] if kr._bounds(q)[0][2] + 0.5 <= z <= kr._bounds(q)[1][2] - 0.5]
+            if not cps or any(abs(z - s_) <= 5.0 for s_ in said):
                 continue
             said.append(z)
-            out.append(dict(sev=NOTE, k=e["k"], copies=[_copy_label(e["k"], q) for q in hit], rule="P-JUMPS",
-                            source=_short_src("P-JUMPS"), text=CONSUMER_TEXT["P-JUMPS"].format(z=z)))
+            hit.update({q.name: q for q in cps})
+        if said:
+            zt = [f"{z:.0f}" for z in said]
+            ztxt = zt[0] if len(zt) == 1 else ", ".join(zt[:-1]) + " and " + zt[-1]
+            out.append(dict(sev=NOTE, k=e["k"], copies=[_copy_label(e["k"], q) for q in sorted(hit.values(),
+                                                                                            key=lambda q: q.copy)],
+                            rule="P-JUMPS", source=_short_src("P-JUMPS"),
+                            text=CONSUMER_TEXT["P-JUMPS" if len(zt) == 1 else "P-JUMPS:many"].format(z=ztxt)))
         if e["unpl"]:
             out.append(dict(sev=FIX, k=e["k"], copies=[], rule="INV-count", source="",
                             text=CONSUMER_TEXT["INV-count"].format(n=len(e["unpl"]), req=e["req"])))
