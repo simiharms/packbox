@@ -283,6 +283,17 @@ class CavityTest(unittest.TestCase):
         self.assertAlmostEqual(float(S.max()), 1.0, places=6)
         self.assertGreaterEqual(float(S[S > 0].min()), 1.0 - pc.CAVITY_SNUG - 1e-6)
         self.assertEqual(S.shape, tuple(np.array(pk.kernel(box, ib)[0].shape) - pk.kernel(cup, ic)[0].shape + 1))
+        # snug at the safe spacing (the voxels alone keep the gap): the same anchors, the factor 1 at the safe room's
+        # walls and 1 - CAVITY_SNUG where only the tighter spacing has room
+        rs = pc.packer_spacing(5.0, pk.pitch, "safe")
+        Ss = pk.cavity_grid(cup, ic, box, ib, r, rs)
+        self.assertEqual(int(np.count_nonzero(Ss)), len(rel))
+        rr = pk.cavity_room(cup, ic, box, ib, rs)
+        self.assertTrue(0 < len(rr) < len(rel))
+        np.testing.assert_allclose(Ss[rr[:, 0], rr[:, 1], rr[:, 2]], pk.cavity_snug(cup, ic, box, ib, rs), rtol=1e-6)
+        out = np.ones(S.shape, bool)
+        out[rr[:, 0], rr[:, 1], rr[:, 2]] = False
+        np.testing.assert_allclose(Ss[out & (Ss > 0)], 1.0 - pc.CAVITY_SNUG, rtol=1e-6)
 
     def test_roomy_build_nests(self):
         """a roomy build: the cups go into the open box beside them instead of onto the floor (6.3: the floor, lowest

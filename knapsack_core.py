@@ -2314,18 +2314,30 @@ class Packer:
             t.kernels[key] = self._snug(rel) if len(rel) else np.zeros(0)
         return t.kernels[key]
 
-    def cavity_grid(self, t, i, th, ih, r):
+    def cavity_grid(self, t, i, th, ih, r, rs=None):
         """CAVITY_PREFER: cavity_room(t, i, th, ih, r) as a grid over the anchors relative to the host kernel's (the
-        valid correlation's shape): the bonus factor of cavity_snug where the copy lies in a large cavity with room,
-        0 elsewhere; None: nowhere. Cached with it - Packer.run looks anchors up host by host, nothing merged per copy"""
+        valid correlation's shape): the bonus factor where the copy lies in a large cavity with room, 0 elsewhere;
+        None: nowhere. The factor is cavity_snug's of the room at the safe radius rs (> r; the voxels alone keep the
+        gap there): snug against the walls at the spacing the exact check accepts - at the packer's spacing the
+        positions closest to a wall fail it one after the other (the cavity job: 954 of 967 verified positions in a
+        host refused, 13 placed) - and 1 - CAVITY_SNUG where only the tighter spacing has room. Cached with them -
+        Packer.run looks anchors up host by host, nothing merged per copy"""
         Kh, _, _, hh, _ = self.kernel(th, ih)
-        key = ("cavgrid", hh, int(r), self.kernel(t, i)[3], round(self.cavity_opening(), 3), CAVITY_SNUG, CAVITY_SNUG_MM)
+        rs = int(rs) if rs is not None and int(rs) > int(r) else None
+        key = ("cavgrid", hh, int(r), rs, self.kernel(t, i)[3], round(self.cavity_opening(), 3), CAVITY_SNUG,
+               CAVITY_SNUG_MM)
         if key not in t.kernels:
             rel = self.cavity_room(t, i, th, ih, r)
             S = None
             if len(rel):
                 S = np.zeros(np.array(Kh.shape) - np.array(self.kernel(t, i)[0].shape) + 1, np.float32)
-                S[rel[:, 0], rel[:, 1], rel[:, 2]] = np.maximum(self.cavity_snug(t, i, th, ih, r), 1e-6)
+                if rs is None:
+                    S[rel[:, 0], rel[:, 1], rel[:, 2]] = np.maximum(self.cavity_snug(t, i, th, ih, r), 1e-6)
+                else:
+                    S[rel[:, 0], rel[:, 1], rel[:, 2]] = max(1.0 - CAVITY_SNUG, 1e-6)
+                    rr = self.cavity_room(t, i, th, ih, rs)         # a subset: the host dilated further
+                    if len(rr):
+                        S[rr[:, 0], rr[:, 1], rr[:, 2]] = np.maximum(self.cavity_snug(t, i, th, ih, rs), 1e-6)
             t.kernels[key] = S
         return t.kernels[key]
 
@@ -3061,7 +3073,9 @@ class Packer:
                     for p in cav_hosts:
                         if np.any(np.array(self.kernel(p.template, p.orient_index)[0].shape) < ks):
                             continue
-                        S = self.cavity_grid(t, i, p.template, p.orient_index, self.tight_r(max(g_t, float(p.gap_req))))
+                        gp = max(g_t, float(p.gap_req))
+                        S = self.cavity_grid(t, i, p.template, p.orient_index, self.tight_r(gp),
+                                             packer_spacing(gp, self.pitch, "safe"))
                         if S is not None:
                             hs.append((p, np.asarray(p.abc, int), S))
                     cols = None
