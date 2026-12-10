@@ -2,7 +2,8 @@
 the changes of the research comparison, each behind a module switch, on small synthetic jobs.
 
   * measurement (research item 1, "measure before changing anything"): bench_seeds.py - several seeds and variants,
-    one subprocess per run, median / spread and paired differences - and the optimizer's provenance (summary
+    one subprocess per run, median / spread and paired differences, in the packing mode of knapsack 7 (every part
+    upright in a rotation fixed per job, the settings knapsack 7 fixes) - and the optimizer's provenance (summary
     optimizer.provenance: the replica-swap acceptance per temperature pair; which chain, temperature, round, move and
     strategy gene found the winner, or the start layout kept; knapsack_optimizer.PROVENANCE), named in the PDF report
 
@@ -200,6 +201,8 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(set(n), set(bs.JOBS))
         for job in bs.JOBS:
             tpl, st = bs.job_templates(job, pc)
+            self.assertEqual([(t.name, t.qty) for t in bs.job_templates(job, pc, "auto")[0]],
+                             [(t.name, t.qty) for t in tpl], job)             # both modes: the same parts and copies
             self.assertEqual(sum(t.qty for t in tpl), n[job], job)
             self.assertLessEqual(sum(t.qty for t in tpl), 60, job)
             self.assertTrue(all(t.mesh.is_watertight for t in tpl), job)
@@ -213,6 +216,97 @@ class BenchTest(unittest.TestCase):
         ob = next(t for t in bs.job_templates("cavity", pc)[0] if t.name == "obox").mesh
         self.assertAlmostEqual(ob.volume, 100 * 100 * 55 - 90 * 90 * 50, delta=1.0)
         self.assertEqual([round(x, 3) for x in ob.extents], [100.0, 100.0, 55.0])
+
+    def test_jobs_in_v7_mode(self):
+        """mode v7 (the default): every part upright in a rotation fixed per job, hosts with their opening up, the
+        other parts a mix of tilted and as imported, the grouping kept; mode auto: the parts' own rules"""
+        import knapsack_v7 as v7
+        hosts = ("obox", "bowl", "tube", "frame")
+        for job in bs.JOBS:
+            tpl, _ = bs.job_templates(job, pc)
+            again, _ = bs.job_templates(job, pc, "v7")
+            for t, u in zip(tpl, again):
+                self.assertEqual(t.rules, u.rules, (job, t.name))             # fixed per job: no seed in it
+                self.assertEqual(t.rules, v7.coerce_rules(t.rules), (job, t.name))
+                self.assertEqual(t.rules["orientation"], "upright", (job, t.name))
+                self.assertLessEqual(set(t.rules), {"orientation", "R", "grouping"}, (job, t.name))
+                R = np.asarray(t.rules.get("R", np.eye(3)), float)
+                self.assertTrue(np.allclose(R @ R.T, np.eye(3), atol=1e-8) and np.linalg.det(R) > 0.99, (job, t.name))
+                self.assertAlmostEqual(t._bench_tilt, np.degrees(np.arccos(np.clip(R[2, 2], -1, 1))), places=3)
+                if job.startswith("cavity") and t.name in hosts:              # the opening stays up: a Z turn at most
+                    self.assertTrue(np.allclose(R[2], [0.0, 0.0, 1.0], atol=1e-9), (job, t.name))
+            free = [t for t in tpl if not (job.startswith("cavity") and t.name in hosts)]
+            tilted = [t for t in free if t._bench_tilt > 1.0]
+            if job == "overfull":
+                self.assertEqual(tilted, [], job)                             # the cubes stay as imported
+            else:
+                self.assertEqual(len(tilted), len(free) // 2, job)
+                self.assertTrue(all(t._bench_tilt in bs.V7_TILTS for t in tilted), job)
+        grouped = lambda mode: sorted(t.name for t in bs.job_templates("mix", pc, mode)[0]
+                                      if t.rules.get("grouping") == "grouped")
+        self.assertEqual(grouped("v7"), ["disc", "plate"])
+        self.assertEqual(grouped("auto"), ["disc", "plate"])
+        auto = {t.name: t.rules for t in bs.job_templates("cavity", pc, "auto")[0]}
+        self.assertEqual((auto["obox"], auto["frame"], auto["cube"]),
+                         (dict(orientation="upright"), dict(orientation="fixed"), {}))
+        with self.assertRaises(ValueError):
+            bs.job_templates("mix", pc, "v8")
+        # a job file's templates keep their own rotation; every other rule goes
+        B = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]
+        own = [types.SimpleNamespace(name="a", rules=dict(orientation="auto", R=B, quality=1.0, grouping="grouped")),
+               types.SimpleNamespace(name="b", rules=None)]
+        self.assertEqual(bs.v7_rules(own), dict(a=90.0, b=0.0))
+        self.assertEqual(own[0].rules, dict(orientation="upright", R=B, grouping="grouped"))
+        self.assertEqual(own[1].rules, dict(orientation="upright"))
+
+    def test_settings_of_a_run(self):
+        """mode v7: the settings knapsack 7 fixes over the job's and --settings, the variant's over them; mode auto:
+        nothing fixed"""
+        import knapsack_v7 as v7
+        var = lambda **kw: dict(name="x", attrs=[], settings=kw)
+        spec = dict(mode="v7", seed=3, workers=1, evals=40, settings=dict(compact_time=600), variant=var())
+        st = dict(quality=0.0, search="exact", box=(100.0, 100.0, 100.0))
+        d = bs.run_settings(spec, st, pc)
+        for k, v in v7.V7_PINNED.items():
+            self.assertEqual(d[k], v, k)
+        self.assertEqual((d["seed"], d["workers"], d["optimizer_evals"], d["compact_time"], d["learn_log"]),
+                         (3, 1, 40, 600, False))
+        s = v7.pin_settings(pc.Settings.from_dict(dict(st, seed=3, workers=1, optimizer_evals=40, compact_time=600)))
+        self.assertEqual(vars(pc.Settings.from_dict(d)), vars(s))             # what every v7 path packs with
+        d = bs.run_settings(dict(spec, variant=var(quality=0.0, nest_cavities=False)), st, pc)
+        self.assertEqual((d["quality"], d["nest_cavities"], d["search"]), (0.0, False, v7.V7_PINNED["search"]))
+        with self.assertRaises(ValueError):                    # a fixed one in --settings would measure nothing
+            bs.run_settings(dict(spec, settings=dict(quality=0.0)), st, pc)
+        with self.assertRaises(AttributeError):
+            bs.run_settings(dict(spec, variant=var(no_such_field=1)), st, pc)
+        d = bs.run_settings(dict(spec, mode="auto", settings=dict(quality=0.25)), st, pc)
+        self.assertEqual((d["quality"], d["search"], d["use_learned"]), (0.25, "exact", "off"))
+
+    def test_resume_keeps_one_mode(self):
+        """--resume into an output folder of the other mode is refused (a record without a mode is of mode auto);
+        with the same mode the runs it holds are skipped, and the table names the mode"""
+        import contextlib, io
+        with tempfile.TemporaryDirectory() as d:
+            run = dict(job="mix", seed=0, variant="base", placed=32, J=20.0, height=70.0)
+            args = ["--jobs", "mix", "--seeds", "0", "--resume", "-o", d]
+            for rec_mode, cli_mode, ok in ((None, "v7", False), ("auto", "v7", False), ("v7", "auto", False),
+                                           (None, "auto", True), ("v7", "v7", True)):
+                rec = dict(run, **({"mode": rec_mode} if rec_mode else {}))
+                Path(d, "runs.jsonl").write_text(json.dumps(rec) + "\n")
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    if ok:
+                        self.assertEqual(bs.main(args + ["--mode", cli_mode]), 0)          # nothing left to run
+                    else:
+                        with self.assertRaises(SystemExit):
+                            bs.main(args + ["--mode", cli_mode])
+                if ok:
+                    self.assertIn(f"packing mode: {cli_mode}", Path(d, "table.txt").read_text())
+                    self.assertEqual(json.loads(Path(d, "bench.json").read_text())["mode"], cli_mode)
+                else:
+                    self.assertIn("holds runs of mode", err.getvalue())
+                self.assertEqual(len(bs.read_runs(Path(d, "runs.jsonl"))), 1)              # untouched either way
+        self.assertEqual(bs.modes_of([dict(mode="v7"), dict()]), ["auto", "v7"])
 
     def test_table(self):
         recs = []

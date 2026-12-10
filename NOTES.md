@@ -21,6 +21,18 @@ Not in 7.0: the research items on compaction, cross-section moves and very full 
 
 ### The bench and the optimizer's provenance
 
+`bench_seeds.py` measures the packing mode of knapsack 7 by default (`--mode v7`): every part gets the rules of
+`knapsack_v7.coerce_rules` - upright in the operator's rotation R, turned about Z only - and the settings are those of
+`knapsack_v7.pin_settings`, then the variant's (only a variant can change a fixed setting, e.g. `s.quality=0.0`; one
+given with `--settings` fails the run). R of a built-in job's part is fixed per job - drawn once from a generator
+seeded by the job's name, never by the run's seed - so every seed and variant packs the same job: the hosts of the
+cavity jobs keep their opening up (as imported or turned about Z), half of the other parts are tilted by 15-90 deg and
+half stay as imported, the cubes of `overfull` stay as imported. Every line of `runs.jsonl` holds the mode and the
+parts' tilts, and `--resume` refuses an output folder of the other mode. `--mode auto` is the bench as it was first
+written (the parts' own rules, most of them the engine's orientation search; the engine's default settings), for a
+6.x checkout. The numbers in the entry below are of that first form (automatic orientations, before the port into
+knapsack 7); the entries on the cavity placement and the optimizer are measured in the knapsack 7 mode.
+
 * **Measure before changing: a multi-seed bench and the optimizer's provenance** (research item 1; parallel tempering
   ladders are tuned from swap statistics: Katzgraber 2006, Syed 2022). `bench_seeds.py` packs built-in synthetic jobs
   (`mix`, `cavity` - an open box, a bowl, a tube and a frame with 34 small parts that fit their cavities -,

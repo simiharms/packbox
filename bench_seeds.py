@@ -4,16 +4,32 @@ bench_seeds - a multi-seed bench of knapsack (the research of 2026-12-10: "measu
 code gave a largest 1 mm change of 85 % and 16 % on two seeds, so a change smaller than the spread between seeds cannot
 be seen in one run). It packs built-in synthetic jobs (or a job file of your own) over several seeds and variants, each
 run in its own subprocess, strictly one after the other, and tabulates the median and the spread of every metric with
-the paired difference (same seed) to the first variant.
+the paired difference (same seed) to the first variant. By default it packs what knapsack 7 packs (--mode v7): every
+part upright in a rotation the operator chose, turned about Z only, with the settings knapsack 7 fixes.
 
     python bench_seeds.py --jobs mix,cavity --seeds 0-4 --variant base \\
         --variant "nocav:knapsack_core.CAVITY_PREFER=False" -o OUT
-    python bench_seeds.py --jobs mix --seeds 0,1 --evals 150 --settings '{"quality": 0.0}' -o OUT
-    python bench_seeds.py --repo ../other_checkout --jobs cavity --seeds 0-2 -o OUT   # the engine of another checkout
+    python bench_seeds.py --jobs mix --seeds 0,1 --evals 150 --settings '{"compact_time": 600, "cs_time": 600}' -o OUT
+    python bench_seeds.py --jobs mix --seeds 0,1 --variant base --variant "q0:s.quality=0.0" -o OUT
+    python bench_seeds.py --mode auto --repo ../v6_checkout --jobs cavity --seeds 0-2 -o OUT   # a 6.x checkout's engine
     python bench_seeds.py --job-file my_job.py --seeds 0 --max-copies 40 -o OUT       # a job of your own
     python bench_seeds.py --table OUT                                                 # the table again (OUT/runs.jsonl)
 
 Options
+  --mode M         v7 (default) | auto.
+                   v7: the packing mode of knapsack 7. Every part gets the rules of knapsack_v7.coerce_rules:
+                   orientation 'upright' in the operator's rotation R, and its grouping. R of a built-in job's part is
+                   fixed per job: drawn once from a generator seeded by the job's name, never by the run's seed, so
+                   every seed and variant packs the same job. The hosts of the cavity jobs keep their opening up (as
+                   imported, or turned about Z); of the other parts about half are tilted (15-90 deg about an axis in
+                   their own XY plane) and half stay as imported; the cubes of 'overfull' stay as imported. A job
+                   file keeps the R its templates give. The settings: the job's, --settings, then the ones knapsack 7
+                   fixes (knapsack_v7.pin_settings: quality, search, goal mix, no learning, no relaxed orientations),
+                   then the variant's - so only a variant can change a fixed setting (s.quality=0.0); one given
+                   with --settings fails the run. The record of a run holds 'mode' and the parts' tilts.
+                   auto: as before knapsack 7 - the parts' own rules (most parts orientation 'auto': the engine's
+                   orientation search) and the engine's default settings. For a 6.x checkout (--repo).
+                   --resume refuses an output folder whose runs are of the other mode.
   --jobs J1,J2     built-in jobs (below), default mix,cavity; with --job-file only the file's job unless --jobs is given
   --seeds S        0-4 | 0,2,7 | 0-2,9   (Settings.seed; default 0-4)
   --variant V      repeatable: 'base' (nothing changed) or 'name:TARGET=value,TARGET=value,...'. TARGET is a module
@@ -47,14 +63,15 @@ Built-in jobs (deterministic shapes from trimesh and knapsack_testparts, no file
                  26 small parts is flat enough for the 10 mm above the hosts, so they fit only in the cavities
   scarce         height-scarce: 46 copies of blocks and cylinders
   clips          like the owner's build of 2026-12-07: three grouped families of 18 small clips, two plates and two
-                 frames, quality 0 (54 + 4 copies: the bench's limit is 60)
+                 frames, quality 0 (54 + 4 copies: the bench's limit is 60); in mode v7 the quality is the fixed one
   overfull       a box where a few of the 34 cubes are left over
 
-One JSON line per run: job, seed, variant, requested / placed / unplaced, J with its terms and tiers, height, density,
-the fused-area jumps (summary 'jumps': interior max within 1 mm / 5 mm, peak, start, finish, violations), the nested
-copies (summary 'nesting'), the grouped families' levels (summary 'groups'), run time and stage times (summary
-'timing'), the optimizer (evaluations, rounds, stopped by, J greedy / optimizer / final, finish rows, provenance), the
-cross-section pass (metrics and jump cost before / after) and the stages of J. A failed run is a line with 'error'.
+One JSON line per run: job, seed, variant, mode (v7: with the parts' tilts), requested / placed / unplaced, J with its
+terms and tiers, height, density, the fused-area jumps (summary 'jumps': interior max within 1 mm / 5 mm, peak, start,
+finish, violations), the nested copies (summary 'nesting'), the grouped families' levels (summary 'groups'), run time
+and stage times (summary 'timing'), the optimizer (evaluations, rounds, stopped by, J greedy / optimizer / final,
+finish rows, provenance), the cross-section pass (metrics and jump cost before / after) and the stages of J. A failed
+run is a line with 'error'.
 The table: per job x variant the median and the IQR (below 5 seeds the min-max) of each metric, and the median of the
 paired differences (same job and seed) to the first variant, with how many seeds it was better / worse.
 """
@@ -65,6 +82,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 JOBS = ("mix", "cavity", "cavity_scarce", "scarce", "clips", "overfull")
+MODES = ("v7", "auto")                  # v7: what knapsack 7 packs (the default); auto: the parts' own rules, as 6.x
+V7_TILTS = (15.0, 30.0, 45.0, 60.0, 90.0)       # mode v7: the tilts a built-in job's parts are drawn from [deg]
 MODULES = {"knapsack_core": "knapsack_core", "core": "knapsack_core", "pc": "knapsack_core",
            "knapsack_optimizer": "knapsack_optimizer", "opt": "knapsack_optimizer", "po": "knapsack_optimizer"}
 SETTINGS_KEYS = ("settings", "s")
@@ -211,8 +230,71 @@ def _items(pc, spec):
     return out
 
 
-def job_templates(name, pc):
-    """(templates, settings dict) of a built-in job"""
+def v7_rotations(job, parts):
+    """mode v7: the operator's rotation of every part of a built-in job, {part: R (3 x 3 rows) or None = as imported}.
+    Fixed per job: drawn once from a generator seeded by the job's name - never by the run's seed - so every seed and
+    variant packs the same job. parts: [(name, role)] in the job's order. Role 'host': the opening stays up - as
+    imported or, every second one on average, turned about Z by a multiple of 15 deg; 'flat': as imported; any other
+    part is free: half of a job's free parts (rounded down, at least one of two) are tilted by one of V7_TILTS about
+    an axis in their own XY plane (R = Rx(tilt) Rz(a), a a multiple of 15 deg), the others stay as imported"""
+    import zlib
+    import numpy as np
+    rng = np.random.default_rng(zlib.crc32(f"bench_seeds v7 {job}".encode()))
+
+    def rz(deg):
+        c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+    def rx(deg):
+        c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+    free = [n for n, role in parts if role not in ("host", "flat")]
+    k = max(1, len(free) // 2) if len(free) > 1 else 0
+    tilted = {free[int(i)] for i in rng.permutation(len(free))[:k]}
+    out = {}
+    for name, role in parts:
+        R = None
+        if role == "host":
+            if rng.random() < 0.5:
+                R = rz(15.0 * int(rng.integers(1, 24)))
+        elif name in tilted:
+            R = rx(float(rng.choice(V7_TILTS))) @ rz(15.0 * int(rng.integers(0, 12)))
+        out[name] = None if R is None else [[round(float(x), 9) for x in row] for row in R]
+    return out
+
+
+def v7_rules(templates, rot=None):
+    """mode v7: every template gets the rules of knapsack 7 (knapsack_v7.coerce_rules: orientation 'upright', the
+    rotation R, the grouping; every other rule is dropped). rot: {part: R or None} of a built-in job (v7_rotations);
+    without it a template keeps the R it has (a job file). Returns {part: tilt in degrees}"""
+    import knapsack_v7 as v7
+    tilts = {}
+    for t in templates:
+        r = dict(t.rules or {})
+        if rot is not None:
+            r["R"] = rot.get(t.name)
+        t.rules = v7.coerce_rules(r)
+        tilts[t.name] = v7.tilt_of(t.rules["R"])["tilt_deg"] if "R" in t.rules else 0.0
+    return tilts
+
+
+def job_templates(name, pc, mode="v7"):
+    """(templates, settings dict) of a built-in job; mode 'v7': with the rules of knapsack 7 (v7_rules, the rotations
+    of v7_rotations; each template's tilt in degrees as t._bench_tilt), 'auto': the parts' own rules"""
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode!r} ({', '.join(MODES)})")
+    spec, st, roles = job_spec(name)
+    tpl = _items(pc, spec)
+    if mode == "v7":
+        tilts = v7_rules(tpl, v7_rotations(name, [(n, roles.get(n, "free")) for n, *_ in spec]))
+        for t in tpl:
+            t._bench_tilt = tilts[t.name]
+    return tpl, st
+
+
+def job_spec(name):
+    """([(part, mesh, copies, rules)], settings dict, {part: role}) of a built-in job; the roles are those of
+    v7_rotations ('host', 'flat'; a part without one is free)"""
     import trimesh
     import knapsack_testparts as tp
     box, cyl, ann = trimesh.creation.box, trimesh.creation.cylinder, trimesh.creation.annulus
@@ -223,7 +305,7 @@ def job_templates(name, pc):
         spec = [("blk", box((30.0, 20.0, 15.0)), 8, None), ("disc", cyl(radius=15.0, height=4.0, sections=40), 8, G),
                 ("plate", box((80.0, 50.0, 4.0)), 3, G), ("pin", cyl(radius=6.0, height=40.0, sections=24), 5, None),
                 ("ring", ann(r_min=8.0, r_max=14.0, height=10.0, sections=32), 4, None), ("uclip", u_clip(), 4, None)]
-        return _items(pc, spec), dict(base, box=(250.0, 200.0, 200.0))
+        return spec, dict(base, box=(250.0, 200.0, 200.0)), {}
     if name in ("cavity", "cavity_scarce"):
         if name == "cavity":
             hosts = [("obox", open_box(100.0, 55.0), 1, UP), ("bowl", bowl(110.0, 45.0, 70.0), 1, UP),
@@ -233,7 +315,7 @@ def job_templates(name, pc):
                      ("pin", cyl(radius=6.0, height=30.0, sections=24), 8, None),
                      ("disc", cyl(radius=10.0, height=4.0, sections=32), 8, None),
                      ("blk", box((24.0, 14.0, 10.0)), 8, None)]
-            return _items(pc, hosts + small), dict(base, box=(300.0, 250.0, 200.0))
+            return hosts + small, dict(base, box=(300.0, 250.0, 200.0)), {h[0]: "host" for h in hosts}
         # four hosts of about 108 x 108 x 60 mm fill the floor 2 x 2 (236 mm usable: 2 x 108 + gap); above them 10 mm
         # (box 90: floor 5, top 10, gap 5) - no small part is that flat (cube 18, pin D12, block 14 mm at its thinnest)
         hosts = [("obox", open_box(108.0, 60.0), 1, UP), ("bowl", bowl(108.0, 60.0, 70.0), 1, UP),
@@ -241,19 +323,19 @@ def job_templates(name, pc):
                  ("frame", tp.frame_ring(L=108.0, S=108.0, T=60.0, w=7.0), 1, dict(orientation="fixed"))]
         small = [("cube", box((18.0, 18.0, 18.0)), 10, None), ("pin", cyl(radius=6.0, height=30.0, sections=24), 8, None),
                  ("blk", box((24.0, 16.0, 14.0)), 8, None)]
-        return _items(pc, hosts + small), dict(base, box=(256.0, 256.0, 90.0))
+        return hosts + small, dict(base, box=(256.0, 256.0, 90.0)), {h[0]: "host" for h in hosts}
     if name == "scarce":
         spec = [("blk", box((40.0, 30.0, 20.0)), 30, None), ("cyl", cyl(radius=12.0, height=30.0, sections=32), 16, None)]
-        return _items(pc, spec), dict(base, box=(200.0, 200.0, 100.0))
+        return spec, dict(base, box=(200.0, 200.0, 100.0)), {}
     if name == "clips":
         spec = [("clipU", u_clip(), 18, G), ("clipL", l_clip(), 18, G),
                 ("clipR", ann(r_min=7.0, r_max=11.0, height=6.0, sections=32), 18, G),
                 ("plate", box((120.0, 80.0, 4.0)), 2, None),
                 ("frame", tp.frame_ring(L=100.0, S=70.0, T=6.0, w=8.0), 2, None)]
-        return _items(pc, spec), dict(base, quality=0.0, box=(300.0, 250.0, 250.0))
+        return spec, dict(base, quality=0.0, box=(300.0, 250.0, 250.0)), {}
     if name == "overfull":                         # 4 x 4 cubes per layer, 2 layers (no dense gap: 5 mm between them;
         spec = [("cube", box((40.0, 40.0, 40.0)), 34, dict(orientation="fixed"))]   # fixed: not tilted onto an edge)
-        return _items(pc, spec), dict(base, box=(205.0, 205.0, 110.0), dense_gap=0.0)
+        return spec, dict(base, box=(205.0, 205.0, 110.0), dense_gap=0.0), dict(cube="flat")
     raise ValueError(f"unknown job {name!r} (built in: {', '.join(JOBS)})")
 
 
@@ -340,13 +422,37 @@ def run_metrics(summ, placed, unplaced, runtime, pc):
     return rec
 
 
+def run_settings(spec, st, pc):
+    """the Settings fields of a run, for Settings.from_dict: the job's (st), --settings, the bench's own (FIXED, the
+    seed, the workers, the evaluations); in mode v7 then the ones knapsack 7 fixes (knapsack_v7.pin_settings, as every
+    v7 path sets them) - one of them given with --settings is an error, it would measure nothing -; then the
+    variant's, which may change a fixed one"""
+    d = dict(st)
+    d.update(spec.get("settings") or {})
+    d.update(FIXED, seed=int(spec["seed"]), workers=int(spec["workers"]), optimizer_evals=int(spec["evals"]))
+    if (spec.get("mode") or "auto") == "v7":
+        import knapsack_v7 as v7
+        fixed = [k for k in (spec.get("settings") or {}) if k in v7.V7_PINNED]
+        if fixed:
+            raise ValueError(f"--settings {', '.join(fixed)}: fixed by knapsack 7 (pin_settings) - set "
+                             f"{'it' if len(fixed) == 1 else 'them'} in a variant (s.{fixed[0]}=...)")
+        sp = v7.pin_settings(pc.Settings.from_dict(d))
+        d.update({k: getattr(sp, k) for k in v7.V7_PINNED})
+    for k, v in spec["variant"]["settings"].items():
+        if not hasattr(pc.Settings(), k):
+            raise AttributeError(f"Settings has no field {k} (variant {spec['variant']['name']})")
+        d[k] = v
+    return d
+
+
 def child(spec):
     """one run: import the engine of spec['repo'], set the variant, build the job, pack, print the record"""
     repo = str(Path(spec["repo"]).resolve())
     here = str(HERE)
     sys.path[:] = [repo] + [p for p in sys.path if p and str(Path(p).resolve()) != here and p != repo]
     t_all = time.time()
-    rec = dict(job=spec["job"], seed=spec["seed"], variant=spec["variant"]["name"], repo=repo)
+    mode = spec.get("mode") or "auto"
+    rec = dict(job=spec["job"], seed=spec["seed"], variant=spec["variant"]["name"], mode=mode, repo=repo)
     try:
         import knapsack_core as pc
         import knapsack_optimizer as po
@@ -355,18 +461,23 @@ def child(spec):
             if not hasattr(mods[mod], attr):
                 raise AttributeError(f"{mod} has no attribute {attr} (variant {spec['variant']['name']})")
             setattr(mods[mod], attr, val)
+        if mode not in MODES:
+            raise ValueError(f"unknown mode {mode!r} ({', '.join(MODES)})")
+        if mode == "v7":
+            try:
+                import knapsack_v7  # noqa: F401
+            except ImportError as ex:
+                raise ImportError(f"mode v7 needs knapsack_v7 in {repo} ({ex}); a 6.x checkout: --mode auto") from ex
         if spec["job"] == spec.get("file_job_name") and spec.get("job_file"):
             tpl, st = file_job(spec["job_file"], pc)
+            if mode == "v7":
+                rec["tilts"] = v7_rules(tpl)
         else:
-            tpl, st = job_templates(spec["job"], pc)
+            tpl, st = job_templates(spec["job"], pc, mode)
+            if mode == "v7":
+                rec["tilts"] = {t.name: t._bench_tilt for t in tpl}
         rec["requested_full"] = cap_copies(tpl, spec.get("max_copies") or 0)
-        d = dict(st)
-        d.update(spec.get("settings") or {})
-        d.update(FIXED, seed=int(spec["seed"]), workers=int(spec["workers"]), optimizer_evals=int(spec["evals"]))
-        for k, v in spec["variant"]["settings"].items():
-            if not hasattr(pc.Settings(), k):
-                raise AttributeError(f"Settings has no field {k} (variant {spec['variant']['name']})")
-            d[k] = v
+        d = run_settings(spec, st, pc)
         s = pc.Settings.from_dict(d)
         rec["settings"] = {k: v for k, v in d.items() if k not in ("learned_weights",)}
         lines = []
@@ -568,9 +679,16 @@ def read_runs(path):
     return out
 
 
+def modes_of(records):
+    """the packing modes of the records, sorted (a record without one is of mode 'auto': written before the bench
+    had modes)"""
+    return sorted({r.get("mode") or "auto" for r in records})
+
+
 def write_table(outdir, records):
     tab = table(records)
-    txt = table_text(tab) + provenance_text(records)
+    md = modes_of(records)
+    txt = (f"packing mode: {' + '.join(md)}\n\n" if md else "") + table_text(tab) + provenance_text(records)
     Path(outdir, "table.txt").write_text(txt + "\n")
     Path(outdir, "table.json").write_text(json.dumps(tab, indent=1))
     return txt
@@ -581,6 +699,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog=__doc__.split("\n\n", 1)[1],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--_child", help=argparse.SUPPRESS)
+    ap.add_argument("--mode", default="v7", choices=MODES)
     ap.add_argument("--jobs", default=None)
     ap.add_argument("--seeds", default="0-4")
     ap.add_argument("--variant", action="append", default=[])
@@ -625,25 +744,30 @@ def main(argv=None):
     out = Path(a.out).resolve()
     (out / "logs").mkdir(parents=True, exist_ok=True)
     runs_path = out / "runs.jsonl"
-    done = {(r["job"], r["seed"], r["variant"]) for r in read_runs(runs_path) if not r.get("error")} \
-        if a.resume else set()
+    old = read_runs(runs_path) if a.resume else []
+    other = [m for m in modes_of(old) if m != a.mode]
+    if other:                                             # one output folder, one mode: its table pairs the runs
+        ap.error(f"--resume: {runs_path} holds runs of mode {', '.join(other)}, not {a.mode} - another -o, or "
+                 f"--mode {other[0]}")
+    done = {(r["job"], r["seed"], r["variant"]) for r in old if not r.get("error")}
     if not a.resume and runs_path.exists():
         runs_path.write_text("")
     Path(out, "bench.json").write_text(json.dumps(dict(argv=sys.argv[1:] if argv is None else list(argv), jobs=jobs,
                                                         seeds=seeds, variants=variants, settings=extra, evals=a.evals,
+                                                        mode=a.mode,
                                                         workers=a.workers, repo=str(Path(a.repo).resolve()),
                                                         job_file=a.job_file, max_copies=a.max_copies), indent=1))
     # job -> seed -> variant: the variants of one seed run back to back, so a drift of the machine's load hits the
     # pairs alike
     plan = [(j, sd, v) for j in jobs for sd in seeds for v in variants]
-    print(f"bench: {len(plan)} runs ({len(jobs)} jobs x {len(seeds)} seeds x {len(variants)} variants), evals {a.evals}, "
-          f"workers {a.workers}, repo {Path(a.repo).resolve()}", flush=True)
+    print(f"bench: {len(plan)} runs ({len(jobs)} jobs x {len(seeds)} seeds x {len(variants)} variants), mode {a.mode}, "
+          f"evals {a.evals}, workers {a.workers}, repo {Path(a.repo).resolve()}", flush=True)
     t_all = time.time()
     for n, (job, seed, v) in enumerate(plan, 1):
         if (job, seed, v["name"]) in done:
             continue
         log = out / "logs" / f"{job}_{v['name']}_s{seed}.log"
-        spec = dict(job=job, seed=seed, variant=v, settings=extra, evals=a.evals, workers=a.workers,
+        spec = dict(job=job, seed=seed, variant=v, mode=a.mode, settings=extra, evals=a.evals, workers=a.workers,
                     repo=str(Path(a.repo).resolve()),
                     job_file=a.job_file and str(Path(a.job_file).resolve()), file_job_name=a.job_name,
                     max_copies=a.max_copies, audit=a.audit, log=str(log))
@@ -653,15 +777,16 @@ def main(argv=None):
                                 capture_output=True, text=True, timeout=a.timeout, cwd=str(out))
             got = [ln for ln in cp.stdout.splitlines() if ln.startswith("BENCH_RESULT ")]
             rec = json.loads(got[-1][len("BENCH_RESULT "):]) if got else \
-                dict(job=job, seed=seed, variant=v["name"], error=f"no result (exit {cp.returncode})",
+                dict(job=job, seed=seed, variant=v["name"], mode=a.mode, error=f"no result (exit {cp.returncode})",
                      stderr=cp.stderr[-2000:])
         except subprocess.TimeoutExpired:
-            rec = dict(job=job, seed=seed, variant=v["name"], error=f"timeout after {a.timeout:.0f} s")
+            rec = dict(job=job, seed=seed, variant=v["name"], mode=a.mode, error=f"timeout after {a.timeout:.0f} s")
         rec["subprocess_s"] = round(time.time() - t0, 1)
         with open(runs_path, "a") as f:
             f.write(json.dumps(rec) + "\n")
         msg = rec.get("error") or (f"{rec.get('placed')}/{rec.get('requested')} placed, J {rec.get('J')}, height "
-                                   f"{rec.get('height')} mm, 1 mm {rec.get('max1_in')} %, {rec.get('runtime')} s")
+                                   f"{rec.get('height')} mm, 1 mm {rec.get('max1_in')} %, nested "
+                                   f"{rec.get('nested')}, {rec.get('runtime')} s")
         print(f"  [{n}/{len(plan)}] {job} seed {seed} {v['name']}: {msg}", flush=True)
     print(f"bench: done in {time.time() - t_all:.0f} s - {runs_path}\n", flush=True)
     print(write_table(out, read_runs(runs_path)))
