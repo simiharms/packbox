@@ -27,6 +27,11 @@ orientations with a fast placement decoder. knapsack does the same:
   provenance (6.4, PROVENANCE) info['provenance']: the replica swaps accepted per temperature pair and where the
             winner came from - the chain, its temperature, the round, the move and the strategy gene that found it, or
             the start layout kept (the multi-seed bench bench_seeds.py tabulates it)
+  the gap   (6.4, research item 10: the coarse grid ranks layouts the full-resolution decode does not keep) - switches
+            OPT_EXACT_PEEK (the search's best decoded at full resolution every few rounds and kept for the finish),
+            OPT_DIVERSE_FINISH (a finish set distinct by copies placed and by order / genes / strategy), OPT_COARSE_POSE
+            (a copy the full-resolution decode would lose tries its coarse pose, checked exactly) and
+            OPT_ADAPTIVE_LADDER (temperatures from the swap statistics)
 For a seed and an evaluation budget (Settings.optimizer_evals) the result is deterministic on any machine, under any
 load and for any number of worker processes. With the time budget (the default) the machine's speed and load decide
 how many rounds run; info['evaluations'] of such a run replays it as an evaluation budget.
@@ -114,6 +119,44 @@ PROVENANCE = True                   # 6.4 (research: measure before changing; PT
                                     # draws and the layout are the same with it off (False: no 'provenance' key)
 START_KIND = ("greedy", "extent order")   # what chain c starts from (_initial): the greedy run (a relaxed step: the
                                           # previous search's best), the order by largest extent, then shuffled orders
+# 6.4, research item 10: the coarse / full-resolution gap (NOTES.md, Known limits: 4-19 of 22-24 finish candidates
+# place a copy fewer at full resolution than on the coarse grid; 'its coarse gains did not survive the full-resolution
+# decode'). Research packers accept only what the exact check accepts and use their cheap checks as filters
+# (sparrow / jagua-rs, Gardeyn 2025). Each part below is a switch; the measured numbers are in NOTES.md (6.4).
+OPT_EXACT_PEEK = False              # (a) every PEEK_EVERY rounds the search's coarse best (the cold chains') is decoded
+                                    # at full resolution with the exact checks - in the main process, beside the worker
+                                    # processes' round when there are any (it waits for them otherwise), in time mode
+                                    # only while it ends within the search time - and kept: the finish decodes BEST_K
+                                    # other candidates and chooses among all of them, so it cannot lose a layout the
+                                    # search had (finish rows marked 'peek <round>')
+PEEK_EVERY = 4                      # ... rounds between two peeks (a peek only when the best changed)
+OPT_DIVERSE_FINISH = False          # (b) the finish set is chosen for diversity, not as the top BEST_K by coarse J: the
+                                    # best of each of DIV_LOWER lower counts of copies placed (the coarse count is off
+                                    # by one either way), and of the rest none that decodes like a chosen one - same
+                                    # strategy and the same order, genes and policies over the first (1 - DIV_TAIL) of
+                                    # the order (identical prefixes decode identically at both resolutions); free slots
+                                    # are filled by (placed, J)
+DIV_TAIL = 0.25                     # ... share of the order at the end within which two candidates count as one
+DIV_LOWER = 1                       # ... lower counts of copies placed that get a slot each (their best layout)
+POOL_K = 4 * BEST_K                 # ... distinct solutions kept for the choice (with OPT_EXACT_PEEK too: the peeked
+                                    # ones are not decoded again)
+OPT_COARSE_POSE = False             # (c) a full-resolution decode of a candidate gets every copy's coarse pose (its
+                                    # layout on the coarse grid): a copy that finds no place tries it on the fine grid
+                                    # with its neighbours, checked exactly (knapsack_core.Packer.run hints,
+                                    # COARSE_POSE_R), before it takes the relaxed fallback or is left out; a candidate
+                                    # that still places fewer copies than on the coarse grid is decoded once more
+                                    # following its coarse layout (every copy at its coarse pose where the exact check
+                                    # accepts it, the search elsewhere; Packer.run follow) and the better decode counts
+                                    # (finish rows marked 'coarse poses')
+OPT_ADAPTIVE_LADDER = False         # (d) the temperatures between the coldest and the hottest follow the swap statistics
+                                    # every LADDER_EVERY rounds: the expected rejection of a swap per neighbouring pair
+                                    # (1 - min(1, Metropolis ratio) of every pair each round that places as many copies)
+                                    # is equalised over the pairs (Syed et al. 2022's schedule update; the
+                                    # feedback-optimised ladder of Katzgraber et al. 2006 needs more rounds than a run
+                                    # has), damped by LADDER_DAMP; the ends and each chain's rank stay
+LADDER_EVERY = 4                    # ... rounds between two updates
+LADDER_DAMP = 0.5                   # ... share of the step to the equalised ladder (log temperature)
+LADDER_PRIOR = 0.5                  # ... prior rejection rate per pair, worth one observation
 
 
 class _Every(dict):
@@ -244,7 +287,7 @@ class Chain:
         # fitting first (L0): more copies placed, then J
         if len(self.best) < BEST_K or (-n, J) < (-self.best[-1][4], self.best[-1][0] - 1e-9):
             H = max((float(p.hi[2]) for p in placed), default=0.0)
-            lay = [(self.templates.index(p.template), p.copy, p.R, p.t) for p in placed]
+            lay = [(self.templates.index(p.template), p.copy, p.R, p.t, p.orient_index) for p in placed]
             # origin (PROVENANCE): chain, its temperature, round, its evaluation count and the move that produced it
             org = (self.cid, float(self.T), self.rnd, self.evals, self._kind or "start")
             self.best = sorted(self.best + [(J, key, Solution(sol.seq, sol.genes, sol.strat, sol.pol), H, n, lay, org)],
@@ -425,12 +468,13 @@ class Host:
         return out
 
     def full(self, tasks, deadline=None, kern=None):
-        """the finish's share of this worker: candidates (k, seq, genes, strategy, policy) decoded at full resolution
-        with the exact checks, as the main process does (pc.Packer.run, exact=True), by the job's full-resolution
-        templates (payload['full'], built at the first call) with the main process's voxel kernels (kern: _kernels;
-        rebuilding them made a worker's first decode 4-6 x slower than the main process's). Returns [(k, placements,
-        unplaced, s)]; a decode that reaches the deadline (time mode: the first candidate's and the others', as the main
-        process has them) ends the share: (k, None, None, s), the later candidates are left out"""
+        """the finish's share of this worker: candidates (k, seq, genes, strategy, policy[, hints: OPT_COARSE_POSE])
+        decoded at full resolution with the exact checks, as the main process does (pc.Packer.run, exact=True), by the
+        job's full-resolution templates (payload['full'], built at the first call) with the main process's voxel
+        kernels (kern: _kernels; rebuilding them made a worker's first decode 4-6 x slower than the main process's).
+        Returns [(k, placements, unplaced, s)]; a decode that reaches the deadline (time mode: the first candidate's
+        and the others', as the main process has them) ends the share: (k, None, None, s), the later candidates are
+        left out"""
         if self.fpk is None:
             f = self.payload["full"]
             self.ftemplates = [pc.template_from_data(d) for d in f["tdata"]]
@@ -444,18 +488,19 @@ class Host:
                     t.kernels[key] = _unpack_kernel(key, v)
         out = []
         idx = {id(t): k for k, t in enumerate(self.ftemplates)}
-        for n, (k, seq, genes, strat, pol) in enumerate(tasks):
+        for n, task in enumerate(tasks):
+            k, seq, genes, strat, pol = task[:5]
+            hints, n_c = (task[5], task[6]) if len(task) > 6 else (None, 0)   # OPT_COARSE_POSE: the coarse poses
             td = time.time()
             order, forced, policy = Solution(seq, genes, strat, pol).order(self.prob)
             dl = deadline[0 if n == 0 else 1] if isinstance(deadline, (tuple, list)) else deadline
             try:
-                pl, un = self.fpk.run(self.ftemplates, order, forced=forced, exact=True, strategy=STRATEGIES[strat],
-                                      policy=policy, deadline=dl)
+                pl, un, how = _rescued(self.fpk, self.ftemplates, order, forced, strat, policy, dl, hints, n_c)
             except pc.OutOfTime:
                 out.append((k, None, None, time.time() - td))
                 break
             out.append((k, [(idx[id(p.template)], p.copy, p.R, p.t, p.orient_index, p.abc, p.r, p.gap, p.gap_req, p.turn)
-                            for p in pl], [(idx[id(t)], c) for t, c in un], time.time() - td))
+                            for p in pl], [(idx[id(t)], c) for t, c in un], time.time() - td, how))
         return out
 
 
@@ -670,22 +715,28 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     best_k = []
     rnd_n = 0
     key_greedy = Solution(*inits[0]).key(prob)
-    ladder = []                                         # the temperatures, coldest first (fixed; the chains swap them)
+    ladder = []                                         # the temperatures, coldest first (fixed unless
+                                                        # OPT_ADAPTIVE_LADDER; the chains swap them)
     swaps = {}                                          # (rank, rank + 1) -> [tried, accepted, forced by fitting first]
+    exact = {}                                          # OPT_EXACT_PEEK: solution key -> its full-resolution decode
+    peeks = []                                          # ... [(entry, key, round, (J, placed, unplaced, s) or None)]
+    t_peek = []                                         # ... s per peek (time mode: the next one only if it fits)
+    rej = {}                                            # OPT_ADAPTIVE_LADDER: lower rank -> [expected rejections, tries]
+    ladder0 = []                                        # ... the ladder at the start
 
     def take(reps):
         nonlocal best
         for c in sorted(reps):                           # chain order: the same for any number of processes
             for b in reps[c]["best"] or []:
-                key = (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), prob.skey[b[3]],
-                       tuple(b[7][x] for x in b[1]))
+                key = _bkey(prob, b)
                 # distinct: another key with the very same J (and as many copies placed) is almost always the same
                 # layout (genes or order changes that the decoder maps to identical placements) - not worth a
                 # full-resolution decode
                 if all(e[1] != key and (abs(e[0] - b[0]) > J_SAME or e[2][5] != b[5]) for e in best_k):
                     best_k.append((b[0], key, b))
             best_k.sort(key=lambda e: (-e[2][5], e[0]))            # fitting first (L0): more placed, then J
-            del best_k[BEST_K + 1:]
+            # (a larger pool for the diverse finish and beside the peeks, which the finish does not decode again)
+            del best_k[(POOL_K if OPT_DIVERSE_FINISH or OPT_EXACT_PEEK else BEST_K) + 1:]
         if best_k and (best[1] is None or (-best_k[0][2][5], best_k[0][0]) < (-best[1][5], best[0] - 1e-9)):
             best = (best_k[0][0], best_k[0][2])
             return True
@@ -726,6 +777,74 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             last[c] = r
         return reps
 
+    def full_decode(b, deadline):
+        """a reported solution b decoded at full resolution with the exact checks in this process (the finish, the
+        peeks): (J, placed, unplaced, s); OPT_COARSE_POSE: with the coarse poses of its copies (pc.OutOfTime at the
+        deadline)"""
+        sol = Solution(b[1], b[2], b[3], b[7])
+        order, forced, policy = sol.order(prob)
+        td = time.time()
+        pl, un, how = _rescued(pk, templates, order, forced, sol.strat, policy, deadline,
+                               _hints(b) if OPT_COARSE_POSE else None, b[5])
+        return objective(pl, un, ctx)[0], pl, un, time.time() - td, how
+
+    def peek_due(el):
+        """OPT_EXACT_PEEK: (entry, key) of the search's coarse best to decode before this round, or None - every
+        PEEK_EVERY rounds a solution not decoded yet; time mode: only while it ends within the search time (one
+        process: with the round after it)"""
+        if not OPT_EXACT_PEEK or rnd_n == 0 or rnd_n % PEEK_EVERY or best[1] is None:
+            return None
+        key = _bkey(prob, best[1])
+        if key == key_greedy or key in exact:
+            return None
+        if not evals:
+            t_pk = max(t_peek) if t_peek else (t_full if t_full is not None else reserve)
+            if el + t_pk + (0.0 if nproc > 1 else t_round) > t_search:
+                return None
+        return best[1], key
+
+    def peek(task):
+        """OPT_EXACT_PEEK: decode the search's coarse best at full resolution now and keep it for the finish's choice
+        (beside the workers' round: this process's share of the CPUs; time mode: by the end of the search time)"""
+        b, key = task
+        fw = pc.FFT_WORKERS
+        if nproc > 1:
+            pc.FFT_WORKERS = max(1, ncpu - nproc * int(payload.get("fft_workers", 1)))
+        try:
+            r = full_decode(b, None if evals else t0 + t_search)
+        except pc.OutOfTime:
+            r = None
+        finally:
+            pc.FFT_WORKERS = fw
+        exact[key] = r
+        peeks.append((b, key, rnd_n, r))
+        if r is None:
+            t_peek.append(max(0.0, t_search - (time.time() - t0)))
+            log(f"  optimizer: round {rnd_n}: the full-resolution peek at the coarse best was cut by the search time")
+            return
+        t_peek.append(r[3])
+        log(f"  optimizer: round {rnd_n}: coarse best (J {b[0]:.2f}, {b[5]} placed) at full resolution: J {r[0]:.2f}, "
+            f"{sum(ctx.part(p.template)['count'] for p in r[1])} placed ({r[3]:.1f} s)")
+
+    def adapt():
+        """OPT_ADAPTIVE_LADDER: the inner temperatures moved toward the ladder on which every neighbouring pair has
+        the same expected swap rejection (Syed et al. 2022: the cumulative rejection, piecewise linear in log T, cut
+        into equal parts), by LADDER_DAMP; the coldest and the hottest stay, every chain keeps its rank"""
+        n = len(ladder)
+        if n < 3:
+            return
+        r = [(rej.get(a, (0.0, 0))[0] + LADDER_PRIOR) / (rej.get(a, (0.0, 0))[1] + 1.0) for a in range(n - 1)]
+        x = np.log(np.asarray(ladder, float))
+        lam = np.r_[0.0, np.cumsum(r)]
+        xn = np.interp(lam[-1] * np.arange(n) / (n - 1), lam, x)
+        xn = x + LADDER_DAMP * (xn - x)
+        xn[0], xn[-1] = x[0], x[-1]
+        rank = {c: _rank(ladder, temps[c]) for c in temps}
+        ladder[:] = [float(v) for v in np.exp(np.sort(xn))]
+        for c in temps:
+            temps[c] = ladder[rank[c]]
+        rej.clear()
+
     decoded, decoded_procs = None, []
 
     def finish(use_workers):
@@ -735,7 +854,11 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         each process with the reserve once more), a share whose next decode would not end in time stops. Evaluation mode: every
         candidate is decoded, a failed worker's here. Returns (candidates, {k: (J, placed, unplaced, s) or None})."""
         info.update(evaluations=sum(r["evals"] for r in last.values()), rounds=rnd_n)
-        cands = [e[2] for e in best_k[:BEST_K] if e[1] != key_greedy]
+        avail = [e for e in best_k if exact.get(e[1]) is None]   # OPT_EXACT_PEEK: a peeked one is decoded already
+        if OPT_DIVERSE_FINISH:
+            cands = [e[2] for e in _diverse([e for e in avail if e[1] != key_greedy], BEST_K, L)]
+        else:
+            cands = [e[2] for e in avail[:BEST_K] if e[1] != key_greedy]
         live = [w for w in range(nproc) if use_workers and nproc > 1 and w in ready and w not in dead]
         slots = [None] + live
         share = {k: slots[k % len(slots)] for k in range(len(cands))}
@@ -743,14 +866,16 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         c0 = info["trace_coarse"][0][1] if info["trace_coarse"] else float("nan")
         log(f"  optimizer: {info['evaluations']} evaluations in {rnd_n} rounds, coarse J {c0:.2f} -> {best[0]:.2f}; "
             f"decoding the best {len(cands)} at full resolution in {decoded_procs[0]} process"
-            f"{'es' if decoded_procs[0] > 1 else ''}")
+            f"{'es' if decoded_procs[0] > 1 else ''}"
+            + (f" ({len(peeks)} more decoded during the search)" if peeks else ""))
         rows = info.setdefault("finish_rows", {})          # candidate -> [coarse J, full J, s, status] (the report)
         for k in share:
             rows[k] = [round(float(cands[k][0]), 3), None, None, "skipped"]
         sent = []
         kern = _kernels(templates) if live else None
         for w in live:
-            tasks = [(k, cands[k][1], cands[k][2], cands[k][3], cands[k][7]) for k in sorted(share) if share[k] == w]
+            tasks = [(k, cands[k][1], cands[k][2], cands[k][3], cands[k][7])
+                     + ((_hints(cands[k]), cands[k][5]) if OPT_COARSE_POSE else ()) for k in sorted(share) if share[k] == w]
             if tasks:
                 try:
                     # time mode: a worker's first candidate has the reserve once more, as this process's first one
@@ -766,23 +891,18 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         res, t_dec = {}, 0.0
 
         def here(k, first):
-            b = cands[k]
-            sol = Solution(b[1], b[2], b[3], b[7])
-            order, forced, policy = sol.order(prob)
             td = time.time()
             try:
                 # time mode: the decode itself ends with the budget - the first candidate, the search's result, with
                 # its reserve once more (a decode that leaves many copies out searches every orientation, the
                 # cavities and the relaxed fallback for each of them: many times the expected decode)
-                pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[sol.strat],
-                                policy=policy, deadline=None if evals else t0 + budget + (reserve if first else 0.0))
+                res[k] = full_decode(cands[k], None if evals else t0 + budget + (reserve if first else 0.0))
             except pc.OutOfTime:
                 info["finish_stopped"] = f"candidate {k + 1} (budget)"
                 log(f"    candidate {k + 1}: stopped at the end of the budget after {time.time() - td:.1f} s")
                 res[k] = None
                 rows[k][2:] = [round(time.time() - td, 1), "stopped"]
                 return None
-            res[k] = (objective(pl, un, ctx)[0], pl, un, time.time() - td)
             return res[k][3]
         # this process decodes beside the workers: its FFTs take its share of the CPUs, not all of them (oversubscribed,
         # every decode slows down and the first one can miss even its reserve)
@@ -812,21 +932,21 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 for k in share:
                     if share[k] == w and rows[k][3] == "skipped":
                         rows[k][3] = "stopped" if why_dead.get(w, "").startswith("no answer") else "failed"
-            for k, pld, und, tdk in got or []:
+            for k, pld, und, tdk, *how in got or []:
                 if pld is None:
                     res[k] = None
                     info["finish_stopped"] = f"candidate {k + 1} (budget)"
                     rows[k][3] = "stopped"
                     continue
                 pl, un = pc._rebuild(pk, templates, (pld, und, None))
-                res[k] = (objective(pl, un, ctx)[0], pl, un, tdk)
+                res[k] = (objective(pl, un, ctx)[0], pl, un, tdk, how[0] if how else None)
         if evals:                                        # reproducible: every candidate, a failed worker's here
             for k in range(len(cands)):
                 if k not in res:
                     here(k, False)
         for k, v in res.items():
             if v is not None:
-                rows[k][1:] = [round(float(v[0]), 3), round(float(v[3]), 1), "decoded"]
+                rows[k][1:] = [round(float(v[0]), 3), round(float(v[3]), 1), "decoded"] + ([v[4]] if v[4] else [])
         return cands, res
     try:
         if nproc > 1:
@@ -861,6 +981,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         T_hi = max(0.02, 0.05 * r0 * (pc.SOFT_CAP / (pc.SOFT_CAP + r0)) ** 2); T_lo = T_hi / 50.0
         temps = {c: (T_lo * (T_hi / T_lo) ** (k / (C - 1)) if C > 1 else T_lo) for k, c in enumerate(range(C))}
         ladder[:] = sorted(temps.values())
+        ladder0[:] = ladder
         rng = random.Random(seed)
         if 0 in reports:                                 # chain 0 starts from the greedy solution
             info["trace_coarse"].append([round(time.time() - t0, 2), round(reports[0]["J"], 3), round(reports[0]["height"], 1),
@@ -898,6 +1019,9 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             n_steps = n_first if rnd_n == 0 else steps
             if cancel and cancel():
                 raise pc.Cancelled()
+            pt = peek_due(el)                            # OPT_EXACT_PEEK: before this round (beside it, with workers)
+            if pt is not None and nproc == 1:
+                peek(pt)
             tr0 = time.time()
             if nproc > 1:
                 for w, cn in enumerate(conns):
@@ -907,6 +1031,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                             busy.add(w)
                         except (BrokenPipeError, OSError) as ex:
                             fail(w, type(ex).__name__)
+                if pt is not None:                       # this process is idle while they run the round
+                    peek(pt)
                 reports = {}
                 for w in range(nproc):                   # time mode: a round that runs past the budget ends the search
                     if w not in dead:
@@ -927,6 +1053,14 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             # replica exchange: neighbouring temperatures swap their chains with the Metropolis criterion, fitting
             # first as in Chain.step: the chain that places more copies always takes the colder temperature
             ordr = sorted(reports, key=lambda c: temps[c])
+            if OPT_ADAPTIVE_LADDER and C > 2 and len(ordr) == C:
+                for a in range(C - 1):                   # every neighbouring pair, tried or not (Syed et al. 2022)
+                    ca, cb = ordr[a], ordr[a + 1]
+                    if reports[ca]["placed"] == reports[cb]["placed"]:
+                        d = (1.0 / temps[ca] - 1.0 / temps[cb]) * (reports[ca]["J"] - reports[cb]["J"])
+                        e = rej.setdefault(a, [0.0, 0])
+                        e[0] += 1.0 - math.exp(min(0.0, d))
+                        e[1] += 1
             for a in range(rnd_n % 2, len(ordr) - 1, 2):
                 ca, cb = ordr[a], ordr[a + 1]
                 d = (1.0 / temps[ca] - 1.0 / temps[cb]) * (reports[ca]["J"] - reports[cb]["J"])
@@ -938,6 +1072,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                     temps[ca], temps[cb] = temps[cb], temps[ca]
                     sw[1] += 1
                     sw[2] += int(dn < 0)
+            if OPT_ADAPTIVE_LADDER and rnd_n % LADDER_EVERY == 0:
+                adapt()
             ev = sum(r["evals"] for r in last.values())
             bJ, bE = best
             info["trace_coarse"].append([round(time.time() - t0, 2), round(bJ, 3), round(bE[4], 1), bE[5]])
@@ -982,6 +1118,14 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
             acc_tot[k] = acc_tot.get(k, 0) + v
     info.update(evaluations=sum(r["evals"] for r in last.values()), rounds=rnd_n, moves_accepted=acc_tot)
     cands, res = decoded
+    rows = info.setdefault("finish_rows", {})
+    for b, key, rnd, r in peeks:                         # OPT_EXACT_PEEK: the peeks join the choice, after the finish
+        k = len(cands)
+        cands.append(b)
+        res[k] = r
+        rows[k] = [round(float(b[0]), 3)] + ([None, None, "stopped"] if r is None else
+                                             [round(float(r[0]), 3), round(float(r[3]), 1), "decoded"]) \
+            + [f"peek {rnd}" + (f", {r[4]}" if r is not None and r[4] else "")]
     out = (J_greedy, placed, unplaced)
     nu = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
     best_sol = Solution(*inits[0])                       # the solution of the layout returned (the greedy one so far)
@@ -990,7 +1134,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     for k in sorted(res):                                # candidate order: the same choice for any number of processes
         if res[k] is None:
             continue
-        J, pl, un, t_dec = res[k]
+        J, pl, un, t_dec = res[k][:4]
         b = cands[k]
         t_dec_max = max(t_dec_max or 0.0, t_dec)
         H = max((float(p.hi[2]) for p in pl), default=0.0)
@@ -1006,6 +1150,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     info["finish"] = dict(candidates=len(cands), decoded=sum(1 for v in res.values() if v is not None),
                           processes=decoded_procs[0] if decoded_procs else 1, reserve_s=round(reserve, 1),
                           rows=[[k + 1] + fr[k] for k in sorted(fr)])
+    if peeks:
+        info["finish"]["peeks"] = len(peeks)
     J_opt, placed_o, unplaced = out
     # the returned layout's solution, its genes as rotation matrices: a relaxed step re-indexes the orientation lists
     info["best_solution"] = dict(seq=list(best_sol.seq), tmpl=list(prob.tmpl), strat=int(best_sol.strat),
@@ -1015,6 +1161,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     if PROVENANCE:
         info["provenance"] = _provenance(cands, res, win_k, best_sol, ladder, swaps, last, temps if ladder else {},
                                          "greedy" if init is None else "previous best", J_greedy)
+        if OPT_ADAPTIVE_LADDER and ladder0:
+            info["provenance"]["ladder_start"] = [_sig(T) for T in ladder0]
     placed = placed_o
     log(f"  optimizer: J {J_greedy:.2f} (greedy) -> {J_opt:.2f}{'' if info['improved'] else ' (greedy layout kept)'} in "
         f"{info['runtime_s']} s (stopped by {info['stopped_by'] or '-'})")
@@ -1023,6 +1171,76 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     if frames is not None:
         frames.layout("optimizing", placed, pc.best_info(placed, unplaced, ctx, J_opt), force=True)
     return placed, unplaced, info
+
+
+def _rescued(pk, templates, order, forced, strat, policy, deadline, hints, n_coarse):
+    """a full-resolution decode with the exact checks (pk.run) - OPT_COARSE_POSE (hints: the coarse poses, n_coarse:
+    copies the coarse decode placed): a copy that finds no place tries its coarse pose; if the decode still places
+    fewer copies than the coarse one, once more following the coarse layout (follow), the better of the two by
+    (copies left out, J). Returns (placed, unplaced, 'coarse poses' when the second one counts, else None)"""
+    pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[strat], policy=policy,
+                    deadline=deadline, hints=hints)
+    cnt = lambda ps: sum(pk.ctx.part(p.template)["count"] for p in ps)
+    if not hints or cnt(pl) >= n_coarse:
+        return pl, un, None
+    try:
+        pl2, un2 = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[strat], policy=policy,
+                          deadline=deadline, hints=hints, follow=True)
+    except pc.OutOfTime:
+        return pl, un, None
+    nu = lambda u: sum(pk.ctx.part(t)["count"] for t, _ in u)
+    if (nu(un2), objective(pl2, un2, pk.ctx)[0]) < (nu(un), objective(pl, un, pk.ctx)[0] - 1e-9):
+        return pl2, un2, "coarse poses"
+    return pl, un, None
+
+
+def _bkey(prob, b):
+    """the key (Solution.key) of a solution a chain reported (Chain.report best entry b)"""
+    return (tuple(prob.tmpl[x] for x in b[1]), tuple(b[2][x] for x in b[1]), prob.skey[b[3]],
+            tuple(b[7][x] for x in b[1]))
+
+
+def _hints(b):
+    """OPT_COARSE_POSE: the pose of every copy in the coarse decode of a reported solution b (its layout b[6]: template
+    index, copy, R, t, orientation index) as knapsack_core.Packer.run hints {(template index, copy): (i, R, t)}"""
+    return {(int(e[0]), int(e[1])): (int(e[4]), np.asarray(e[2], float), np.asarray(e[3], float))
+            for e in b[6] if len(e) > 4}
+
+
+def _prefix(k1, k2):
+    """positions that two solution keys decode alike: the common prefix of (template, gene, policy) - 0 when their
+    strategies differ (a decode is deterministic: the same prefix places the same copies, at either resolution)"""
+    if k1[2] != k2[2]:
+        return 0
+    n = 0
+    for a in zip(k1[0], k2[0], k1[1], k2[1], k1[3], k2[3]):
+        if a[0] != a[1] or a[2] != a[3] or a[4] != a[5]:
+            break
+        n += 1
+    return n
+
+
+def _diverse(pool, k, L):
+    """OPT_DIVERSE_FINISH: k finish candidates of a pool [(J, key, entry)] sorted by (more copies placed, J): the
+    best layout of each of the DIV_LOWER next lower counts of copies placed, then by (placed, J) every one that shares
+    with no chosen one the strategy and the first (1 - DIV_TAIL) of the order (a near-duplicate decodes like it up to
+    its last positions), then the free slots by (placed, J). Returned in pool order."""
+    if not pool or k <= 0:
+        return []
+    counts = sorted({e[2][5] for e in pool}, reverse=True)
+    pick = [0] + [next(n for n, e in enumerate(pool) if e[2][5] == c) for c in counts[1:1 + DIV_LOWER]][:k - 1]
+    near = L - max(1, int(math.ceil(DIV_TAIL * L)))
+    for n, e in enumerate(pool):                       # indices into the pool (entries hold arrays: no ==)
+        if len(pick) >= k:
+            break
+        if n not in pick and all(_prefix(e[1], pool[m][1]) < near for m in pick):
+            pick.append(n)
+    for n in range(len(pool)):
+        if len(pick) >= k:
+            break
+        if n not in pick:
+            pick.append(n)
+    return [pool[n] for n in sorted(pick)]
 
 
 def _rank(ladder, T):
@@ -1104,4 +1322,4 @@ def provenance_line(pv):
 
 def _pseudo(templates, lay):
     """placements (template, copy, R, t only) of a layout reported by a chain, for the live frames"""
-    return [pc.Placement(templates[ti], c, R, tr, 0.0) for ti, c, R, tr in lay]
+    return [pc.Placement(templates[ti], c, R, tr, 0.0) for ti, c, R, tr, *_ in lay]

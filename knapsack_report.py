@@ -2926,7 +2926,13 @@ def _finish_text(opt):
     stop = [f"#{r[0]}" for r in rows if r[4] == "stopped"]
     skip = [f"#{r[0]}" for r in rows if r[4] == "skipped"]
     fail = [f"#{r[0]}" for r in rows if r[4] == "failed"]
-    txt = (f"Finish: {len(dec)} of {len(rows)} best layouts of the search decoded at full resolution (coarse J -> J): "
+    # 6.4: a 6th field 'peek <round>' - decoded during the search (OPT_EXACT_PEEK); '... coarse poses' - the decode
+    # that follows the candidate's coarse layout counted (OPT_COARSE_POSE: it placed more copies or a lower J)
+    peek = [r for r in rows if len(r) > 5 and str(r[5]).startswith("peek")]
+    cpose = [r for r in rows if len(r) > 5 and "coarse poses" in str(r[5])]
+    txt = (f"Finish: {len(dec)} of {len(rows)} best layouts of the search decoded at full resolution (coarse J -> J"
+           + (f"; {len(peek)} of them during the search, every few rounds" if peek else "")
+           + (f"; {len(cpose)} following their coarse layout" if cpose else "") + "): "
            + ("; ".join(parts) if parts else "none"))
     if stop:
         txt += f"; cut by the budget: {', '.join(stop)}"
