@@ -480,6 +480,12 @@ def consumer_issues(job, cj, cache):
         if e["unpl"]:
             out.append(dict(sev=FIX, k=e["k"], copies=[], rule="INV-count", source="",
                             text=CONSUMER_TEXT["INV-count"].format(n=len(e["unpl"]), req=e["req"])))
+    same = {}                                       # one line for the copies of a part with the same text (a rule
+    for i in out:                                   # judged copy by copy: 'Check: ...' once, with all its copies)
+        have = same.setdefault((i["sev"], i["k"], i["rule"], i["text"]), i)
+        if have is not i:
+            have["copies"] = have["copies"] + [c for c in i["copies"] if c not in have["copies"]]
+    out = list(same.values())
     out.sort(key=lambda i: (i["sev"] != FIX, i["k"], i["rule"]))
     return out
 

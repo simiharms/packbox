@@ -448,6 +448,17 @@ class GuardTest(unittest.TestCase):
         g3 = krc.Guard("k", ["Muster Peter"], ["Anna Muster"])
         self.assertEqual(g3.hit("Anna Muster Peter"), "muster peter")
 
+    def test_copies_with_the_same_issue_text_share_a_line(self):
+        """a rule the audit judges copy by copy gives one line per part and text, with all its copies"""
+        import knapsack_report as kr
+        job = kr._Job(self.summary, self.placed, self.unplaced, self.templates, self.s, BUILD, "x.pdf", by="parts")
+        rows = [dict(rule="P-CENTER", status="WARN", copies=[f"spacer_{c}"]) for c in (1, 2)]
+        cj = self.krc.ConsumerJob(job, None, dict(audit=rows))
+        got = [(i["rule"], i["copies"], i["text"]) for i in cj.issues if i["rule"] == "P-CENTER"]
+        self.assertEqual(len(got), 1, got)
+        self.assertEqual(len(got[0][1]), 2)
+        self.assertTrue(got[0][2].startswith("Check: "))
+
     def test_guard_sets_of_the_named_files(self):
         """the own strings are the consumer's name and numbers only; the shared report has none"""
         import knapsack_report as kr
