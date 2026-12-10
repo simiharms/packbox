@@ -4,7 +4,8 @@
      request in flight, the newest rotation wins (sequence numbers); while a part is dragged it asks for the quick
      rating (full=0), on release for the full one (with the issue mask).
    - Turner: free rotation by drag about the build's X and Y axes only (three r160 TransformControls, rotate mode,
-     world axes; the Z ring, the screen ring E and the trackball XYZE are hidden: the packer chooses the turn about Z).
+     world axes, with RingControls below so the ring follows the pointer; the Z ring, the screen ring E and the
+     trackball XYZE are hidden: the packer chooses the turn about Z).
      The orbit pauses while a ring is dragged; snap 15 deg. onDrag / onRelease get the ring and the angle of the drag
      ({axis: 'X' | 'Y', angle: radians from the start of the drag}) for the label at the pointer. "Face down" lays a
      picked face on the plate (its normal turned to -Z by the smallest rotation, so the heading stays). The turned
@@ -164,6 +165,85 @@ export const wholePart = (d) => (Array.isArray(d?.part) ? d.part : (d?.explain |
   .map((e) => ({ term: e.term, rule: e.rule, title: e.title, contribution: e.contribution, what: '' })));
 
 /* ================================================================== turning in a viewer */
+/* The rings of three's TransformControls turn by the pointer's travel across the ring times 20 / (camera distance).
+   The viewer's orthographic camera stands at a fixed distance, so there a small part turned far less than the pointer
+   moved, and with snap 15 deg a short drag did not turn it at all. RingControls lets the grabbed point of an X / Y / Z
+   ring follow the pointer instead, in both cameras and at any zoom:
+   - the ring seen at an angle: the angle of the pointer about the ring's centre, in the ring's plane;
+   - the ring seen nearly edge-on (its plane within ~20 deg of the line of sight): the pointer's travel along the ring
+     divided by the ring's radius (the near side of the ring follows the pointer).
+   Other modes and handles keep three's behaviour. rotationAxis / rotationAngle are set as three sets them. */
+const EDGE_ON = 0.35;                            // |axis . eye| below this: the ring is seen nearly edge-on
+const _ray = new THREE.Raycaster();
+class RingControls extends TransformControls {
+  /* the rings' radius in world units: the gizmo scales its handles by factor * size / 4, and a ring has radius 0.5 */
+  ringRadius(c) {
+    const cam = this.camera;
+    const f = cam.isOrthographicCamera ? (cam.top - cam.bottom) / cam.zoom
+      : c.distanceTo(this.cameraPosition) * Math.min(1.9 * Math.tan(Math.PI * cam.fov / 360) / cam.zoom, 7);
+    return 0.5 * f * this.size / 4;
+  }
+  _hit(pointer, plane) {
+    _ray.setFromCamera(pointer, this.camera);
+    return _ray.ray.intersectPlane(plane, new THREE.Vector3());
+  }
+  pointerDown(pointer) {
+    super.pointerDown(pointer);
+    this._ring = null;
+    if (!this.dragging || this.mode !== 'rotate' || !['X', 'Y', 'Z'].includes(this.axis)) return;
+    const a = new THREE.Vector3(+(this.axis === 'X'), +(this.axis === 'Y'), +(this.axis === 'Z'));
+    if (this.space === 'local') a.applyQuaternion(this.worldQuaternion);
+    const c = this.worldPositionStart.clone(), eye = this.eye.clone(), r = { a, c, rw: this.ringRadius(c), acc: 0 };
+    if (Math.abs(a.dot(eye)) >= EDGE_ON) {
+      r.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(a, c);
+      const v = this._hit(pointer, r.plane)?.sub(c);
+      if (!v || v.lengthSq() < 1e-12) { r.plane = null; } else {
+        r.u = v.normalize(); r.w = a.clone().cross(r.u); r.th = 0;
+      }
+    }
+    if (!r.plane) {
+      // edge-on: travel in the screen plane through the centre, along a x eye (the near side moves that way for +angle)
+      r.t = a.clone().cross(eye);
+      if (r.t.lengthSq() < 1e-12) return;              // cannot happen with the threshold above; three's way then
+      r.t.normalize();
+      r.screen = new THREE.Plane().setFromNormalAndCoplanarPoint(eye, c);
+      r.p0 = this._hit(pointer, r.screen);
+      if (!r.p0) return;
+    }
+    this._ring = r;
+  }
+  pointerMove(pointer) {
+    const r = this._ring;
+    if (!r || !this.dragging || this.object === undefined || this.axis === null || pointer.button !== -1) {
+      if (!r) super.pointerMove(pointer);
+      return;
+    }
+    let ang;
+    if (r.plane) {
+      const v = this._hit(pointer, r.plane)?.sub(r.c);
+      if (!v || v.lengthSq() < (1e-3 * r.rw) ** 2) return;          // on the centre: no direction
+      const th = Math.atan2(v.dot(r.w), v.dot(r.u));
+      let d = th - r.th;
+      d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;             // unwrapped: a turn past 180 deg keeps counting
+      r.th = th; r.acc += d; ang = r.acc;
+    } else {
+      const p = this._hit(pointer, r.screen);
+      if (!p) return;
+      ang = p.sub(r.p0).dot(r.t) / r.rw;
+    }
+    if (this.rotationSnap) ang = Math.round(ang / this.rotationSnap) * this.rotationSnap;
+    this.rotationAxis.copy(r.a).applyQuaternion(this._parentQuaternionInv);
+    this.rotationAngle = ang;
+    this.object.quaternion.setFromAxisAngle(this.rotationAxis, ang).multiply(this._quaternionStart).normalize();
+    this.dispatchEvent({ type: 'change' });
+    this.dispatchEvent({ type: 'objectChange' });
+  }
+  pointerUp(pointer) {
+    super.pointerUp(pointer);
+    if (!this.dragging) this._ring = null;
+  }
+}
+
 /* view: the Viewer; o: { onDrag(R, {axis, angle}) (every change while a ring is dragged: the ring 'X' | 'Y' and the
    angle in radians from the start of the drag, snapped; sign: right hand about the world axis), onRelease(R, {axis,
    angle}) (once per drag), onPick(R, hit) (face down: the new R), shown() (the view shows the objects now: else gizmo
@@ -174,7 +254,7 @@ export class Turner {
   constructor(view, o = {}) {
     this.view = view; this.o = o; this.objs = []; this.snap = true; this.on = true; this.armed = false; this.live = true;
     this.pivot = new THREE.Object3D(); this.pivot.name = 'turn-pivot'; view.scene.add(this.pivot);
-    const tc = this.tc = new TransformControls(view.camera, view.renderer.domElement);
+    const tc = this.tc = new RingControls(view.camera, view.renderer.domElement);
     tc.setMode('rotate'); tc.setSpace('world'); tc.setSize(o.size || 0.85);
     tc.setRotationSnap(THREE.MathUtils.degToRad(SNAP_DEG));
     tc.userData.noAO = true; tc.traverse((x) => { x.userData.noAO = true; });

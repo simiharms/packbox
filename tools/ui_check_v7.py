@@ -14,7 +14,8 @@ Packing runs a real job: on a shared machine run the whole check under the machi
 Checks (each prints PASS / FAIL; the exit code is 1 when one fails or the page logs an error):
   1 menu      one "Rule book" button, no Learning item; no "Review this run" card in the Result
   2 dialog    rings on when the dialog opens; only the X and Y rings (the gizmo and picker handles E, XYZE and Z are
-              hidden) and a drag on the E ring's radius turns nothing; dragging the X ring shows "X +27°" next to the
+              hidden) and a drag on the E ring's radius turns nothing; the X ring follows the pointer (0.6 rad along the
+              ring turn the part 30° with snap 15°, in the orthographic view) and shows "X +30°" next to the
               pointer; the tilt readout leaves 0.0°; the release sends exactly one full rating and the counts update;
               tiltOf in the page against test/data/tilt_cases.json
   3 panel     rows red -> yellow -> green after the release; O-STAIR isolates its mask; O-XSEC paints its faces and
@@ -159,6 +160,8 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
   const tRelease = Date.now();
   await page.mouse.up();
   check('2 dialog: ring label X +N° while dragging', lbl && !lbl.hidden && /^X [+−]\d+°$/.test(lbl.t), lbl && lbl.t);
+  // 0.6 rad along the ring = 34.4°, snapped to 30°: the grabbed point of the ring stays under the pointer
+  check('2 dialog: the ring follows the pointer (0.6 rad of arc turn 30°)', lbl && lbl.t === 'X +30°', lbl && lbl.t);
   check('2 dialog: the label is next to the pointer', lbl && Math.abs(lbl.x - ptr[0] - 14) < 40 && Math.abs(lbl.y - ptr[1] - 14) < 40, lbl && `${Math.round(lbl.x - ptr[0])}, ${Math.round(lbl.y - ptr[1])}`);
   await page.waitForTimeout(2000);
   const tilt1 = await page.textContent('#pd-tilt b');
