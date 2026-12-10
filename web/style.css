@@ -706,7 +706,7 @@ a.rchip:hover { background: var(--accent-soft); color: var(--accent-text); }
   font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--ink); background: color-mix(in srgb, var(--panel) 92%, transparent);
   border: 1px solid var(--glass-line); border-left: 3px solid var(--ink); border-radius: 4px; box-shadow: var(--shadow-sm); transition: opacity 200ms ease; }
 .ring-label.fade { opacity: 0; }
-.fit-warn { position: absolute; z-index: 3; left: 12px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
+.fit-warn { position: absolute; z-index: 3; left: 64px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
   background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad); }
 .pd-hl { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; padding: 8px 16px; font-size: 12.5px; border-top: 1px solid var(--line); }
 .pd-side { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
@@ -746,7 +746,13 @@ a.rchip:hover { background: var(--accent-soft); color: var(--accent-text); }
 @media (max-width: 1100px) {
   .pd-body { grid-template-columns: 1fr; grid-template-rows: minmax(320px, 1fr) auto; overflow: auto; }
   .pd-left { border-right: none; border-bottom: 1px solid var(--line); }
-  .pd-side { max-height: 40vh; overflow: auto; }
+  /* the part settings and the rule book sit side by side below the view, so the rule list keeps its height */
+  .pd-side { height: 42vh; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+  .pd-part { border-bottom: none; border-right: 1px solid var(--line); overflow: auto; }
+}
+@media (max-width: 700px) {
+  .pd-side { height: auto; max-height: 60vh; display: flex; overflow: auto; }
+  .pd-part { border-right: none; border-bottom: 1px solid var(--line); overflow: visible; }
   .rb-panel { min-height: auto; } .rb-body { overflow: visible; }
 }
 

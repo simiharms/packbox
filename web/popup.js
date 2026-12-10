@@ -402,8 +402,11 @@ function repaint(c) {
   if (h) {
     const iss = h.kind === 'mask' ? issueOf(h.key) : null;
     const sw = iss ? issueColor(iss) : accent();
+    // the issue's own label only when it says more than the rule title (O-STAIR's "Stair-stepping" repeats it)
+    const what = h.kind === 'mask' ? String(iss?.label || h.key) : 'the faces this rule judges';
+    const said = h.kind === 'mask' && (c.hl.title || '').toLowerCase().startsWith(what.toLowerCase());
     strip.innerHTML = `<i class="isw" style="background:${sw}"></i><b>${esc(c.hl.id)}</b> ${esc(c.hl.title || '')}: `
-      + `${h.kind === 'mask' ? esc(iss?.label || h.key) : 'the faces this rule judges'}`
+      + `${said ? 'the faces with this issue' : esc(what)}`
       + `${h.kind === 'axis' ? ` · arrow: ${esc(h.label || 'axis')}` : ''}${h.kind === 'part' || h.outline ? ' · box: the whole part' : ''}`
       + `${h.dimension?.height_mm != null ? ` · height ${fmt(h.dimension.height_mm, 1)} mm` : ''}${h.note ? ` · ${esc(h.note)}` : ''}`
       + `${h.kind === 'mask' && !c.mask ? ' <span class="muted">(after the full rating)</span>' : ''}`

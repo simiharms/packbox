@@ -82,7 +82,7 @@
             <input id="wtop" type="range" min="0" max="40" step="1" aria-label="distance below the maximum height"></div>
         </div>
         <label class="check"><input id="dense" type="checkbox"> dense parts ≥ <input id="dense-gap" type="number" min="5" max="30" step="1" class="tiny"> mm apart <span class="muted nowrap">(C-DENSEGAP, HP56 p5)</span></label>
-        <p class="hint small" id="dist-hint">5 mm between parts (HP56 p5, never below 3 mm: K13); ≥ 10 mm from the side walls (HP56 p39); floor 5 mm and ceiling 10 mm are knapsack defaults: HP gives no number <span class="nowrap">(C-BOX, K15)</span>.</p>
+        <p class="hint small" id="dist-hint">5 mm between parts (HP56 p5, never below 3 mm: K13); ≥ 10 mm from the side walls (HP56 p39); floor and ceiling 10 mm are knapsack defaults: HP gives no number <span class="nowrap">(C-BOX, K15)</span>.</p>
       </section>
 
 
@@ -126,7 +126,7 @@
         <div class="seg" id="matcheck" role="group" aria-label="material check"><button data-v="warn">Warn</button><button data-v="off">Off</button></div>
         <p class="hint small">Warn when a file name says another material than this build's (e.g. a TPU file on a PA12 build). Packing goes on either way; the operator report lists it (B-MATERIAL).</p>
         <h4>Reports</h4>
-        <label>Company name <input id="company" type="text" maxlength="120" placeholder="for the PDF author and the consumer reports' footer" autocomplete="organization"></label>
+        <label>Company name <input id="company" type="text" maxlength="120" placeholder="PDF author and report footer" autocomplete="organization"></label>
         <div class="logo-row">
           <span class="lbl">Report logo</span>
           <span id="logo-prev" class="logo-prev"></span>
@@ -362,7 +362,7 @@
     </aside>
   </div>
   <footer class="pd-foot">
-    <span class="muted small">T / Y ±90° about X / Y · G rings · F face down · Ctrl+Z undo · 0 imported</span>
+    <span class="muted small">T / Y ±90° about X / Y · G rings · F face down · Ctrl+Z undo · 0 back to imported</span>
     <span class="grow"></span>
     <button id="pd-cancel" class="ghost big">Cancel</button>
     <button id="pd-apply" class="primary big">Apply</button>
