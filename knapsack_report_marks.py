@@ -16,7 +16,8 @@ within 15 x 15 mm) gets a zoomed crop. The further issues of one copy point at d
 
 Marker layout (layout_markers): each label is a circle of 2.4 mm radius placed greedily in issue order (severity
 first) at 7, 11 or 15 mm from its anchor, up-right first; a label keeps 5.6 mm from every other label and 3 mm from
-every other anchor, its arrow crosses no earlier arrow and passes no closer than 2.4 mm to another label. A label that
+every other anchor, its arrow crosses no earlier arrow and passes no closer than 2.4 mm to another label. Of the places
+that meet these rules the first one on free ground is taken (no part under the label), else the first one. A label that
 finds no such place goes to a margin rail beside the image (slots 5.8 mm apart), in the order of the anchors' height.
 
 Severity colours (the report's status tokens): ERROR #7f1d1d, FAIL #b91c1c, WARN #b45309, AMBIG #6d28d9 (shown as
@@ -628,10 +629,12 @@ def _leader(c, a):
     return (c[0] + (a[0] - c[0]) / L * MARK_R, c[1] + (a[1] - c[1]) / L * MARK_R), a
 
 
-def layout_markers(rect, anchors):
+def layout_markers(rect, anchors, on_part=None):
     """label positions for anchors [(x, y)] (page mm, in issue order) in the image rect (x, y, w, h). Returns a list,
     one dict per anchor: x, y (label centre), ax, ay (anchor), rail (bool: on the margin rail beside the image), clean
     (False when no place met the rules and the nearest free rail slot was taken; place_view then splits the image).
+    on_part: (x, y) -> does a part show there; a label then takes the first place that meets the rules and covers
+    no part (its centre and four points of its rim on free ground), and only without one the first that meets them.
     See the module docstring for the rules. layout_markers.bounds(rect) is the area the labels stay in (the image and its two
     rails)."""
     x0, y0, w, h = (float(v) for v in rect)
@@ -658,9 +661,13 @@ def layout_markers(rect, anchors):
                 return False
         return True
 
+    def covers(c):
+        k = 0.75 * MARK_R
+        return any(on_part(c[0] + dx, c[1] + dy) for dx, dy in ((0, 0), (k, 0), (-k, 0), (0, k), (0, -k)))
+
     rest = []
     for i, a in enumerate(A):
-        done = False
+        pick = None
         for r in RADII:
             for th in ANGLES:
                 c = (a[0] + r * math.cos(math.radians(th)), a[1] - r * math.sin(math.radians(th)))
@@ -668,15 +675,19 @@ def layout_markers(rect, anchors):
                     continue
                 ld = _leader(c, a)
                 if fits(c, i, ld):
-                    labels[i] = dict(x=c[0], y=c[1], ax=a[0], ay=a[1], rail=False, clean=True)
-                    leaders.append(ld)
-                    cents.append(c)
-                    done = True
-                    break
-            if done:
+                    if on_part is None or not covers(c):
+                        pick = (c, ld)
+                        break
+                    pick = pick or (c, ld)              # the first place that meets the rules, if none is free
+            if pick is not None and (on_part is None or not covers(pick[0])):
                 break
-        if not done:
+        if pick is None:
             rest.append(i)
+            continue
+        c, ld = pick
+        labels[i] = dict(x=c[0], y=c[1], ax=a[0], ay=a[1], rail=False, clean=True)
+        leaders.append(ld)
+        cents.append(c)
     if rest:
         n_slots = max(1, int((h - 2 * MARK_R) // RAIL_STEP) + 1)
         ys = [y0 + MARK_R + k * RAIL_STEP for k in range(n_slots)]
@@ -714,7 +725,7 @@ def layout_bounds(rect):
 layout_markers.bounds = layout_bounds
 
 
-def place_view(rect, anchors, zoom_max_h=None):
+def place_view(rect, anchors, zoom_max_h=None, on_part=None):
     """the images of one view (spec 5.5): anchors [(x, y)] in page mm on the main image rect (x, y, w, h), in issue
     order. Clusters (more than CLUSTER_N anchors within a CLUSTER_MM square, or more than KNOT_N within a KNOT_MM
     square) get zoomed crops; the rest goes to the main
@@ -722,7 +733,8 @@ def place_view(rect, anchors, zoom_max_h=None):
     for every label is split in two (issue order) until it can, so every marker keeps them. Returns [dict(kind 'main' |
     'overflow' | 'zoom', k (1, 2, ... per kind), idx (anchor indices), crop (x0, y0, x1, y1) in the main image's page
     mm for a zoom, size (w, h) of the image as drawn, scale, pts (anchors in image-local mm), labels (layout_markers in
-    image-local mm))]. The main image is always the first entry, even without anchors."""
+    image-local mm))]. The main image is always the first entry, even without anchors. on_part: (x, y) in page mm on
+    the main image -> does a part show there (layout_markers keeps the labels off the parts where it can)."""
     x0, y0, w, h = (float(v) for v in rect)
     A = np.asarray(anchors, float).reshape(-1, 2)
     rest = list(range(len(A)))
@@ -743,7 +755,8 @@ def place_view(rect, anchors, zoom_max_h=None):
 
     def full(ch):
         pts = A[ch] - np.array([x0, y0]) if ch else np.zeros((0, 2))
-        return dict(crop=None, size=(w, h), scale=1.0, pts=pts, labels=layout_markers((0.0, 0.0, w, h), pts))
+        op = None if on_part is None else (lambda x, y: on_part(x0 + x, y0 + y))
+        return dict(crop=None, size=(w, h), scale=1.0, pts=pts, labels=layout_markers((0.0, 0.0, w, h), pts, op))
 
     def zoom(ch):
         bx0, by0 = np.maximum(A[ch].min(0) - ZOOM_PAD, [x0, y0])
@@ -755,7 +768,8 @@ def place_view(rect, anchors, zoom_max_h=None):
         zw, zh = cw * sc, chh * sc
         pts = (A[ch] - np.array([bx0, by0])) * sc
         return dict(crop=(float(bx0), float(by0), float(bx1), float(by1)), size=(zw, zh), scale=sc, pts=pts,
-                    labels=layout_markers((0.0, 0.0, zw, zh), pts))
+                    labels=layout_markers((0.0, 0.0, zw, zh), pts,
+                                          None if on_part is None else (lambda x, y: on_part(bx0 + x / sc, by0 + y / sc))))
 
     def fit(ch, make):
         """images for the anchors ch, each at most MAX_PER_IMAGE and with every label clean"""

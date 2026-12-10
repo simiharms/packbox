@@ -778,8 +778,8 @@ def _render(cj, key):
 
 def _labels(p, view, rect, labels, size=6.4):
     """copy labels (text) at the centre of each copy's visible pixels (else its projected box centre), moved off each
-    other with a leader (the part report's labeller). A copy that its label would hide (it shows less than three
-    label areas) gets the label beside it, with a leader to a dot on the copy."""
+    other with a leader (the part report's labeller). A label takes the first place that hides no copy by more than
+    half: on its copy when the copy is large enough, else beside it, with a leader to a dot on the copy."""
     ix, iy, iw, ih = rect
     xa, xb, ya, yb = view["extent"]
     sc = iw / (xb - xa)
@@ -787,6 +787,20 @@ def _labels(p, view, rect, labels, size=6.4):
     import knapsack_report_marks as krm
     ov = krm.overlay(p)
     boxes = []
+    cid, ps, vis = view["cid"], view["px"] / view["ss"], np.maximum(np.asarray(view["visible"], float), 1.0)
+    bh = 3.4
+
+    def hides(bx_, by_):
+        """the largest share of a copy's visible pixels under a label box at (bx_, by_)"""
+        c0, c1 = int((bx_ - ix) / sc / ps), int(math.ceil((bx_ + tw - ix) / sc / ps))
+        r0, r1 = int((by_ - iy) / sc / ps), int(math.ceil((by_ + bh - iy) / sc / ps))
+        sub = cid[max(r0, 0):max(r1, 0), max(c0, 0):max(c1, 0)]
+        ks = sub[sub >= 0]
+        if not len(ks):
+            return 0.0
+        n = np.bincount(ks, minlength=len(vis))[:len(vis)]
+        return float((n / vis).max())
+
     for (k, text, q) in labels:
         c, cnt = view["centres"][k], view["visible"][k]
         hidden = not (cnt >= 12 and np.all(np.isfinite(c)))
@@ -796,16 +810,14 @@ def _labels(p, view, rect, labels, size=6.4):
             c = (float(cc[0][0]), float(cc[1][0]))
         px_, py_ = to_page(float(c[0]), float(c[1]))
         tw = p.ty.width(text, size, "bold") + 2.0
-        bh = 3.4
         free = lambda bx_, by_: (iy <= by_ and by_ + bh <= iy + ih and ix <= bx_ and bx_ + tw <= ix + iw and not any(
             bx_ < b[0] + b[2] and b[0] < bx_ + tw and by_ < b[1] + b[3] and b[1] < by_ + bh for b in boxes))
         bx, by = px_ - tw / 2, py_ - bh / 2
-        small = cnt * (view["px"] / view["ss"] * sc) ** 2 < 3.0 * tw * bh
-        gap = 1.4 if small else 0.0
-        off = [(0.0, sg * (kk * (bh + 0.4) + gap)) for kk in (1, 2, 3) for sg in (-1, 1)] \
-            + [(sg * (tw + 0.6 + gap), dy) for dy in (0.0, -(bh + 0.4), bh + 0.4) for sg in (1, -1)]
-        cands = off + [(0.0, 0.0)] if small else [(0.0, 0.0)] + off
-        dx, dy = next(((dx, dy) for dx, dy in cands if free(bx + dx, by + dy)), (0.0, 0.0))
+        cands = [(0.0, 0.0)] + [(0.0, sg * (kk * (bh + 0.4) + 1.0)) for kk in (1, 2, 3) for sg in (-1, 1)] \
+            + [(sg * (tw + 1.6), dy) for dy in (0.0, -(bh + 0.4), bh + 0.4) for sg in (1, -1)] \
+            + [(sg * (tw + 1.6), sy * 2 * (bh + 0.4)) for sy in (-1, 1) for sg in (1, -1)]
+        ok = [(dx, dy) for dx, dy in cands if free(bx + dx, by + dy)]
+        dx, dy = next(((dx, dy) for dx, dy in ok if hides(bx + dx, by + dy) <= 0.5), ok[0] if ok else (0.0, 0.0))
         if dx or dy:
             ov.plot([px_, bx + dx + tw / 2], [py_, by + dy + bh / 2], color=INK, lw=0.4, zorder=5)
             ov.plot([px_], [py_], "o", ms=1.6, color=INK, zorder=5)

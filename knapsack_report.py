@@ -1424,10 +1424,11 @@ def _cons_counts(job):
 RAIL_PAD = 7.0                                      # mm beside a marked image for its margin rails
 
 
-def _marked_main(doc, p, job, views, marks, key, x, y, w, h, caption=None):
+def _marked_main(doc, p, job, views, marks, key, x, y, w, h, caption=None, zoom_h=None):
     """view `key` drawn in the slot with its issue markers: the view's images are planned on the image rect
     (knapsack_report_marks.place_view), the main image and its markers drawn, the locator rectangles of its zoomed
-    crops drawn on it; the overflow and zoom images wait in marks['pending'] for the issue pages. Returns the rect."""
+    crops drawn on it; the overflow and zoom images wait in marks['pending'] for the issue pages. zoom_h: the height
+    of its zoomed crops at most (default ZOOM_MAX_H). Returns the rect."""
     krm = _marks_mod()
     v = views[key]
     rect = view_rect(v, x + RAIL_PAD, y, w - 2 * RAIL_PAD, h)
@@ -1437,7 +1438,13 @@ def _marked_main(doc, p, job, views, marks, key, x, y, w, h, caption=None):
     to_page = lambda sx, sy: (ix + (sx - xa) * sc, iy + (yb - sy) * sc)
     iss = [i for i in marks["issues"] if i.get("view_key") == key and i.get("screen") is not None]
     anchors = [to_page(*i["screen"]) for i in iss]
-    imgs = krm.place_view((ix, iy, iw, ih), anchors, zoom_max_h=ZOOM_MAX_H)
+    cid, ps = v.get("cid"), v["px"] / v.get("ss", 1)
+
+    def on_part(x_, y_):                                # does a part show at this point of the image (page mm)
+        r, c = int((y_ - iy) / sc / ps), int((x_ - ix) / sc / ps)
+        return bool(0 <= r < cid.shape[0] and 0 <= c < cid.shape[1] and cid[r, c] >= 0)
+    imgs = krm.place_view((ix, iy, iw, ih), anchors, zoom_max_h=zoom_h or ZOOM_MAX_H,
+                          on_part=on_part if cid is not None else None)
     for img in imgs:
         name = krm.image_name(key, img)
         for k in img["idx"]:
@@ -1589,10 +1596,18 @@ def page_overview(doc, job, views, marks):
         xa, xb, ya, yb = iso["extent"]
         wide = (xb - xa) / max(yb - ya, 1e-9) >= 1.45
     vw, vh = (CW + 8.0, 104.0) if wide else (122.0, 104.0)
+    rows = named + ([unassigned] if unassigned else [])
+    nop = [r for r in rows if r.get("copies_placed") == 0 and r.get("key") is not None]
     if iso is not None:
-        if wide:
-            vh = min(110.0, (vw - 2 * RAIL_PAD) * (yb - ya) / (xb - xa))
-        _marked_main(doc, p, job, views, marks, "iso", MX - 4.0, ytop, vw, vh)
+        img_h = (vw - 2 * RAIL_PAD) * (yb - ya) / (xb - xa)     # the slot no higher than the image and the legend
+        vh = min(110.0, img_h) if wide else min(104.0, max(img_h, 30.0 + 7.6 * min(len(rows), 10)))
+        # the room left on this page under the legend, the notes and the contents: the zoomed crops are made to
+        # fit it when it is worth a picture, so a crowded build has markers on page 1 as well
+        below = (12.0 + 7.6 * math.ceil(min(len(rows), 9) / 3) + 6.0 if wide else 9.0) + 17.0 \
+            + 12.0 * ((1 if job.unplaced_t or job.unplaced else 0) + (1 if nop else 0))
+        room = BOTTOM - (ytop + vh + below) - 12.0
+        _marked_main(doc, p, job, views, marks, "iso", MX - 4.0, ytop, vw, vh,
+                     zoom_h=min(ZOOM_MAX_H, room) if room >= 50.0 else None)
         more = list(marks["pending"].get("iso", {}).get("images") or [])
         cap = ("ISO VIEW, coloured by consumer  ·  issues best seen from this side"
                + ("  ·  crowded spots: zoomed views (dashed frames)" if more else "") + _cut_text(iso, job.box))
@@ -1602,7 +1617,6 @@ def page_overview(doc, job, views, marks):
         p.text(MX + vw / 2, ytop + vh / 2, "no placed parts to show", 8, "normal", MUTED, ha="center")
         yc = ytop + vh + 3.4
     counts = _cons_counts(job)
-    rows = named + ([unassigned] if unassigned else [])
     note = None
     try:
         import knapsack_consumers as kc
@@ -1665,7 +1679,6 @@ def page_overview(doc, job, views, marks):
         p.note_box(f"Not placed: {len(job.unplaced_t)} cop{'y' if len(job.unplaced_t) == 1 else 'ies'} ({txt}).", "FAIL")
     elif job.unplaced:
         p.note_box(f"Not placed: {len(job.unplaced)} copies ({_short_list(job.unplaced, 12)}).", "FAIL")
-    nop = [r for r in rows if r.get("copies_placed") == 0 and r.get("key") is not None]
     if nop:
         p.note_box("No copy placed, so no consumer report: " + ", ".join(f"{r.get('code')} {r.get('display')}" for r in nop)
                    + ".", "FAIL")
@@ -2731,7 +2744,9 @@ def page_nesting(doc, job):
                   "its convex hull). Each one can be taken out of its host after unpacking along a straight path that "
                   "keeps the part gap (checked exactly with the meshes, every sample of the path at least the gap + "
                   "0.1 mm); take the nested parts out before you blast or rinse the host. Closed cavities and cavities "
-                  f"behind openings narrower than {_f(chk.get('min_cavity_mm'), 0)} mm are never used." if chk else
+                  f"behind openings narrower than "
+                  f"{_f(_num(chk.get('min_cavity_mm')) or job.cfg.get('nest_min_cavity_mm', 15.0), 0)} mm are never "
+                  f"used." if chk else
                   "These copies lie in an open cavity or recess of a larger part and can be taken out along the given "
                   "direction.", size=6.8)
     cols = [_Col("c", "Copy", 48), _Col("h", "Lies in", 48), _Col("d", "Take out towards", 28),
@@ -2995,7 +3010,8 @@ def _invariant_title(rid):
     """title of an audit invariant (knapsack_audit.INVARIANTS: INV-*, ORI-*, JUMPS, GROUP, ...) or '' """
     try:
         import knapsack_audit
-        return str(knapsack_audit.title_of(rid) or "")[:110]
+        t = str(knapsack_audit.title_of(rid) or "")
+        return t if len(t) <= 110 else t[:110].rsplit(" ", 1)[0] + " ..."     # cut between words, and say so
     except Exception:
         return ""
 

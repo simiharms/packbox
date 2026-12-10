@@ -87,6 +87,39 @@ class MarkerLayoutTest(unittest.TestCase):
         self.assertEqual(krm.SEV_WORD["AMBIG"], "CHECK")
 
 
+    def test_labels_keep_off_the_parts_where_they_can(self):
+        """with a part up-right of the anchor the label takes the next place that meets the rules on free ground;
+        with parts everywhere it takes the first place, as without the test"""
+        rect, a = (0.0, 0.0, 100.0, 80.0), [(50.0, 40.0)]
+        lab = krm.layout_markers(rect, a, on_part=lambda x, y: x > 50.0 and y < 40.0)[0]
+        self.assertAlmostEqual(math.hypot(lab["x"] - 50.0, lab["y"] - 40.0), 7.0, places=6)
+        self.assertLess(lab["x"], 50.0)                             # up-left, the second angle
+        self.assertLess(lab["y"], 40.0)
+        first = krm.layout_markers(rect, a)[0]
+        full = krm.layout_markers(rect, a, on_part=lambda x, y: True)[0]
+        self.assertEqual((full["x"], full["y"]), (first["x"], first["y"]))
+
+    def test_tight_knot_gets_a_zoom(self):
+        """more than 6 anchors within 15 x 15 mm are zoomed, 6 are not; every anchor keeps exactly one marker"""
+        rect = (20.0, 40.0, 150.0, 110.0)
+        knot = [(60.0 + 2.0 * k, 90.0 + 1.5 * (k % 3)) for k in range(7)]
+        self.assertEqual([i["kind"] for i in self.check(rect, knot)], ["main", "zoom"])
+        self.assertEqual([i["kind"] for i in self.check(rect, knot[:6])], ["main"])
+
+    def test_further_issues_of_a_copy_point_elsewhere(self):
+        cid = np.full((40, 40), -1)
+        cid[10:30, 5:35] = 0                                        # one copy, 30 x 20 pixels
+        view = dict(extent=(0.0, 40.0, 0.0, 40.0), ss=1, px=1.0, cid=cid, outline=np.zeros((40, 40), bool))
+        centres, counts = kr.item_centres(view, 1)
+        a = krm.visible_point(view, 0, centres, counts)
+        b = krm.visible_point(view, 0, centres, counts, taken=[a])
+        c = krm.visible_point(view, 0, centres, counts, taken=[a, b])
+        self.assertEqual(a, (20.0, 20.0))                           # the middle of the copy
+        for q in (b, c):
+            self.assertEqual(cid[int(40 - q[1]), int(q[0])], 0)     # on the copy
+        self.assertGreater(min(math.dist(a, b), math.dist(a, c), math.dist(b, c)), 10.0)
+
+
 class GapPairsTest(unittest.TestCase):
     def test_every_violating_pair(self):
         """a crowded row of blocks 2 mm apart: more than 6 violating pairs, all of them in the rows' pairs, and one
@@ -143,6 +176,15 @@ class IssueTextTest(unittest.TestCase):
 
     def issues(self, rows):
         return krm.collect_issues(self.job, rows)
+
+    def test_iso_view_is_framed_on_a_low_build(self):
+        """a build of 23 mm in a 380 mm box: the iso view is framed on the box cut above it; a tall build keeps the
+        whole box"""
+        self.assertEqual(kr.iso_box(self.job), (380.0, 284.0, 114.0))
+        tall = fx.place(self.b, np.eye(3), (200.0, 150.0, 250.0), 2)
+        s = v7.pin_settings(pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0))))
+        job = kr._Job({}, self.P + [tall], [], [self.a, self.b], s, "x", "x", by="consumer")
+        self.assertEqual(kr.iso_box(job), (380.0, 284.0, 380.0))
 
     def test_copies_are_named_as_in_the_report(self):
         iss = self.issues([dict(rule="INV-gap", part="-", status="FAIL", value="2 parts with a smaller engine gap requirement",
