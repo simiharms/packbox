@@ -27,14 +27,25 @@ export function sourceKind(s) {
 }
 /* the first source shortened to the document and the page: "HP56 p14 (...)" -> "HP56 p14" */
 export const shortSource = (s) => String(s || '').replace(/\s*\(.*$/, '').split(/[;,]/)[0].trim();
-/* the value of a row, short: the number and unit at the start of value_text ("12.1 % of ..." -> "12.1 %"), else the
-   first number with a unit in it ("closest box axis 15° from vertical" -> "15°") */
+/* the value of a row, short: the number the limits judge, as value_text writes it (with its unit). The server sends
+   that number as r.value (a share as 0..1, written as a percentage), so it is found in the text by its value and never
+   by its place: "1 hole(s) axis 49° from vertical" -> "49°" (not the count of holes), "height 72 mm, 0.85 of its
+   length" -> "0.85" (the limits are shares of the length), "12.1 % of ..." -> "12.1 %". When no number of the text is
+   the value: the first number with a unit, else r.value itself. */
+const NUMBER = /[-−+]?\d+(?:\.\d+)?(?:\s?(%|°|mm|×))?/g;
 export function shortValue(r) {
   if (r.pending) return '…';
-  const t = String(r.value_text || '');
-  const m = t.match(/^\s*[-−+]?\d[\d.,]*\s?(%|°|mm|×)?/) || t.match(/[-−+]?\d[\d.,]*\s?(%|°|mm|×)/);
-  if (m) return m[0].trim();
-  return r.value === null || r.value === undefined ? '–' : fmt(+r.value, Math.abs(+r.value) < 10 ? 2 : 0);
+  const t = String(r.value_text || ''), v = r.value === null || r.value === undefined ? NaN : +r.value;
+  const nums = [...t.matchAll(NUMBER)];
+  if (Number.isFinite(v)) {
+    for (const m of nums) {
+      const n = parseFloat(m[0].replace('−', '-')), decimals = (/\.(\d+)/.exec(m[0]) || ['', ''])[1].length;
+      if (Math.abs(n - (m[1] === '%' ? 100 * v : v)) <= 0.5 * 10 ** -decimals + 1e-6) return m[0];
+    }
+  }
+  const unit = nums.find((m) => m[1]);
+  if (unit) return unit[0];
+  return Number.isFinite(v) ? fmt(v, Math.abs(v) < 10 ? 2 : 0) : '–';
 }
 const glyph = (h) => (!h ? '' : h.kind === 'axis' ? 'axis' : h.kind === 'part' ? 'part' : 'faces');
 
