@@ -1398,12 +1398,14 @@ init();
 /* ---------- read-only state for the UI check (tools/ui_check_v7.py imports this module in the page): the colour mode,
    and per mesh of the main view its name, consumer and colour */
 export function debugView() {
-  const meshes = [];
+  const meshes = [], r = view.renderer.domElement.getBoundingClientRect();
   view.content.traverse((o) => {
     if (!o.isMesh || !o.userData.part) return;
+    const c = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3()).project(view.camera);   // its centre on the page
     meshes.push({ name: o.name || o.parent?.name || '', consumer: o.userData.consumer ? (o.userData.consumer.key ?? null) : undefined,
       code: o.userData.consumer?.code, color: '#' + o.material.color.getHexString(), opacity: o.material.opacity,
-      stripes: /stripe/.test(o.material.customProgramCacheKey?.() || '') });
+      stripes: /stripe/.test(o.material.customProgramCacheKey?.() || ''),
+      pt: [r.left + ((c.x + 1) / 2) * r.width, r.top + ((1 - c.y) / 2) * r.height] });
   });
   return { step, colorMode, kind: view.content.userData.kind, meshes, legend: consLegend.shown,
     parts: lastResult ? (lastResult.s.parts || []).map((r) => [r.part, r.consumer ?? null]) : [] };

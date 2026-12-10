@@ -341,13 +341,14 @@ class AppV7Test(unittest.TestCase):
 
     def test_config(self):
         c, _ = self.call("GET", "/api/config")
-        for k in ("learn", "edit", "edit_ops", "orient_edit", "priorities", "orient_rules"):
+        for k in ("learn", "edit", "edit_ops", "orient_edit", "priorities", "orient_rules", "face_role_colors"):
             self.assertNotIn(k, c)
         self.assertTrue(c["v7"])
         self.assertTrue(c["version"].startswith("7."))
         for k in ("consumer_reports", "logo", "turn_steps", "pinned", "rulebook_panel"):
             self.assertIn(k, c)
         self.assertEqual(c["turn_steps"], {"fast": 90.0, "normal": 45.0, "thorough": 15.0})
+        self.assertEqual(c["cage_source"], "(generated cage)")      # the cage keeps its own look in Consumers mode
         self.assertNotIn("priority", c["settings_groups"]["build"])
         self.assertNotIn("relax_orientation", c["settings_groups"]["run"])
 

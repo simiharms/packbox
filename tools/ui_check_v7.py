@@ -24,8 +24,9 @@ Checks (each prints PASS / FAIL; the exit code is 1 when one fails or the page l
   4b run      the pre-check rows, Execute asks before it packs a part that fits in no turn, the Build ID default
               build_YYYYMMDD_HHMM in local time
   5 result    colour mode Consumers; every copy in its own consumer's colour (through summary.parts, also for an
-              unassigned pa12.stl next to pa12_hp-... files and a duplicate upload); the legend hover dims the others;
-              the consumer zip downloads; stripes for consumer 9 (a 9-consumer fixture, Parts step)
+              unassigned pa12.stl next to pa12_hp-... files and a duplicate upload); the hover tip "B · Ben Beispiel ·
+              pin_1"; the legend hover dims the others; the consumer zip downloads; stripes for consumer 9 (a
+              9-consumer fixture, Parts step)
 """
 from __future__ import annotations
 
@@ -270,6 +271,14 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
     const un = v.meshes.filter((m) => m.consumer === null);
     check('5 result: pa12.stl and the near-miss are Unassigned', un.length >= 2, un.map((m) => m.name).join(' '));
     await shot(page, 'ui_v7_5_result_consumers.png');
+    // the hover tip of a copy: code · consumer · part name of the file and copy number ("B · Ben Beispiel · pin_1")
+    const pin = v.meshes.find((m) => m.code === 'B');
+    if (pin) {
+      await page.mouse.move(pin.pt[0] - 3, pin.pt[1] - 3); await page.mouse.move(pin.pt[0], pin.pt[1], { steps: 3 }); await page.waitForTimeout(700);
+      const tip = await page.$eval('#tip', (e) => (e.classList.contains('hidden') ? '' : e.querySelector('b')?.textContent || ''));
+      check('5 result: the hover tip names code, consumer and copy', /^B · Ben Beispiel · pin_\d+$/.test(tip), tip);
+      await page.mouse.move(5, 400); await page.waitForTimeout(300);
+    } else check('5 result: the hover tip names code, consumer and copy', false, 'no copy of consumer B');
     const lrow = await page.$('#consumer-legend .clrow');
     if (lrow) {
       await lrow.hover(); await page.waitForTimeout(500);
