@@ -8,7 +8,8 @@
    - Status is never colour alone: an icon and the word (✕ red, ▲ yellow, ✓ green, … while a rule waits for the full
      rating). The red limits are knapsack defaults (PB), not HP numbers; the tooltip says so.
    - Click a row: its faces are highlighted in the 3D view (onHighlight(row) / onHighlight(null)); click again or Esc
-     clears it; hover shows it until the pointer leaves. A row shows a "faces" or "axis" glyph when it has a highlight.
+     clears it; hover shows it until the pointer leaves (only when the pointer moves: a row re-sorted under a resting
+     pointer does not take it). A row shows a "faces" or "axis" glyph when it has a highlight.
    - Expand ▸ for the guide text, what knapsack measures with the green and red limits, the fix and all sources. */
 import { esc, fmt } from './util.js';
 
@@ -43,8 +44,9 @@ export class RulePanel {
     this.host = host; this.head = head; this.o = o;
     this.rows = new Map(); this.data = null; this.active = null; this.hover = null; this.order = [];
     host.addEventListener('click', (e) => this._click(e));
-    host.addEventListener('mouseover', (e) => this._hover(e, true));
-    host.addEventListener('mouseout', (e) => this._hover(e, false));
+    // hover follows the pointer's own moves only: rows re-sorted under a resting pointer do not take the highlight
+    host.addEventListener('pointermove', (e) => this._hover(e.target.closest?.('.rb-row') || null));
+    host.addEventListener('pointerleave', () => this._hover(null));
   }
   clear(msg = '') {
     this.rows.clear(); this.data = null; this.active = null; this.hover = null; this.order = [];
@@ -157,12 +159,10 @@ export class RulePanel {
     if (!e.target.closest('.rb-main')) return;
     this.setActive(this.active?.id === li._r.id ? null : li._r);
   }
-  _hover(e, on) {
-    const li = e.target.closest('.rb-row');
-    if (!li || (!on && li.contains(e.relatedTarget))) return;
-    const r = on ? li._r : null;
+  _hover(li) {
+    const r = li?._r && li._r.highlight ? li._r : null;
     if ((this.hover?.id || null) === (r?.id || null)) return;
-    this.hover = r && r.highlight ? r : null;
+    this.hover = r;
     this.o.onHighlight?.(this.highlighted);
   }
   /* the clicked rule (null: none) */
