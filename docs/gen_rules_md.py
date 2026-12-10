@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes RULES.md from the rule book (knapsack_rules.py), so the documentation always matches the code.
+"""Writes RULES.md from the rule book (knapsack_rules.py) and the rule panel's limits (knapsack_rulepanel.py), so the
+documentation always matches the code.
 
     python docs/gen_rules_md.py            (from the knapsack folder)
 """
@@ -8,6 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import knapsack_rules as pr  # noqa: E402
+import knapsack_rulepanel as rp  # noqa: E402
 
 GOALS = pr.GOALS
 
@@ -18,7 +20,52 @@ def table(rows, head):
     return "\n".join(out)
 
 
-def main():
+def panel_section():
+    """the "Rule panel limits" section: the limits of the part dialog's rule-book panel (knapsack 7) per rule, and the
+    expected surface quality grades of the reports, from knapsack_rulepanel.CHECKS and GRADES"""
+    L = ["## Rule panel limits\n"]
+    L.append("The part dialog of knapsack 7 shows every orientation rule of a part live while the operator sets its "
+             "tilt with the rings (`knapsack_rulepanel.panel`, `GET /api/part/<uid>/rulebook`). A rule is **green** "
+             "when its value meets the audit's PASS limit (the numbers of `knapsack_audit`, so the panel and the "
+             "audit never disagree on green), **red** when the value is beyond its red limit and the rule weighs at "
+             f"least {rp.RED_WEIGHT:g} for the part (the audit's weight gate; the weights are the goal mix of the "
+             "weight table, pinned to Balanced in knapsack 7), and **yellow** otherwise. The red limits are knapsack "
+             "defaults (PB), not HP numbers. Rules marked *turn* change with a turn about Z, which the packer "
+             "chooses: the panel judges them at the packer's first turn (the first pose of `v7_order` that fits the "
+             "box) and the reports show the final one. While the rings are dragged, O-XSEC and, on meshes above "
+             f"{rp.RAMP_FULL_FACES:,} faces, O-RAMP wait for the release (shown as {rp.PENDING_TEXT}). U-FACE, U-HOLES "
+             "and U-LOAD are not shown: knapsack 7 has no per-part face roles, critical holes or load axis.\n")
+    rows = []
+    for c in rp.CHECKS:
+        d = c.doc or {}
+        rows.append((c.id, pr.RULE_BY_ID.get(c.id, {}).get("title", c.id), d.get("applies", ""), d.get("measure", ""),
+                     d.get("green") or (c.green_text if isinstance(c.green_text, str) else ""),
+                     d.get("red") or (c.red_text if isinstance(c.red_text, str) else ""),
+                     d.get("spin") or (c.spin if isinstance(c.spin, str) else ""), d.get("highlight", "")))
+    L.append(table(rows, ["rule", "title", "applies when", "measure", "green (= audit PASS)", "red (PB)",
+                          "turn about Z", "highlight"]))
+    L.append("\nClicking a rule highlights the faces it concerns, also for a rule judged on an axis or an outline (the "
+             "faces that define the axis are painted and the arrow drawn on top). A highlight `mask` names a problem "
+             "of the issue map; every highlight of a full answer also carries the faces as bits "
+             "(`knapsack_rulepanel.rule_faces`). Selections by a condition (stair band, flat faces, tiger stripes, "
+             "material surface, problem faces of the issue map) are empty when nothing meets it.\n")
+    L.append("### Expected surface quality per side (reports)\n")
+    L.append("`knapsack_rulepanel.surface_sides` grades every face of a part in its pose; the first grade of this "
+             "list that applies is the face's grade. Faces belong to the CAD side (+-X, +-Y, +-Z of the part's own "
+             f"frame) of the largest component of their normal; a side's headline is its first grade covering "
+             f"{100 * rp.HEADLINE_SHARE:g} % of it. The material grade uses the faces of the panel's O-MATSURF "
+             "highlight, so both always agree.\n")
+    L.append(table([(f"{g['icon']} {g['key']}", g["cond"], " / ".join(sorted(set(rp.MATERIAL_WORDS.values())))
+                     if g["key"] == "material" else g["words"],
+                     (" / ".join(rp.grade_sources("material", m)[0] + f" ({m})" for m in ("PA12W", "TPU"))
+                      if g["key"] == "material" else "; ".join(rp.grade_sources(g["key"])) or "-"))
+                    for g in rp.GRADES], ["grade", "condition", "words", "source"]))
+    L.append("")
+    return L
+
+
+def build():
+    """the text of RULES.md"""
     L = []
     L.append(f"# Rule book of knapsack {pr.RULEBOOK_VERSION}\n")
     L.append("This file is generated from `knapsack_rules.py` by `docs/gen_rules_md.py`; edit the code, not this file.\n")
@@ -71,6 +118,7 @@ def main():
     L.append(table([(d["key"], d["label"], d["rule"], f"`{d['color']}` / `{d['dark']}`", d["what"], d["fix"])
                     for d in pr.ISSUES], ["key", "problem", "rule", "colour light / dark", "what", "fix"]))
     L.append("")
+    L += panel_section()
     L.append("## Conflicts and how they are resolved\n")
     for c in pr.CONFLICTS:
         L.append(f"**{c['id']} — {c['title']}**  ")
@@ -81,7 +129,11 @@ def main():
     L.append("## Terms the guides do not define, and how knapsack quantifies them\n")
     L.append(table([(k, v) for k, v in pr.UNDEFINED_TERMS.items()], ["term", "knapsack"]))
     L.append("")
-    Path(__file__).resolve().parent.parent.joinpath("RULES.md").write_text("\n".join(L) + "\n")
+    return "\n".join(L) + "\n"
+
+
+def main():
+    Path(__file__).resolve().parent.parent.joinpath("RULES.md").write_text(build())
     print("RULES.md written")
 
 
