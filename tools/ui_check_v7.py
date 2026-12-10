@@ -17,8 +17,9 @@ Checks (each prints PASS / FAIL; the exit code is 1 when one fails or the page l
               hidden) and a drag on the E ring's radius turns nothing; dragging the X ring shows "X +27°" next to the
               pointer; the tilt readout leaves 0.0°; the release sends exactly one full rating and the counts update;
               tiltOf in the page against test/data/tilt_cases.json
-  3 panel     rows red -> yellow -> green after the release; O-STAIR isolates its mask; an axis rule (O-LONG on a bar)
-              draws its arrow and paints its faces; Esc clears; at 1000 px the panel stacks below the view
+  3 panel     rows red -> yellow -> green after the release; O-STAIR isolates its mask; O-XSEC paints its faces and
+              outlines them; an axis rule (O-LONG on a bar) draws its arrow and paints its faces; Esc clears; at 1000 px
+              the panel stacks below the view
   4 parts     cards grouped by consumer, chips with the code, the material chip of a TPU file on a PA12 build, the
               near-miss chip of a name that cannot be read
   4b run      the pre-check rows, Execute asks before it packs a part that fits in no turn, the Build ID default
@@ -188,6 +189,12 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
     await page.keyboard.press('Escape'); await page.waitForTimeout(400);
     check('3 panel: Esc clears the highlight', (await dbg(page)).highlight === null && (await page.$('#part-dlg[open]')) !== null);
   } else check('3 panel: O-STAIR row', false, 'no O-STAIR row');
+  if (await page.$('#pd-rb .rb-row[data-id="O-XSEC"] .rb-main')) {     // a 'part' highlight: its faces, their outline, the box
+    await page.click('#pd-rb .rb-row[data-id="O-XSEC"] .rb-main'); await page.waitForTimeout(800);
+    s = await dbg(page);
+    check('3 panel: O-XSEC paints its faces and outlines them', s.highlight === 'O-XSEC' && s.accentFaces > 0 && s.overlay >= 2, `faces ${s.accentFaces}, overlay ${s.overlay}`);
+    await page.keyboard.press('Escape'); await page.waitForTimeout(300);
+  }
   // narrow viewport: the panel stacks below the view
   await page.setViewportSize({ width: 1000, height: 800 }); await page.waitForTimeout(600);
   const stack = await page.evaluate(() => { const v = document.getElementById('pd-view').getBoundingClientRect(), s = document.getElementById('pd-side').getBoundingClientRect(); return s.top >= v.bottom - 1; });
