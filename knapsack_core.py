@@ -2313,6 +2313,21 @@ class Packer:
             t.kernels[key] = self._snug(rel) if len(rel) else np.zeros(0)
         return t.kernels[key]
 
+    def cavity_grid(self, t, i, th, ih, r):
+        """CAVITY_PREFER: cavity_room(t, i, th, ih, r) as a grid over the anchors relative to the host kernel's (the
+        valid correlation's shape): the bonus factor of cavity_snug where the copy lies in a large cavity with room,
+        0 elsewhere; None: nowhere. Cached with it - Packer.run looks anchors up host by host, nothing merged per copy"""
+        Kh, _, _, hh, _ = self.kernel(th, ih)
+        key = ("cavgrid", hh, int(r), i, round(self.cavity_opening(), 3), CAVITY_SNUG, CAVITY_SNUG_MM)
+        if key not in t.kernels:
+            rel = self.cavity_room(t, i, th, ih, r)
+            S = None
+            if len(rel):
+                S = np.zeros(np.array(Kh.shape) - np.array(self.kernel(t, i)[0].shape) + 1, np.float32)
+                S[rel[:, 0], rel[:, 1], rel[:, 2]] = np.maximum(self.cavity_snug(t, i, th, ih, r), 1e-6)
+            t.kernels[key] = S
+        return t.kernels[key]
+
     def _snug(self, A):
         """CAVITY_PREFER: per anchor of A (rows a, b, c: the anchors of a copy in the large cavities of one host) the
         bonus factor 1 - CAVITY_SNUG x f, f = how far it lies from the edges of A along x and y and above the edge
@@ -3036,66 +3051,62 @@ class Packer:
                 return min(1.0, max(0.1, v / CAVITY_REF_MM))
 
             def cav_info(i):
-                """CAVITY_PREFER: orientation i's absolute anchors in a large cavity of a placed host (cavity_room, hosts
-                at least as large on every axis, at the pair's tight radius), a lookup grid over their box, the hosts,
-                and the bonus there (cav_w x the copy's size: min(1, cube root of its box volume / CAVITY_REF_MM));
-                None: no such anchor"""
+                """CAVITY_PREFER: the placed hosts at least as large on every axis with a large cavity that holds
+                orientation i (cavity_grid at the pair's tight radius: (host, its anchor, grid)) and the bonus there
+                (cav_w x the copy's size factor, cav_size); None: no such host"""
                 if i not in cav:
-                    K = self.kernel(t, i)[0]
-                    ks = np.array(K.shape)
-                    out, fac, hz, hosts = [], [], [], []
+                    ks = np.array(self.kernel(t, i)[0].shape)
+                    hs = []
                     for p in cav_hosts:
-                        kq = np.array(self.kernel(p.template, p.orient_index)[0].shape)
-                        if np.any(kq < ks):
+                        if np.any(np.array(self.kernel(p.template, p.orient_index)[0].shape) < ks):
                             continue
-                        r_ = self.tight_r(max(g_t, float(p.gap_req)))
-                        rel = self.cavity_room(t, i, p.template, p.orient_index, r_)
-                        if len(rel):
-                            out.append(rel + np.asarray(p.abc, int))
-                            fac.append(self.cavity_snug(t, i, p.template, p.orient_index, r_))
-                            hz.append(np.full(len(rel), int(p.abc[2])))
-                            hosts.append(p)
-                    A = np.vstack(out) if out else np.zeros((0, 3), int)
-                    F = np.concatenate(fac) if fac else np.zeros(0)
-                    Z0 = np.concatenate(hz) if hz else np.zeros(0, int)
-                    keep = np.all((A >= self.in_lo) & (A <= self.in_hi - ks), axis=1)
-                    A, F, Z0 = A[keep], F[keep], Z0[keep]
-                    if not len(A):
-                        cav[i] = None
-                    else:
-                        fk = (A[:, 0] * int(N[1]) + A[:, 1]) * int(N[2]) + A[:, 2]     # flat keys
-                        o_ = np.lexsort((Z0, -F, fk))                 # sorted by key, the best factor first
-                        fk, F, A, Z0 = fk[o_], F[o_], A[o_], Z0[o_]
-                        u_ = np.r_[True, fk[1:] != fk[:-1]]           # an anchor in two hosts: its best factor
-                        fk, F, A, Z0 = fk[u_], F[u_], A[u_], Z0[u_]
-                        M = np.zeros(int(np.prod(N)), bool)           # flat lookup over the grid (one gather)
-                        M[fk] = True
-                        cav[i] = dict(anchors=A, M=M, keys=fk, snug=F, z0=Z0, hosts=hosts, w=cav_w * cav_size(i))
+                        S = self.cavity_grid(t, i, p.template, p.orient_index, self.tight_r(max(g_t, float(p.gap_req))))
+                        if S is not None:
+                            hs.append((p, np.asarray(p.abc, int), S))
+                    cols = None
+                    if hs:                                    # the (a, b) columns of the hosts' anchor boxes: one gather
+                        cols = np.zeros((int(N[0]), int(N[1])), bool)    # picks the few anchors worth a lookup
+                        for _, b, S in hs:
+                            cols[max(b[0], 0):b[0] + S.shape[0], max(b[1], 0):b[1] + S.shape[1]] = True
+                    cav[i] = dict(hosts=[h[0] for h in hs], grids=hs, cols=cols, w=cav_w * cav_size(i)) if hs else None
                 return cav[i]
 
-            def in_cavity(i, feas):
-                """which anchors of orientation i lie in a large cavity of a placed host (cav_info)"""
-                c = cav_info(i) if cav_w else None
+            def cav_eval(i, feas):
+                """per anchor of orientation i: in a large cavity of a placed host (cav_info), and the bonus there - snug
+                against its walls and floor (cavity_grid's factor) - with the gravity of its height above its host's
+                bottom: inside a host a copy raises nothing, so it is as low as on the host's own floor (in a scarce
+                build gravity would otherwise send it to any free floor); an anchor in two hosts: the better one"""
+                inn, bon = np.zeros(len(feas), bool), np.zeros(len(feas))
+                c = cav_info(i) if cav_hosts else None
                 if c is None or not len(feas):
-                    return np.zeros(len(feas), bool)
-                return c["M"][(feas[:, 0] * int(N[1]) + feas[:, 1]) * int(N[2]) + feas[:, 2]]
+                    return inn, bon
+                near = np.flatnonzero(c["cols"][feas[:, 0], feas[:, 1]])
+                if not len(near):
+                    return inn, bon
+                fn = feas[near]
+                for p, b, S in c["grids"]:
+                    rel = fn - b
+                    k = np.flatnonzero(np.all((rel >= 0) & (rel < np.array(S.shape)), axis=1))
+                    if not len(k):
+                        continue
+                    f = S[rel[k, 0], rel[k, 1], rel[k, 2]]
+                    k, f = k[f > 0], f[f > 0]
+                    idx = near[k]
+                    inn[idx] = True
+                    bon[idx] = np.maximum(bon[idx], c["w"] * f + gw * np.maximum(fn[k, 2] - b[2], 0) / N[2])
+                return inn, bon
+
+            def in_cavity(i, feas):
+                """which anchors of orientation i lie in a large cavity of a placed host (cav_eval)"""
+                return cav_eval(i, feas)[0]
 
             def cav_bonus(i, feas):
-                """CAVITY_PREFER: the bonus of each anchor in a large cavity - snug against its walls and floor - and
-                the gravity of its height above its host's bottom: inside a host a copy raises nothing, so it is as low
-                as on the host's own floor (in a scarce build gravity would otherwise send it to any free floor). None
-                above a P-LOW part's band (z_low, L2: the wall of score() stays whole)"""
-                c = cav_info(i)
-                out = np.zeros(len(feas))
-                ok_ = in_cavity(i, feas)
+                """CAVITY_PREFER: the bonus of each anchor (cav_eval) - none above a P-LOW part's band (z_low, L2: the
+                wall of score() stays whole)"""
+                bon = cav_eval(i, feas)[1]
                 if z_low is not None:
-                    ok_ &= feas[:, 2] <= z_low
-                sel = np.flatnonzero(ok_)
-                if len(sel):
-                    f = feas[sel]
-                    k = np.searchsorted(c["keys"], (f[:, 0] * int(N[1]) + f[:, 1]) * int(N[2]) + f[:, 2])
-                    out[sel] = c["w"] * c["snug"][k] + gw * np.maximum(f[:, 2] - c["z0"][k], 0) / N[2]
-                return out
+                    bon[feas[:, 2] > z_low] = 0.0
+                return bon
 
             def cav_maybe(i):
                 """a cheap 'maybe' of cav_info(i) (mono): a placed host at least as large on every axis whose large
