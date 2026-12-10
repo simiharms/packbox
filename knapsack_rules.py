@@ -1348,7 +1348,10 @@ def reclassify(t, settings):
     """apply a job's thresholds (dense_wall, thin_wall_mm, big_part_mm) - re-analyses only when they changed"""
     dw = float(_sget(settings, "dense_wall", 10.0)); tm = float(_sget(settings, "thin_wall_mm", 2.0))
     if not t.info or t.info.get("_dense_wall") != dw or t.info.get("_thin_mm") != tm:
+        c = (t.info or {}).get("color")              # v7: the card colour survives a re-analysis (E7)
         analyze(t, settings)
+        if c is not None:                            # v7: (E7)
+            t.info["color"] = c
     t.info["big"] = bool(t.info["length"] > float(_sget(settings, "big_part_mm", 200.0)))
     t.info["classes"] = classes_of(t.info)
     return t.info
@@ -1723,6 +1726,8 @@ def allowed_candidates(t, level: str) -> list[np.ndarray]:
     rules = t.rules or {}
     mode = rules.get("orientation", rules.get("orientations", "auto"))
     B = base_rotation(rules)
+    if mode in ("upright", "z-spin") and getattr(t, "source", None) != CAGE_SRC:   # v7: the operator's tilt, turned
+        return v7_turns(t, B if B is not None else np.eye(3), level)              # about Z only (E1, v7_turns)
     if B is not None and mode == "fixed":
         return [B]
     cands = candidate_orientations(t, level)
@@ -1738,6 +1743,140 @@ def allowed_candidates(t, level: str) -> list[np.ndarray]:
                 out.append(X)
         return out
     return [R for R in cands if allowed_orientation(R, rules)] or [np.eye(3) if B is None else B]
+
+
+# =========================================================================== v7: the operator's tilt, turned about Z
+# knapsack 7: the operator sets each part's tilt in the part dialog (rules 'R' = B, part -> build); the packer only
+# turns it about Z. The poses are S @ B with S a pure turn about Z, so row 2 of every pose is row 2 of B and the tilt
+# (arccos R[2][2]) is the same in the dialog, the build and the reports. The set holds the smallest-footprint heading
+# of the tilted part and the operator's own heading, each with its quarter turns, on a grid of V7_STEP degrees; it is
+# closed under quarter turns, so Packer._add_spins appends nothing. v7_turns orders it by footprint (the decoder's
+# best_few and the optimizer's 0.7^rank draw follow list order); v7_order breaks the ties with HP's spin-dependent
+# terms (O-LONGY, O-TIGER). Neither is a penalty: no lock and no filter ever drops a turn.
+CAGE_SRC = "(generated cage)"    # the source of the small-parts cage templates (knapsack_core imports it from here)
+V7_STEP = {"fast": 90.0, "normal": 45.0, "thorough": 15.0}   # deg between the turns, per Settings.orient_level
+V7_SNAP_DEG = 0.5                # a best heading this close to the operator's grid snaps onto it (0, 90, 180, 270 exact)
+V7_QUARTERS = (0.0, 90.0, 180.0, 270.0)
+
+
+def _rz(deg):
+    """the turn about Z by deg (part -> build, as rules 'R')"""
+    c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _hull_points(t):
+    """the points of a part that decide its boxes: the convex hull's vertices of a mesh with more than 64 vertices (as
+    Packer._fits), else the vertices"""
+    m = t.mesh
+    return np.asarray(m.convex_hull.vertices if len(m.vertices) > 64 else m.vertices, float)
+
+
+def min_area_rect_heading(P) -> float:
+    """the turn about Z (deg, 0 <= a < 90) that gives the 2-D points P (n x 2) their smallest axis-aligned box: rotating
+    calipers over the 2-D convex hull (the smallest enclosing rectangle has a side on a hull edge, so the box is
+    measured once per hull edge angle). 0 when P has no 2-D hull (a point or a line)"""
+    from scipy.spatial import ConvexHull
+    P = np.asarray(P, float)
+    try:
+        H = P[ConvexHull(P).vertices]
+    except Exception:
+        return 0.0
+    E = np.roll(H, -1, axis=0) - H
+    phi = np.unique(np.round(np.degrees(np.arctan2(E[:, 1], E[:, 0])) % 90.0, 9) % 90.0)
+    a = (-phi) % 90.0                                    # the turn that lays that edge along X
+    c, s_ = np.cos(np.radians(a))[:, None], np.sin(np.radians(a))[:, None]
+    x, y = c * H[:, 0] - s_ * H[:, 1], s_ * H[:, 0] + c * H[:, 1]
+    return float(a[int(np.argmin(np.ptp(x, axis=1) * np.ptp(y, axis=1)))])
+
+
+def _v7_footprints(t, poses):
+    """XY bounding-box area of the hull of each pose (mm²)"""
+    hv = _hull_points(t)
+    return [float(np.prod(np.ptp(hv @ np.asarray(R, float).T, axis=0)[:2])) for R in poses]
+
+
+def v7_turns(t, B, level="normal") -> list[np.ndarray]:
+    """the poses of a part whose tilt the operator set (B, part -> build): the turns about Z of the smallest-footprint
+    heading th0 of the tilted part on a grid of V7_STEP[level] degrees, plus the operator's own heading and its quarter
+    turns, as Rz(a) @ B. Ordered by footprint (smallest first, then the operator's quarter turns, then the angle); at
+    most 8 / 12 / 28 poses (fast / normal / thorough), 4 / 8 / 24 when the best heading lies on the operator's grid
+    (snapped within V7_SNAP_DEG). No box: poses that cannot fit it are dropped by the packer's fit filter. Cached on t
+    (t._v7_turns) per B and level."""
+    B = np.asarray(np.eye(3) if B is None else B, float).reshape(3, 3)
+    key = (tuple(np.round(B, 9).ravel().tolist()), str(level))
+    hit = getattr(t, "_v7_turns", None)
+    if hit is not None and hit[0] == key:
+        return [R.copy() for R in hit[1]]
+    step = V7_STEP.get(str(level), V7_STEP["normal"])
+    P = (_hull_points(t) @ B.T)[:, :2]                   # the tilted part seen from above
+    th0 = min_area_rect_heading(P)
+    r = th0 % step
+    if min(r, step - r) < V7_SNAP_DEG:
+        th0 = 0.0                                        # the grid then holds 0, 90, 180 and 270 exactly
+    angles = []
+    for a in [(th0 + k * step) % 360.0 for k in range(int(round(360.0 / step)))] + list(V7_QUARTERS):
+        if a not in angles:                              # after the snap the two orbits are equal or >= 0.5 deg apart
+            angles.append(a)
+    poses = [_rz(a) @ B for a in angles]
+    foot = _v7_footprints(t, poses)
+    f0 = max(min(foot), 1e-12)
+    order = sorted(range(len(angles)), key=lambda i: (round(foot[i] / f0, 2), angles[i] not in V7_QUARTERS, angles[i]))
+    poses = [poses[i] for i in order]
+    t._v7_turns = (key, poses)
+    return [R.copy() for R in poses]
+
+
+def _v7_base(t, poses, B=None):
+    """the operator's rotation the poses turn about Z: B when given, else the one of the last v7_turns call on t when
+    these are its poses, else the part's rules 'R' (identity without one)"""
+    if B is not None:
+        return np.asarray(B, float).reshape(3, 3)
+    hit = getattr(t, "_v7_turns", None)
+    if hit is not None and len(hit[1]) == len(poses):
+        cached = np.asarray(hit[1], float)
+        if all(np.abs(cached - np.asarray(R, float)).max(axis=(1, 2)).min() < 1e-9 for R in poses):
+            return np.asarray(hit[0][0], float).reshape(3, 3)
+    b = base_rotation(t.rules)
+    return np.eye(3) if b is None else b
+
+
+def v7_order(t, poses, prio, B=None) -> list[np.ndarray]:
+    """the poses of v7_turns re-sorted (stable) with HP's spin-dependent terms as the tie-break among equal footprints:
+    key (footprint / smallest footprint to 2 decimals, spin to 2 decimals, not one of the operator's quarter turns,
+    angle), spin = w_longy * O-LONGY + w_tiger * O-TIGER of hp_penalty (no O-XSEC). prio = part_weights(t, settings):
+    the material decides whether O-TIGER counts. B: the operator's rotation (default: see _v7_base). Cached on t
+    (t._v7_order) per B, poses and the spin weights."""
+    poses = [np.asarray(R, float) for R in poses]
+    if len(poses) < 2:
+        return [R.copy() for R in poses]
+    B = _v7_base(t, poses, B)
+    info = t.info or {}
+    w_long = float(prio.get("longy", 0.0)) if (info.get("long_thin") or (info.get("plate") and info.get("big"))) else 0.0
+    w_tiger = float(prio.get("tiger", 0.0)) if prio.get("_material") in ("PA12S", "PA12W") else 0.0
+    key = (tuple(np.round(B, 9).ravel().tolist()), np.round(np.asarray(poses), 9).tobytes(), round(w_long, 9),
+           round(w_tiger, 9), prio.get("_material"))
+    hit = getattr(t, "_v7_order", None)
+    if hit is not None and hit[0] == key:
+        return [R.copy() for R in hit[1]]
+    foot = _v7_footprints(t, poses)
+    f0 = max(min(foot), 1e-12)
+    ang = []
+    for R in poses:
+        S = R @ B.T
+        ang.append(math.degrees(math.atan2(S[1, 0], S[0, 0])) % 360.0)
+    quarter = [min(abs((a - q + 180.0) % 360.0 - 180.0) for q in V7_QUARTERS) < 1e-6 for a in ang]
+    spin = [0.0] * len(poses)
+    if w_long > 0 or w_tiger > 0:                        # only these two terms change with a turn about Z
+        p2 = dict(prio, ramp=0.0)                        # O-RAMP does not change with a turn about Z: not computed
+        for i, R in enumerate(poses):
+            tm = hp_penalty(t, R, p2)[1]
+            spin[i] = w_long * float(tm.get("longy", 0.0)) + w_tiger * float(tm.get("tiger", 0.0))
+    order = sorted(range(len(poses)), key=lambda i: (round(foot[i] / f0, 2), round(spin[i], 2), not quarter[i],
+                                                       round(ang[i], 6)))
+    out = [poses[i] for i in order]
+    t._v7_order = (key, out)
+    return [R.copy() for R in out]
 
 
 # =========================================================================== orientation penalty
