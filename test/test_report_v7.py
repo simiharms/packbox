@@ -1,15 +1,18 @@
 """the build report of knapsack 7 (knapsack_report.write_report_pdf, knapsack_report_marks): on the invented layout of
 test_privacy (three consumers and unassigned files, a copy nested in another consumer's part, a gap pair across
 consumers, a copy not placed) the report renders its pages in order (overview, issues, unpacking, fused area, one
-sorting checklist per consumer, then the technical pages), every issue with a position has exactly one numbered
-marker and the list's numbers are the drawn ones; the marker layout keeps its rules on synthetic anchor clouds; the
-gap rows carry every violating pair; a checklist takes one page up to 24 part types; the logo slot works without a
-logo, with one and with the placeholder; the consumer textures stripe only their own items; the time is logged.
+sorting checklist per consumer, then the technical pages) with no failed section and the pages' facts in the PDF's
+text, every issue with a position has exactly one numbered marker and the list's numbers are the drawn ones; the
+marker layout keeps its rules on synthetic anchor clouds; the gap rows carry every violating pair and a gap warning
+without a pair is listed; the issue texts name the copies as the report does; a checklist takes one page up to 24
+part types; the logo slot works without a logo, with one and with the placeholder; the consumer textures stripe only
+their own items; the time is logged.
 
     python -m unittest discover -s test -p "test_report_v7.py"        (about a minute)
 """
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -84,6 +87,39 @@ class MarkerLayoutTest(unittest.TestCase):
         self.assertEqual(krm.SEV_WORD["AMBIG"], "CHECK")
 
 
+    def test_labels_keep_off_the_parts_where_they_can(self):
+        """with a part up-right of the anchor the label takes the next place that meets the rules on free ground;
+        with parts everywhere it takes the first place, as without the test"""
+        rect, a = (0.0, 0.0, 100.0, 80.0), [(50.0, 40.0)]
+        lab = krm.layout_markers(rect, a, on_part=lambda x, y: x > 50.0 and y < 40.0)[0]
+        self.assertAlmostEqual(math.hypot(lab["x"] - 50.0, lab["y"] - 40.0), 7.0, places=6)
+        self.assertLess(lab["x"], 50.0)                             # up-left, the second angle
+        self.assertLess(lab["y"], 40.0)
+        first = krm.layout_markers(rect, a)[0]
+        full = krm.layout_markers(rect, a, on_part=lambda x, y: True)[0]
+        self.assertEqual((full["x"], full["y"]), (first["x"], first["y"]))
+
+    def test_tight_knot_gets_a_zoom(self):
+        """more than 6 anchors within 15 x 15 mm are zoomed, 6 are not; every anchor keeps exactly one marker"""
+        rect = (20.0, 40.0, 150.0, 110.0)
+        knot = [(60.0 + 2.0 * k, 90.0 + 1.5 * (k % 3)) for k in range(7)]
+        self.assertEqual([i["kind"] for i in self.check(rect, knot)], ["main", "zoom"])
+        self.assertEqual([i["kind"] for i in self.check(rect, knot[:6])], ["main"])
+
+    def test_further_issues_of_a_copy_point_elsewhere(self):
+        cid = np.full((40, 40), -1)
+        cid[10:30, 5:35] = 0                                        # one copy, 30 x 20 pixels
+        view = dict(extent=(0.0, 40.0, 0.0, 40.0), ss=1, px=1.0, cid=cid, outline=np.zeros((40, 40), bool))
+        centres, counts = kr.item_centres(view, 1)
+        a = krm.visible_point(view, 0, centres, counts)
+        b = krm.visible_point(view, 0, centres, counts, taken=[a])
+        c = krm.visible_point(view, 0, centres, counts, taken=[a, b])
+        self.assertEqual(a, (20.0, 20.0))                           # the middle of the copy
+        for q in (b, c):
+            self.assertEqual(cid[int(40 - q[1]), int(q[0])], 0)     # on the copy
+        self.assertGreater(min(math.dist(a, b), math.dist(a, c), math.dist(b, c)), 10.0)
+
+
 class GapPairsTest(unittest.TestCase):
     def test_every_violating_pair(self):
         """a crowded row of blocks 2 mm apart: more than 6 violating pairs, all of them in the rows' pairs, and one
@@ -106,6 +142,95 @@ class GapPairsTest(unittest.TestCase):
         pairs = [i for i in issues if i["kind"] == "pair"]
         self.assertEqual(len(pairs), 9)                             # one issue per pair (the two rules' rows merged)
         self.assertEqual({frozenset(i["pair"]) for i in pairs}, {frozenset(p[:2]) for p in rows["C-GAP"]["pairs"]})
+
+
+    def test_gap_warning_without_a_pair_is_listed(self):
+        """a build gap of 4 mm (allowed, below the guide's 5 mm) and no pair too close: C-GAP is WARN with no pair;
+        the issue list carries it as an issue of the whole build"""
+        import knapsack_audit as ka
+        t = fx.template("pa12_hp-Anna_Muster-100001_O1-tile.stl", trimesh.creation.box((10.0, 10.0, 6.0)), qty=2)
+        P = [fx.place(t, np.eye(3), (40.0 + 40.0 * k, 100.0, 20.0), k + 1) for k in range(2)]
+        s = v7.pin_settings(pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0), gap=4.0)))
+        a = ka._Audit({}, P, [], [t], s)
+        a.c_gap()
+        row = next(r for r in a.rows if r["rule"] == "C-GAP")
+        self.assertEqual((row["status"], row["pairs"]), ("WARN", []))
+        job = kr._Job({}, P, [], [t], s, "x", "x", by="consumer")
+        issues = krm.collect_issues(job, a.rows)
+        self.assertEqual([(i["rule"], i["severity"], i["kind"]) for i in issues], [("C-GAP", "WARN", "build")])
+        self.assertIn("build gap 4 mm", issues[0]["what"])
+
+
+class IssueTextTest(unittest.TestCase):
+    """the list's texts (no rendering): rows as knapsack_audit writes them, on two part types of two consumers"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.a = fx.template("pa12_hp-Anna_Muster-100001_O1-tile.stl", trimesh.creation.box((10.0, 10.0, 6.0)), qty=3)
+        cls.b = fx.template("pa12_hp-Ben_Beispiel-100002_O1-cover-plate.stl", trimesh.creation.box((30.0, 20.0, 4.0)))
+        cls.P = [fx.place(cls.a, np.eye(3), (17.0, 100.0, 20.0), 1), fx.place(cls.a, np.eye(3), (200.0, 100.0, 20.0), 2),
+                 fx.place(cls.b, np.eye(3), (200.0, 23.0, 20.0), 1)]
+        s = v7.pin_settings(pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0))))
+        cls.job = kr._Job({}, cls.P, [(cls.a, 3)], [cls.a, cls.b], s, "x", "x", by="consumer")
+        cls.A, cls.B = cls.a.name, cls.b.name
+
+    def issues(self, rows):
+        return krm.collect_issues(self.job, rows)
+
+    def test_iso_view_is_framed_on_a_low_build(self):
+        """a build of 23 mm in a 380 mm box: the iso view is framed on the box cut above it; a tall build keeps the
+        whole box"""
+        self.assertEqual(kr.iso_box(self.job), (380.0, 284.0, 114.0))
+        tall = fx.place(self.b, np.eye(3), (200.0, 150.0, 250.0), 2)
+        s = v7.pin_settings(pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0))))
+        job = kr._Job({}, self.P + [tall], [], [self.a, self.b], s, "x", "x", by="consumer")
+        self.assertEqual(kr.iso_box(job), (380.0, 284.0, 380.0))
+
+    def test_copies_are_named_as_in_the_report(self):
+        iss = self.issues([dict(rule="INV-gap", part="-", status="FAIL", value="2 parts with a smaller engine gap requirement",
+                                expected="engine gap_req >= rule gap", note=f"bookkeeping: {self.A}_1 5<15, {self.B}_1 5<15")])
+        self.assertEqual(iss[0]["action"], "bookkeeping: A tile 1 5<15, B cover-plate 1 5<15")
+        self.assertNotIn("pa12_hp", iss[0]["what"] + iss[0]["action"])
+
+    def test_edge_row_names_each_part_types_own_copies(self):
+        row = dict(rule="P-EDGE", part="-", status="WARN", expected=">= 15 mm for critical / dense parts", note="K15",
+                   value=f"2 part(s) in the 10-15 mm band: {self.A}_1 12.0, {self.B}_1 13.0",
+                   copies=[f"{self.A}_1", f"{self.B}_1"])
+        iss = {i["template"]: i for i in self.issues([row]) if i["rule"] == "P-EDGE"}
+        self.assertEqual(iss[self.A]["what"], "1 copy close to a side wall: copy 1 at 12.0 mm (expected >= 15 mm for "
+                                              "critical / dense parts)")
+        self.assertEqual(iss[self.B]["what"], "1 copy close to a side wall: copy 1 at 13.0 mm (expected >= 15 mm for "
+                                              "critical / dense parts)")
+
+    def test_merged_copies_keep_their_values(self):
+        rows = [dict(rule="P-CENTER", part=f"{self.A}_{c}", status="WARN", value=f"centre distance {v}",
+                     expected="<= 0.35", note="dense", copies=[f"{self.A}_{c}"]) for c, v in ((1, "0.93"), (2, "0.72"))]
+        iss = [i for i in self.issues(rows) if i["rule"] == "P-CENTER"]
+        self.assertEqual(len(iss), 1)
+        self.assertEqual(iss[0]["what"], "copy 1: centre distance 0.93; copy 2: centre distance 0.72 (expected <= 0.35)")
+        same = [dict(r, value="centre distance 0.80") for r in rows]
+        self.assertEqual([i["what"] for i in self.issues(same) if i["rule"] == "P-CENTER"],
+                         ["centre distance 0.80 (expected <= 0.35)"])
+
+    def test_orientation_rule_without_a_fix_points_at_the_tilt(self):
+        row = dict(rule="O-DENSE", part=f"{self.A}_1", status="WARN", value="closest box axis 0 deg from vertical",
+                   expected=">= 20 deg", note="the rule-book best candidate misses it too", copies=[f"{self.A}_1"])
+        i = next(i for i in self.issues([row]) if i["rule"] == "O-DENSE")
+        self.assertEqual(i["action"], krm.TILT_ACTION)
+        self.assertNotIn("candidate", i["what"] + i["action"])
+
+    def test_row_that_names_its_part_only(self):
+        """FLOOR rows carry no copies: the copy, or the part type left out, is read from the row's part field"""
+        rows = [dict(rule="FLOOR", part=f"{self.B}_1", status="FAIL", value="could drop 52.1 mm", expected="no "
+                     "droppable part when scarce", note=""),
+                dict(rule="FLOOR", part=f"{self.A} (x1 unplaced)", status="FAIL", value="its bounding box fits at "
+                     "[10, 74, 10] mm", expected="unplaced parts do not fit", note=""),
+                dict(rule="B-DENSITY", part="-", status="WARN", value="3 %", expected="8-10 %", note="")]
+        got = [(i["rule"], i["kind"], i["template"], i["copies"], i["consumer"]) for i in self.issues(rows)[:3]]
+        self.assertEqual(got, [("FLOOR", "build", self.B, [f"{self.B}_1"], fx.BEN),
+                               ("FLOOR", "build", self.A, [], fx.ANNA), ("B-DENSITY", "build", None, [], "build")])
+        self.assertEqual(kr._issue_part(self.job, self.issues(rows)[0]), "cover-plate · copy 1")
+        self.assertEqual(kr._issue_consumer(self.job, self.issues(rows)[1]), "A Anna Muster")
 
 
 class OperatorReportTest(unittest.TestCase):
@@ -136,21 +261,56 @@ class OperatorReportTest(unittest.TestCase):
         toc = dict(self.info["toc"])
         self.assertEqual(toc["Overview"], 1)
         self.assertLess(toc["Sorting checklists"], toc["Build views"])     # the checklists before the technical pages
-        txt = " ".join(self.info["log"])
+        self.assertEqual(self.info["failed"], [])               # no section (or step before them) raised
+
+    @unittest.skipIf(fx.PDFTOTEXT is None, "pdftotext is not installed")
+    def test_page_facts_in_the_pdf_text(self):
+        """the written PDF's own text: no section replaced by its error note, and the facts each page is for"""
+        import subprocess
+        words = lambda x: " ".join(re.sub(r"[^\w.,×/%]+", " ", x).split())    # pdftotext moves the punctuation
+        txt = words(fx.pdf_text(self.pdf))
         self.assertNotIn("could not be completed", txt)
+        issues = self.info["issues"]
+        self.assertIn(f"Issue list {len(issues)} issues", txt)
+        lay = subprocess.run([fx.PDFTOTEXT, "-layout", str(self.pdf), "-"], capture_output=True, text=True).stdout
+        rows = [int(m.group(1)) for m in re.finditer(r"(?m)^\s*(\d+)\s+(?:✕ FAIL|▲ WARN|\? CHECK|✕ ERROR)\b", lay)]
+        self.assertEqual(rows, list(range(1, len(issues) + 1)))    # the list's rows 1..N, in order
+        for fact in ("lies in: cover-plate (B) · copy 1", "way out: −Y",           # the unpacking row
+                     "1 in a cavity → unpacking step 1",                           # Anna's checklist
+                     "NOT IN THIS BUILD: hinge-clip ×1 (not placed)",              # Chloé's checklist
+                     "2.10 mm between B cover-plate 1 and C hinge-clip 1",         # the gap pair in the list
+                     "Print pages", "Rule hierarchy and conflicts", "Pre-slice checklist"):
+            self.assertIn(words(fact), txt)
+        lst = txt[txt.index("Issue list"):txt.index("take the parts out in this order")]
+        self.assertNotIn("pa12_hp", lst)                            # the list names copies as the report does
 
     def test_every_anchored_issue_has_one_marker(self):
         issues = self.info["issues"]
         self.assertTrue(issues)
         self.assertEqual([i["n"] for i in issues], list(range(1, len(issues) + 1)))
         drawn = [n for k, v in self.info["drawn_by_view"].items() if k != "chart" for lst in v for n in lst]
+        # every issue with a place in the build has a screen position and is drawn exactly once
+        placed = [i for i in issues if i["kind"] in ("face", "copy", "pair", "height")]
+        self.assertGreaterEqual(len(placed), 12)                   # this layout: gap pairs, copy and face issues, jumps
+        for i in placed:
+            self.assertIsNotNone(i.get("screen"), (i["n"], i["rule"], i["kind"]))
+        self.assertEqual(sorted(drawn), sorted(i["n"] for i in placed))     # across views, overflows and zooms
+        for k in ("pair", "copy", "height"):
+            self.assertTrue(any(i["kind"] == k for i in placed), k)
+        heights = sorted(i["n"] for i in issues if i["kind"] == "height")
+        self.assertEqual(sorted(n for lst in self.info["drawn_by_view"]["chart"] for n in lst), heights)
         anchored = sorted(i["n"] for i in issues if i.get("screen") is not None)
-        self.assertEqual(sorted(drawn), anchored)                  # each once, across views, overflows and zooms
+        self.assertEqual(sorted(drawn), anchored)
         listed_only = [i for i in issues if i["kind"] in ("build", "unplaced")]
         self.assertTrue(all(i["n"] not in drawn for i in listed_only))
         kinds = {i["kind"] for i in issues}
         self.assertIn("pair", kinds)
         self.assertIn("unplaced", kinds)
+        # a pair 14 mm apart in the open (the two spacers, a dense-gap violation) is in view, not 'hidden'
+        sp = next(i for i in issues if i["kind"] == "pair" and set(i["pair"]) == {"spacer_1", "spacer_2"})
+        self.assertTrue(sp["visible"], sp)
+        self.assertIn(sp["view"], ("iso", "top", "front"))
+        self.assertNotEqual(sp.get("image"), "hidden")
         gap = next(i for i in issues if i["kind"] == "pair" and set(i["pair"]) == {Path(fx.CUP).stem + "_1",
                                                                                  Path(fx.CLIP).stem + "_1"})
         self.assertAlmostEqual(gap["anchor_mm"][0], 211.05, delta=1.0)    # midway in the 2.1 mm gap
