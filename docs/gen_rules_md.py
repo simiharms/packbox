@@ -53,7 +53,7 @@ def panel_section():
              "measure is 0. A rule about a feature (plate faces, long sides, holes and cylinders, thin regions, rib "
              "face, inner shells, box-axis faces, the part's two ends, the slab of the largest fused area) shows the "
              "feature at any tilt, whatever its status. The inner shells of O-HOLLOW lie inside the part: their "
-             "highlight says `xray`, and the view draws them through its X-ray mode.\n")
+             "highlight says `xray: true`, for the view to draw them through its X-ray mode.\n")
     L.append("### Expected surface quality per side (reports)\n")
     L.append("`knapsack_rulepanel.surface_sides` grades every face of a part in its pose; the first grade of this "
              "list that applies is the face's grade. Faces belong to the CAD side (+-X, +-Y, +-Z of the part's own "

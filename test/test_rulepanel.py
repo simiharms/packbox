@@ -292,6 +292,7 @@ STATUS_CASES = [
     ("O-LONGY", "rod_long", "PA12", rot("y", 90.0), "yellow", dict(SHORT_Y, light=True)),
     ("O-HOLES", "tube", "PA12", I3, "green", None),
     ("O-HOLES", "tube", "PA12", rot("x", 12.0), "yellow", None),
+    ("O-HOLES", "tube", "PA12", rot("x", 30.0), "red", None),
     ("O-HOLES", "tube", "PA12", rot("x", 90.0), "red", None),
     ("O-SMALL", "pins_block", "PA12", rot("x", 180.0), "green", None),
     ("O-SMALL", "pins_block", "PA12", rot("x", 70.0), "yellow", None),
@@ -449,7 +450,7 @@ class AuditParityTest(unittest.TestCase):
 FEATURE_RULES = ("O-XSEC", "O-HEIGHT", "O-RAMP", "O-WARP", "O-LONG", "O-LONGY", "O-HOLES", "O-SMALL", "O-RIBS",
                  "O-HOLLOW", "O-DENSE")
 TERM_RULES = {"O-STAIR": "stair", "O-CAPIL": "top", "O-FIRST": "first", "O-LAST": "last", "O-BLEED": "bleed"}
-KIND = {"O-STAIR": "mask", "O-THINWALL": "mask", "O-XSEC": "part",
+KIND = {"O-STAIR": "mask", "O-XSEC": "part",
         "O-WARP": "axis", "O-LONG": "axis", "O-LONGY": "axis", "O-RIBS": "axis", "O-DENSE": "axis"}
 
 
@@ -488,7 +489,12 @@ class HighlightTest(unittest.TestCase):
                         w = np.clip((ctx.th_up - ctx.ang) / (ctx.th_up - 2.0), 0.0, 1.0)
                         self.assertAlmostEqual(float((t.mesh.area_faces * w)[sel].sum() / t.mesh.area), r["value"],
                                                delta=6e-4, msg=f"{kind} {r['id']}")
-                elif hl["kind"] == "mask":
+                elif r["id"] == "O-THINWALL":            # the thin regions the measure counts, of all thin regions
+                    thin = np.asarray(t.info["_thin_faces"], int)
+                    a = t.mesh.area_faces
+                    self.assertAlmostEqual(float(a[sel].sum() / a[thin].sum()), r["value"], places=3, msg=kind)
+                    self.assertTrue(np.all(np.isin(np.flatnonzero(sel), thin)), kind)
+                if hl["kind"] == "mask":
                     bit = ((mask >> rb.ISSUE_BIT[hl["key"]]) & 1).astype(bool)
                     np.testing.assert_array_equal(sel, bit, err_msg=f"{kind} {r['id']}")
                 elif r["id"] in ("O-TIGER", "O-MATSURF"):
@@ -523,6 +529,16 @@ class HighlightTest(unittest.TestCase):
                 else:
                     self.assertEqual(hl["note"], rp.NO_FACES, (kind, r["id"]))
         self.assertTrue({"O-MATSURF", "O-SMALL", "O-HOLES"} <= shown)
+        # a plate that counts as a thin wall (thin-wall limit above its thickness), standing on its edge: O-THINWALL
+        # is red for its two big faces, which the issue map's thinwall bit leaves out
+        s5 = settings(thin_wall_mm=5.0)
+        thin_plate = pc.Template(name="thin_plate", source="thin_plate.stl", mesh=kind_part("plate").mesh, qty=1,
+                                 uid="thin_plate", rules={"orientation": "upright"})
+        pc.analyze(thin_plate, s5)
+        row = rows_by_id(rp.panel(thin_plate, rot("x", 90.0), s5, full=True))["O-THINWALL"]
+        self.assertEqual(row["status"], "red")
+        sel = rp.bits_decode(row["highlight"]["bits"], len(thin_plate.mesh.faces))
+        self.assertGreater(float(thin_plate.mesh.area_faces[sel].sum() / thin_plate.mesh.area), 0.8, "the big faces")
         tube = rows_by_id(rp.panel(kind_part("tube"), rot("y", 12.0), settings(), full=True))["O-HOLES"]
         self.assertEqual((tube["status"], tube["highlight"]["kind"]), ("yellow", "faces"))
 

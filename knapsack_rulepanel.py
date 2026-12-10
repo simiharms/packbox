@@ -617,6 +617,13 @@ def _thin_regions(ctx):
     return sel
 
 
+def _sel_thinwall(ctx):
+    """the faces O-THINWALL's measure counts: thin regions standing within 15 deg of vertical. The issue map's
+    thinwall bit leaves out a plate's own big faces; the measure (the audit's) does not, so a thin plate on its edge is
+    red and these are the faces that make it so."""
+    return _thin_regions(ctx) & (np.abs(ctx.nz) < math.sin(math.radians(15.0)))
+
+
 def _hole_faces(ctx):
     """the faces of the part's holes and cylinders (knapsack_rules.cylinder_patches, the patches behind the issue
     map's hole bit) at any tilt: O-HOLES judges their axes. Empty when the mesh shows no cylindrical patch (the axes
@@ -644,7 +651,7 @@ FACE_SELECT = {
     "O-LONGY": _long_sides,
     "O-HOLES": _hole_faces,                              # the issue map's hole bit: only above 15 deg (the rule is
     "O-SMALL": _thin_regions,                            #   yellow from 10); its smallup bit: only faces facing up
-    "O-THINWALL": lambda c: _mask_bit(c, "thinwall"),
+    "O-THINWALL": _sel_thinwall,
     "O-RIBS": _rib_face,
     "O-HOLLOW": _inner_shells,
     "O-DENSE": _dense_faces,
@@ -1026,10 +1033,10 @@ CHECKS = [
                                 "" if (_thin_faces_of(t) and (t.info or {}).get("thin_share", 0) >= 0.05)
                                 else "thin-wall share below 5 %"),
           measure=_m_thinwall, green=lambda v, c: v <= 0.25, red=lambda v, c: v > 0.50,
-          green_text="≤ 25 % within 15° of vertical", red_text="> 50 %", highlight=_mask_hl("thinwall"),
+          green_text="≤ 25 % within 15° of vertical", red_text="> 50 %", highlight=_faces_hl,
           change="tilt the thin walls more than 15° from vertical",
           doc=dict(applies="thin_share ≥ 5 %", measure="share of thin walls within 15° of vertical", green="≤ 25 %",
-                   red="> 50 %", highlight="mask thinwall")),
+                   red="> 50 %", highlight="faces the measure counts: thin regions within 15° of vertical")),
     Check(id="O-RIBS", terms=("ribs",),
           applies=lambda t, s: ((t.info or {}).get("_rib_up") is not None,
                                 "" if (t.info or {}).get("_rib_up") is not None else "not a ribbed flat part"),
