@@ -3023,6 +3023,17 @@ class Packer:
             if CAVITY_PREFER and placed and getattr(s, "nest_cavities", True) and not pc_["floor"]:
                 cav_w = CAVITY_W * (CAVITY_ROOMY + (1.0 - CAVITY_ROOMY) * (1.0 if s.floor_mode == "always" else ctx.sch))
             cav = {}
+            # the placed parts with a large cavity (cavity_count, cached per host kernel): the only hosts cav_info and
+            # cav_maybe look at - most parts have none, so a copy pays one cached lookup per placed part
+            cav_hosts = [p for p in placed if p.abc is not None and self.cavity_count(p.template, p.orient_index) > 0] \
+                if cav_w else []
+
+            def cav_size(i):
+                """CAVITY_PREFER: the bonus' size factor of orientation i - min(1, cube root of its box volume /
+                CAVITY_REF_MM), at least 0.1"""
+                e0, e1 = orient_ext(t, i)
+                v = float(np.prod(np.maximum(e1 - e0, 1e-3))) ** (1.0 / 3.0)
+                return min(1.0, max(0.1, v / CAVITY_REF_MM))
 
             def cav_info(i):
                 """CAVITY_PREFER: orientation i's absolute anchors in a large cavity of a placed host (cavity_room, hosts
@@ -3033,9 +3044,7 @@ class Packer:
                     K = self.kernel(t, i)[0]
                     ks = np.array(K.shape)
                     out, fac, hz, hosts = [], [], [], []
-                    for p in placed:
-                        if p.abc is None:
-                            continue
+                    for p in cav_hosts:
                         kq = np.array(self.kernel(p.template, p.orient_index)[0].shape)
                         if np.any(kq < ks):
                             continue
@@ -3061,10 +3070,7 @@ class Packer:
                         fk, F, A, Z0 = fk[u_], F[u_], A[u_], Z0[u_]
                         M = np.zeros(int(np.prod(N)), bool)           # flat lookup over the grid (one gather)
                         M[fk] = True
-                        e0, e1 = orient_ext(t, i)
-                        v = float(np.prod(np.maximum(e1 - e0, 1e-3))) ** (1.0 / 3.0)
-                        cav[i] = dict(anchors=A, M=M, keys=fk, snug=F, z0=Z0, hosts=hosts,
-                                      w=cav_w * min(1.0, max(0.1, v / CAVITY_REF_MM)))
+                        cav[i] = dict(anchors=A, M=M, keys=fk, snug=F, z0=Z0, hosts=hosts, w=cav_w * cav_size(i))
                 return cav[i]
 
             def in_cavity(i, feas):
@@ -3096,9 +3102,7 @@ class Packer:
                 cavities hold the share of the copy's voxels"""
                 K = self.kernel(t, i)[0]
                 need = CAVITY_SHARE * float(np.count_nonzero(K))
-                for p in placed:
-                    if p.abc is None:
-                        continue
+                for p in cav_hosts:
                     if np.all(np.array(self.kernel(p.template, p.orient_index)[0].shape) >= np.array(K.shape)) and \
                             self.cavity_count(p.template, p.orient_index) >= need:
                         return True
@@ -3170,6 +3174,8 @@ class Packer:
                     gmin = th_w * min(float(x.min()) for x in th_cache[i] if x is not None)
                     lb = lb + min(0.0, TH_CAP * gmin / (TH_CAP + abs(gmin)))
                 lb = lb + W_RAISE * max(0, wz + K.shape[2] - top_cur) / N[2]         # lower bound of the raise term
+                if cav_hosts and cav_maybe(i):               # CAVITY_PREFER: its bonus lowers a score in a cavity (its
+                    lb = lb - cav_w * cav_size(i)            # gravity waiver keeps it above the host's bottom: no less)
                 return lb + W_CAP * max(0, wz + K.shape[2] - max(top_cur, H_cap)) / N[2] if W_CAP else lb
             # a relaxed search (orientations above the lock, pen_lock): a copy takes a relaxed orientation only as a
             # fallback, when none of the locked ones (with their Z spins) fits anywhere - so only the copies that
@@ -3359,7 +3365,7 @@ class Packer:
                     sc = sc + 2.0 * swing * self.pitch / TH_GROW_MM * over
                     if z_low is not None:
                         sc = sc + 2.0 * swing * np.clip((feas[:, 2] - z_low) / k_on, 0.0, 1.0)
-                if cav_w:                                    # CAVITY_PREFER: in a large cavity of a placed host
+                if cav_hosts:                                # CAVITY_PREFER: in a large cavity of a placed host
                     if cav_info(i) is not None:
                         sc = sc - cav_bonus(i, feas)
                 if ct_w:                                     # DEC_CONTACT: touching the placed parts / walls
@@ -3380,7 +3386,7 @@ class Packer:
                       and not th_w
                       and not (q_t > 0 and pc_["low"] and q_t * prio["low"] < 0)
                       and not ct_w)
-            cav_on = bool(cav_w) and mono_c and any(cav_maybe(i) for _, i in todo)
+            cav_on = bool(cav_hosts) and mono_c and any(cav_maybe(i) for _, i in todo)
             mono = mono_c and not cav_on and not (room_w and pc_["grouped"] and t.qty > copies[ti])
             # DEC_ABOVE_TOP (research 6.4 item 3): the score is not monotone in z with the thermal, group or room term -
             # the free anchors up to TH_GROW_MM + one full-resolution layer above the dilated top (the same height in mm

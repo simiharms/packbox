@@ -7,6 +7,16 @@ and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
 changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
 
+## What 6.4 changed (2026-12-10, research release)
+
+The owner (2026-12-10): "go with the research. Implement the research. I want it to be especially more aware of part
+placement in large cavities etc." The research comparison (knapsack against the packing, levelling and vendor
+literature, with its ranked improvements) is implemented change by change, each behind a module switch and measured
+over seeds in evaluation mode (`optimizer_evals` 150, one worker; compaction and the cross-section pass keep their
+time budgets, so the J after them can differ by a move between two runs - the optimizer's J beside it does not).
+
+TBD_DECODER
+
 ## What 6.3 changed after the owner's builds of 2026-12-07
 
 Two builds of the owner, two reports. 15:44: 35 parts (frames, covers) at 1.3 % density, the cross-section pass had
