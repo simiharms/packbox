@@ -470,6 +470,12 @@ def table(records, columns=COLUMNS):
     return out
 
 
+def _fmt(fmt, x):
+    """a whole-number format shows a half (the median of an even number of counts) with one decimal"""
+    half = abs(2 * x - round(2 * x)) < 1e-9 and abs(x - round(x)) > 1e-9
+    return f"{x:.1f}" if fmt == "{:.0f}" and half else fmt.format(x)
+
+
 def table_text(tab, columns=COLUMNS):
     """the table as text: per job one block, per variant a line of 'median [lo-hi]' and, after the first variant, a
     line of paired differences 'd=+x (better/worse)'"""
@@ -489,9 +495,9 @@ def table_text(tab, columns=COLUMNS):
                 if m["median"] is None:
                     row.append("-")
                 elif m["lo"] == m["hi"]:
-                    row.append(fmt.format(m["median"]))
+                    row.append(_fmt(fmt, m["median"]))
                 else:
-                    row.append(f"{fmt.format(m['median'])} [{fmt.format(m['lo'])}-{fmt.format(m['hi'])}]")
+                    row.append(f"{_fmt(fmt, m['median'])} [{_fmt(fmt, m['lo'])}-{_fmt(fmt, m['hi'])}]")
             rows.append(row)
             if v != vs[0]:
                 drow = ["", "d"]
@@ -500,7 +506,7 @@ def table_text(tab, columns=COLUMNS):
                     if m["diff"] is None:
                         drow.append("")
                         continue
-                    s = ("+" if m["diff"] > 0 else "") + fmt.format(m["diff"])
+                    s = ("+" if m["diff"] > 0 else "") + _fmt(fmt, m["diff"])
                     drow.append(s + (f" ({m['better']}/{m['worse']})" if m["better"] is not None else ""))
                 rows.append(drow)
         w = [max(len(r[i]) for r in rows) for i in range(len(head))]

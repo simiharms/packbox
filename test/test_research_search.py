@@ -227,6 +227,8 @@ class BenchTest(unittest.TestCase):
         self.assertIn("9.0 [8.0-13.0]", txt)
         self.assertIn("-2.0 (2/1)", txt)
         self.assertEqual(bs.spread([1, 2, 3, 4, 5]), (3, 2.0, 4.0, "IQR"))
+        self.assertEqual([bs._fmt("{:.0f}", 2.5), bs._fmt("{:.0f}", 3.0), bs._fmt("{:.0f}", 101.2), bs._fmt("{:.1f}", 2.25)],
+                         ["2.5", "3", "101", "2.2"])
         self.assertEqual(bs.spread([None]), (None, None, None, "-"))
         # where the winners came from, per job x variant
         pv = lambda **kw: dict(optimizer=dict(provenance=kw))
