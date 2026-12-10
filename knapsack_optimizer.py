@@ -24,6 +24,9 @@ orientations with a fast placement decoder. knapsack does the same:
   finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the one with
             the fewest unplaced copies, then the lowest J, wins; the greedy layout is kept if none is better.
             Compaction (LNS), the cross-section optimizer and the settle pass follow in knapsack_core.pack.
+  provenance (6.4, PROVENANCE) info['provenance']: the replica swaps accepted per temperature pair and where the
+            winner came from - the chain, its temperature, the round, the move and the strategy gene that found it, or
+            the start layout kept (the multi-seed bench bench_seeds.py tabulates it)
 For a seed and an evaluation budget (Settings.optimizer_evals) the result is deterministic on any machine, under any
 load and for any number of worker processes. With the time budget (the default) the machine's speed and load decide
 how many rounds run; info['evaluations'] of such a run replays it as an evaluation budget.
@@ -104,6 +107,13 @@ MAX_SNAPS = 64                      # prefix states kept per solution (memory bo
 J_SAME = 0.005                      # two decoded layouts whose J differ by less are taken as the same layout
 EVALS_CAP = 5.0                     # evaluation budget (Settings.optimizer_evals): wall-clock safety cap x the time budget
 FULL_GRACE = 5.0                    # s: time mode, how long after its deadline a worker's finish share is waited for
+PROVENANCE = True                   # 6.4 (research: measure before changing; PT ladders are tuned from swap statistics,
+                                    # Katzgraber 2006, Syed 2022): info['provenance'] - the replica-swap acceptance per
+                                    # temperature pair and where the winner came from (chain, temperature, round, move,
+                                    # strategy gene; or the start layout kept). Bookkeeping only: the search, its random
+                                    # draws and the layout are the same with it off (False: no 'provenance' key)
+START_KIND = ("greedy", "extent order")   # what chain c starts from (_initial): the greedy run (a relaxed step: the
+                                          # previous search's best), the order by largest extent, then shuffled orders
 
 
 class _Every(dict):
@@ -196,6 +206,8 @@ class Chain:
                                                             # by (more placed, J)
         self.new_best = False
         self.snaps = None
+        self.rnd, self._kind = 0, None                      # round (0: the start decode) and the move being decoded:
+                                                            # the origin of a best entry (PROVENANCE)
         self.J, self.layout = self._decode(sol, 0, accept=True)
 
     def _decode(self, sol, k, accept=False):
@@ -233,7 +245,9 @@ class Chain:
         if len(self.best) < BEST_K or (-n, J) < (-self.best[-1][4], self.best[-1][0] - 1e-9):
             H = max((float(p.hi[2]) for p in placed), default=0.0)
             lay = [(self.templates.index(p.template), p.copy, p.R, p.t) for p in placed]
-            self.best = sorted(self.best + [(J, key, Solution(sol.seq, sol.genes, sol.strat, sol.pol), H, n, lay)],
+            # origin (PROVENANCE): chain, its temperature, round, its evaluation count and the move that produced it
+            org = (self.cid, float(self.T), self.rnd, self.evals, self._kind or "start")
+            self.best = sorted(self.best + [(J, key, Solution(sol.seq, sol.genes, sol.strat, sol.pol), H, n, lay, org)],
                                key=lambda b: (-b[4], b[0]))[:BEST_K]
             self.new_best = True
 
@@ -353,6 +367,7 @@ class Chain:
         kind, sol, k = self.propose()
         if sol is None:
             return
+        self._kind = kind
         J, layout = self._decode(sol, k)
         dJ = J - self.J
         u = self.rng.random() if dJ > 0 else None
@@ -370,7 +385,7 @@ class Chain:
         out = dict(J=self.J, T=self.T, evals=self.evals, acc=dict(self.acc), t_eval=self.t_eval,
                    height=max((float(p.hi[2]) for p in placed), default=0.0),
                    placed=sum(self.pk.ctx.part(p.template)["count"] for p in placed),
-                   best=[(b[0], b[2].seq, b[2].genes, b[2].strat, b[3], b[4], b[5], b[2].pol) for b in self.best]
+                   best=[(b[0], b[2].seq, b[2].genes, b[2].strat, b[3], b[4], b[5], b[2].pol, b[6]) for b in self.best]
                    if self.new_best else None)
         self.new_best = False
         return out
@@ -397,6 +412,7 @@ class Host:
         out = {}
         for c, ch in self.chains.items():
             ch.T = temps[c]
+            ch.rnd += 1
             for _ in range(steps):
                 ch.step()
             out[c] = ch.report()
@@ -621,6 +637,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     H_g = max((float(p.hi[2]) for p in placed), default=0.0)
     n_g = sum(ctx.part(p.template)["count"] for p in placed)
     info["trace"].append([0.0, round(J_greedy, 3), round(H_g, 1), n_g])
+    if PROVENANCE:                                       # no search (yet): the start layout
+        info["provenance"] = dict(source="start", start="greedy" if init is None else "previous best", candidate=None)
     if L < 2 or budget <= 0:
         return placed, unplaced, info
     inits = _initial(prob, templates, s, order0, placed, seed, C)
@@ -652,6 +670,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     best_k = []
     rnd_n = 0
     key_greedy = Solution(*inits[0]).key(prob)
+    ladder = []                                         # the temperatures, coldest first (fixed; the chains swap them)
+    swaps = {}                                          # (rank, rank + 1) -> [tried, accepted, forced by fitting first]
 
     def take(reps):
         nonlocal best
@@ -840,6 +860,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         r0 = objective(placed, unplaced, ctx, detail=True)[2]["r"]
         T_hi = max(0.02, 0.05 * r0 * (pc.SOFT_CAP / (pc.SOFT_CAP + r0)) ** 2); T_lo = T_hi / 50.0
         temps = {c: (T_lo * (T_hi / T_lo) ** (k / (C - 1)) if C > 1 else T_lo) for k, c in enumerate(range(C))}
+        ladder[:] = sorted(temps.values())
         rng = random.Random(seed)
         if 0 in reports:                                 # chain 0 starts from the greedy solution
             info["trace_coarse"].append([round(time.time() - t0, 2), round(reports[0]["J"], 3), round(reports[0]["height"], 1),
@@ -911,8 +932,12 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                 d = (1.0 / temps[ca] - 1.0 / temps[cb]) * (reports[ca]["J"] - reports[cb]["J"])
                 u = rng.random() if d < 0 else None
                 dn = reports[ca]["placed"] - reports[cb]["placed"]
+                sw = swaps.setdefault((_rank(ladder, temps[ca]), _rank(ladder, temps[cb])), [0, 0, 0])
+                sw[0] += 1
                 if dn < 0 or (dn == 0 and (u is None or u < math.exp(d))):
                     temps[ca], temps[cb] = temps[cb], temps[ca]
+                    sw[1] += 1
+                    sw[2] += int(dn < 0)
             ev = sum(r["evals"] for r in last.values())
             bJ, bE = best
             info["trace_coarse"].append([round(time.time() - t0, 2), round(bJ, 3), round(bE[4], 1), bE[5]])
@@ -960,6 +985,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     out = (J_greedy, placed, unplaced)
     nu = lambda un: sum(ctx.part(t)["count"] for t, _ in un)
     best_sol = Solution(*inits[0])                       # the solution of the layout returned (the greedy one so far)
+    win_k = None                                         # the finish candidate that won (None: the start layout kept)
     t_dec_max = None
     for k in sorted(res):                                # candidate order: the same choice for any number of processes
         if res[k] is None:
@@ -973,6 +999,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         if (nu(un), J) < (nu(out[2]), out[0] - 1e-9):          # fitting first (L0): fewer unplaced, then J
             out = (J, pl, un)
             best_sol = Solution(b[1], b[2], b[3], b[7])
+            win_k = k
             info["trace"].append([round(time.time() - t0, 2), round(J, 3), round(H, 1), sum(ctx.part(p.template)["count"] for p in pl)])
     fr = info.pop("finish_rows", {})
     # per candidate: [k, coarse J, full-resolution J (None: not decoded), s, decoded | stopped (budget) | skipped]
@@ -985,12 +1012,94 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                                  pol=list(best_sol.pol), t_decode=t_dec_max,
                                  R=[np.array(templates[prob.tmpl[c]].orients[g]) for c, g in enumerate(best_sol.genes)])
     info.update(J_optimizer=round(J_opt, 3), improved=placed_o is not placed, runtime_s=round(time.time() - t0, 1))
+    if PROVENANCE:
+        info["provenance"] = _provenance(cands, res, win_k, best_sol, ladder, swaps, last, temps if ladder else {},
+                                         "greedy" if init is None else "previous best", J_greedy)
     placed = placed_o
     log(f"  optimizer: J {J_greedy:.2f} (greedy) -> {J_opt:.2f}{'' if info['improved'] else ' (greedy layout kept)'} in "
         f"{info['runtime_s']} s (stopped by {info['stopped_by'] or '-'})")
+    if PROVENANCE:
+        log("  optimizer: " + provenance_line(info["provenance"]))
     if frames is not None:
         frames.layout("optimizing", placed, pc.best_info(placed, unplaced, ctx, J_opt), force=True)
     return placed, unplaced, info
+
+
+def _rank(ladder, T):
+    """the rank of temperature T on the ladder (0 = the coldest)"""
+    return int(np.argmin([abs(T - x) for x in ladder])) if ladder else 0
+
+
+def _sig(x, n=4):
+    return None if x is None else float(f"{float(x):.{n}g}")
+
+
+def strategy_gene(k):
+    """a strategy gene in words (PROVENANCE, the report): index and fields - floor-weight multiplier, corner bias x / y,
+    thermal multiplier (None: the greedy default, weaker while the volume is scarce; 0: no thermal term while
+    placing), room look-ahead of grouped copies (0: off)"""
+    fw, cx, cy, tm, room = pc.strategy_fields(STRATEGIES[int(k)])
+    return dict(index=int(k), floor_weight=fw, corner_x=cx, corner_y=cy, thermal=tm, room=room)
+
+
+def _origin(b, ladder, start="greedy"):
+    """where a chain's best entry b (Chain.report) was found: chain, temperature and its rank (0 = the coldest; the
+    start decode is at the chain's start temperature, rank = chain), round (0: the chain's start solution), the
+    chain's evaluation count, the move that produced it ('start': the chain's start solution) and what the chain
+    started from (start: chain 0's, the greedy run or a relaxed step's previous best)"""
+    o = b[8] if len(b) > 8 else None
+    if o is None:
+        return None
+    cid, T, rnd, ev, move = o
+    if rnd == 0 and 0 <= cid < len(ladder):
+        T = ladder[cid]
+    return dict(chain=int(cid), T=_sig(T), T_rank=_rank(ladder, T), round=int(rnd), evaluation=int(ev), move=str(move),
+                chain_start=start if cid == 0 else START_KIND[cid] if cid < len(START_KIND) else "shuffled order")
+
+
+def _provenance(cands, res, win_k, best_sol, ladder, swaps, last, temps, start, J_greedy):
+    """info['provenance'] (PROVENANCE): where the returned layout came from - source 'optimizer' (finish candidate
+    win_k, with its origin and strategy gene) or 'start' (the start layout kept: the greedy run, or a relaxed step's
+    previous best) - and its placement-policy genes (copies per pc.PLACE_POLICIES index); the finish candidates'
+    origins ([k, chain, T rank, round, move, strategy, coarse J, full J]); the replica swaps per temperature pair
+    (coldest pair first: tried, accepted, forced by fitting first); per chain its evaluations, accepted moves and
+    final temperature rank"""
+    out = dict(source="optimizer" if win_k is not None else "start", start=start, candidate=None,
+               ladder=[_sig(T) for T in ladder], J_start=round(float(J_greedy), 3),
+               strategy=strategy_gene(best_sol.strat), policies=[best_sol.pol.count(k) for k in range(NP)])
+    if win_k is not None:
+        b = cands[win_k]
+        out.update(candidate=win_k + 1, origin=_origin(b, ladder, start), J_coarse=round(float(b[0]), 3),
+                   J_full=round(float(res[win_k][0]), 3))
+    out["candidates"] = []
+    for k, b in enumerate(cands):
+        o = _origin(b, ladder, start) or {}
+        v = res.get(k)
+        out["candidates"].append([k + 1, o.get("chain"), o.get("T_rank"), o.get("round"), o.get("move"), int(b[3]),
+                                  round(float(b[0]), 3), None if v is None else round(float(v[0]), 3)])
+    out["swaps"] = [dict(T_rank=[a, c], T=[_sig(ladder[a]), _sig(ladder[c])] if c < len(ladder) else None,
+                         tried=v[0], accepted=v[1], forced=v[2], rate=round(v[1] / max(1, v[0]), 3))
+                    for (a, c), v in sorted(swaps.items())]
+    out["chains"] = [dict(chain=int(c), evaluations=int(r["evals"]), accepted=int(sum(r["acc"].values())),
+                          T_rank=_rank(ladder, temps[c]) if c in temps else None) for c, r in sorted(last.items())]
+    return out
+
+
+def provenance_line(pv):
+    """the log line of info['provenance']: the winner's origin and strategy gene, the swaps accepted per pair"""
+    st = pv.get("strategy") or {}
+    tm = st.get("thermal")
+    gene = (f", strategy {st.get('index')} (floor x{st.get('floor_weight')}, thermal "
+            f"{'default' if tm is None else 'off' if tm == 0 else f'x{tm:g}'}, room {st.get('room')})") if st else ""
+    if pv.get("source") == "optimizer":
+        o = pv.get("origin") or {}
+        txt = (f"winner candidate {pv.get('candidate')} from chain {o.get('chain')} (temperature {o.get('T_rank')} of "
+               f"{len(pv.get('ladder') or [])}, 0 = coldest), round {o.get('round')}, move {o.get('move')}{gene}")
+    else:
+        txt = f"winner the start layout ({pv.get('start')}){gene}"
+    sw = pv.get("swaps") or []
+    return txt + ("; swaps accepted " + ", ".join(f"{x['T_rank'][0]}-{x['T_rank'][1]} {x['accepted']}/{x['tried']}"
+                                                  for x in sw) if sw else "")
 
 
 def _pseudo(templates, lay):

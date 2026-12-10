@@ -2284,9 +2284,9 @@ def page_optimizer(doc, job):
     elif obj and _num(obj.get("J")) is not None:
         p.text(MX, p.y + 4.0, f"J = {_f(obj.get('J'), 2)}", 9, "bold")
         p.y += 8.0
-    # ---- optimizer convergence (+ the finish line: up to three lines of 6.8 pt)
-    fin = _finish_text(opt) if opt else ""
-    doc.need(70 + (12.0 if fin else 0.0))
+    # ---- optimizer convergence (+ the finish line and the winner's provenance: up to four lines of 6.8 pt)
+    fin = " ".join(x for x in ((_finish_text(opt), _provenance_text(opt)) if opt else ()) if x)
+    doc.need(70 + (16.0 if fin else 0.0))
     p = doc.cur
     p.h2("Optimizer convergence", None if opt else "the global optimizer did not run or was not reported")
     if opt:
@@ -2936,6 +2936,44 @@ def _finish_text(opt):
         txt += f"; lost with a failed worker: {', '.join(fail)}"
     if _num(f.get("reserve_s")) is not None:
         txt += f". Time kept for the finish: {_f(f.get('reserve_s'), 0)} s"
+    return txt + "."
+
+
+def _provenance_text(opt):
+    """one sentence on where the optimizer's winner came from (knapsack 6.4, summary optimizer.provenance; research:
+    measure before changing - which chain, temperature, round, move and strategy gene, including a thermal multiplier
+    of 0, found it), or that the start layout was kept; then the replica swaps accepted per temperature pair. A summary
+    without it (before 6.4, or the optimizer off): ''"""
+    pv = opt.get("provenance") if isinstance(opt, dict) else None
+    if not isinstance(pv, dict) or pv.get("source") not in ("optimizer", "start"):
+        return ""
+    st = pv.get("strategy") if isinstance(pv.get("strategy"), dict) else {}
+    gene = ""
+    if _num(st.get("index")) is not None:
+        tm = st.get("thermal")
+        th = "default" if tm is None else "off" if _num(tm) == 0 else f"x{_num(tm):g}" if _num(tm) is not None else "-"
+        gene = (f"strategy {int(_num(st['index']))} (floor weight x{_f(st.get('floor_weight'), 1)}, thermal {th}, "
+                f"room look-ahead {'on' if (_num(st.get('room')) or 0) > 0 else 'off'})")
+    lad = pv.get("ladder") if isinstance(pv.get("ladder"), (list, tuple)) else []
+    if pv["source"] == "optimizer":
+        o = pv.get("origin") if isinstance(pv.get("origin"), dict) else {}
+        who = []
+        if _num(o.get("chain")) is not None:
+            who.append(f"chain {int(_num(o['chain'])) + 1}")
+        if _num(o.get("T_rank")) is not None and lad:
+            who.append(f"temperature {int(_num(o['T_rank'])) + 1} of {len(lad)} (1 = coldest)")
+        rnd = _num(o.get("round"))
+        when = ("" if rnd is None else f" from its start ({o.get('chain_start') or 'start solution'})" if rnd == 0
+                else f" in round {int(rnd)}" + (f" by a {o['move']} move" if o.get("move") else ""))
+        txt = (f"Winner: candidate #{pv.get('candidate', '-')}"
+               + (f", found by {', '.join(who)}{when}" if who else when) + (f", {gene}" if gene else ""))
+    else:
+        txt = ("Winner: the " + ("greedy layout" if pv.get("start") != "previous best" else "previous search's best")
+               + (f", {gene}" if gene else "") + " - no candidate of the search was better at full resolution")
+    sw = [x for x in (pv.get("swaps") or []) if isinstance(x, dict) and _num(x.get("tried"))]
+    if sw:
+        txt += "; replica swaps accepted " + ", ".join(f"{int(_num(x.get('accepted')) or 0)}/{int(_num(x['tried']))}"
+                                                     for x in sw) + " (coldest pair first)"
     return txt + "."
 
 

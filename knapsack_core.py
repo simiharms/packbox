@@ -6792,6 +6792,8 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                                                         progress=progress, cancel=cancel, frames=fr, seed=seed,
                                                         evals=evals, t_full=t_full,
                                                         init=init[4] if init is not None else None)
+                if isinstance(opt_res.get("provenance"), dict):  # 6.4 PROVENANCE: the search it ran in
+                    opt_res["provenance"]["search"] = tag.strip()[1:-1] if tag else "first"
             except Cancelled:
                 raise
             except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
