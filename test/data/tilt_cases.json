@@ -1,0 +1,632 @@
+{
+ "about": "tilt readout test vectors (spec 3.3): R = rotation part (CAD) frame -> build frame as rows (rules 'R'); tilt_deg = degrees(arccos(R[2][2])); up_part = R[2]; axis_up = the CAD axis closest to up_part (minus is U+2212; ties, i.e. dot products equal when rounded to 9 decimals: Z before Y before X, + before -); lean_deg = angle between up_part and axis_up; lean_to = the CAD axis (not +-axis_up) up_part leans towards (ties as for axis_up), null below 0.05 deg; text = the dialog's two lines. Compare angles within 0.01 deg and up_part within 1e-4. Read by test_v7_engine (knapsack_v7.tilt_of), test_rulepanel and the UI check (web/rater.js tiltOf).",
+ "cases": [
+  {
+   "name": "identity",
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "tilt_deg": 0.0,
+   "up_part": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 0.0,
+   "lean_to": null,
+   "text": [
+    "Tilt from imported 0.0°",
+    "As imported (CAD +Z up)"
+   ]
+  },
+  {
+   "name": "Rx 27 (the worked example)",
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.891006524,
+     -0.4539905
+    ],
+    [
+     0.0,
+     0.4539905,
+     0.891006524
+    ]
+   ],
+   "tilt_deg": 27.0,
+   "up_part": [
+    0.0,
+    0.454,
+    0.891
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 27.0,
+   "lean_to": "+Y",
+   "text": [
+    "Tilt from imported 27.0°",
+    "Up: CAD +Z, 27.0° towards CAD +Y"
+   ]
+  },
+  {
+   "name": "Rx -27",
+   "R": [
+    [
+     1.0,
+     -0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.891006524,
+     0.4539905
+    ],
+    [
+     -0.0,
+     -0.4539905,
+     0.891006524
+    ]
+   ],
+   "tilt_deg": 27.0,
+   "up_part": [
+    -0.0,
+    -0.454,
+    0.891
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 27.0,
+   "lean_to": "−Y",
+   "text": [
+    "Tilt from imported 27.0°",
+    "Up: CAD +Z, 27.0° towards CAD −Y"
+   ]
+  },
+  {
+   "name": "Ry -15",
+   "R": [
+    [
+     0.965925826,
+     -0.0,
+     -0.258819045
+    ],
+    [
+     0.0,
+     1.0,
+     -0.0
+    ],
+    [
+     0.258819045,
+     0.0,
+     0.965925826
+    ]
+   ],
+   "tilt_deg": 15.0,
+   "up_part": [
+    0.2588,
+    0.0,
+    0.9659
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 15.0,
+   "lean_to": "+X",
+   "text": [
+    "Tilt from imported 15.0°",
+    "Up: CAD +Z, 15.0° towards CAD +X"
+   ]
+  },
+  {
+   "name": "Ry 90 (on its side: CAD -X up)",
+   "R": [
+    [
+     0.0,
+     0.0,
+     1.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     -1.0,
+     0.0,
+     0.0
+    ]
+   ],
+   "tilt_deg": 90.0,
+   "up_part": [
+    -1.0,
+    0.0,
+    0.0
+   ],
+   "axis_up": "−X",
+   "lean_deg": 0.0,
+   "lean_to": null,
+   "text": [
+    "Tilt from imported 90.0°",
+    "Up: CAD −X"
+   ]
+  },
+  {
+   "name": "Rx 90 (CAD +Y up)",
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ]
+   ],
+   "tilt_deg": 90.0,
+   "up_part": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "axis_up": "+Y",
+   "lean_deg": 0.0,
+   "lean_to": null,
+   "text": [
+    "Tilt from imported 90.0°",
+    "Up: CAD +Y"
+   ]
+  },
+  {
+   "name": "Rx 180 (upside down)",
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     -1.0,
+     -0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0
+    ]
+   ],
+   "tilt_deg": 180.0,
+   "up_part": [
+    0.0,
+    0.0,
+    -1.0
+   ],
+   "axis_up": "−Z",
+   "lean_deg": 0.0,
+   "lean_to": null,
+   "text": [
+    "Tilt from imported 180.0°",
+    "Upside down (CAD −Z up)"
+   ]
+  },
+  {
+   "name": "Ry 150",
+   "R": [
+    [
+     -0.866025404,
+     0.0,
+     0.5
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     -0.5,
+     0.0,
+     -0.866025404
+    ]
+   ],
+   "tilt_deg": 150.0,
+   "up_part": [
+    -0.5,
+    0.0,
+    -0.866
+   ],
+   "axis_up": "−Z",
+   "lean_deg": 30.0,
+   "lean_to": "−X",
+   "text": [
+    "Tilt from imported 150.0°",
+    "Up: CAD −Z, 30.0° towards CAD −X"
+   ]
+  },
+  {
+   "name": "Rx 179.97 (rounds to upside down)",
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     -0.999999863,
+     -0.000523599
+    ],
+    [
+     0.0,
+     0.000523599,
+     -0.999999863
+    ]
+   ],
+   "tilt_deg": 179.97,
+   "up_part": [
+    0.0,
+    0.0005,
+    -1.0
+   ],
+   "axis_up": "−Z",
+   "lean_deg": 0.03,
+   "lean_to": null,
+   "text": [
+    "Tilt from imported 180.0°",
+    "Upside down (CAD −Z up)"
+   ]
+  },
+  {
+   "name": "Rx 0.04 (rounds to as imported)",
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.999999756,
+     -0.000698132
+    ],
+    [
+     0.0,
+     0.000698132,
+     0.999999756
+    ]
+   ],
+   "tilt_deg": 0.04,
+   "up_part": [
+    0.0,
+    0.0007,
+    1.0
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 0.04,
+   "lean_to": null,
+   "text": [
+    "Tilt from imported 0.0°",
+    "As imported (CAD +Z up)"
+   ]
+  },
+  {
+   "name": "Rz 30 only (a turn about Z is no tilt)",
+   "R": [
+    [
+     0.866025404,
+     -0.5,
+     0.0
+    ],
+    [
+     0.5,
+     0.866025404,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "tilt_deg": 0.0,
+   "up_part": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 0.0,
+   "lean_to": null,
+   "text": [
+    "Tilt from imported 0.0°",
+    "As imported (CAD +Z up)"
+   ]
+  },
+  {
+   "name": "Rx 27 then a packer turn Rz 40 (left: same tilt, same up side)",
+   "R": [
+    [
+     0.766044443,
+     -0.572727954,
+     0.291819468
+    ],
+    [
+     0.64278761,
+     0.682550597,
+     -0.3477769
+    ],
+    [
+     0.0,
+     0.4539905,
+     0.891006524
+    ]
+   ],
+   "tilt_deg": 27.0,
+   "up_part": [
+    0.0,
+    0.454,
+    0.891
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 27.0,
+   "lean_to": "+Y",
+   "text": [
+    "Tilt from imported 27.0°",
+    "Up: CAD +Z, 27.0° towards CAD +Y"
+   ]
+  },
+  {
+   "name": "Rz 70 about the own CAD Z, then Rx 27 (right: same tilt, the lean turns to +X)",
+   "R": [
+    [
+     0.342020143,
+     -0.939692621,
+     0.0
+    ],
+    [
+     0.837272256,
+     0.304742179,
+     -0.4539905
+    ],
+    [
+     0.426611523,
+     0.155273896,
+     0.891006524
+    ]
+   ],
+   "tilt_deg": 27.0,
+   "up_part": [
+    0.4266,
+    0.1553,
+    0.891
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 27.0,
+   "lean_to": "+X",
+   "text": [
+    "Tilt from imported 27.0°",
+    "Up: CAD +Z, 27.0° towards CAD +X"
+   ]
+  },
+  {
+   "name": "random tilt (seed 7)",
+   "R": [
+    [
+     0.934153413,
+     0.241431749,
+     0.262808126
+    ],
+    [
+     -0.24113736,
+     0.969899271,
+     -0.033884756
+    ],
+    [
+     -0.263078266,
+     -0.031719298,
+     0.964252929
+    ]
+   ],
+   "tilt_deg": 15.37,
+   "up_part": [
+    -0.2631,
+    -0.0317,
+    0.9643
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 15.37,
+   "lean_to": "−X",
+   "text": [
+    "Tilt from imported 15.4°",
+    "Up: CAD +Z, 15.4° towards CAD −X"
+   ]
+  },
+  {
+   "name": "Rx 45 (tie for the side up: +Z before +Y)",
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.707106781,
+     -0.707106781
+    ],
+    [
+     0.0,
+     0.707106781,
+     0.707106781
+    ]
+   ],
+   "tilt_deg": 45.0,
+   "up_part": [
+    0.0,
+    0.7071,
+    0.7071
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 45.0,
+   "lean_to": "+Y",
+   "text": [
+    "Tilt from imported 45.0°",
+    "Up: CAD +Z, 45.0° towards CAD +Y"
+   ]
+  },
+  {
+   "name": "Rx 135 (tie for the side up: -Z before +Y)",
+   "R": [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     -0.707106781,
+     -0.707106781
+    ],
+    [
+     0.0,
+     0.707106781,
+     -0.707106781
+    ]
+   ],
+   "tilt_deg": 135.0,
+   "up_part": [
+    0.0,
+    0.7071,
+    -0.7071
+   ],
+   "axis_up": "−Z",
+   "lean_deg": 45.0,
+   "lean_to": "+Y",
+   "text": [
+    "Tilt from imported 135.0°",
+    "Up: CAD −Z, 45.0° towards CAD +Y"
+   ]
+  },
+  {
+   "name": "Ry -45 (tie for the side up: +Z before +X)",
+   "R": [
+    [
+     0.707106781,
+     -0.0,
+     -0.707106781
+    ],
+    [
+     0.0,
+     1.0,
+     -0.0
+    ],
+    [
+     0.707106781,
+     0.0,
+     0.707106781
+    ]
+   ],
+   "tilt_deg": 45.0,
+   "up_part": [
+    0.7071,
+    0.0,
+    0.7071
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 45.0,
+   "lean_to": "+X",
+   "text": [
+    "Tilt from imported 45.0°",
+    "Up: CAD +Z, 45.0° towards CAD +X"
+   ]
+  },
+  {
+   "name": "Rx 45 then Ry 45 (CAD -X up; tie for the lean: +Z before +Y)",
+   "R": [
+    [
+     0.707106781,
+     0.5,
+     0.5
+    ],
+    [
+     0.0,
+     0.707106781,
+     -0.707106781
+    ],
+    [
+     -0.707106781,
+     0.5,
+     0.5
+    ]
+   ],
+   "tilt_deg": 60.0,
+   "up_part": [
+    -0.7071,
+    0.5,
+    0.5
+   ],
+   "axis_up": "−X",
+   "lean_deg": 45.0,
+   "lean_to": "+Z",
+   "text": [
+    "Tilt from imported 60.0°",
+    "Up: CAD −X, 45.0° towards CAD +Z"
+   ]
+  },
+  {
+   "name": "Rz 45 about the own CAD Z, then Rx 30 (tie for the lean: +Y before +X)",
+   "R": [
+    [
+     0.707106781,
+     -0.707106781,
+     0.0
+    ],
+    [
+     0.612372436,
+     0.612372436,
+     -0.5
+    ],
+    [
+     0.353553391,
+     0.353553391,
+     0.866025404
+    ]
+   ],
+   "tilt_deg": 30.0,
+   "up_part": [
+    0.3536,
+    0.3536,
+    0.866
+   ],
+   "axis_up": "+Z",
+   "lean_deg": 30.0,
+   "lean_to": "+Y",
+   "text": [
+    "Tilt from imported 30.0°",
+    "Up: CAD +Z, 30.0° towards CAD +Y"
+   ]
+  }
+ ]
+}

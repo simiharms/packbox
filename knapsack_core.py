@@ -21,7 +21,7 @@ selection of a layout compares (unplaced copies, J).
 """
 from __future__ import annotations
 
-__version__ = "6.3"
+__version__ = "7.0"                # v7: knapsack 7 (E6)
 __date__ = "2026-12-07"          # the release date: the app and every report show it beside the version
 
 import hashlib, heapq, json, math, os, random, tempfile, threading, time, warnings, zlib
@@ -1039,7 +1039,7 @@ def nesting_check(placed, log=None, order=True):
 
 
 # =========================================================================== job context and holistic objective
-CAGE_SRC = "(generated cage)"
+from knapsack_rules import CAGE_SRC, v7_order   # v7: CAGE_SRC lives in the rule book; the v7 turn order (E8)
 CS_DZ = 1.0          # mm, resolution of the build profile (≈ 12 MJF layers)
 CS_FINE = 0.25       # mm, resolution of the per-part profile
 BAND_MM = 15.0       # P-EDGE: soft border band of the bed (K15: 10 mm hard limit, band to ~15 mm)
@@ -2104,6 +2104,8 @@ class Packer:
         mode = t.rules.get("orientation", "auto")
         Rs = allowed_candidates(t, s.orient_level)
         prio = part_weights(t, s)
+        if mode in ("upright", "z-spin") and t.source != CAGE_SRC:      # v7: smallest footprint first, HP's spin
+            Rs = v7_order(t, Rs, prio)                                    # terms break the ties (E1b)
         if mode == "auto":
             pen, terms = orientation_penalties(t, Rs, prio)
             Rs, pen, terms = self._refine_orientations(t, Rs, pen, terms, prio)
@@ -2162,7 +2164,8 @@ class Packer:
             self._add_spins(t, prio, mode)
         else:                                       # free copies: the Z spins of the kept orientations are candidates
             self._add_spins(t, prio, mode)
-            keep_i = [i for i in range(len(t.orients)) if t.penalty[i] <= float(t.penalty.min()) + delta]
+            keep_i = [i for i in range(len(t.orients)) if mode != "auto"       # v7: no "within delta" filter for the
+                      or t.penalty[i] <= float(t.penalty.min()) + delta]       # operator's orientations (E2)
             t.orients, t.terms = [t.orients[i] for i in keep_i], [t.terms[i] for i in keep_i]
             t.penalty, t.n_free, t.spins, t.spin_base = t.penalty[keep_i], len(keep_i), {}, {}
 
@@ -7284,7 +7287,11 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
             pass
     log("knapsack: time " + ", ".join(f"{k} {v}{'' if k.endswith('_n') else ' s'}" for k, v in tm.items()))
     if settings.learn_log:                                 # learning data (separate from packing; never raises)
-        import knapsack_learn
-        jid = knapsack_learn.log_job(summary, placed, templates, settings, name=Path(str(out)).name, log=log)
-        summary["learning_job"] = jid
+        try:
+            import knapsack_learn
+        except ImportError:                                # v7: the learning modules are not part of knapsack 7 (E4)
+            log("knapsack: learning data not written (not part of knapsack 7)")
+        else:
+            jid = knapsack_learn.log_job(summary, placed, templates, settings, name=Path(str(out)).name, log=log)
+            summary["learning_job"] = jid
     return summary, placed, unplaced

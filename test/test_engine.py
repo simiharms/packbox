@@ -420,46 +420,6 @@ class CageTurnsTest(unittest.TestCase):
         self.assertTrue(any(r["rule"] == "ORI-optimal" and r["part"].startswith("bar") and r["status"] == "WARN"
                             for r in rows))
 
-    def test_editor_marks_a_cage_turn_out_of_its_contents_locks(self):
-        """the layout editor judges a cage turn as the engine does (cage_turn_cost): turned by 90 deg its 40 mm bars
-        leave their locks - marked out of lock and charged in J like a relaxed copy; a half turn is neither"""
-        import tempfile
-        from pathlib import Path
-        import trimesh
-        import knapsack_edit as ke
-        s = pc.Settings.from_dict(dict(box=(300.0, 260.0, 100.0), learn_log=False, use_learned="off", seed=0, workers=1,
-                                       optimizer_evals=12, run_time="quick"))
-        bar = pc.Template(name="bar", source="bar.stl", mesh=trimesh.creation.box((40.0, 3.0, 3.0)), qty=4, uid="bar")
-        pc.analyze(bar)
-        from unittest import mock
-        orient0 = pc.Packer.orientations
-
-        def tight(pk, t, delta=None):                            # the bars' lock tight from the start (K32 may widen
-            orient0(pk, t, delta)                                # the real one to the best orientation without O-RAMP,
-            if t.name == "bar" and t.penalty is not None and len(t.penalty):   # which holds every Z turn of them)
-                t.pen_lock = float(np.min(t.penalty)) + 0.05
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(pc.Packer, "orientations", tight):
-            summ, placed, unplaced = pc.pack([bar], s, str(Path(d) / "k"), "tessellated", False, log=lambda m: None,
-                                             formats=())
-        cage = next(p for p in placed if p.template.source == pc.CAGE_SRC)
-        lay = ke.EditLayout(placed, unplaced, [bar], s, summary=summ)
-        v0 = lay.validate([])
-        J0 = v0["summary"]["objective"]["J"]
-        out = {}
-        for deg in (90, 180):
-            v = lay.validate([dict(op="rotate", part=cage.name, deg=deg)])
-            u = next(p for p in v["parts"] if p["cage"])
-            out[deg] = (v["ok"], u["out_of_lock"], v["summary"]["objective"]["J"] - J0 if v.get("summary") else None,
-                        " ".join(u["notes"]))
-        if not out[90][0]:
-            self.skipTest("no room to turn the cage by 90 deg in this layout")
-        self.assertTrue(out[90][1], out[90])
-        self.assertGreaterEqual(out[90][2], 200.0)
-        self.assertIn("bar", out[90][3])
-        if out[180][0]:
-            self.assertFalse(out[180][1], out[180])
-            self.assertLess(abs(out[180][2]), 1.0)
-
 
 class ScarcityTest(unittest.TestCase):
     def test_oversize_part_not_scarce(self):

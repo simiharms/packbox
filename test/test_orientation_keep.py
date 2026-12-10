@@ -1,7 +1,8 @@
-"""unit tests of an orientation the user turned in the part popup (knapsack 6): rules 'R' with the orientation rule
-'fixed' (the packer keeps exactly that orientation) or 'upright' (it turns the part about Z from there); 'auto' and
-'free' ignore it. The rule book's allowed candidates, a packed job, the audit, the preview orientation and the app's
-check of the rotation it receives.
+"""unit tests of an orientation the operator turned in the part dialog: rules 'R' with the orientation rule 'upright'
+(the packer turns the part about Z from there, knapsack 7) or 'fixed' (the engine keeps exactly that orientation);
+'auto' and 'free' ignore it. In knapsack 7 every part reaches the engine as 'upright' plus its R: 'fixed', 'auto' and
+'free' are coerced by knapsack_v7.coerce_rules. The rule book's allowed candidates, the coercion, a packed job and the
+audit. (The app's check of the rotation it receives is tested in test_app_v7.)
 
     python -m unittest discover -s test -p "test_orientation_keep.py"        (about 20 s)
 """
@@ -18,6 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import knapsack_core as pc  # noqa: E402
 import knapsack_rules as pr  # noqa: E402
+import knapsack_v7 as v7  # noqa: E402
 
 TURN = Rotation.from_euler("xz", [30.0, 20.0], degrees=True).as_matrix()     # not a candidate of the rule book
 
@@ -66,36 +68,36 @@ class PackTest(unittest.TestCase):
         return s, summ, placed, unplaced
 
     def test_packed_in_the_users_orientation(self):
-        kept, up = block("kept", orientation="fixed", R=TURN.tolist()), block("up", orientation="upright", R=TURN.tolist())
+        """knapsack 7: a part set 'fixed' is packed as 'upright' in its R (coerce_rules): every copy keeps the tilt"""
+        kept = block("kept", **v7.coerce_rules(dict(orientation="fixed", R=TURN.tolist())))
+        up = block("up", **v7.coerce_rules(dict(orientation="upright", R=TURN.tolist())))
+        self.assertEqual(kept.rules["orientation"], "upright")
         s, summ, placed, unplaced = self.pack(kept, up)
         self.assertEqual(unplaced, [])
         for p in placed:
             R = np.asarray(p.R, float)
-            if p.template is kept:
-                self.assertTrue(np.allclose(R, TURN, atol=1e-6), R)
-            elif p.template is up:
-                self.assertAlmostEqual(float((R @ TURN.T)[2, 2]), 1.0, places=6)
+            self.assertAlmostEqual(float((R @ TURN.T)[2, 2]), 1.0, places=6)
+            self.assertTrue(np.allclose(R[2], TURN[2], atol=1e-6), R)
         import knapsack_audit as ka
         rows = ka.audit(summ, placed, unplaced, [kept, up], s)
         self.assertEqual([(r["rule"], r["part"], r["value"]) for r in rows if r["status"] in ("FAIL", "ERROR")], [])
 
 
-class AppTest(unittest.TestCase):
+class CoerceTest(unittest.TestCase):
     def test_rotation_checked_and_kept(self):
-        import knapsack_app as ka
-        r = ka.part_rules(dict(orientation="fixed", R=TURN.tolist()))
-        self.assertTrue(np.allclose(r["R"], TURN, atol=1e-8))
-        self.assertTrue(np.allclose(ka.part_rules(dict(orientation="upright", R=TURN.tolist()))["R"], TURN, atol=1e-8))
-        for bad in (dict(orientation="auto", R=TURN.tolist()), dict(orientation="free", R=TURN.tolist()),
-                    dict(orientation="fixed", R=(-np.eye(3)).tolist()), dict(orientation="fixed", R=[[1, 2, 3]] * 3),
+        """knapsack_v7.coerce_rules (the app's part_rules and the command line): every orientation rule becomes
+        'upright'; R is kept when it is a rotation other than the identity"""
+        for mode in ("fixed", "upright", "auto", "free"):
+            r = v7.coerce_rules(dict(orientation=mode, R=TURN.tolist()))
+            self.assertEqual(r["orientation"], "upright", mode)
+            self.assertTrue(np.allclose(r["R"], TURN, atol=1e-8), mode)
+        for bad in (dict(orientation="fixed", R=(-np.eye(3)).tolist()), dict(orientation="fixed", R=[[1, 2, 3]] * 3),
                     dict(orientation="fixed", R="x"), dict(orientation="fixed", R=np.eye(3).tolist())):
-            self.assertNotIn("R", ka.part_rules(bad), bad)
-        # the preview shows the part in the user's orientation
-        t = block(orientation="fixed", R=r["R"])
-        s = pc.Settings.from_dict(dict(box=(220.0, 180.0, 130.0), learn_log=False, use_learned="off"))
-        R, pen, terms, _ = ka.rule_book_orientation(t, s)
-        self.assertTrue(np.allclose(R, TURN, atol=1e-8))
-        self.assertAlmostEqual(pen, pr.hp_penalty(t, TURN, pc.part_weights(t, s), with_xsec=True)[0], places=6)
+            self.assertNotIn("R", v7.coerce_rules(bad), bad)
+        # the coerced part turns about Z from the turn only, the way the operator tilted it
+        t = block(**v7.coerce_rules(dict(orientation="fixed", R=TURN.tolist())))
+        for R in pr.allowed_candidates(t, "normal"):
+            self.assertTrue(np.allclose(R[2], TURN[2], atol=1e-9))
 
 
 if __name__ == "__main__":
