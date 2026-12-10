@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-knapsack testbench 4 - packs test jobs and audits every finished layout against the rule book, 1:1 per rule id
-(knapsack_audit), isolated (one part per job, scenarios for one rule) and holistic (many parts per job), on parametric
-test parts of every rule class (knapsack_testparts) and on your own files.
+knapsack testbench 4 (knapsack 7) - packs test jobs and audits every finished layout against the rule book, 1:1 per
+rule id (knapsack_audit), isolated (one part per job, scenarios for one rule) and holistic (many parts per job), on
+parametric test parts of every rule class (knapsack_testparts) and on your own files. knapsack 7: every part keeps the
+orientation of its file (or its rules R) and is turned about Z only (knapsack_v7.coerce_rules), and the build settings
+knapsack 7 fixes are pinned (knapsack_v7.pin_settings), as in the app and on the command line.
 
     python testbench.py --profile quick                  # smoke test: few classes, one format, short budgets
     python testbench.py --profile standard --random 8    # every class and goal, every scenario
@@ -15,27 +17,28 @@ Jobs (--jobs, default all but api):
   region   face regions (segment_region): stop at sharp edges, do not swallow a smooth part
   single   one part per job: class x goal x quality, audited
   holistic many parts per job and rule scenarios: per-part grouping (one plane, further levels), thermal start /
-           finish, orientation lock and relaxed search, floor modes, materials, scarce volume, audited
+           finish, floor modes, materials, scarce volume, audited
   trap     optimizer traps: instances with a known better layout that greedy placement misses; traps of the rule
            hierarchy and of grouped levels (job files in test/traps: a plate that must fit, grouped plates on one
            level, grouped rings on no more levels than needed); static checks of the level quota under a 45 deg Z
            spin and of the tiered objective's bounds
   robust   open mesh, inverted normals, multi-body, tiny, oversize, inch-scale: load and pack without a crash
   random   --random N parts of random kinds, sizes, orientations and formats: analysis + one holistic job
-  api      the app's endpoints on an in-process server (404 / 501 = FAIL; INFO and skipped with --lenient)
+  api      the app's endpoints on an in-process server (404 / 501 = FAIL; INFO and skipped with --lenient), with the
+           consumer reports: the zip of a build of invented consumer names, one PDF each, none naming another
 
-PARTS_DIR/parts.csv sets quantities and part settings (v2 format, plus grouping):
-    file,qty,goal,critical,holes_critical,quality,gap,cosmetic,grouping
-    bracket.step,4,accuracy,1,1,,,,grouped
+PARTS_DIR/parts.csv sets quantities and the grouping (knapsack 7 has no other part settings; older columns are
+ignored):
+    file,qty,grouping
+    bracket.step,4,grouped
 
 Output (folder -o): report.html (rule x status matrix with sources, issues by severity, jobs), results.csv /
 results.json (one row per check), jobs.csv. Statuses as in knapsack_audit: FAIL = hard rule broken or a bug, ERROR =
 a check or a job raised, WARN = rule not met but allowed by the settings, AMBIG = the guides do not decide (K*),
 PASS, INFO = measurement / not applicable. Exit code 1 when any row is FAIL or ERROR.
 
-Learning (knapsack_learn) stays out: no job writes learning data or packs with a learned model (learn_log off,
-use_learned off), so the results depend on the code alone and your learning folder gets no test jobs; the app smoke
-test keeps its learning folder in OUT/api_work/learning.
+knapsack 7 has no learning: the pinned settings keep learn_log off and use no learned model, so the results depend on
+the code alone.
 """
 from __future__ import annotations
 
@@ -49,7 +52,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import knapsack_core as pc
 import knapsack_audit as pa
 import knapsack_testparts as tp
-from knapsack_rules import RULE_BY_ID, EMPHASIS_PRESETS
+import knapsack_v7 as v7
+from knapsack_rules import RULE_BY_ID
 
 STATUSES = pa.STATUSES
 SEVERITY = {s: i for i, s in enumerate(STATUSES)}
@@ -109,19 +113,18 @@ PROFILES = {
     # single-part jobs: kinds x goals x qualities; holistic jobs (rule scenarios) and traps by name; formats of the
     # test parts (single jobs use one per kind, in turn); engine: orientation search and the time budget per stage (s)
     "quick": dict(kinds=("plate", "bracket", "rod_short", "thinwall_box", "mushroom", "relief_emboss"),
-                  goals=("balanced",), qualities=(0.5,),
-                  holistic=("mix", "tpu", "pa12w", "flat_parallel", "group_plane", "group_levels", "thermal_ends",
-                            "orient_lock", "orient_relax"),
+                  goals=("balanced",), qualities=(v7.V7_PINNED["quality"],),
+                  holistic=("mix", "tpu", "pa12w", "group_plane", "group_levels", "thermal_ends"),
                   traps=("centre", "hier_fit", "hier_group", "group_ring", "nest_box", "nest_group", "nest_tube", "nest_closed", "nest_lip",
                          "nest_ring"),
                   formats=("stl",), orient="fast", budget=4.0),
-    "standard": dict(kinds=ALL_KINDS, goals=("look", "accuracy", "mechanical"), qualities=(0.5,),
-                     holistic=("mix", "floor_always", "floor_off", "pa12w", "tpu", "scarce", "flat_parallel", "group_plane",
-                               "group_levels", "thermal_ends", "jump_limits", "orient_lock", "orient_relax", "orient_norelax"),
+    "standard": dict(kinds=ALL_KINDS, goals=("balanced",), qualities=(v7.V7_PINNED["quality"],),
+                     holistic=("mix", "floor_always", "floor_off", "pa12w", "tpu", "scarce", "group_plane",
+                               "group_levels", "thermal_ends", "jump_limits"),
                      traps=("centre", "plates", "hier_fit", "hier_group", "group_ring", "nest_box", "nest_group", "nest_tube", "nest_closed",
                             "nest_lip", "nest_ring"), formats=("step", "stl", "3mf"),
                      orient="normal", budget=15.0),
-    "full": dict(kinds=ALL_KINDS, goals=("balanced", "look", "accuracy", "mechanical"), qualities=(0.2, 0.8),
+    "full": dict(kinds=ALL_KINDS, goals=("balanced",), qualities=(v7.V7_PINNED["quality"],),
                  holistic=None, traps=None, formats=("step", "stl", "3mf"), orient="normal", budget=40.0),
 }
 MIX = [("plate", 4, dict(grouping="grouped")), ("bracket", 2, {}), ("rod_short", 2, dict(grouping="scattered")),
@@ -139,9 +142,6 @@ HOLISTIC = {
                dict(box=(240.0, 200.0, 130.0)), "scarce volume: floor rule binding, no droppable part left"),
     "dense_fr": ([("dense_block", 3, {}), ("cone", 2, {}), ("sphere", 2, {})], dict(material="PA12FR", print_profile="fast"),
                  "PA12FR: no centre pull for dense parts (K11), Fast profile limits"),
-    "flat_parallel": ([("plate", 6, dict(priority="mechanical"))], {}, "C-PARALLEL: >= 4 flat mechanical parts get the dense gap"),
-    "critical": ([("bracket", 2, dict(critical=True)), ("plate", 2, {}), ("rod_long", 1, {})], {},
-                 "critical parts centred and low (U-CRIT), long rod along Y (O-LONGY)"),
     # ---- scenarios of the v4 rules
     "group_plane": ([("bracket", 6, dict(grouping="grouped")), ("tube", 4, dict(grouping="grouped")), ("sphere", 2, {})],
                     dict(box=(300.0, 220.0, 220.0)), "U-GROUP: two grouped families side by side, bottoms in one plane "
@@ -155,15 +155,6 @@ HOLISTIC = {
     "jump_limits": ([("plate", 3, {}), ("hollow_box", 2, {}), ("cone", 2, {})],
                     dict(box=(300.0, 220.0, 220.0), print_profile="fast", jump_1mm=0.30, jump_5mm=0.20, peak_x=1.3),
                     "P-JUMPS / JUMPS: adjustable knapsack defaults reach the engine (Fast: 1 mm limit +0.10)"),
-    "orient_lock": ([("bracket", 2, dict(load_axis=[1.0, 0.0, 0.0])), ("rod_short", 2, {}), ("relief_deboss", 1, {}),
-                     ("cone", 1, {})], dict(box=(300.0, 220.0, 220.0), quality=0.8),
-                    "ORI-lock: quality 0.8, roomy box - every copy in its best orientation (+ Z spins); U-LOAD"),
-    "orient_relax": ([("plate", 9, {})], dict(box=(90.0, 110.0, 87.0), quality=0.8),
-                     "ORI-lock: standing plates (the locked orientation) fill the floor, the copies left over fit only "
-                     "lying flat on top - the relaxed search (relax_orientation) may change those copies only (no more "
-                     "copies above the lock than the locked search left over: summary relaxed_search)"),
-    "orient_norelax": ([("plate", 9, {})], dict(box=(90.0, 110.0, 87.0), quality=0.8, relax_orientation=False),
-                       "ORI-lock: as orient_relax with relax_orientation off - the copies stay locked, the rest unplaced"),
 }
 # optimizer traps: two (or four) parts that fit only in one arrangement; greedy placement with the centre pull of
 # critical / warpage-prone parts takes the middle with the first one. Box: walls 10 / floor 5 / top 10 mm.
@@ -231,13 +222,13 @@ def row(job, part, rule, status, value="", expected="", note=""):
 
 
 def settings_for(a, prof, **kw):
-    """engine settings of a job: deterministic (1 attempt), short budgets of the profile, few workers; no learning
-    (no learning data written, no learned model used: the user's learning folder and its activated model stay out)"""
+    """engine settings of a job: deterministic (1 attempt), short budgets of the profile, few workers, with the values
+    knapsack 7 fixes on top (knapsack_v7.pin_settings: no learning, goal mix and quality pinned)"""
     b = float(prof["budget"])
     d = dict(box=tuple(a.box), orient_level=prof["orient"], attempts=1, workers=a.workers, optimizer_time=b,
-             cs_time=max(1.0, b / 2), compact_time=max(1.0, b / 2), learn_log=False, use_learned="off")
+             cs_time=max(1.0, b / 2), compact_time=max(1.0, b / 2))
     d.update(kw)
-    return pc.Settings.from_dict(d)
+    return v7.pin_settings(pc.Settings.from_dict(d))
 
 
 def settings_text(s):
@@ -247,9 +238,10 @@ def settings_text(s):
 
 
 def load_part(part, fmt, qty=1, rules=None):
-    """templates of one TestPart file with its rules (plus extra rules) and quantity"""
+    """templates of one TestPart file with its rules (plus extra rules) and quantity; knapsack 7: the rules coerced
+    (the part keeps its file's orientation, turned about Z only)"""
     r = dict(part.rules); r.update(rules or {})
-    ts = pc.load_file(part.files[fmt], qty, "solid", r)
+    ts = pc.load_file(part.files[fmt], qty, "solid", v7.coerce_rules(r))
     for t in ts:
         t.qty = qty
     return ts
@@ -418,7 +410,7 @@ def load_job(path):
     for it in job["items"]:
         f = Path(it["file"])
         got = pc.load_file(f if f.is_absolute() else Path(path).parent / f, int(it.get("qty", 1)), "solid",
-                           it.get("rules") or {}, it.get("name"))
+                           v7.coerce_rules(it.get("rules") or {}), it.get("name"))
         for t in got:
             t.qty = int(it.get("qty", 1))
         ts += got
@@ -637,7 +629,7 @@ def nest_audit(out):
             note = "" if ok else "the cup in the open box is judged trapped, or not listed as nested with +Z"
         rows.append(row("static", f"cup in {host.name}", "NEST-AUDIT", "PASS" if ok else "FAIL", got,
                         f"audit P-NEST {expect}", note))
-    # detangle_ok (the contract of the layout editor and the audit): world meshes
+    # detangle_ok (the contract of the final check and the audit): world meshes
     cases = [("cup in the open box", place(cup, I, (50.0, 50.0, 20.0)), place(obox, I, (75.0, 75.0, 10.0)), True),
              ("cup behind the lip", place(cup, I, (50.0, 50.0, 20.0)), place(lip, I, (75.0, 75.0, 10.0)), False)]
     # the ring around the spool's shaft (the shaft along X, the ring's axis along X too: turned 90 deg about Y)
@@ -805,14 +797,17 @@ def _free_port():
 
 
 def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
-    """the app's endpoints on an in-process server. Every endpoint is part of DESIGN 4.1: 404 / 501 (a lost route, a
-    module the app could not load - the PDF export answers 501 without knapsack_report) is a FAIL; lenient=True
-    (--lenient, for a partial app) makes it INFO and skips the endpoint."""
+    """the app's endpoints on an in-process server. Every endpoint is part of DESIGN 4.1 and spec 3.10: 404 / 501 (a
+    lost route, a module the app could not load - the PDF export answers 501 without knapsack_report, the rule-book
+    panel without knapsack_rulepanel, the consumer reports without knapsack_report_consumer) is a FAIL; lenient=True
+    (--lenient, for a partial app) makes it INFO and skips the endpoint. The build has three consumers of invented
+    names (two named, one file without a name): the consumer reports' zip holds one PDF each, and no PDF names another
+    consumer."""
     import knapsack_app as app
     rows = []
     work = out / "api_work"
+    app.BRANDING = work / "branding"                     # the reports' logo and company: inside the output
     app.STATE = app.State(work)
-    app.LEARN_DIR = str(work / "learning")               # the app's learning folder: inside the output, not the user's
     srv, port = app.bind("127.0.0.1", _free_port())
     app.SERVER = srv
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -823,7 +818,7 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
         hdr = {"X-Knapsack": "1", **({"Content-Type": ctype} if data else {})}   # the app refuses requests without it
         rq = urllib.request.Request(base + path, data=data, method=method, headers=hdr)
         try:
-            with urllib.request.urlopen(rq, timeout=60) as r:
+            with urllib.request.urlopen(rq, timeout=300) as r:
                 return r.status, r.read(), dict(r.headers)
         except urllib.error.HTTPError as ex:
             return ex.code, ex.read(), dict(ex.headers or {})
@@ -851,23 +846,41 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
 
     try:
         js = lambda d: json.loads(d.decode())
-        check("config", "GET", "/api/config", ok=lambda d, h: ("rulebook" in js(d), "rulebook " + (
-            "present" if "rulebook" in js(d) else "missing (DESIGN 4.1)")))
-        up = check("upload", "POST", f"/api/upload?name={Path(part_file).name}", Path(part_file).read_bytes(),
-                   ok=lambda d, h: (bool(js(d)) and "uid" in js(d)[0], ""), ctype="application/octet-stream")
-        if not up:
-            return rows
-        uid = js(up)[0]["uid"]
+        check("config", "GET", "/api/config", ok=lambda d, h: (
+            "rulebook" in js(d) and js(d).get("v7") is True and not {"learn", "edit", "edit_ops", "orient_edit"} & set(js(d)),
+            "knapsack 7, no learning or editor flags"))
+        # the build: the test part as it is (no consumer) and twice under invented consumer names
+        raw = Path(part_file).read_bytes()
+        names = [Path(part_file).name, "pa12_hp-Anna_Muster-100001_O1-plate.stl", "pa12_hp-Ben_Beispiel-100002_O1-plate.stl"]
+        uids = []
+        for nm in names:
+            up = check(f"upload {nm}", "POST", f"/api/upload?name={urllib.request.quote(nm)}", raw,
+                       ok=lambda d, h: (bool(js(d)) and "uid" in js(d)[0], ""), ctype="application/octet-stream")
+            if not up:
+                return rows
+            uids.append(js(up)[0]["uid"])
+        uid = uids[0]
         glb = lambda d, h: (d[:4] == b"glTF", "binary glTF" if d[:4] == b"glTF" else "not a glTF file")
         check("part mesh", "GET", f"/api/part/{uid}/mesh.glb", ok=glb, expected="200 glTF (DESIGN 4.1)")
         check("part preview", "GET", f"/api/part/{uid}/glb", ok=lambda d, h: (d[:4] == b"glTF", "X-Explain " +
                                                                                ("present" if "X-Explain" in h else "missing")))
-        check("region", "POST", f"/api/part/{uid}/region", dict(point=[0, 0, 4], normal=[0, 0, 1]),
-              ok=lambda d, h: (len(js(d).get("face_ids", [])) > 0, f"{len(js(d).get('face_ids', []))} faces"))
-        check("rules", "POST", f"/api/part/{uid}/rules", dict(grouping="grouped", quality=0.6))
+        # knapsack 7: per part only the operator's orientation (R) and the grouping; older keys are dropped
+        R45 = "0.7071067811865476,0,0.7071067811865476,0,1,0,-0.7071067811865476,0,0.7071067811865476"
+        check("rules", "POST", f"/api/part/{uid}/rules", dict(grouping="grouped", quality=0.6, critical=True),
+              ok=lambda d, h: (js(d)["rules"] == {"orientation": "upright", "grouping": "grouped"}, json.dumps(js(d)["rules"])))
+        check("part rate", "GET", f"/api/part/{uid}/rate?R={R45}&mask=0&xsec=0", ok=lambda d, h: (
+            "penalty" in js(d), f"penalty {js(d).get('penalty')}, {js(d).get('ms')} ms"))
+        check("rule-book panel", "GET", f"/api/part/{uid}/rulebook?R={R45}&full=1", ok=lambda d, h: (
+            {"tilt", "fits", "counts", "rules", "na"} <= set(js(d)) and abs(js(d)["tilt"]["tilt_deg"] - 45.0) < 0.01,
+            f"tilt {js(d).get('tilt', {}).get('tilt_deg')}, {len(js(d).get('rules') or [])} rules, {js(d).get('ms')} ms"))
+        check("consumers", "GET", "/api/consumers?material=PA12", ok=lambda d, h: (
+            [r["code"] for r in js(d)["consumers"]] == ["A", "B", "–"], " ".join(r["code"] for r in js(d)["consumers"])))
         settings = dict(box=[200, 160, 120], attempts=1, workers=1, orient_level="fast", optimizer_time=3, cs_time=2,
-                        compact_time=2, learn_log=False, use_learned="off")
-        jb = check("pack", "POST", "/api/pack", dict(settings=settings, parts=[dict(uid=uid, qty=2, rules={})], name="api"),
+                        compact_time=2)
+        check("pre-check", "GET", f"/api/precheck?settings={urllib.request.quote(json.dumps(settings))}", ok=lambda d, h: (
+            js(d)["unfit"] == [] and js(d)["material"] == [] and js(d)["near_miss"] == [], "every part fits, no warning"))
+        jb = check("pack", "POST", "/api/pack", dict(settings=settings, parts=[dict(uid=u, qty=1) for u in uids],
+                                                    meta=dict(build_id="testbench_api", printer="Custom box")),
                    ok=lambda d, h: ("id" in js(d), ""))
         if not jb:
             return rows
@@ -881,46 +894,17 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
                         "done", ""))
         check("frames", "GET", f"/api/job/{jid}/frames?since=0",
               ok=lambda d, h: (isinstance(js(d).get("frames"), list), f"{len(js(d).get('frames') or [])} frames"))
-        tl = (js(call("GET", f"/api/job/{jid}")[1]).get("summary") or {}).get("templates") or []
+        summ = js(call("GET", f"/api/job/{jid}")[1]).get("summary") or {}
+        tl = summ.get("templates") or []
         if tl:
             check("job geometry", "GET", f"/api/job/{jid}/geom/{tl[0].get('key')}.glb", ok=glb)
         else:
             rows.append(row("api", "job geometry", "API", "INFO" if lenient else "FAIL", "summary has no templates",
                             "summary templates (DESIGN 3.8)", "job geometry not testable"))
-        # the layout editor (v5, knapsack_edit): the packed layout validates with the engine's J; the first copy moved
-        # onto the second is invalid and blocks the exports (409) until the layout is valid again
-        J0 = (js(call("GET", f"/api/job/{jid}")[1]).get("summary") or {}).get("objective", {}).get("J")
-        ev = check("edit validate", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]), ok=lambda d, h: (
-            js(d)["ok"] and abs(js(d)["summary"]["objective"]["J"] - J0) < 1e-3,
-            f"J {js(d)['summary']['objective']['J']} (engine {J0}), {js(d)['timing']['total_ms']} ms"))
-        if ev and len(js(ev)["parts"]) > 1:
-            a, b = js(ev)["parts"][:2]
-            d_ = [(b["lo"][k] + b["hi"][k] - a["lo"][k] - a["hi"][k]) / 2 for k in range(3)]
-            check("edit collision", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[dict(op="move", part=a["name"], d=d_)]),
-                  ok=lambda d, h: (not js(d)["ok"] and a["name"] in js(d)["invalid"], "invalid: " + ", ".join(js(d)["invalid"])))
-            code, data, _ = call("POST", f"/api/job/{jid}/export/png")
-            rows.append(row("api", "edit export blocked", "API", "PASS" if code == 409 else "FAIL", f"export while invalid: {code}",
-                            "409", data[:120].decode("utf-8", "replace")))
-            check("edit valid again", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]), ok=lambda d, h: (js(d)["ok"], ""))
-        # v6: the rating of any rotation (knapsack_rules.rate_orientation) - a part of the Parts step while it is turned,
-        # a packed copy as packed (the editor's own number), a turn about X in the editor with its orientation row
-        R45 = "0.7071067811865476,0,0.7071067811865476,0,1,0,-0.7071067811865476,0,0.7071067811865476"
-        check("part rate", "GET", f"/api/part/{uid}/rate?R={R45}&mask=0&xsec=0", ok=lambda d, h: (
-            "penalty" in js(d) and {"faces", "load", "holes"} <= {e["term"] for e in js(d)["explain"]},
-            f"penalty {js(d).get('penalty')}, top {(js(d).get('top') or {}).get('term')}, {js(d).get('ms')} ms"))
-        if ev:
-            p0 = next((p for p in js(ev)["parts"] if not p["cage"]), None)
-            if p0 is not None:
-                check("job rate", "GET", f"/api/job/{jid}/rate?part={p0['name']}", ok=lambda d, h: (
-                    abs(js(d)["penalty"] - p0["orient"]["pen_packed"]) < 1e-3,
-                    f"{p0['name']}: {js(d)['penalty']} (editor {p0['orient']['pen_packed']})"))
-                check("edit tilt", "POST", f"/api/job/{jid}/edit/validate",
-                      dict(moves=[dict(op="rotate", part=p0["name"], axis="x", deg=90)]), ok=lambda d, h: (
-                          next(p for p in js(d)["parts"] if p["name"] == p0["name"])["tilted"],
-                          "orientation now / packed: {pen} / {pen_packed}".format(
-                              **next(p for p in js(d)["parts"] if p["name"] == p0["name"])["orient"])))
-                check("edit valid after tilt", "POST", f"/api/job/{jid}/edit/validate", dict(moves=[]),
-                      ok=lambda d, h: (js(d)["ok"], ""))
+        rows.append(row("api", "summary consumers", "API",
+                        "PASS" if [r.get("code") for r in summ.get("consumers") or []] == ["A", "B", "–"] else "FAIL",
+                        " ".join(str(r.get("code")) for r in summ.get("consumers") or []), "A B –",
+                        "knapsack_v7.enrich_summary"))
         check("export pdf", "POST", f"/api/job/{jid}/export/pdf",
               ok=lambda d, h: ("url" in js(d), js(d).get("url", "")))
         # the part reports (knapsack 6) and their measurement sheet, written together; the CSV has one row per copy
@@ -932,18 +916,51 @@ def api_smoke(out, part_file, log, timeout=240.0, lenient=False):
         check("measurement sheet", "GET", f"/api/job/{jid}/file/measure", ok=lambda d, h: (
             sheet(d).startswith("job,part,copy,feature,build_axis,designed_mm") and sheet(d).count("\n") > 1,
             f"{sheet(d).count(chr(10)) - 1} rows"))
-        # Rate / flag this run (v5): a label in the app's learning folder (inside the output; the job, packed with
-        # learning off, is logged first) - never sent: share is not asked for
-        check("flag run", "POST", f"/api/job/{jid}/flag", dict(rating=3, reasons=["density"], comment="testbench"),
-              ok=lambda d, h: (bool(js(d).get("id")) and js(d)["share"]["state"] == "local", f"label {js(d).get('id')}"))
-        check("flag kept", "GET", f"/api/job/{jid}/flag", ok=lambda d, h: (
-            (js(d).get("flag") or {}).get("rating") == 3 and (js(d).get("flag") or {}).get("reasons") == ["density"],
-            f"after a reload the button shows {js(d).get('flag')}"))
-        check("share status", "GET", "/api/share/status", ok=lambda d, h: (
-            "configured" in js(d) and bool(js(d).get("what_is_sent")), "set up" if js(d).get("configured") else "off"))
+        rows += consumer_reports_check(call, check, jid, out, lenient)
     finally:
         srv.shutdown()
     log(f"  api: {len(rows)} checks, {sum(1 for r in rows if r['status'] in ('FAIL', 'ERROR'))} FAIL/ERROR")
+    return rows
+
+
+def consumer_reports_check(call, check, jid, out, lenient):
+    """the consumer reports of the api build: the zip holds <build>_Anna_Muster.pdf, <build>_Ben_Beispiel.pdf and
+    <build>_unassigned.pdf and nothing else; the PDF of one consumer never names another (pdftotext, when installed)"""
+    import zipfile, shutil as _sh, subprocess as _sp
+    rows = []
+    d = check("export consumers", "POST", f"/api/job/{jid}/export/consumers", ok=lambda d, h: (
+        json.loads(d)["n"] == 3 and not json.loads(d)["skipped"], f"{json.loads(d)['n']} reports"))
+    if not d:
+        return rows
+    code, data, _ = call("GET", json.loads(d)["url"])
+    zp = out / "api_consumers.zip"
+    zp.write_bytes(data)
+    want = {"testbench_api_Anna_Muster.pdf", "testbench_api_Ben_Beispiel.pdf", "testbench_api_unassigned.pdf"}
+    try:
+        with zipfile.ZipFile(zp) as z:
+            got = set(z.namelist())
+            folder = out / "api_consumers"
+            z.extractall(folder)
+    except zipfile.BadZipFile as ex:
+        return [row("api", "consumer zip", "API", "FAIL", f"not a zip: {ex}", "a zip")]
+    rows.append(row("api", "consumer zip entries", "API", "PASS" if got == want else "FAIL", ", ".join(sorted(got)),
+                    ", ".join(sorted(want)), "one PDF per consumer, flat, nothing else (spec 3.9)"))
+    code, pdf, _ = call("GET", f"/api/job/{jid}/consumer/0.pdf")
+    rows.append(row("api", "consumer PDF link", "API", "PASS" if code == 200 and pdf[:4] == b"%PDF" else "FAIL",
+                    f"GET /api/job/{jid}/consumer/0.pdf: {code}", "200 %PDF"))
+    if not _sh.which("pdftotext"):
+        rows.append(row("api", "consumer privacy", "API", "INFO", "pdftotext is not installed", "no other consumer's name",
+                        "text layer not checked"))
+        return rows
+    others = {"testbench_api_Anna_Muster.pdf": ("Ben", "Beispiel", "100002"),
+              "testbench_api_Ben_Beispiel.pdf": ("Anna", "Muster", "100001"),
+              "testbench_api_unassigned.pdf": ("Anna", "Muster", "Ben", "Beispiel", "100001", "100002")}
+    for name, words in others.items():
+        txt = _sp.run(["pdftotext", str(folder / name), "-"], capture_output=True, text=True).stdout
+        leak = [w for w in words if w in txt]
+        rows.append(row("api", f"consumer privacy {name}", "API", "FAIL" if leak else "PASS",
+                        f"{len(txt)} characters of text" + (f"; names another consumer: {', '.join(leak)}" if leak else ""),
+                        "no other consumer's name or order number"))
     return rows
 
 
@@ -957,20 +974,8 @@ def read_manifest(folder: Path):
 
 
 def rules_from_row(r):
-    rules = {}
-    if (r.get("goal") or "").strip() in EMPHASIS_PRESETS:
-        rules["priority"] = r["goal"].strip()
-    for k in ("critical", "holes_critical"):
-        if str(r.get(k, "")).strip().lower() in ("1", "true", "yes", "x"):
-            rules[k] = True
-    for k in ("quality", "gap"):
-        if str(r.get(k, "")).strip():
-            rules[k] = float(r[k])
-    if (r.get("grouping") or "").strip() in ("build", "grouped", "scattered"):
-        rules["grouping"] = r["grouping"].strip()
-    if str(r.get("cosmetic", "")).strip():
-        rules["cosmetic"] = [[float(x) for x in n.split()] for n in str(r["cosmetic"]).split(";") if n.strip()]
-    return rules
+    """the part rules of a parts.csv row: knapsack 7 keeps the grouping (knapsack_v7.coerce_rules)"""
+    return v7.coerce_rules({"grouping": (r.get("grouping") or "").strip()})
 
 
 def load_folders(folders, log):

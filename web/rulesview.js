@@ -42,7 +42,7 @@ const ruleChip = (r) => `<a href="#" class="rchip lvl${r.level}" data-goto="${es
 function hierarchy() {
   const lv = Object.entries(RB.levels).sort((a, b) => +a[0] - +b[0]);
   return `<p class="muted">What wins when two rules pull a part in different directions: a lower level always wins over a higher one. Within the
-    HP guide (L2) and the other HP / HP-partner documents (L3, only where HP56 is silent) the terms are weighted by the part's goal mix (see Weights);
+    HP guide (L2) and the other HP / HP-partner documents (L3, only where HP56 is silent) the terms are weighted by knapsack 7's fixed goal mix (see Weights);
     explicit part requirements (L1) carry a fixed weight of ${RB.l1_weight}.</p>
     <ol class="levels">${lv.map(([k, text]) => {
       const rs = RB.rules.filter((r) => String(r.level) === k);
@@ -56,21 +56,19 @@ function weights() {
   const sh = ctx.shares(), w = RB.weights;
   const scope = (term) => (RB.rules.find((r) => r.id === RB.term_rule[term]) || {}).scope || 'orientation';
   const terms = Object.keys(w);
-  const max = Math.max(...terms.flatMap((k) => GOALS.map((g) => w[k][g])), RB.l1_weight);
+  const max = Math.max(...terms.flatMap((k) => GOALS.map((g) => w[k][g])));
   const row = (k) => {
     const mix = GOALS.reduce((a, g) => a + sh[g] * w[k][g], 0), rid = RB.term_rule[k];
     return `<div class="wrow"><span class="wl"><b>${esc(k)}</b> <a href="#" data-goto="${esc(rid)}">${esc(rid)}</a></span>
       <span class="wb">${GOALS.map((g) => `<i class="g-${g}" style="width:${(100 * w[k][g]) / max}%" title="${esc(RB.goals[g])}: ${w[k][g]}"></i>`).join('')}
-        <s style="left:${(100 * mix) / max}%" title="this build's goal mix: ${mix.toFixed(2)}"></s></span><span class="wv">${mix.toFixed(2)}</span></div>`;
+        <s style="left:${(100 * mix) / max}%" title="the fixed mix: ${mix.toFixed(2)}"></s></span><span class="wv">${mix.toFixed(2)}</span></div>`;
   };
   const orient = terms.filter((k) => scope(k) === 'orientation'), place = terms.filter((k) => scope(k) !== 'orientation');
-  return `<p class="muted">Weight of every penalty term per goal (knapsack_rules.TERM_WEIGHTS). A part mixes the three columns by its goal shares;
-      the line marks this build's mix (${GOALS.map((g) => `${esc(RB.goals[g])} ${Math.round(100 * sh[g])} %`).join(' · ')}), the number is the mixed weight.</p>
-    <div class="legend">${GOALS.map((g) => `<span><i class="g-${g}"></i>${esc(RB.goals[g])}</span>`).join('')}<span><s></s>this build</span></div>
-    <div class="wcols"><section><h4>Orientation terms</h4>${orient.map(row).join('')}
-      <div class="wrow fixed"><span class="wl"><b>faces, load</b> <a href="#" data-goto="U-FACE">U-FACE</a> <a href="#" data-goto="U-LOAD">U-LOAD</a></span>
-        <span class="wb"><i class="l1" style="width:${(100 * RB.l1_weight) / max}%"></i></span><span class="wv">${RB.l1_weight}</span></div>
-      <p class="muted small">Explicit part requirements (L1) weigh ${RB.l1_weight} whatever the goal; "holes / threads critical" multiplies the hole term by ${RB.holes_critical_x}.</p></section>
+  // knapsack 7: one mix for every part (the server pins it), and no per-part requirements on faces, load or holes
+  return `<p class="muted">Weight of every penalty term per goal (knapsack_rules.TERM_WEIGHTS). knapsack 7 mixes the three columns the same way
+      for every part: the line marks this fixed mix (${GOALS.map((g) => `${esc(RB.goals[g])} ${Math.round(100 * sh[g])} %`).join(' · ')}), the number is the mixed weight.</p>
+    <div class="legend">${GOALS.map((g) => `<span><i class="g-${g}"></i>${esc(RB.goals[g])}</span>`).join('')}<span><s></s>the fixed mix</span></div>
+    <div class="wcols"><section><h4>Orientation terms</h4>${orient.map(row).join('')}</section>
       <section><h4>Placement and build terms</h4>${place.map(row).join('')}</section></div>`;
 }
 

@@ -1,3 +1,4 @@
 #!/bin/sh
-# Linux / macOS: same as start_knapsack_app.command (sets up the Python environment on first start).
+# Linux / macOS: same as start_knapsack_app.command (knapsack 7: sets up ~/.knapsack7/venv on first start,
+# port 8800).
 exec bash "$(dirname "$0")/start_knapsack_app.command" "$@"

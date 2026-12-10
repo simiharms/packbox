@@ -65,7 +65,7 @@ new MutationObserver(retheme).observe(document.documentElement, { attributes: tr
 /* vertex colours of a glTF file are the 8-bit sRGB part colours of the engine (trimesh face colours), which the
    loader reads as linear values (they showed lighter than the part cards in v4): keep them as the source and write
    a part colour of the palette in the working colour space, in the theme's step (as the build room shows it). Other
-   colours (face roles of the preview, the neutral part of the Learning view) are left as v4 showed them. */
+   colours (e.g. the issue map) are left as they are. */
 function themeVertexColors(g) {
   const a = g.attributes.color;
   if (!a || !a.count) return;
@@ -752,11 +752,12 @@ export class Thumbnailer {
     this.edgeMat = new THREE.LineBasicMaterial({ color: 0x0d1015, transparent: true, opacity: 0.55 });
     this.queue = Promise.resolve();
   }
-  /* a thumbnail of a part in its colour as the current theme shows it */
-  render(prep, color) {
+  /* a thumbnail of a part in its colour as the current theme shows it, turned by R (rows, part -> build) if given */
+  render(prep, color, R = null) {
     const job = this.queue.then(() => {
       const mesh = new THREE.Mesh(prep.g, new THREE.MeshStandardMaterial({ color: partColor(color), roughness: 0.55, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
       if (prep.e) mesh.add(new THREE.LineSegments(prep.e, this.edgeMat));
+      if (R) { mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().set(...R[0], 0, ...R[1], 0, ...R[2], 0, 0, 0, 0, 1)); mesh.updateMatrixWorld(true); }
       this.scene.add(mesh);
       const b = new THREE.Box3().setFromObject(mesh), c = b.getCenter(new THREE.Vector3());
       const v = basis(DIRS.iso), dir = v.zc;
