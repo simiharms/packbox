@@ -789,8 +789,9 @@ async function removePart(p) {
   renderParts(); refreshConsumers();
 }
 $('clear-parts').onclick = async () => {
-  for (const p of [...parts]) if (p.uid) await removePart(p);
-  parts = []; renderParts(); refreshConsumers();
+  const old = [...parts];                  // a file dropped while these are removed stays in the list
+  for (const p of old) if (p.uid) await removePart(p);
+  parts = parts.filter((p) => !old.includes(p)); renderParts(); refreshConsumers();
 };
 
 /* the part dialog one part after the other: new uploads (with "part 2 of 5"), or one part from its card. Apply ends

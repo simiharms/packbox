@@ -429,6 +429,7 @@ function repaint(c) {
     strip.innerHTML = `<i class="isw" style="background:${sw}"></i><b>${esc(c.hl.id)}</b> ${esc(c.hl.title || '')}: `
       + `${said ? 'the faces with this issue' : esc(what)}`
       + `${h.kind === 'axis' ? ` · arrow: ${esc(h.label || 'axis')}` : ''}${h.kind === 'part' || h.outline ? ' · box: the whole part' : ''}`
+      + `${h.xray ? ' · inside the part, seen in the X-ray mode' : ''}`
       + `${h.dimension?.height_mm != null ? ` · height ${fmt(h.dimension.height_mm, 1)} mm` : ''}${h.note ? ` · ${esc(h.note)}` : ''}`
       + `${h.kind === 'mask' && !c.mask ? ' <span class="muted">(after the full rating)</span>' : ''}`
       + ' <span class="muted">· other faces grey · click the rule again or Esc to clear</span>';

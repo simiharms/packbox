@@ -388,7 +388,9 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
 
   // ---- a hollow part and a part that fits the box only just (their dialogs, then the Run step; no packing)
   async function extras(page) {
-    await page.click('#clear-parts'); await page.waitForTimeout(1500);
+    await page.click('#clear-parts');
+    await page.waitForFunction(() => !document.querySelector('#parts .pcard'), null, { timeout: 60000 });
+    await page.waitForTimeout(800);
     await page.setInputFiles('#file', C.extras.map((f) => file(path.join(C.fx, 'extras', f))));
     for (let k = 0; k < C.extras.length; k++) {
       await waitDialogReady(page);
