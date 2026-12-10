@@ -1993,6 +1993,9 @@ CAVITY_SNUG_AT = "pack"             # ... the spacing whose room the walls and f
                                     # own, about the gap: a guest 5 - 9 mm from the walls at a 5 mm gap), 'safe' (the
                                     # voxels alone keep the gap: 9 - 13 mm, a 112 mm box then holds one 46 mm cup per
                                     # axis instead of two) or 'tight' (most of its best positions fail the exact gap)
+CAVITY_SAFE = True                  # ... and as many positions there at the safe spacing (the exact check accepts them)
+CAVITY_TRIES = 60                   # ... a copy whose positions in cavities failed the exact gap check this often takes
+                                    # no further one there (its best positions outside the cavities are candidates too)
 CAVITY_FLOOR = True                 # a guest's gravity is waived only up to its cavity's floor (the lowest position the
                                     # host has for it): above that it counts as in the open, so guests fill a cavity
                                     # from its floor (False: all of it waived - guests hung anywhere in the cavity,
@@ -3136,7 +3139,7 @@ class Packer:
             cav_w = 0.0
             if CAVITY_PREFER and placed and getattr(s, "nest_cavities", True) and not pc_["floor"]:
                 cav_w = CAVITY_W * (CAVITY_ROOMY + (1.0 - CAVITY_ROOMY) * (1.0 if s.floor_mode == "always" else ctx.sch))
-            cav = {}
+            cav, cav_last, cav_fail = {}, [None, None, None, None], 0
             # the placed parts with a large cavity (cavity_count, cached per host kernel): the only hosts cav_info and
             # cav_maybe look at - most parts have none, so a copy pays one cached lookup per placed part
             cav_hosts = self.cavity_hosts(placed) if cav_w else []
@@ -3183,10 +3186,14 @@ class Packer:
                 its floor (CAVITY_FLOOR; off: all of the height above the host's bottom waived - the cups of a roomy
                 build hung 10 - 20 mm above the floor of their box, the room under them lost); an anchor in two
                 hosts: the better one"""
+                if cav_last[0] is feas and cav_last[1] == i:       # the array score() just looked at (the open candidates)
+                    return cav_last[2], cav_last[3].copy()
                 inn, bon = np.zeros(len(feas), bool), np.zeros(len(feas))
                 c = cav_info(i) if cav_hosts else None
                 if c is None or not len(feas):
                     return inn, bon
+                if len(feas) > 64:
+                    cav_last[:] = [feas, i, inn, bon]
                 near = np.flatnonzero(c["cols"][feas[:, 0], feas[:, 1]])
                 if not len(near):
                     return inn, bon
@@ -3202,7 +3209,7 @@ class Packer:
                     inn[idx] = True
                     up = np.maximum(fn[k, 2] - b[2], 0)
                     bon[idx] = np.maximum(bon[idx], c["w"] * f + gw * (np.minimum(up, zf) if CAVITY_FLOOR else up) / N[2])
-                return inn, bon
+                return inn, (bon.copy() if cav_last[0] is feas else bon)
 
             def in_cavity(i, feas):
                 """which anchors of orientation i lie in a large cavity of a placed host (cav_eval)"""
@@ -3368,7 +3375,24 @@ class Packer:
                     f = f[~M[f[:, 0], f[:, 1], f[:, 2]]]
                 return f
 
-            cav_done = set()
+            cav_done, cav_safe = set(), set()
+            cav_open = bool(cav_hosts) and exact and not self.approx     # the exact decode's cavity candidates
+
+            def cav_room_safe(i, c):
+                """CAVITY_PREFER: orientation i's anchors in the large cavities of the placed hosts (cav_info) that
+                keep the pair's safe spacing to their host (cavity_room at packer_spacing 'safe', cached per pair of
+                kernels: no correlation) and are free at the packer's spacing: the exact check accepts most of them -
+                the host's walls and floor are what it measures in a cavity, three surfaces at once"""
+                out = []
+                for p in c["hosts"]:
+                    rr = self.cavity_room(t, i, p.template, p.orient_index,
+                                          packer_spacing(max(g_t, float(p.gap_req)), self.pitch, "safe"))
+                    if len(rr):
+                        out.append(rr + np.asarray(p.abc, int))
+                if not out:
+                    return np.zeros((0, 3), int)
+                f = np.vstack(out)
+                return f[free(i).contains(f)]
 
             def cav_tight(i, c):
                 """CAVITY_PREFER: orientation i's anchors in the large cavities of the placed hosts (cav_info) that are
@@ -3643,11 +3667,13 @@ class Packer:
                         if hint_back is None:                # (OPT_COARSE_POSE: no search positions among the hint's)
                             more(i)
                         continue
+                    inc = bool(cav_hosts) and bool(in_cavity(i, np.asarray([abc], int))[0])
+                    if inc and cav_fail >= CAVITY_TRIES:     # this copy's positions in cavities failed too often
+                        continue
                     verified += 1
                     tv = time.time()
                     res = self._try(t, i, abc, placed, lim_lo, lim_hi, g_t, exact)
-                    if res is not None and not exact and cav_w and CAVITY_COARSE_WAYOUT and \
-                            in_cavity(i, np.asarray([abc], int))[0]:
+                    if res is not None and not exact and cav_w and CAVITY_COARSE_WAYOUT and inc:
                         # the coarse decoder tests no way out (NEST_COARSE): a nest in a large cavity is tested
                         # against its hosts on this grid, so it proposes none the exact decode must refuse
                         hs = self._neighbours(t, i, abc, cav_info(i)["hosts"])
@@ -3668,6 +3694,14 @@ class Packer:
                                     bans.setdefault(i, []).append((qa, qa + np.array(self.kernel(fb.template, fb.orient_index)[0].shape)))
                             self.timing["nest_trapped_n"] = self.timing.get("nest_trapped_n", 0) + 1
                             more(i)
+                        elif self.fail == "gap" and inc and cav_open:
+                            # a position in a large cavity (the snug bonus ranks the ones against the walls first, and
+                            # the exact check refuses most of those): it does not ask for the safe search of the
+                            # whole box - the orientation's best positions outside the cavities and its safe ones
+                            # inside are on the heap (cav_open, cav_room_safe) - and after CAVITY_TRIES of them the copy
+                            # takes no further position in a cavity (max_verify stays for the open ones)
+                            cav_fail += 1
+                            self.timing["cavity_gap_n"] = self.timing.get("cavity_gap_n", 0) + 1
                         elif self.fail == "gap" and exact and not self.approx and i not in safe["done"]:
                             safe["n"][i] = safe["n"].get(i, 0) + 1
                             if safe["n"][i] >= SAFE_AFTER:
@@ -3805,8 +3839,20 @@ class Packer:
                     k = min(topk, len(sc))
                     top = np.argpartition(sc, k - 1)[:k]
                     push(i, feas[top], sc[top])
+                    used = {int(b) for b in top}
+                    if cav_open and cav_info(i) is not None:
+                        # CAVITY_PREFER: the best positions outside the large cavities too, when the bonus put some
+                        # of the top k into one (a nest the exact check refuses must not cost the copy its place)
+                        inn = in_cavity(i, feas)
+                        if inn[top].any() and not inn.all():
+                            sc_o = np.where(inn, np.inf, sc)
+                            ko = min(topk, int(len(sc) - np.count_nonzero(inn)))
+                            more_ = [int(b) for b in np.argpartition(sc_o, ko - 1)[:ko] if int(b) not in used]
+                            if more_:
+                                push(i, feas[more_], sc[more_])
+                                used.update(more_)
                     if len(sc) > k:
-                        pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used={int(b) for b in top}, left=NEST_EXTRA)
+                        pages[i] = dict(feas=feas, sc=sc, order=None, ptr=0, used=used, left=NEST_EXTRA)
                 if (fam is not None and exact and not self.approx and NEST_TIGHT and getattr(s, "nest_cavities", True)
                         and in_lock(t, i) and i not in tight["done"]):
                     # P-NEST, precise cavities for a grouped copy: its positions in the cavities of the placed parts at
@@ -3843,6 +3889,20 @@ class Packer:
                             kt = min(CAVITY_VERIFY, len(sct))
                             b = np.argpartition(sct, kt - 1)[:kt]
                             push(i, tf[b], sct[b])
+                        # ... and its best positions there at the safe spacing to the host: the snug bonus ranks the
+                        # positions against the walls first, at the packer's spacing and the tight one, and the exact
+                        # check refuses most of them (the roomy cavity job: 747 of 761 checks in a host) - each
+                        # orientation then asked for the safe positions of the whole box (safe_positions, 55 searches,
+                        # a fifth of the decode). These are among the usual candidates, but below the top k by score
+                        if CAVITY_SAFE:
+                            sf = cav_room_safe(i, c_)
+                            if len(sf):
+                                cav_safe.add(i)
+                                self.timing["cavity_safe_n"] = self.timing.get("cavity_safe_n", 0) + 1
+                                scs = score(sf, i, cen)
+                                ks_ = min(CAVITY_VERIFY, len(scs))
+                                b = np.argpartition(scs, ks_ - 1)[:ks_]
+                                push(i, sf[b], scs[b])
                         self.timing["cavity_tight"] = self.timing.get("cavity_tight", 0.0) + time.time() - tt
                         self.timing["cavity_tight_n"] = self.timing.get("cavity_tight_n", 0) + 1
             if not ok:
