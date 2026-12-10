@@ -7,7 +7,7 @@ especially more aware of part placement in large cavities"): the placement decod
     of scarce builds (DEC_CONTACT)
   * with every new switch off, Packer.run gives the layout of 6.3 (commit 03bb25e)
 
-    python -m unittest discover -s test -p "test_research_place.py"        (about three minutes)
+    python -m unittest discover -s test -p "test_research_place.py"        (about a minute)
 """
 import sys
 import tempfile
@@ -229,11 +229,14 @@ class AboveTopTest(unittest.TestCase):
 
     def test_same_height_in_mm(self):
         """the coarse decoder (2x pitch) looks as far above the top in mm as the full-resolution one (within a layer)"""
-        fine = int(np.ceil((pc.TH_GROW_MM + 2.53) / 2.53 - 1e-9))
-        coarse = int(np.ceil((pc.TH_GROW_MM + 2.53) / 5.06 - 1e-9))
-        self.assertGreaterEqual(fine * 2.53, pc.TH_GROW_MM)
-        self.assertGreaterEqual(coarse * 5.06, pc.TH_GROW_MM)
-        self.assertLess(abs(fine * 2.53 - coarse * 5.06), 5.06)
+        s = settings(box=(380.0, 284.0, 380.0))
+        fine = pc.Packer(s, log=None)
+        coarse = pc.Packer(pc.Settings.from_dict(dict(pc.asdict(s), pitch=2.0 * fine.pitch)), log=None)
+        coarse.approx = fine.pitch
+        hf, hc = fine.above_layers() * fine.pitch, coarse.above_layers() * coarse.pitch
+        self.assertGreaterEqual(hf, pc.TH_GROW_MM + fine.pitch - 1e-9)
+        self.assertGreaterEqual(hc, pc.TH_GROW_MM + fine.pitch - 1e-9)
+        self.assertLess(abs(hf - hc), coarse.pitch)
 
 
 class CavityTest(unittest.TestCase):
@@ -296,21 +299,23 @@ class CavityTest(unittest.TestCase):
 
     def test_coarse_decoder_nests(self):
         """the optimizer's coarse decoder (2x pitch, voxel check only, exact=False) sees the nests its grid keeps open:
-        with CAVITY_PREFER the cups go into the box there too, each with a way out of it on that grid"""
+        with CAVITY_PREFER the cubes go into the box there too (6.3: one), each with a way out of it on that grid. Its
+        spacing is the exact packer's safe one (dil_of): a cavity that holds copies only at the exact gap (four cups
+        46 mm in the 112 mm box) holds fewer there - the finish decodes them exactly"""
         s = settings(box=(320.0, 260.0, 160.0), gap=5.0, quality=0.5)
         fine = pc.Packer(s, log=None)
         sub = pc.Settings.from_dict(dict(pc.asdict(s), pitch=2.0 * fine.pitch))
 
         def decode():
             ts = [stl("open_box_120x120x70.stl", 1, dict(orientation="upright"), "obox"),
-                  stl("cup_46x46x30.stl", 4, dict(orientation="upright"), "cup")]
+                  T("cube", trimesh.creation.box((25.0, 25.0, 20.0)), 4)]
             pk = pc.Packer(sub, log=None, ctx=pc.JobContext(s, sc=0.3, H_min=80.0, A_ref=600.0))
             pk.approx = fine.pitch
             for t in ts:
                 pk.prepare(t)
             placed, unplaced = pk.run(ts, [0, 1, 1, 1, 1], exact=False)
             box = next(p for p in placed if p.template.name == "obox")
-            inside = [p for p in placed if p.template.name == "cup" and np.all(p.lo[:2] >= box.lo[:2])
+            inside = [p for p in placed if p.template.name == "cube" and np.all(p.lo[:2] >= box.lo[:2])
                       and np.all(p.hi[:2] <= box.hi[:2]) and p.lo[2] < box.hi[2]]
             return pk, placed, unplaced, box, inside
         with Switches(CAVITY_PREFER=False):
@@ -319,6 +324,7 @@ class CavityTest(unittest.TestCase):
         self.assertEqual(len(unplaced), 0)
         self.assertGreaterEqual(len(inside), 2)
         self.assertGreater(len(inside), len(off[4]))
+        self.assertGreater(pk.timing.get("cavity_placed_n", 0), 0)
         for p in inside:                                                    # a way out of the box on the coarse grid
             nest, by = pk._extraction(p.template, p.orient_index, p.abc, [box], p.gap_req, exact=False)
             self.assertIsNone(by)

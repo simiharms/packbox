@@ -2250,6 +2250,11 @@ class Packer:
                 t.kernels[key] = np.argwhere(corr_valid(D, K) < 0.5) if _room_probe(D, K) else np.zeros((0, 3), int)
         return t.kernels[key]
 
+    def above_layers(self):
+        """DEC_ABOVE_TOP: the layers above the dilated top that Packer.run lists while its score is not monotone in z -
+        TH_GROW_MM + one full-resolution layer, the same height in mm on a decoder grid (approx) as at full resolution"""
+        return max(2, int(math.ceil((TH_GROW_MM + float(self.approx or self.pitch)) / self.pitch - 1e-9)))
+
     def cavity_opening(self):
         """mm: the smallest opening of a 'large' cavity (CAVITY_PREFER)"""
         return max(float(getattr(self.s, "nest_min_cavity_mm", 0.0) or 0.0), CAVITY_MIN_OPENING_MM)
@@ -2269,7 +2274,13 @@ class Packer:
                 if rho > 0:
                     C &= ~seal_cavities(Ke, rho)
             t.kernels[key] = C
+            t.kernels[("cavLn",) + key[1:]] = int(np.count_nonzero(C))
         return t.kernels[key]
+
+    def cavity_count(self, t, i):
+        """the voxels of cavity_large(t, i) (cached with it)"""
+        self.cavity_large(t, i)
+        return t.kernels[("cavLn", i, round(self.cavity_opening(), 3))]
 
     def cavity_room(self, t, i, th, ih, r):
         """P-NEST large cavities: the anchors, relative to the host kernel's anchor (template th, orientation ih), where
@@ -2282,17 +2293,14 @@ class Packer:
         if key not in t.kernels:
             out = np.zeros((0, 3), int)
             K = self.kernel(t, i)[0]
-            if np.all(np.array(K.shape) <= np.array(Kh.shape)):
-                C = self.cavity_large(th, ih)
-                need = CAVITY_SHARE * float(np.count_nonzero(K))
-                # quick 'no': the cavity holds fewer voxels than the share needs; else one correlation for the share and
-                # one for the room (the host dilated by r, as nest_room) at the anchors that pass it
-                if float(np.count_nonzero(C)) >= need:
-                    cand = np.argwhere(corr_valid(C, K) >= need - 0.5)
-                    if len(cand):
-                        D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
-                        F = corr_valid(D, K)
-                        out = cand[F[cand[:, 0], cand[:, 1], cand[:, 2]] < 0.5]
+            need = CAVITY_SHARE * float(np.count_nonzero(K))
+            # quick 'no's: the cavity holds fewer voxels than the share needs, or the copy meets the host dilated by r
+            # at every anchor in its box (_room_probe, as nest_room); else one correlation for the share and one for
+            # the room
+            if np.all(np.array(K.shape) <= np.array(Kh.shape)) and self.cavity_count(th, ih) >= need:
+                D = self.dilated(th, ih, r)[r:r + Kh.shape[0], r:r + Kh.shape[1], r:r + Kh.shape[2]]
+                if _room_probe(D, K):
+                    out = np.argwhere((corr_valid(self.cavity_large(th, ih), K) >= need - 0.5) & (corr_valid(D, K) < 0.5))
             t.kernels[key] = out
         return t.kernels[key]
 
@@ -3069,10 +3077,14 @@ class Packer:
             def cav_bonus(i, feas):
                 """CAVITY_PREFER: the bonus of each anchor in a large cavity - snug against its walls and floor - and
                 the gravity of its height above its host's bottom: inside a host a copy raises nothing, so it is as low
-                as on the host's own floor (in a scarce build gravity would otherwise send it to any free floor)"""
+                as on the host's own floor (in a scarce build gravity would otherwise send it to any free floor). None
+                above a P-LOW part's band (z_low, L2: the wall of score() stays whole)"""
                 c = cav_info(i)
                 out = np.zeros(len(feas))
-                sel = np.flatnonzero(in_cavity(i, feas))
+                ok_ = in_cavity(i, feas)
+                if z_low is not None:
+                    ok_ &= feas[:, 2] <= z_low
+                sel = np.flatnonzero(ok_)
                 if len(sel):
                     f = feas[sel]
                     k = np.searchsorted(c["keys"], (f[:, 0] * int(N[1]) + f[:, 1]) * int(N[2]) + f[:, 2])
@@ -3088,7 +3100,7 @@ class Packer:
                     if p.abc is None:
                         continue
                     if np.all(np.array(self.kernel(p.template, p.orient_index)[0].shape) >= np.array(K.shape)) and \
-                            float(np.count_nonzero(self.cavity_large(p.template, p.orient_index))) >= need:
+                            self.cavity_count(p.template, p.orient_index) >= need:
                         return True
                 return False
             # DEC_CONTACT (Cui 2023's proximity, research item 15): only while the height is scarce
@@ -3375,7 +3387,7 @@ class Packer:
             # on the coarse grid), their tops never above H_cap + TH_GROW_MM (the growth guard's reach); 2 layers else
             n_up, top_max = 2, None
             if DEC_ABOVE_TOP and (th_w or fam is not None or (room_w and pc_["grouped"] and t.qty > copies[ti])):
-                n_up = max(2, int(math.ceil((TH_GROW_MM + float(self.approx or self.pitch)) / self.pitch - 1e-9)))
+                n_up = self.above_layers()
                 top_max = H_cap + TH_GROW_MM / self.pitch if math.isfinite(H_cap) else None
             # an earlier copy of this part found no place with the same orientations, and the box only fills up
             # during one run: no search again (keeps the run time bounded when copies do not fit). With a family /
@@ -3534,6 +3546,9 @@ class Packer:
                         self.timing["nest_tight_placed_n"] = self.timing.get("nest_tight_placed_n", 0) + 1
                     if cav_w and in_cavity(i, np.asarray([abc], int))[0]:
                         self.timing["cavity_placed_n"] = self.timing.get("cavity_placed_n", 0) + 1
+                    if n_up > 2 and space is not None and int(abc[2]) >= max(space.zcut, int(self.in_lo[2])) + 2:
+                        # DEC_ABOVE_TOP: a bottom only the longer list reaches (6.3: two layers above the dilated top)
+                        self.timing["above_top_placed_n"] = self.timing.get("above_top_placed_n", 0) + 1
                     top_cur = max(top_cur, int(abc[2]) + K.shape[2])
                     top_occ = max(top_occ, int(abc[2]) + K.shape[2] + r_t)
                     self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {pl.name:28s} gap {min(d, 9999):6.1f} mm"
