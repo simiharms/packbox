@@ -52,14 +52,6 @@ def _pct(v, d=1):
     return f"{100.0 * float(v):.{d}f} %"
 
 
-def _deg(v, d=0):
-    return f"{float(v):.{d}f}°"
-
-
-def _r(v, n=4):
-    return None if v is None else round(float(v), n)
-
-
 def _from_vertical(v):
     """angle (deg) of an axis to the vertical, 0 = vertical (knapsack_audit._from_vertical)"""
     v = np.asarray(v, float)
@@ -117,8 +109,9 @@ def _rule(rid):
     return rb.RULE_BY_ID.get(rid, {})
 
 
-def _issue(key):
-    return rb.ISSUES[rb.ISSUE_BIT[key]]
+def _unit(v):
+    """a direction for the JSON: 6 decimals, no negative zero"""
+    return [round(float(x), 6) + 0.0 for x in v]
 
 
 # ============================================================================ settings and the request context
@@ -156,12 +149,19 @@ class Ctx(SimpleNamespace):
         return value
 
 
+def _rotation(R):
+    """R projected to the nearest rotation; None is the part as imported (the identity); ValueError for anything that
+    is not a finite 3 x 3 matrix, a mirror image or a degenerate matrix"""
+    return np.eye(3) if R is None else rb.nearest_rotation(R)
+
+
 def context(t, R, settings=None, full=True):
-    """the context of a request for part t in the operator's rotation R (projected to the nearest rotation; ValueError
-    for a mirror image or a non-finite matrix). settings: as settings_of. full=False: no O-XSEC and, above
-    RAMP_FULL_FACES faces, no O-RAMP in the terms."""
+    """the context of a request for part t in the operator's rotation R (projected to the nearest rotation; None = as
+    imported; ValueError for a mirror image or a non-finite matrix). settings: as settings_of. full=False: no O-XSEC
+    and, above RAMP_FULL_FACES faces, no O-RAMP in the terms. t's analysis (t.info) is used as it is: the app rates a
+    clone reclassified for the request's thresholds (knapsack_app.rate_part); analyze runs only when t has none."""
     s = settings_of(settings)
-    R = rb.nearest_rotation(R)
+    R = _rotation(R)
     if not getattr(t, "info", None):
         rb.analyze(t, s)
     prio = rb.part_weights(t, s)
@@ -340,11 +340,17 @@ def _lazy_turns(ctx):
 _LAZY.update(turns=_lazy_turns, outline=_outline)
 
 
+def _same(ctx, R):
+    return ctx is not None and float(np.abs(np.asarray(ctx.R) - _rotation(R)).max()) <= 1e-9
+
+
 def fits_any(t, R, settings=None, ctx=None):
     """does part t at the operator's tilt R fit the usable box (box minus the walls, as Packer._fits) in any of its
     turns about Z (v7_turns at the settings' orient_level)? {any_turn, best_turn_deg (the turn about Z of the packer's
-    first pose that fits, else of the pose that misses least), need_mm (that pose's x, y, z size), room_mm, text}"""
-    ctx = ctx if ctx is not None else context(t, R, settings, full=False)
+    first pose that fits, else of the pose that misses least), need_mm (that pose's x, y, z size), room_mm, text}.
+    ctx: a context of the same R to reuse."""
+    if not _same(ctx, R):
+        ctx = context(t, R, settings if settings is not None else (ctx.s if ctx is not None else None), full=False)
     tr = ctx.turns
     if tr.any_fit:
         k = tr.k0
@@ -361,8 +367,11 @@ def fits_any(t, R, settings=None, ctx=None):
 
 # ============================================================================ face selections (rule_faces)
 def _cache(t):
-    """the part-frame face selections of a template (they depend on the mesh and its analysis only)"""
-    key = (id(t.mesh), len(t.mesh.faces), id(t.info))
+    """the part-frame face selections of a template (they depend on the mesh and the axes of its analysis only)"""
+    info = t.info or {}
+    axes = tuple(np.round(np.asarray(info.get(k) if info.get(k) is not None else 0.0, float).ravel(), 9).tolist()
+                 for k in ("_obb_axes", "_long_axis", "_mid_axis", "_thin_axis", "_rib_up"))
+    key = (id(t.mesh), len(t.mesh.faces), len(t.mesh.vertices), axes, info.get("length"))
     c = getattr(t, "_rp_faces", None)
     if c is None or c.get("_key") != key:
         c = {"_key": key}
@@ -529,10 +538,11 @@ def _sel_bleed(ctx):
     return ctx.down & _counted(ctx) & (gmin > ctx.zmin + ctx.band)
 
 
-def _sel_tiger(ctx):
-    """faces facing the front or the rear (+-Y) at the packer's first turn P0, as the audit's O-TIGER measures them"""
-    P0 = ctx.turns.P0
-    return (np.abs(ctx.n @ P0[1]) > 0.9) & (np.abs(ctx.nz) < 0.5)
+def _sel_tiger(ctx, P=None):
+    """faces facing the front or the rear (+-Y) in pose P (default R), as the audit's O-TIGER measures them; the panel
+    asks at the packer's first turn"""
+    P = ctx.R if P is None else P
+    return (np.abs(ctx.n @ np.asarray(P, float)[1]) > 0.9) & (np.abs(ctx.nz) < 0.5)
 
 
 def matsurf_faces(ctx):
@@ -572,17 +582,20 @@ FACE_SELECT = {
 }
 # selections that depend only on the mesh and its analysis (part frame): cached per template, the same at any R
 PART_FRAME = ("O-WARP", "O-LONG", "O-LONGY", "O-RIBS", "O-HOLLOW", "O-DENSE")
+# the panel shows a turn rule's faces where it judges the rule: at the packer's first turn (rule_faces: at R itself)
+PANEL_SELECT = dict(FACE_SELECT, **{"O-TIGER": lambda c: _sel_tiger(c, c.turns.P0)})
 
 
 def rule_faces(t, R, rule_id, ctx=None, settings=None):
     """the faces rule rule_id concerns for part t in rotation R, as a bool per face (the order of the part's mesh):
-    the faces behind the panel's highlight and the reports' marks. Selections by a condition (stair band, flat top,
-    first / last area, overhang, holes, thin regions, tiger stripes, material surface) are empty when nothing meets
-    it; selections by a feature (plate faces, long sides, rib face, inner shells, box-axis faces, first / last band,
-    lowest / highest faces, the largest-area slab) are not. ctx: a context(t, R, settings) to reuse (it must be for
-    the same R); KeyError for a rule without a selection."""
+    the faces behind the panel's highlight and the reports' marks, judged in R itself (for a placed copy: its pose;
+    the panel shows O-TIGER at the packer's first turn instead, PANEL_SELECT). Selections by a condition (stair band,
+    flat top, first / last area, overhang, holes, thin regions, tiger stripes, material surface) are empty when
+    nothing meets it; selections by a feature (plate faces, long sides, rib face, inner shells, box-axis faces, first /
+    last band, lowest / highest faces, the largest-area slab) are not. ctx: a context(t, R, settings) to reuse (another
+    R builds a new one); KeyError for a rule without a selection."""
     fn = FACE_SELECT[rule_id]
-    if ctx is None or np.abs(np.asarray(ctx.R) - rb.nearest_rotation(R)).max() > 1e-9:
+    if not _same(ctx, R):
         ctx = context(t, R, settings if settings is not None else (ctx.s if ctx is not None else None), full=True)
     return np.asarray(fn(ctx), bool)
 
@@ -644,7 +657,7 @@ def _axis_hl(axis_key, label):
         ax = np.asarray(c.info[axis_key], float)
         if (c.R @ ax)[2] < 0:                            # the arrow points up (or along) in the build
             ax = -ax
-        return {"kind": "axis", "axis": [round(float(x), 6) for x in ax], "label": label}
+        return {"kind": "axis", "axis": _unit(ax), "label": label}
     return hl
 
 
@@ -766,7 +779,7 @@ def _m_dense(c):
 
 
 def _m_tiger(c):
-    sel = _sel_tiger(c)
+    sel = _sel_tiger(c, c.turns.P0)
     v = float(c.a[sel].sum() / c.A)
     return v, f"{_pct(v)} of the surface facing front or rear (±Y) at the packer's first turn"
 
@@ -806,7 +819,7 @@ def _hl_xsec(c):
 
 def _hl_dense(c):
     _, ax = _dense_axis(c)
-    return {"kind": "axis", "axis": [round(float(x), 6) for x in ax], "label": "box axis closest to vertical"}
+    return {"kind": "axis", "axis": _unit(ax), "label": "box axis closest to vertical"}
 
 
 def _ramp_applies(t, s):
@@ -1036,7 +1049,7 @@ def judge(chk, ctx):
 def _highlight(chk, ctx):
     hl = dict(chk.highlight(ctx))
     if ctx.full:
-        sel = np.asarray(FACE_SELECT[chk.id](ctx), bool)
+        sel = np.asarray(PANEL_SELECT[chk.id](ctx), bool)
         hl["bits"] = bits_b64(sel)
         hl["n"] = int(sel.sum())
         if not hl["n"]:
@@ -1131,8 +1144,9 @@ def grade_sources(key, material="PA12"):
 def face_grades(t, R, settings=None, ctx=None):
     """the expected surface grade of every face of part t in rotation R (index into GRADES, int8 per face), from the
     issue map's bits, the material rule's faces (matsurf_faces, the panel's O-MATSURF highlight) and the face normals
-    turned by R"""
-    ctx = ctx if ctx is not None else context(t, R, settings, full=False)
+    turned by R. ctx: a context of the same R to reuse."""
+    if not _same(ctx, R):
+        ctx = context(t, R, settings if settings is not None else (ctx.s if ctx is not None else None), full=False)
     m = ctx.mask
     bit = lambda key: ((m >> np.uint16(rb.ISSUE_BIT[key])) & 1).astype(bool)
     capil = bit("capil")
@@ -1157,8 +1171,10 @@ def surface_sides(t, R, settings=None, ctx=None):
     area, in the order +Z, −Z, +X, −X, +Y, −Y:
       side, area_share (of the part), facing ('up' / 'down' / 'vertical': the area-weighted mean normal turned by R,
       z > 0.5 / < -0.5), angle_deg (that side's surface angle from horizontal), grades {grade key: share of the side},
-      headline (the first grade in GRADES order covering >= 10 % of the side), icon, severity, text, sources"""
-    ctx = ctx if ctx is not None else context(t, R, settings, full=False)
+      headline (the first grade in GRADES order covering >= 10 % of the side), icon, severity, text, sources.
+    ctx: a context of the same R to reuse (face_grades' issue map)."""
+    if not _same(ctx, R):
+        ctx = context(t, R, settings if settings is not None else (ctx.s if ctx is not None else None), full=False)
     g = face_grades(t, ctx.R, ctx.s, ctx)
     n, a = ctx.n, ctx.a
     dom = np.argmax(np.abs(n), axis=1)
