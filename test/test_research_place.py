@@ -381,8 +381,42 @@ class CavityTest(unittest.TestCase):
                                                [pc.Placement(ts[0], 1, box.R, box.t, 0.0, None, box.orient_index, box.lo,
                                                              box.hi, 5.0, up, box.r)])[0])])
         self.assertIsNone(g.cavity_keep(0, out=(1,)))                             # the guest taken out with its host
+        self.assertEqual(g.cavity_guests_of(0), [1])
+        self.assertEqual(g.nest_group(0), [0, 1])                                 # the host with its guest
+        self.assertIsNone(g.nest_group(1))
+        self.assertIsNone(g.nest_group(2))
         with Switches(CAVITY_KEEP=False):
             self.assertIsNone(g.cavity_keep(1))
+            self.assertIsNone(g.nest_group(0))
+
+    def test_host_moves_with_its_guest(self):
+        """the cross-section pass moves a host and its guest by the same number of layers (family_vertical on
+        nest_group): the guest stays where it was in its host"""
+        s = settings(box=(320.0, 260.0, 160.0), gap=5.0, quality=0.5)
+        ts = [stl("open_box_120x120x70.stl", 1, dict(orientation="upright"), "obox"),
+              stl("cup_46x46x30.stl", 1, dict(orientation="upright"), "cup")]
+        pk = pc.Packer(s, log=None, ctx=pc.JobContext(s, sc=0.3, H_min=80.0, A_ref=600.0, allowance=40.0))
+        for t in ts:
+            pk.prepare(t)
+        placed, unplaced = pk.run(ts, [0, 1])
+        box, cup = placed
+        self.assertTrue(pk.cavity_guest(cup, placed))
+        cs = pc.CrossSectionOptimizer(pk, ts, placed, ctx=pk.ctx)               # (no J per move: any shift counts)
+        ks = cs.nest_group(0)
+        self.assertEqual(ks, [0, 1])
+        z0 = (int(box.abc[2]), int(cup.abc[2]))
+        rel = np.array(cup.t) - np.array(box.t)
+        for j in ks:
+            cs.stamp(placed[j], -1)
+        self.assertTrue(cs.family_vertical(ks, float("inf")))                     # any shift that lowers the cost
+        for j in ks:
+            cs.stamp(placed[j], +1)
+        dz = int(box.abc[2]) - z0[0]
+        self.assertNotEqual(dz, 0)
+        self.assertEqual(int(cup.abc[2]) - z0[1], dz)
+        np.testing.assert_allclose(np.array(cup.t) - np.array(box.t), rel, atol=1e-6)
+        self.assertTrue(pk.cavity_guest(cup, placed))
+        self.assertTrue(pc.nesting_check(placed)["ok"])
 
     def test_cross_section_pass_keeps_a_nest(self):
         """the cross-section pass leaves a nested block in its host (CAVITY_KEEP); without the rule it takes it out for
