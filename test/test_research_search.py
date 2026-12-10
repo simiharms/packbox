@@ -296,6 +296,8 @@ class CoarsePoseTest(unittest.TestCase):
         cls.order = [0, 0, 0, 0, 1, 1, 1]
         cls.A = cls.pk.run(cls.tpl, cls.order, seed=0)
         cls.hints = {(cls.tpl.index(p.template), p.copy): (p.orient_index, p.R, p.t) for p in cls.A[0]}
+        cls.B = cls.pk.run(cls.tpl, cls.order, seed=1)                  # another corner bias: another layout
+        cls.hints1 = {(cls.tpl.index(p.template), p.copy): (p.orient_index, p.R, p.t) for p in cls.B[0]}
 
     def near(self, pl, ref):
         """the same copies, each within COARSE_POSE_R voxels of its anchor in ref (the best-scored anchor near the hint
@@ -342,7 +344,6 @@ class CoarsePoseTest(unittest.TestCase):
         self.assertEqual([(p.name, p.abc) for p in pl], [(p.name, p.abc) for p in self.A[0]])
         self.assertIsNone(self.pk.timing.get("coarse_pose_n"))
 
-
     def test_follow_reproduces_the_coarse_layout(self):
         """follow: every copy tries its hinted pose first - a decode with another corner bias (seed 1), which alone
         puts the cubes elsewhere, reproduces the hinted layout"""
@@ -372,6 +373,30 @@ class CoarsePoseTest(unittest.TestCase):
                 self.assertGreaterEqual(pc.dist(a.obj, b.obj), 5.0)
         pl, un, how = po._rescued(pk, tpl, order, [0] * 4, 0, None, None, None, 4)   # no hints: the plain decode
         self.assertEqual((len(pl), how), (len(pl0), None))
+
+    def test_rescue_on_a_lost_tier(self):
+        """_rescued: a decode that places as many copies as the coarse one but is a tier worse (J more than SOFT_CAP
+        above the coarse J: a rule unit of J1 the coarse layout kept - the soft terms differ by less between the grids)
+        is decoded once more following the coarse layout, every copy at its hinted pose first; within SOFT_CAP of the
+        coarse J it is not, and the plain decode stands"""
+        J0 = pc.objective(*self.A, self.pk.ctx)[0]
+        self.pk.timing.clear()
+        pl, un, how = po._rescued(self.pk, self.tpl, self.order, None, 0, None, None, self.hints1, 7, J0 + 1.0)
+        self.assertIsNone(self.pk.timing.get("coarse_pose_n"))          # nothing lost: no second decode
+        self.assertEqual(([(p.name, p.abc) for p in pl], how), ([(p.name, p.abc) for p in self.A[0]], None))
+        pl, un, how = po._rescued(self.pk, self.tpl, self.order, None, 0, None, None, self.hints1, 7,
+                                  J0 - pc.SOFT_CAP - 1.0)
+        self.assertEqual(self.pk.timing.get("coarse_pose_n"), 7)       # followed: every copy tried its coarse pose
+        self.assertEqual(len(pl), 7)
+        if how == "coarse poses":                                       # the followed layout counts only if better
+            self.near(pl, self.B[0])
+            self.assertLess(pc.objective(pl, un, self.pk.ctx)[0], J0 - 1e-9)
+        else:
+            self.assertIsNone(how)
+            self.assertEqual([(p.name, p.abc) for p in pl], [(p.name, p.abc) for p in self.A[0]])
+        for i, a in enumerate(pl):
+            for b in pl[i + 1:]:
+                self.assertGreaterEqual(pc.dist(a.obj, b.obj), 5.0)
 
 
 class DiverseFinishTest(unittest.TestCase):

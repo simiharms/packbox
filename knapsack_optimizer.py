@@ -144,18 +144,19 @@ OPT_COARSE_POSE = False             # (c) a full-resolution decode of a candidat
                                     # layout on the coarse grid): a copy that finds no place tries it on the fine grid
                                     # with its neighbours, checked exactly (knapsack_core.Packer.run hints,
                                     # COARSE_POSE_R), before it takes the relaxed fallback or is left out; a candidate
-                                    # that still places fewer copies than on the coarse grid is decoded once more
-                                    # following its coarse layout (every copy at its coarse pose where the exact check
-                                    # accepts it, the search elsewhere; Packer.run follow) and the better decode counts
-                                    # (finish rows marked 'coarse poses')
-OPT_ADAPTIVE_LADDER = False         # (d) the temperatures between the coldest and the hottest follow the swap statistics
-                                    # every LADDER_EVERY rounds: the expected rejection of a swap per neighbouring pair
-                                    # (1 - min(1, Metropolis ratio) of every pair each round that places as many copies)
-                                    # is equalised over the pairs (Syed et al. 2022's schedule update; the
-                                    # feedback-optimised ladder of Katzgraber et al. 2006 needs more rounds than a run
-                                    # has), damped by LADDER_DAMP; the ends and each chain's rank stay
+                                    # that still places fewer copies than on the coarse grid, or lost a rule unit (J1)
+                                    # the coarse layout kept, is decoded once more following its coarse layout (every
+                                    # copy at its coarse pose where the exact check accepts it, the search elsewhere;
+                                    # Packer.run follow) and the better decode counts (finish rows 'coarse poses')
+OPT_ADAPTIVE_LADDER = False         # (d) the temperatures between the coldest and the hottest follow the swap
+                                    # statistics every LADDER_EVERY rounds: the expected rejection of a swap per
+                                    # neighbouring pair (1 - min(1, Metropolis ratio) of every pair each round that
+                                    # places as many copies) is equalised over the pairs (the schedule update of Syed et
+                                    # al. 2022 in the inverse temperature; the feedback-optimised ladder of Katzgraber
+                                    # et al. 2006 needs a histogram of round trips, more rounds than a run has), damped
+                                    # by LADDER_DAMP; the ends and each chain's rank stay
 LADDER_EVERY = 4                    # ... rounds between two updates
-LADDER_DAMP = 0.5                   # ... share of the step to the equalised ladder (log temperature)
+LADDER_DAMP = 0.5                   # ... share of the step to the equalised ladder (inverse temperature)
 LADDER_PRIOR = 0.5                  # ... prior rejection rate per pair, worth one observation
 
 
@@ -490,12 +491,12 @@ class Host:
         idx = {id(t): k for k, t in enumerate(self.ftemplates)}
         for n, task in enumerate(tasks):
             k, seq, genes, strat, pol = task[:5]
-            hints, n_c = (task[5], task[6]) if len(task) > 6 else (None, 0)   # OPT_COARSE_POSE: the coarse poses
+            hints, n_c, J_c = task[5:8] if len(task) > 7 else (None, 0, 0.0)   # OPT_COARSE_POSE: the coarse layout
             td = time.time()
             order, forced, policy = Solution(seq, genes, strat, pol).order(self.prob)
             dl = deadline[0 if n == 0 else 1] if isinstance(deadline, (tuple, list)) else deadline
             try:
-                pl, un, how = _rescued(self.fpk, self.ftemplates, order, forced, strat, policy, dl, hints, n_c)
+                pl, un, how = _rescued(self.fpk, self.ftemplates, order, forced, strat, policy, dl, hints, n_c, J_c)
             except pc.OutOfTime:
                 out.append((k, None, None, time.time() - td))
                 break
@@ -721,7 +722,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     exact = {}                                          # OPT_EXACT_PEEK: solution key -> its full-resolution decode
     peeks = []                                          # ... [(entry, key, round, (J, placed, unplaced, s) or None)]
     t_peek = []                                         # ... s per peek (time mode: the next one only if it fits)
-    rej = {}                                            # OPT_ADAPTIVE_LADDER: lower rank -> [expected rejections, tries]
+    rej = {}                                            # OPT_ADAPTIVE_LADDER: lower rank -> [expected rejections,
+                                                        # tries]
     ladder0 = []                                        # ... the ladder at the start
 
     def take(reps):
@@ -785,7 +787,7 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         order, forced, policy = sol.order(prob)
         td = time.time()
         pl, un, how = _rescued(pk, templates, order, forced, sol.strat, policy, deadline,
-                               _hints(b) if OPT_COARSE_POSE else None, b[5])
+                               _hints(b) if OPT_COARSE_POSE else None, b[5], b[0])
         return objective(pl, un, ctx)[0], pl, un, time.time() - td, how
 
     def peek_due(el):
@@ -828,19 +830,19 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
 
     def adapt():
         """OPT_ADAPTIVE_LADDER: the inner temperatures moved toward the ladder on which every neighbouring pair has
-        the same expected swap rejection (Syed et al. 2022: the cumulative rejection, piecewise linear in log T, cut
-        into equal parts), by LADDER_DAMP; the coldest and the hottest stay, every chain keeps its rank"""
+        the same expected swap rejection (Syed et al. 2022, schedule update: the communication barrier - the
+        cumulative rejection, piecewise linear in the inverse temperature - cut into equal parts), by LADDER_DAMP; the
+        coldest and the hottest stay, every chain keeps its rank"""
         n = len(ladder)
         if n < 3:
             return
         r = [(rej.get(a, (0.0, 0))[0] + LADDER_PRIOR) / (rej.get(a, (0.0, 0))[1] + 1.0) for a in range(n - 1)]
-        x = np.log(np.asarray(ladder, float))
-        lam = np.r_[0.0, np.cumsum(r)]
-        xn = np.interp(lam[-1] * np.arange(n) / (n - 1), lam, x)
-        xn = x + LADDER_DAMP * (xn - x)
+        x = 1.0 / np.asarray(ladder, float)                # inverse temperatures, coldest (largest) first
+        lam = np.r_[0.0, np.cumsum(r)]                    # the barrier at each rung (rises: the prior keeps r > 0)
+        xn = x + LADDER_DAMP * (np.interp(lam[-1] * np.arange(n) / (n - 1), lam, x) - x)
         xn[0], xn[-1] = x[0], x[-1]
         rank = {c: _rank(ladder, temps[c]) for c in temps}
-        ladder[:] = [float(v) for v in np.exp(np.sort(xn))]
+        ladder[:] = [float(v) for v in np.sort(1.0 / xn)]
         for c in temps:
             temps[c] = ladder[rank[c]]
         rej.clear()
@@ -875,7 +877,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
         kern = _kernels(templates) if live else None
         for w in live:
             tasks = [(k, cands[k][1], cands[k][2], cands[k][3], cands[k][7])
-                     + ((_hints(cands[k]), cands[k][5]) if OPT_COARSE_POSE else ()) for k in sorted(share) if share[k] == w]
+                     + ((_hints(cands[k]), cands[k][5], cands[k][0]) if OPT_COARSE_POSE else ())
+                     for k in sorted(share) if share[k] == w]
             if tasks:
                 try:
                     # time mode: a worker's first candidate has the reserve once more, as this process's first one
@@ -1173,15 +1176,21 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     return placed, unplaced, info
 
 
-def _rescued(pk, templates, order, forced, strat, policy, deadline, hints, n_coarse):
+def _rescued(pk, templates, order, forced, strat, policy, deadline, hints, n_coarse, J_coarse=float("inf")):
     """a full-resolution decode with the exact checks (pk.run) - OPT_COARSE_POSE (hints: the coarse poses, n_coarse:
-    copies the coarse decode placed): a copy that finds no place tries its coarse pose; if the decode still places
-    fewer copies than the coarse one, once more following the coarse layout (follow), the better of the two by
-    (copies left out, J). Returns (placed, unplaced, 'coarse poses' when the second one counts, else None)"""
+    copies the coarse decode placed, J_coarse its J): a copy that finds no place tries its coarse pose; if the decode
+    still places fewer copies than the coarse one, or lost a tier the coarse one had (J more than SOFT_CAP above the
+    coarse J: the soft terms Js differ by less than that between the grids, so it is a rule unit of J1 - a family's
+    extra level, a copy off its orientation - or a part), once more following the coarse layout (follow), the better
+    of the two by (copies left out, J). Returns (placed, unplaced, 'coarse poses' when the second one counts, else
+    None)"""
     pl, un = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[strat], policy=policy,
                     deadline=deadline, hints=hints)
+    if not hints:
+        return pl, un, None
     cnt = lambda ps: sum(pk.ctx.part(p.template)["count"] for p in ps)
-    if not hints or cnt(pl) >= n_coarse:
+    Jf = objective(pl, un, pk.ctx)[0]
+    if cnt(pl) >= n_coarse and Jf <= J_coarse + pc.SOFT_CAP:
         return pl, un, None
     try:
         pl2, un2 = pk.run(templates, order, forced=forced, exact=True, strategy=STRATEGIES[strat], policy=policy,
@@ -1189,7 +1198,7 @@ def _rescued(pk, templates, order, forced, strat, policy, deadline, hints, n_coa
     except pc.OutOfTime:
         return pl, un, None
     nu = lambda u: sum(pk.ctx.part(t)["count"] for t, _ in u)
-    if (nu(un2), objective(pl2, un2, pk.ctx)[0]) < (nu(un), objective(pl, un, pk.ctx)[0] - 1e-9):
+    if (nu(un2), objective(pl2, un2, pk.ctx)[0]) < (nu(un), Jf - 1e-9):
         return pl2, un2, "coarse poses"
     return pl, un, None
 
