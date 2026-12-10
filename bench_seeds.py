@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-bench_seeds - a multi-seed bench of knapsack (6.4, the research release: "measure before changing anything" - the same
+bench_seeds - a multi-seed bench of knapsack (the research of 2026-12-10: "measure before changing anything" - the same
 code gave a largest 1 mm change of 85 % and 16 % on two seeds, so a change smaller than the spread between seeds cannot
 be seen in one run). It packs built-in synthetic jobs (or a job file of your own) over several seeds and variants, each
 run in its own subprocess, strictly one after the other, and tabulates the median and the spread of every metric with

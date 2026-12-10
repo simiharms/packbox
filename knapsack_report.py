@@ -2926,7 +2926,7 @@ def _finish_text(opt):
     stop = [f"#{r[0]}" for r in rows if r[4] == "stopped"]
     skip = [f"#{r[0]}" for r in rows if r[4] == "skipped"]
     fail = [f"#{r[0]}" for r in rows if r[4] == "failed"]
-    # 6.4: a 6th field 'peek <round>' - decoded during the search (OPT_EXACT_PEEK); '... coarse poses' - the decode
+    # knapsack 7: a 6th field 'peek <round>' - decoded during the search (OPT_EXACT_PEEK); '... coarse poses' - the decode
     # that follows the candidate's coarse layout counted (OPT_COARSE_POSE: it placed more copies or a lower J)
     peek = [r for r in rows if len(r) > 5 and str(r[5]).startswith("peek")]
     cpose = [r for r in rows if len(r) > 5 and "coarse poses" in str(r[5])]
@@ -2946,10 +2946,10 @@ def _finish_text(opt):
 
 
 def _provenance_text(opt):
-    """one sentence on where the optimizer's winner came from (knapsack 6.4, summary optimizer.provenance; research:
+    """one sentence on where the optimizer's winner came from (knapsack 7, summary optimizer.provenance; research:
     measure before changing - which chain, temperature, round, move and strategy gene, including a thermal multiplier
     of 0, found it), or that the start layout was kept; then the replica swaps accepted per temperature pair. A summary
-    without it (before 6.4, or the optimizer off): ''"""
+    without it (an older summary, or the optimizer off): ''"""
     pv = opt.get("provenance") if isinstance(opt, dict) else None
     if not isinstance(pv, dict) or pv.get("source") not in ("optimizer", "start"):
         return ""

@@ -24,10 +24,10 @@ orientations with a fast placement decoder. knapsack does the same:
   finish    the best K solutions are decoded again at full resolution with the exact (FCL) gap check; the one with
             the fewest unplaced copies, then the lowest J, wins; the greedy layout is kept if none is better.
             Compaction (LNS), the cross-section optimizer and the settle pass follow in knapsack_core.pack.
-  provenance (6.4, PROVENANCE) info['provenance']: the replica swaps accepted per temperature pair and where the
+  provenance (PROVENANCE) info['provenance']: the replica swaps accepted per temperature pair and where the
             winner came from - the chain, its temperature, the round, the move and the strategy gene that found it, or
             the start layout kept (the multi-seed bench bench_seeds.py tabulates it)
-  the gap   (6.4, research item 10: the coarse grid ranks layouts the full-resolution decode does not keep) - switches
+  the gap   (research item 10: the coarse grid ranks layouts the full-resolution decode does not keep) - switches
             OPT_EXACT_PEEK (the search's best decoded at full resolution every few rounds and kept for the finish),
             OPT_DIVERSE_FINISH (a finish set distinct by copies placed and by order / genes / strategy), OPT_COARSE_POSE
             (a copy the full-resolution decode would lose tries its coarse pose, checked exactly) and
@@ -112,17 +112,17 @@ MAX_SNAPS = 64                      # prefix states kept per solution (memory bo
 J_SAME = 0.005                      # two decoded layouts whose J differ by less are taken as the same layout
 EVALS_CAP = 5.0                     # evaluation budget (Settings.optimizer_evals): wall-clock safety cap x the time budget
 FULL_GRACE = 5.0                    # s: time mode, how long after its deadline a worker's finish share is waited for
-PROVENANCE = True                   # 6.4 (research: measure before changing; PT ladders are tuned from swap statistics,
+PROVENANCE = True                   # knapsack 7 (research: measure before changing; PT ladders are tuned from swap statistics,
                                     # Katzgraber 2006, Syed 2022): info['provenance'] - the replica-swap acceptance per
                                     # temperature pair and where the winner came from (chain, temperature, round, move,
                                     # strategy gene; or the start layout kept). Bookkeeping only: the search, its random
                                     # draws and the layout are the same with it off (False: no 'provenance' key)
 START_KIND = ("greedy", "extent order")   # what chain c starts from (_initial): the greedy run (a relaxed step: the
                                           # previous search's best), the order by largest extent, then shuffled orders
-# 6.4, research item 10: the coarse / full-resolution gap (NOTES.md, Known limits: 4-19 of 22-24 finish candidates
+# knapsack 7, research item 10: the coarse / full-resolution gap (NOTES.md, Known limits: 4-19 of 22-24 finish candidates
 # place a copy fewer at full resolution than on the coarse grid; 'its coarse gains did not survive the full-resolution
 # decode'). Research packers accept only what the exact check accepts and use their cheap checks as filters
-# (sparrow / jagua-rs, Gardeyn 2025). Each part below is a switch; the measured numbers are in NOTES.md (6.4).
+# (sparrow / jagua-rs, Gardeyn 2025). Each part below is a switch; the measured numbers are in NOTES.md (knapsack 7).
 OPT_EXACT_PEEK = False              # (a) every PEEK_EVERY rounds the search's coarse best (the cold chains') is decoded
                                     # at full resolution with the exact checks - in the main process, beside the worker
                                     # processes' round when there are any (it waits for them otherwise), in time mode

@@ -1,4 +1,4 @@
-"""knapsack 6.4, the research release (2026-12-10; USER 2026-12-10: "go with the research. Implement the research"):
+"""knapsack 7, the research of 2026-12-10 (USER 2026-12-10: "go with the research. Implement the research"):
 the changes of the research comparison, each behind a module switch, on small synthetic jobs.
 
   * measurement (research item 1, "measure before changing anything"): bench_seeds.py - several seeds and variants,

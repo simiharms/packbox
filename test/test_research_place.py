@@ -1,4 +1,4 @@
-"""knapsack 6.4, the research release (USER 2026-12-10: "go with the research. Implement the research. I want it to be
+"""knapsack 7, the research of 2026-12-10 (USER 2026-12-10: "go with the research. Implement the research. I want it to be
 especially more aware of part placement in large cavities"): the placement decoder (Packer.run, FreeSpace).
   * ProfileCost: the profile cost pulled out of Packer.run (6.3's thermal() closure) - J's weights (DEC_J_WEIGHTS), J's
     exact cost on the 1 mm profile (jump_cost_rows, DEC_EXACT_RERANK), a change for adding or removing a copy
@@ -90,7 +90,7 @@ def thermal_63(layer, prof, ctx, s, pitch, wz, H_ref):
 
 
 class ProfileCostTest(unittest.TestCase):
-    """ProfileCost: one profile model for the decoder and the compaction (research 6.4 items 2 and 4)"""
+    """ProfileCost: one profile model for the decoder and the compaction (research items 2 and 4)"""
 
     def setUp(self):
         self.s = settings(box=(200.0, 200.0, 200.0))

@@ -413,7 +413,7 @@ KSPEC_MB = 128                      # kspec_cache(): memory bound of the kernel 
 MONO_ANCHORS = True                 # Packer.run: score only the lowest free anchors per column where that is exact
 GSPEC_N = 6                         # grid spectra kept per grid owner (FloorCompactor: an undone move restores a grid)
 REFILL_SKIP = True                  # FloorCompactor.refill: no second search for a part while nothing was placed (exact)
-COARSE_POSE_R = 1                   # 6.4 (research item 10c, knapsack_optimizer.OPT_COARSE_POSE): a copy that finds no
+COARSE_POSE_R = 1                   # knapsack 7 (research item 10c, knapsack_optimizer.OPT_COARSE_POSE): a copy that finds no
                                     # place in a full-resolution decode tries its pose of the coarse decode (Packer.run
                                     # hints), mapped to the fine grid, and the anchors within this many voxels of it
 
@@ -511,7 +511,7 @@ class FreeSpace:
     collide, so the FFT only spans the grid up to zcut. Of the free region above zcut only the first `n_above`
     slices are returned; n_above=None returns all of them. Two slices suffice only for a placement score that is
     monotone in c (gravity and the raise terms alone): the thermal, group and room terms are not, and Packer.run
-    then asks for TH_GROW_MM + one layer (DEC_ABOVE_TOP, research 6.4 item 3: the decoder may buy height for
+    then asks for TH_GROW_MM + one layer (DEC_ABOVE_TOP, research item 3: the decoder may buy height for
     continuity within the growth guard), with top_max (a voxel layer) capping the listed copies' tops there - never
     below the two slices.
     No padding in x and y (as corr_valid): an anchor a in [lo, hi - k] reads the grid at a .. a + k - 1 < hi <= N and
@@ -698,7 +698,7 @@ class OutOfTime(Exception):
 #     frees it in the FCL sweep. Every stage that moves parts (compaction, level merge and snap, cross-section pass,
 #     settle) goes through _try / check. The optimizer's coarse decoder does not test the way out (NEST_COARSE): its
 #     grid closes too many; every layout it proposes is decoded exactly before it counts.
-#   large cavities (CAVITY_PREFER, knapsack 6.4, USER 2026-12-10): a copy that can lie in an open cavity of a placed
+#   large cavities (CAVITY_PREFER, knapsack 7, USER 2026-12-10): a copy that can lie in an open cavity of a placed
 #     host (Packer.cavity_large: what the host encloses along a straight line, open, behind an opening of at least
 #     max(nest_min_cavity_mm, CAVITY_MIN_OPENING_MM)) gets a bonus there, snug against the cavity's walls and floor, and
 #     its positions there at the tight spacing as candidates beside the usual ones - every position is still confirmed
@@ -1376,7 +1376,7 @@ def jump_cost_rows(X, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X, A_pk=None, to
     windows, peaks, start / finish and gaps (test_research_place checks the equality). top (slice index, optional):
     the hull is held open up to top - windows into the empty slices below it count as jumps and the finish is judged
     there (the decoder's expected build top H_ref: empty layers below it will be filled; a forced proxy while the
-    final top is unknown); gaps stay those of the profile's own hull. Research 6.4 item 2b (sparrow's pattern: a
+    final top is unknown); gaps stay those of the profile's own hull. Research item 2b (sparrow's pattern: a
     cheap proxy for many candidates, the exact measure for the few best)."""
     X = np.atleast_2d(np.asarray(X, float))
     n, Z = X.shape
@@ -1419,7 +1419,7 @@ def jump_cost_rows(X, L1=0.40, A_ref=None, L5=JUMP_5MM, PX=PEAK_X, A_pk=None, to
 
 
 class ProfileCost:
-    """P-JUMPS while placing and moving (research 6.4 items 2 and 4): the change of the build's fused-area profile
+    """P-JUMPS while placing and moving (research items 2 and 4): the change of the build's fused-area profile
     cost when a copy's area profile is added to it (or taken out of it) at a bottom z. One model for the decoder
     (Packer.run) and the compaction, pulled out of Packer.run's thermal() closure (6.3).
       layer model (ProfileCost.layers): the build's fused area per voxel layer (Packer.layer_area units), windows of 1
@@ -1959,7 +1959,7 @@ LEVEL_ROOM = True                   # U-GROUP: a copy opens no level whose layer
 TH_GROW_MM = 10.0                   # ... buys at most this much height above the relaxed cap H_cap (Packer.run)
 TH_CAP = 2.5                        # ... saturated below TH_CAP (after every coefficient): the thermal pull (L4) can
                                     # never outweigh a grouped copy's level step (3 x PLACE_GROUP_W level, U-GROUP L1)
-# knapsack 6.4, the research release (USER 2026-12-10: "go with the research. Implement the research. I want it to be
+# knapsack 7, the research of 2026-12-10 (USER 2026-12-10: "go with the research. Implement the research. I want it to be
 # especially more aware of part placement in large cavities"): the placement decoder (Packer.run). Every switch is a
 # module attribute, so a bench can turn it off (knapsack_core.DEC_J_WEIGHTS = False).
 DEC_J_WEIGHTS = False               # the decoder's profile cost (ProfileCost) weighs peaks and start / end as J does
@@ -2860,7 +2860,7 @@ class Packer:
                      verified position: a full-resolution decode can take far longer than the greedy run when many
                      copies find no place); None = no limit
           hints      {(template index, copy): (orientation index, R, t)}: the pose of each copy in the coarse decode of
-                     the same solution (knapsack_optimizer.OPT_COARSE_POSE, 6.4 research item 10c). An exact decode
+                     the same solution (knapsack_optimizer.OPT_COARSE_POSE, research item 10c). An exact decode
                      whose copy finds no place - before its relaxed fallback (a locked pose) or before it is left out -
                      tries that pose mapped to the fine grid and the anchors within COARSE_POSE_R voxels, each checked
                      exactly by _try (limits, way-out, FCL gap): the voxel spacing of the fine grid is a conservative
@@ -3025,7 +3025,7 @@ class Packer:
                 return min(0.0, TH_CAP * gmin / (TH_CAP + abs(gmin)))
 
             def rerank(i, feas, sc):
-                """DEC_EXACT_RERANK (research 6.4 item 2b): the voxel thermal term of these few positions replaced by
+                """DEC_EXACT_RERANK (research item 2b): the voxel thermal term of these few positions replaced by
                 J's own cost change on the build's 1 mm profile (orient_profile at each position's exact bottom, x the
                 level multiplier of level_thermal; jump_cost_rows with the hull held open up to the expected top),
                 weighed and saturated alike and never below the orientation's bound (the search order stays exact)"""
@@ -3463,7 +3463,7 @@ class Packer:
                       and not ct_w)
             cav_on = bool(cav_hosts) and mono_c and any(cav_maybe(i) for _, i in todo)
             mono = mono_c and not cav_on and not (room_w and pc_["grouped"] and t.qty > copies[ti])
-            # DEC_ABOVE_TOP (research 6.4 item 3): the score is not monotone in z with the thermal, group or room term -
+            # DEC_ABOVE_TOP (research item 3): the score is not monotone in z with the thermal, group or room term -
             # the free anchors up to TH_GROW_MM + one full-resolution layer above the dilated top (the same height in mm
             # on the coarse grid), their tops never above H_cap + TH_GROW_MM (the growth guard's reach); 2 layers else
             n_up, top_max = 2, None
@@ -3680,7 +3680,7 @@ class Packer:
                 if (not ok and hint is not None and ((follow and in_lock(t, hint[0]))
                                                      or ((oi == len(todo) or verified >= max_verify)
                                                          and (in_lock(t, hint[0]) or not lazy)))):
-                    # OPT_COARSE_POSE (6.4, research item 10c): no place at full resolution - the copy's pose in the
+                    # OPT_COARSE_POSE (research item 10c): no place at full resolution - the copy's pose in the
                     # coarse decode of this solution and its neighbours on the fine grid, checked exactly (_try), before
                     # the relaxed fallback (a locked pose) or before the copy is left out (also when the search ran
                     # out of max_verify); a relaxed pose only once the relaxed fallback is reached (the orientation
@@ -7447,7 +7447,7 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                                                         progress=progress, cancel=cancel, frames=fr, seed=seed,
                                                         evals=evals, t_full=t_full,
                                                         init=init[4] if init is not None else None)
-                if isinstance(opt_res.get("provenance"), dict):  # 6.4 PROVENANCE: the search it ran in
+                if isinstance(opt_res.get("provenance"), dict):  # PROVENANCE: the search it ran in
                     opt_res["provenance"]["search"] = tag.strip()[1:-1] if tag else "first"
             except Cancelled:
                 raise
