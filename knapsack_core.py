@@ -413,6 +413,9 @@ KSPEC_MB = 128                      # kspec_cache(): memory bound of the kernel 
 MONO_ANCHORS = True                 # Packer.run: score only the lowest free anchors per column where that is exact
 GSPEC_N = 6                         # grid spectra kept per grid owner (FloorCompactor: an undone move restores a grid)
 REFILL_SKIP = True                  # FloorCompactor.refill: no second search for a part while nothing was placed (exact)
+COARSE_POSE_R = 1                   # 6.4 (research item 10c, knapsack_optimizer.OPT_COARSE_POSE): a copy that finds no
+                                    # place in a full-resolution decode tries its pose of the coarse decode (Packer.run
+                                    # hints), mapped to the fine grid, and the anchors within this many voxels of it
 
 
 def _zfast_table():
@@ -2528,7 +2531,7 @@ class Packer:
 
     # ---- main loop
     def run(self, templates, order, seed=0, max_verify=300, topk=12, forced=None, state=None, snapshots=None,
-            exact=True, strategy=None, policy=None, on_place=None, deadline=None):
+            exact=True, strategy=None, policy=None, on_place=None, deadline=None, hints=None, follow=False):
         """Greedy placement of the copies in `order` (template indices), floor first; returns (placed, unplaced).
         The global optimizer uses it as its decoder:
           forced     orientation index per position (an optimizer gene) instead of the search over all candidates;
@@ -2543,7 +2546,17 @@ class Packer:
           on_place   callback(placement) after each placed copy (live frames)
           deadline   time.time() after which the run stops with OutOfTime (checked per copy, orientation and
                      verified position: a full-resolution decode can take far longer than the greedy run when many
-                     copies find no place); None = no limit"""
+                     copies find no place); None = no limit
+          hints      {(template index, copy): (orientation index, R, t)}: the pose of each copy in the coarse decode of
+                     the same solution (knapsack_optimizer.OPT_COARSE_POSE, 6.4 research item 10c). An exact decode
+                     whose copy finds no place - before its relaxed fallback (a locked pose) or before it is left out -
+                     tries that pose mapped to the fine grid and the anchors within COARSE_POSE_R voxels, each checked
+                     exactly by _try (limits, way-out, FCL gap): the voxel spacing of the fine grid is a conservative
+                     filter, the exact check decides (sparrow / jagua-rs accept what the exact check accepts)
+          follow     with hints: every copy tries its coarse pose first (a locked one; a relaxed one only after the
+                     locked orientations), the search only where the exact check refuses it - the coarse layout
+                     reproduced at full resolution wherever it is exact (the optimizer's rescue decode of a candidate
+                     that lost copies)"""
         s, N, q, ctx = self.s, self.N, self.q, self.ctx
         rnd = random.Random(seed)
         if strategy is None:
@@ -2680,6 +2693,13 @@ class Packer:
                     zb = feas[:, 2] * self.pitch + (elo - self.kernel(t, i)[1])[2]
                     out = np.where(self._level_of(fam, zb)[1], out, gm[np.minimum(zi, len(gm) - 1)])
                 return out
+            hint = hints.get((ti, copies[ti])) if hints and exact and not self.approx else None
+            if hint is not None:                             # OPT_COARSE_POSE: its orientation by the rotation
+                hi_, hR = int(hint[0]), np.asarray(hint[1], float)              # (a stale index is looked up)
+                if not (0 <= hi_ < len(t.orients) and np.allclose(t.orients[hi_], hR, atol=1e-6)):
+                    hi_ = next((j for j, Rj in enumerate(t.orients) if np.allclose(Rj, hR, atol=1e-6)), None)
+                hint = None if hi_ is None else (hi_, np.asarray(hint[2], float))
+            hint_pos, hint_back = set(), None                # OPT_COARSE_POSE: its anchors; the search's state
             pm, anc = PLACE_POLICIES[policy[n]] if policy is not None else (1.0, None)
             if anc is not None:                              # anchor corner of the free floor (voxels)
                 anc = (self.in_lo[0] if anc[0] < 0 else self.in_hi[0], self.in_lo[1] if anc[1] < 0 else self.in_hi[1])
@@ -2791,6 +2811,32 @@ class Packer:
 
             def positions(i):
                 return free(i).all()
+
+            def hint_anchors(h):
+                """OPT_COARSE_POSE: the copy's coarse pose h = (i, t) on the fine grid - the anchor of orientation i
+                nearest to t and those within COARSE_POSE_R voxels, in the free interior, without a voxel of a placed
+                part under the kernel where the gap is wider than a voxel's diagonal (two surface voxels sharing a cell
+                are closer than that) - as heap entries scored like the others (_try checks them exactly)"""
+                i, tr = h
+                K, o, cen = self.kernel(t, i)[:3]
+                ks = np.array(K.shape)
+                if np.any(ks > self.in_hi - self.in_lo):
+                    return []
+                c = np.rint((np.asarray(tr, float) + o) / self.pitch).astype(int)
+                r_ = int(COARSE_POSE_R)
+                d_ = np.arange(-r_, r_ + 1)
+                offs = np.stack(np.meshgrid(d_, d_, d_, indexing="ij"), -1).reshape(-1, 3)
+                feas = c + offs[np.argsort(np.abs(offs).sum(1), kind="stable")]
+                # the anchors of the free interior, as the free-space search's (a pose clamped at a wall would not
+                # match its voxels)
+                feas = feas[np.all(feas >= self.in_lo, 1) & np.all(feas + ks <= self.in_hi, 1)]
+                if g_t >= math.sqrt(3.0) * self.pitch:
+                    feas = np.array([a for a in feas if not (raw[a[0]:a[0] + ks[0], a[1]:a[1] + ks[1],
+                                                                 a[2]:a[2] + ks[2]] & K).any()], int).reshape(-1, 3)
+                if not len(feas):
+                    return []
+                sc = score(feas, i, cen, ahead=False)
+                return [(float(v), i, tuple(int(x) for x in a)) for v, a in zip(sc, feas)]
 
             def layer_map(i, z):
                 """XY grid of the anchors of orientation i that are feasible on voxel layer z"""
@@ -2976,13 +3022,16 @@ class Packer:
                         tick()
                     sc_, i, abc = heapq.heappop(heap)
                     if i in bans and banned(i, abc):
-                        more(i)
+                        if hint_back is None:                # (OPT_COARSE_POSE: no search positions among the hint's)
+                            more(i)
                         continue
                     verified += 1
                     tv = time.time()
                     res = self._try(t, i, abc, placed, lim_lo, lim_hi, g_t, exact)
                     self.timing["verify"] = self.timing.get("verify", 0.0) + time.time() - tv
                     if res is None:
+                        if hint_back is not None:            # OPT_COARSE_POSE: the hint's anchors only, no more
+                            continue
                         if self.fail == "trap":
                             fb = self.fail_by
                             if fb is not None and fb.abc is not None:
@@ -3029,6 +3078,8 @@ class Packer:
                     placed.append(pl); ok = True
                     if i in tight["feas"] and bool((tight["feas"][i] == np.asarray(abc)).all(axis=1).any()):
                         self.timing["nest_tight_placed_n"] = self.timing.get("nest_tight_placed_n", 0) + 1
+                    if (i, tuple(abc)) in hint_pos:
+                        self.timing["coarse_pose_placed_n"] = self.timing.get("coarse_pose_placed_n", 0) + 1
                     top_cur = max(top_cur, int(abc[2]) + K.shape[2])
                     top_occ = max(top_occ, int(abc[2]) + K.shape[2] + r_t)
                     self.log(f"    [{time.time()-t0:6.1f}s] {n+1:3d}/{len(order)} {pl.name:28s} gap {min(d, 9999):6.1f} mm"
@@ -3036,6 +3087,13 @@ class Packer:
                     if on_place is not None:
                         on_place(pl)
                     break
+                if hint_back is not None:                    # the coarse pose did not fit: back to the search
+                    if not ok:
+                        heap, verified, oi = hint_back
+                        hint_back = None
+                        oi -= 1
+                        continue
+                    hint_back = None
                 if (not ok and oi == len(todo) and verified < max_verify and exact and not self.approx and placed
                         and NEST_TIGHT and getattr(s, "nest_cavities", True)):
                     # P-NEST, precise cavities: every orientation searched so far failed at the packer's conservative
@@ -3063,6 +3121,25 @@ class Packer:
                         self.timing["nest_tight_n"] = self.timing.get("nest_tight_n", 0) + len(new)
                     if heap:
                         oi -= 1                                  # verify them in this same turn (lb_next = inf)
+                        continue
+                if (not ok and hint is not None and ((follow and in_lock(t, hint[0]))
+                                                     or ((oi == len(todo) or verified >= max_verify)
+                                                         and (in_lock(t, hint[0]) or not lazy)))):
+                    # OPT_COARSE_POSE (6.4, research item 10c): no place at full resolution - the copy's pose in the
+                    # coarse decode of this solution and its neighbours on the fine grid, checked exactly (_try), before
+                    # the relaxed fallback (a locked pose) or before the copy is left out (also when the search ran
+                    # out of max_verify); a relaxed pose only once the relaxed fallback is reached (the orientation
+                    # lock: relaxed only where no locked orientation fits) - with follow, a locked pose before the
+                    # search: only they are verified, with their own budget; if none fits, the search goes on from
+                    # where it was (hint_back)
+                    hp, hint = hint_anchors(hint), None
+                    if hp:
+                        hint_back = (heap, verified, oi)
+                        heap = sorted(hp)
+                        hint_pos.update((e[1], e[2]) for e in hp)
+                        verified = max_verify - len(hp)
+                        self.timing["coarse_pose_n"] = self.timing.get("coarse_pose_n", 0) + 1
+                        oi = len(todo) - 1                       # verify them next (lb_next = inf)
                         continue
                 if not ok and oi == len(todo) and lazy and verified < max_verify:
                     # every locked orientation failed: the relaxed fallback after them, its kernels only now (a new
@@ -6795,6 +6872,8 @@ def _pack(templates, settings: Settings, out, mesh_in_step="tessellated", previe
                                                         progress=progress, cancel=cancel, frames=fr, seed=seed,
                                                         evals=evals, t_full=t_full,
                                                         init=init[4] if init is not None else None)
+                if isinstance(opt_res.get("provenance"), dict):  # 6.4 PROVENANCE: the search it ran in
+                    opt_res["provenance"]["search"] = tag.strip()[1:-1] if tag else "first"
             except Cancelled:
                 raise
             except Exception as ex:                               # the greedy layout is complete and exact-checked: keep it
