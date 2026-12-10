@@ -645,6 +645,8 @@ a.rchip:hover { background: var(--accent-soft); color: var(--accent-text); }
 /* the rule book button of the header (the menu of 6.x had the Learning view too) */
 .rb-btn { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; font-size: 13.5px; }
 .rb-btn svg.ic { width: 18px; height: 18px; }
+/* the colour mode of the 3D view: Parts / Consumers / Issues, after a small label (the first group has a Parts toggle too) */
+#colormode-group { align-items: center; } .cm-label { padding: 0 2px 0 8px; font-size: 12px; color: var(--muted); }
 
 /* ---- consumers: code letter, swatch (stripes for consumers 9-24), name; never colour alone */
 .cchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; line-height: 1.4; padding: 1px 10px 1px 2px; border-radius: 999px;
