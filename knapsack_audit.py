@@ -2,7 +2,7 @@
 knapsack_audit - rule audit of a finished packing job (rule book 5: HP / HP-partner documents, the owner's requirements).
 
     rows = knapsack_audit.audit(summary, placed, unplaced, templates, settings)
-    # [dict(rule, part, status, value, expected, note, source[, copies])]
+    # [dict(rule, part, status, value, expected, note, source[, copies][, pairs])]
 
 One or more rows for every rule id of the rule book (knapsack_rules.RULES; an INFO 'not applicable' row with the reason
 when no part of the job falls under it), plus the invariants INV-count, INV-box, INV-gap, INV-spin, INV-summary,
@@ -10,6 +10,9 @@ ORI-optimal, ORI-lock, AMB, JUMPS, GROUP, FLOOR and ISSUES (face-level problems 
 part and their consistency with hp_penalty). Every row carries the sources of its rule. A row of a check that judges
 copies (the box, gaps, nesting, the orientation rows of a part, its lock, centre / low / edge) also carries 'copies':
 the copy names it concerns (Placement.name, as in the 3MF), so the per-part report needs no parsing of the labels.
+The gap rows (INV-gap, C-GAP, C-DENSEGAP) also carry 'pairs': [[copy a, copy b, distance mm, requirement mm]] with
+every violating pair (the note names the first few as text), so the build report marks each pair and the consumer
+reports describe a gap without reading the note.
 
 The audit measures the finished layout itself and does not trust the engine's bookkeeping: bounds, gaps (FCL on its
 own BVH models), the fused-area profile, the base levels of grouped families and the XY volume distribution are
@@ -62,11 +65,6 @@ JOINT_SPINS = 8                  # most distinct Z spins tried per copy
 ALIGN_MM = 3.0                   # mm, P-NOARRAY: centres closer than this in x or y share an XY line (HP56 p17)
 STAIR_SLACK = 0.01               # ORI-lock: stair-stepping share above the best orientation's that still counts as equal
 RELAX_TOL = (0.35, 0.9)          # tolerances of the engine's relaxed searches (copies that fit in no locked orientation)
-# a layout edited by hand (summary.manual_edits, knapsack_edit): the checks of what the ENGINE chose (its orientation
-# lock and relaxed turns, levels it could have merged, parts it could have dropped, the cross-section pass's result)
-# judge the user's moves there - a FAIL of theirs becomes a WARN that says so. The L0 checks (box, gaps, count, cage,
-# detangling) stay as they are: the editor never saves a layout that breaks them.
-EDIT_SOFT = ("ORI-lock", "ORI-optimal", "U-GROUP", "GROUP", "FLOOR", "P-FLOOR", "JUMPS", "P-JUMPS")
 
 
 def orient_tol(q):
@@ -299,26 +297,6 @@ def issue_consistency(t, R, prio, im=None, terms=None):
     return out
 
 
-def hand_turned(summary):
-    """the copies of a layout edited by hand that the USER turned out of the orientation lock, as a test on the copy
-    name (for a copy already known to be out of the lock): summary.manual_edits.spun_out_of_lock (this edit), or -
-    when the engine records each relaxed copy's turn (relaxed_search.turns) - a copy it never relaxed (turned in an
-    earlier edit). None when the layout was not edited."""
-    me = summary.get("manual_edits") if isinstance(summary, dict) else None
-    try:
-        if not isinstance(me, dict) or int(me.get("n_moves") or 0) <= 0:
-            return None
-    except (TypeError, ValueError):
-        return None
-    spun = {str(x) for x in (me.get("spun_out_of_lock") or []) if isinstance(x, str)}
-    rs = summary.get("relaxed_search")
-    turns = rs.get("turns") if isinstance(rs, dict) and isinstance(rs.get("turns"), dict) else None
-    # a copy the engine loosened (summary loosened: no turn record, it never was relaxed) is no hand turn
-    lz = summary.get("loosened") if isinstance(summary.get("loosened"), dict) else {}
-    loose = {str(c.get("copy")) for c in (lz.get("copies") or []) if isinstance(c, dict)}
-    return lambda name: str(name) in spun or (turns is not None and str(name) not in turns and str(name) not in loose)
-
-
 def face_checks(t, R, material="PA12", stair=(25.0, 15.0)):
     """U-FACE for part t in orientation R: one dict per face-role region (knapsack_rules.face_role_regions) with role,
     faces, area_mm2, normal (part frame), normal_build (R @ normal), target ('down', 'up' for debossed text), tilt_deg
@@ -533,21 +511,20 @@ class _Audit:
         self.loose_band = {str(k): float(v) for k, v in (lz.get("band") or {}).items()}
         stg = (self.summ.get("objective") or {}).get("stages") if isinstance(self.summ.get("objective"), dict) else None
         self.stages = [str(x.get("stage", "")) for x in stg if isinstance(x, dict)] if isinstance(stg, list) else []
-        me = self.summ.get("manual_edits")
-        self.edited = me if isinstance(me, dict) and int(me.get("n_moves") or 0) > 0 else None
 
     # ---- rows
-    def add(self, rule, part, status, value="", expected="", note="", copies=None):
+    def add(self, rule, part, status, value="", expected="", note="", copies=None, pairs=None):
+        """one row; copies: the copy names it concerns (else the check's context); pairs: [(copy a, copy b, distance,
+        requirement)] of a gap row, every violating pair (the report numbers and marks each one; the note keeps the
+        first few as text)"""
         assert status in STATUSES, status
-        if status == "FAIL" and self.edited and rule in EDIT_SOFT:
-            status = "WARN"
-            note = (f"layout edited by hand ({self.edited.get('n_moves')} moves, summary.manual_edits): judged as the "
-                    f"user's choice, not the engine's - " + str(note))
         row = dict(rule=rule, part=str(part), status=status, value=str(value), expected=str(expected),
                    note=str(note), source="; ".join(sources_of(rule)))
         cp = copies if copies is not None else self.ctx_copies
         if cp:
             row["copies"] = [str(x) for x in cp]
+        if pairs is not None:
+            row["pairs"] = [[str(a), str(b), round(float(d), 3), round(float(need), 3)] for a, b, d, need in pairs]
         self.rows.append(row)
 
     def names(self, ks):
@@ -721,7 +698,9 @@ class _Audit:
             self._parallel_rows({})
             return
         near = np.full(n, np.inf)
+        near_j = np.full(n, -1)                            # the nearest part's index (C-DENSEGAP names the pair)
         worst, viol, inside, unsure = np.inf, [], [], []
+        viol_pairs, base_pairs = [], []                    # (copy a, copy b, distance, requirement): every violation
         viol_k, base_k = set(), set()                      # copies in a pair closer than its requirement
         objs = [self.obj(k) for k in range(n)]
         base_worst, base_viol = np.inf, []
@@ -736,20 +715,25 @@ class _Audit:
                             inside.append(f"{G[i]['name']}/{G[j]['name']}"); d = -1.0
                     except Exception as ex:
                         unsure.append(f"{G[i]['name']}/{G[j]['name']} ({type(ex).__name__}: {ex})")
-                near[i] = min(near[i], d); near[j] = min(near[j], d)
+                if d < near[i]:
+                    near[i], near_j[i] = d, j
+                if d < near[j]:
+                    near[j], near_j[j] = d, i
                 worst = min(worst, d - need)
                 if not ((self.in_cage[i] or self.is_cage[i]) and (self.in_cage[j] or self.is_cage[j])):
                     base_need = max(self.base_gap(P[i].template), self.base_gap(P[j].template))
                     base_worst = min(base_worst, d - base_need)
                     if d < base_need - TOL:
                         base_viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{base_need:g}")
+                        base_pairs.append((G[i]["name"], G[j]["name"], d, base_need))
                         base_k |= {i, j}
                 if d < need - TOL:
                     viol.append(f"{G[i]['name']}/{G[j]['name']} {d:.2f}<{need:g}")
+                    viol_pairs.append((G[i]["name"], G[j]["name"], d, need))
                     viol_k |= {i, j}
         self.add("INV-gap", "-", "FAIL" if viol else "PASS", f"min margin {_f(worst)} mm over {n * (n - 1) // 2} pairs",
                  ">= 0 (pair requirement max(gap_i, gap_j))", ("; ".join(viol[:6])) + (" - parts inside another: " + ", ".join(inside) if inside else ""),
-                 copies=self.names(sorted(viol_k)))
+                 copies=self.names(sorted(viol_k)), pairs=viol_pairs)
         if unsure:
             self.add("INV-gap", "-", "WARN", f"{len(unsure)} pairs not tested for a part inside the other",
                      "point-in-solid test runs", "surface distance only for: " + "; ".join(unsure[:4]))
@@ -775,7 +759,8 @@ class _Audit:
             note += "; gap below HP56's 5 mm, allowed by the settings (HPDG allows 3 mm)"
         self.add("C-GAP", "-", st, f"min pair distance margin {_f(base_worst)} mm; build gap {float(s.gap):g} mm"
                  + (f", part gaps {', '.join(small[:4])} mm" if small else ""),
-                 ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)", note, copies=self.names(sorted(base_k)))
+                 ">= 0; gap >= 5 mm (HP56 p5), never < 3 mm (K13)", note, copies=self.names(sorted(base_k)),
+                 pairs=base_pairs)
         dense = [k for k in self.parts if P[k].template.info.get("dense") and not self.in_cage[k]]
         if not dense:
             self.na("C-DENSEGAP", "no dense part in this job")
@@ -785,8 +770,10 @@ class _Audit:
                          "dense gap switched off in the settings", copies=[G[k]["name"]])
                 continue
             st = "PASS" if near[k] >= float(s.dense_gap) - TOL else "FAIL"
+            pr_ = ([(G[k]["name"], G[int(near_j[k])]["name"], near[k], float(s.dense_gap))]
+                   if st == "FAIL" and near_j[k] >= 0 else [])
             self.add("C-DENSEGAP", G[k]["name"], st, f"nearest part {_f(near[k], 1)} mm" if np.isfinite(near[k]) else "alone",
-                     f">= {float(s.dense_gap):g} mm", "K30 (HP56 p16: 10-15 mm)", copies=[G[k]["name"]])
+                     f">= {float(s.dense_gap):g} mm", "K30 (HP56 p16: 10-15 mm)", copies=[G[k]["name"]], pairs=pr_)
         self._parallel_rows(near)
 
     # =========================================================================== L0: nested parts come out (P-NEST)
@@ -1484,8 +1471,7 @@ class _Audit:
         locked candidate, or when a locked orientation fits the final layout while the copy and every copy placed
         before it are still where they were at its turn (the room was there then). Otherwise a relaxed copy for
         which a locked orientation fits the final layout is named in the WARN (room that opened after its turn).
-        A copy the user turned out of the lock in the layout editor (hand_turned) is not the engine's choice: its
-        own WARN says so, and the relaxed-orientation checks judge the engine's copies. Engine bookkeeping:
+        Engine bookkeeping:
         every copy's penalty <= t.pen_lock, pen_lock >= the best penalty + orient_tol(q). Then the owner's question
         'did you really avoid stair-stepping?': the O-STAIR share of the chosen orientation vs. the best one, per part
         and over the build (rule-book terms recomputed on the final R)."""
@@ -1501,7 +1487,6 @@ class _Audit:
         left_n = rs.get("locked_unplaced") if isinstance(rs, dict) and isinstance(rs.get("locked_unplaced"), dict) else None
         # ... and per relaxed copy its turn (None: an engine that does not record it)
         turns = rs.get("turns") if isinstance(rs, dict) and isinstance(rs.get("turns"), dict) else None
-        by_hand = hand_turned(self.summ)
         n_all = a_chosen = a_best = 0.0
         for ks in by_t.values():
             t = self.placed[ks[0]].template
@@ -1522,7 +1507,7 @@ class _Audit:
             relaxed = t.name in self.relaxed
             pen, orients = getattr(t, "penalty", None), list(getattr(t, "orients", None) or [])
             lock = float(getattr(t, "pen_lock", float("inf")))
-            Rbest, above, above_k, hand = None, [], [], []
+            Rbest, above, above_k = None, [], []
             if pen is None or not len(pen) or len(orients) != len(pen):
                 self.add("ORI-lock", label, "INFO", "no orientation list", "-", "the engine keeps no penalties for this part")
             else:
@@ -1549,19 +1534,6 @@ class _Audit:
                                  f"pen_lock >= best + {tol:.2f} (quality {q:.2f})",
                                  "engine bookkeeping: the lock is tighter than the quality filter (best orientation missing)")
                     val = f"{len(ks) - len(above)} of {len(ks)} copies within the lock {lock:.3f} (best {pen.min():.3f} + {tol:.2f})"
-                    # turned out of the lock by hand in the layout editor: the user's choice, said as such
-                    if by_hand is not None:
-                        hand = [(nm, d, k) for (nm, d), k in zip(above, above_k) if by_hand(nm)]
-                    if hand:
-                        val += f"; {len(hand)} turned out of it by hand"
-                        self.add("ORI-lock", label, "WARN", val, "every copy <= pen_lock",
-                                 "layout edited by hand (summary.manual_edits): the user turned "
-                                 + ", ".join(f"{nm} (penalty {lock + d:.2f}, +{d:.2f} over the lock)" for nm, d, _ in hand[:4])
-                                 + " out of the orientation lock - not the engine's choice; each counts as a relaxed copy, "
-                                   "an L1 unit of J", copies=self.names([k for _, _, k in hand]))
-                        hk = {k for _, _, k in hand}
-                        above = [a for a, k in zip(above, above_k) if k not in hk]
-                        above_k = [k for k in above_k if k not in hk]
                     # a grouped family's copy in a Z spin of a locked orientation (U-GROUP: the same orientation up to
                     # a rotation about Z, HP56 p9): the engine counts it by its candidate (in_lock: spin_base) and J
                     # charges the spin's small excess - its own penalty can be higher (spin-dependent terms: long parts
@@ -1600,7 +1572,7 @@ class _Audit:
                         above = [a for a, k in zip(above, above_k) if k not in lk]
                         above_k = [k for k in above_k if k not in lk]
                     if not above:
-                        if not hand and not lz and not spun:     # else every copy out of the lock is named above
+                        if not lz and not spun:                   # else every copy out of the lock is named above
                             self.add("ORI-lock", label, "PASS", val, "every copy <= pen_lock",
                                      "listed in relaxed_orientation, but no copy needed a relaxed orientation" if relaxed else
                                      ("orientation lock (quality >= 0.5): the best orientation and its Z spins" if q >= 0.5
@@ -3071,13 +3043,6 @@ class _Audit:
             # wins, DESIGN 3.3) and may raise J; the guarantee holds up to the stage before it
             stages = [x for x in ((ob or {}).get("stages") or []) if isinstance(x, dict) and x.get("J") is not None]
             J_obj = (ob or {}).get("J")
-            if self.edited:                  # edited by hand: the optimizer's guarantee is about the packed layout
-                J0 = (self.edited.get("original") or {}).get("J")
-                stages = [x for x in stages if x.get("stage") != "edited by hand"]
-                self.add("INV-summary", "manual edits", "INFO", f"{self.edited.get('n_moves')} moves, J {J0} (packed) -> "
-                         f"{J_obj} (edited)", "-", "the layout was edited by hand after packing (summary.manual_edits); "
-                         "the optimizer rows judge the packed layout")
-                J_obj = J0
             Jc = Jf
             if stages and stages[-1].get("stage") == "settle" and len(stages) > 1:
                 Jc = stages[-2]["J"]
@@ -3103,7 +3068,7 @@ class _Audit:
             if any(b[0] > a[0] or (b[0] == a[0] and b[1] > a[1] + 1e-6) for a, b in zip(key[:-1], key[1:])):
                 bad.append("the best (unplaced, J) rises in the trace")
             if J_obj is not None and Jf is not None and abs(float(J_obj) - float(Jf)) > 1e-3 * max(1.0, abs(float(Jf))):
-                bad.append(f"J_final {Jf} != objective J {J_obj}" + (" of the packed layout" if self.edited else ""))
+                bad.append(f"J_final {Jf} != objective J {J_obj}")
             more = (n_g is not None and n_f > n_g)
             self.add("INV-summary", "optimizer", "FAIL" if bad else "PASS",
                      f"{op.get('method')} {op.get('chains')} chains, {op.get('evaluations')} evaluations, {op.get('runtime_s')} s, "

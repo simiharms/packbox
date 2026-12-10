@@ -1,41 +1,42 @@
 """
-knapsack_report - the PDF report of a packed build (docs/DESIGN_v3.md section 5).
+knapsack_report - the PDF reports of a packed build (knapsack 7).
 
-    write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> path
+    write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None, meta=None) -> path
     write_part_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None, parts=None)
     write_measure_csv(summary, placed, unplaced, templates, settings, path, title=None, parts=None)
+    (the consumer reports: knapsack_report_consumer.write_consumer_reports)
 
-A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). Sections:
-  cover            job, printer / box, material, profile, rule book, goal mix, key numbers, unplaced parts
-  build views      iso / top / front with the part colours of the app, box and wall clearances
-  fused area       area per height against the knapsack default limits (HP gives no number; K24): jumps within 1 mm
-                   (40 %, +10 % Fast) and 5 mm (25 %), peaks (1.5 x the reference area), start and finish small (first
-                   / last 3 mm <= 1 x), near-zero gaps; violations marked
-  parts            one block per part: classes, settings, relaxed orientation, every copy with orientation, Z range, HP
-                   penalty and the largest rule terms (paginated), families with their base levels, nested parts
-                   (P-NEST: the copies in a cavity or recess of a larger part, their host, the direction they come out
-                   and the distance kept on the way)
-  print risks      every part type with problems in its build orientation, faces coloured per problem
-                   (knapsack_rules.issue_map / ISSUES), area shares and fixes, plus the part-level terms
-  rule audit       the given audit rows, else knapsack_audit.audit(...) when importable, else a note
-  rules            hierarchy (knapsack_rules.LEVELS) and the conflicts that apply, with the rule book's resolution
-  holistic layout  the tiered objective (J0 fit, J1 your requirements, Js soft block; the terms as contributions
-                   to J, raw values from terms_raw), optimizer convergence, scarcity, stage results (relaxed search,
-                   compaction, level merge)
-  pre-slice        process advice and a pre-slice checklist built on the HP guide (HP56 pages), auto-filled where
-                   knapsack knows the answer
+A4 portrait, matplotlib only (Agg canvas + PdfPages, no pyplot state). The build report for the operator, in this order:
+  overview         the build ID, key numbers, the iso view coloured by consumer (code letters, textures for consumers
+                   9-24) with the numbered issue markers best seen from this side, the consumer legend, copies not
+                   placed and the contents with the print range of the unpacking set
+  issues           the top and front views with their markers (height ticks for fused-area jumps), overflow views and
+                   zoomed crops of crowded spots, then the numbered issue list (knapsack_report_marks: every issue
+                   with a position has one numbered marker with an arrow; severity colours FAIL / WARN / CHECK)
+  unpacking        the nested copies in the engine's take-apart order: a picture with the way out, the host chain, the
+                   direction in the box and in the host's own frame; the small-parts cage and its contents
+  fused area       area per height against the knapsack default limits (HP gives no number; K24) with the numbered
+                   spots of the height issues and a strip of the front view under the chart (where the parts sit)
+  sorting          one checklist page per consumer, then the unassigned files: picture, part, volume, size, height
+  checklists       range, quantity, a tick box per copy, cavity / cage hints (print for unpacking)
+  technical pages  setup (with the values knapsack 7 fixes) and the build views by consumer, parts (consumer code,
+                   volume, tilt, the packer's turn about Z, rule terms), families, nested parts, print-risk areas,
+                   rule audit, rule hierarchy and conflicts, holistic layout, pre-slice checklist
+The logo slot (logo_path: meta['logo'], KNAPSACK_LOGO, ~/.knapsack7/branding/logo.png, <app>/branding/logo.png) is
+in every page header and on the overview; without a logo the header names the company (meta['company']) if set.
 
-The part reports (knapsack 6, write_part_report_pdf, <stem>_parts.pdf) are a second PDF for the shop floor: a cover
-with the part types and the coordinate frame (the box frame of the STEP / 3MF export), then one section per part type -
-where each copy is (top and front view of the build with this part's copies numbered, a table of centres, ranges and
-layers), the settings used, the faces for special treatment judged per copy (U-FACE), the warnings that concern the
-part per copy (audit rows by their 'copies' list, print-risk terms, relaxed orientation, close gaps, nesting, jumps in
-its height range) and a measurement sheet (designed L / W / H along the build axis, hole diameters, datum distances,
-an empty box per copy). write_measure_csv writes the same rows as <stem>_measure.csv.
+The part reports (write_part_report_pdf, <stem>_parts.pdf) are a second PDF for the shop floor: a cover with the part
+types and the coordinate frame, then one section per part type - where each copy is (top and front view of the build
+with this part's copies numbered, a table of centres, ranges and layers, the operator's tilt), the settings used
+(quantity, grouping, orientation), the warnings that concern the part per copy (audit rows by their 'copies' list,
+print-risk terms, close gaps, nesting, jumps in its height range) and a measurement sheet (designed L / W / H along the
+build axis, hole diameters, datum distances, an empty box per copy). write_measure_csv writes the same rows as
+<stem>_measure.csv.
 
-Every key the v3 engine adds to the summary is optional: a missing key gives "-" or a note, never an error. The
-report also works for empty jobs, unplaced-only jobs and jobs restored from disk (summary only). A section that
-fails anyway is replaced by a short note on its page (and logged), so the rest of the report is still written.
+Every key the engine adds to the summary is optional: a missing key gives "-" or a note, never an error. The report
+also works for empty jobs, unplaced-only jobs and jobs restored from disk (summary only). A section of the build
+report that fails anyway is replaced by a short note on its page (and logged), so the rest of the report is still
+written. (The consumer reports never do that: a failing consumer report is dropped, knapsack_report_consumer.)
 
 The build views come from a small z-buffer rasteriser (numpy) instead of mplot3d: correct occlusion between parts,
 outlines and creases like the app's edge mode, and one image per view instead of one vector path per triangle.
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import time
 import warnings
@@ -72,6 +74,8 @@ OK, OK_SOFT, WARN, WARN_SOFT = "#15803d", "#e3f6ea", "#b45309", "#fef3e2"
 FAIL, FAIL_SOFT = "#b91c1c", "#fde8e8"              # the app has no "failed" state; the report needs one
 AMBIG, AMBIG_SOFT = "#6d28d9", "#efe9fd"
 FLOOR_RGB = (0.937, 0.945, 0.957)                   # build platform in the views
+UNASSIGNED_HEX = "#9b9b9b"                          # consumer colour of a file without a readable name (--consumer-none)
+CAGE_RGB = (0.78, 0.80, 0.84)                       # the small-parts cage keeps a neutral colour in consumer views
 STATUS_STYLE = {"PASS": (OK, OK_SOFT), "WARN": (WARN, WARN_SOFT), "FAIL": (FAIL, FAIL_SOFT),
                 "ERROR": ("#7f1d1d", FAIL_SOFT), "AMBIG": (AMBIG, AMBIG_SOFT), "INFO": (MUTED, CHIP)}
 STATUS_RANK = {"ERROR": 5, "FAIL": 4, "WARN": 3, "AMBIG": 2, "PASS": 1, "INFO": 0}
@@ -188,6 +192,8 @@ class _Type:
             except Exception:
                 continue
         path = findfont(FontProperties(family=self.family))
+        # a second family for the glyphs the first one lacks (Inter has no ✕): matplotlib falls back per glyph
+        self.families = [self.family] + (["DejaVu Sans"] if self.family != "DejaVu Sans" else [])
         self.fonttype = 42 if path.lower().endswith((".ttf", ".ttc")) else 3   # CFF (.otf) fonts embed as Type 3
         self.semibold = "semibold"
         try:                                            # families without a semibold face use bold
@@ -212,7 +218,9 @@ class _Type:
         w = self._w.get(k)
         if w is None:
             try:
-                w = self._tp.get_text_width_height_descent(s, self.prop(size, weight), ismath=False)[0] * PT
+                with warnings.catch_warnings():         # a glyph of the fallback family (✕) is measured in the first
+                    warnings.simplefilter("ignore")
+                    w = self._tp.get_text_width_height_descent(s, self.prop(size, weight), ismath=False)[0] * PT
             except Exception:
                 w = 0.55 * size * PT * len(s)
             self._w[k] = w
@@ -259,7 +267,7 @@ class _Page:
     # ---- primitives (mm, y downwards, text on its baseline)
     def text(self, x, y, s, size=8.0, weight="normal", color=INK, ha="left", va="baseline", **kw):
         return self.ax.text(x, y, str(s), fontsize=size, fontweight=weight, color=color, ha=ha, va=va,
-                            parse_math=False, fontfamily=self.ty.family, **kw)
+                            parse_math=False, fontfamily=self.ty.families, **kw)
 
     def para(self, x, y, width, s, size=8.0, weight="normal", color=INK, lh=1.38, max_lines=None):
         """wrapped text from baseline y; returns the y below the last line"""
@@ -293,6 +301,7 @@ class _Page:
 
     # ---- building blocks
     def heading(self, title, kicker=None):
+        self.doc.log.append(str(title))
         if kicker:
             self.text(MX, self.y + 2.0, kicker.upper(), 7.0, self.ty.semibold, ACCENT)
             self.y += 4.5
@@ -300,6 +309,7 @@ class _Page:
         self.y += 12.0
 
     def h2(self, title, note=None):
+        self.doc.log.append(str(title))
         self.y += 2.5
         self.text(MX, self.y + 3.2, title, 10.5, "bold", INK)
         if note:
@@ -330,14 +340,18 @@ class _Page:
 
 
 class _Doc:
-    def __init__(self, job_name, footer_left, label="build report"):
+    def __init__(self, job_name, footer_left, label="build report", logo=None, company=None):
         self.ty = _Type()
-        self.label = label                              # header: 'knapsack  ·  <label>'
+        self.label = label                              # header: 'knapsack  ·  <label>' (or the company name)
         self.pages = []
         self.job_name = job_name
         self.footer_left = footer_left
         self.toc = []                                   # (section, page index)
         self.cont = None
+        self.log = []                                   # page titles and headings, in order (tests, diagnostics)
+        self.logo = _logo_image(logo)                   # RGBA array or None (logo_path)
+        self.company = str(company or "").strip()
+        self.placeholder = os.environ.get("KNAPSACK_LOGO_PLACEHOLDER") == "1" and self.logo is None
 
     def page(self, title=None, kicker=None, section=None, flow=0.0):
         """a new page with its heading; with flow > 0 the section starts on the current page instead when that page
@@ -370,12 +384,40 @@ class _Doc:
         self.pages.append(p)
         return True
 
+    def draw_logo(self, page, x, y, h, max_w=45.0, align="left"):
+        """the logo h mm high at (x, y) (top-left, or top-right with align 'right'), width by its aspect ratio up to
+        max_w; the dashed placeholder with KNAPSACK_LOGO_PLACEHOLDER=1; returns the width drawn (0 without a logo)"""
+        if self.logo is not None:
+            ih, iw = self.logo.shape[:2]
+            w = min(h * iw / max(ih, 1), max_w)
+            hh = w * ih / max(iw, 1)
+            x0 = x - w if align == "right" else x
+            ax = page.axes(x0, y + (h - hh) / 2, w, hh)
+            ax.imshow(self.logo, interpolation="antialiased", aspect="auto")
+            ax.set_axis_off()
+            return w
+        if self.placeholder:
+            w = min(3.2 * h, max_w)
+            x0 = x - w if align == "right" else x
+            page.rect(x0, y, w, h, ec=MUTED, lw=0.5, r=min(1.5, h / 4), z=2).set_linestyle((0, (2, 1.5)))
+            page.text(x0 + w / 2, y + h / 2 + 1.0, "LOGO", 6.0, "normal", MUTED, ha="center")
+            return w
+        return 0.0
+
     def finish(self):
         n = len(self.pages)
         for i, p in enumerate(self.pages, 1):
             p.hline(MX, PAGE_W - MX, 15.0, LINE, 0.6)
-            p.text(MX, 12.0, f"knapsack  ·  {self.label}", 7.0, self.ty.semibold, MUTED)
-            nm = self.job_name if self.ty.width(self.job_name, 7.0) < 110 else self.ty.wrap(self.job_name, 105, 7.0)[0] + " ..."
+            lw = self.draw_logo(p, MX, 4.5, 7.0)
+            lx = MX + (lw + 4.0 if lw else 0.0)
+            label = getattr(p, "label", None) or self.label
+            if self.company and not lw:
+                p.text(lx, 12.0, self.company, 7.0, self.ty.semibold, MUTED)
+                p.text(lx + self.ty.width(self.company, 7.0, self.ty.semibold), 12.0, f"  ·  {label}", 7.0, "normal", MUTED)
+            else:
+                p.text(lx, 12.0, f"knapsack  ·  {label}", 7.0, self.ty.semibold, MUTED)
+            right = getattr(p, "right", None) or self.job_name        # a page may name more (a checklist: the date)
+            nm = right if self.ty.width(right, 7.0) < 110 else self.ty.wrap(right, 105, 7.0)[0] + " ..."
             p.text(PAGE_W - MX, 12.0, nm, 7.0, "normal", MUTED, ha="right")
             p.hline(MX, PAGE_W - MX, 284.5, LINE, 0.6)
             p.text(MX, 289.0, self.footer_left, 6.6, "normal", MUTED)
@@ -525,8 +567,9 @@ class _Cfg:
 
 
 class _Job:
-    def __init__(self, summary, placed, unplaced, templates, settings, title, path):
+    def __init__(self, summary, placed, unplaced, templates, settings, title, path, by="parts"):
         self.s = summary if isinstance(summary, dict) else {}
+        self.by = by                                    # the views' colours: 'parts' (part types) or 'consumer'
         self.cfg = _Cfg(settings, self.s)
         self.sns = self.cfg.ns()
         self.placed = [p for p in (placed or []) if hasattr(p, "template") and hasattr(p, "R")]
@@ -554,8 +597,9 @@ class _Job:
                 raise ValueError
         except (TypeError, ValueError):
             self.box = (380.0, 284.0, 380.0)
-        self._colors()
         self.is_cage = lambda t: str(getattr(t, "source", "")) == "(generated cage)"
+        self._consumers()
+        self._colors()
         # counts
         n_cage = sum(1 for p in self.placed if self.is_cage(p.template))
         self.n_placed = int(_num(self.s.get("placed")) or (len(self.placed) - n_cage)) if (self.s.get("placed") is not None or self.placed) else 0
@@ -576,7 +620,99 @@ class _Job:
         self.profile = self._profile()
         self.jumps = self._jumps()
 
-    # ---- colours: the app's colours first (summary['templates'] / summary['colors']), else template_colors
+    # ---- consumers (knapsack 7): from the file names, never from t.info
+    def _consumers(self):
+        """the consumer table (summary 'consumers' of knapsack_v7.enrich_summary, else knapsack_consumers.consumer_table
+        of the templates' file names) and the consumer row of every template (the Unassigned row for a file without a
+        readable name, None for the cage)"""
+        rows = self.s.get("consumers") if isinstance(self.s.get("consumers"), list) else None
+        rows = [r for r in rows or [] if isinstance(r, dict)]
+        every = list(self.templates) + [t for t, _ in self.unplaced_t if all(t is not x for x in self.templates)]
+        if not rows:
+            try:
+                import knapsack_consumers as kc
+                rows = kc.consumer_table([(t.name, Path(str(getattr(t, "source", "") or t.name)).name)
+                                          for t in every if not self.is_cage(t)])
+            except Exception as e:
+                log.debug("consumer table: %s", e)
+                rows = []
+        self.consumers = rows
+        self.cons_by_key = {r.get("key"): r for r in rows}
+        self._cons_rank = {r.get("key"): k for k, r in enumerate(rows)}
+        tsum = {str(e.get("name")): e for e in self.s.get("templates") or [] if isinstance(e, dict)}
+        self._tsum = tsum
+        self._ckey, self._fname = {}, {}
+        for t in every:
+            self._key_of(t)
+
+    def _key_of(self, t):
+        if self.is_cage(t):
+            return None
+        f = None
+        try:
+            import knapsack_names as kn
+            f = kn.consumer_of(t)
+        except Exception:
+            f = None
+        if f is not None and getattr(t, "source", None):
+            self._ckey[id(t)] = f.consumer_key if f.recognised else None
+        else:                                           # a summary-only path: the summary's templates
+            self._ckey[id(t)] = (self._tsum.get(t.name) or {}).get("consumer")
+        self._fname[id(t)] = f
+        return self._ckey[id(t)]
+
+    def consumer_key(self, t):
+        """the consumer key of a template ('anna muster|100001'), None for Unassigned and for the cage"""
+        if t is None or self.is_cage(t):
+            return None
+        if id(t) not in self._ckey:
+            return self._key_of(t)
+        return self._ckey.get(id(t))
+
+    def consumer_row(self, t):
+        """the consumer table row of a template (None for the cage, or when the table has no row for it)"""
+        if t is None or self.is_cage(t):
+            return None
+        return self.cons_by_key.get(self.consumer_key(t))
+
+    def code_of(self, t):
+        r = self.consumer_row(t)
+        return r.get("code", "–") if r else ("" if t is not None and self.is_cage(t) else "–")
+
+    def code_rank(self, key):
+        """sort rank of a consumer key: the table's order, Unassigned after the named, build-level last"""
+        if key == "build":
+            return 10 ** 6
+        return self._cons_rank.get(key, 10 ** 5)
+
+    def part_label(self, t):
+        """what the reports call a part type: the part name of its file name (knapsack_names part_label; for a
+        name-like file that could not be read only the safe end of it), the template name without a file name"""
+        if t is None:
+            return "?"
+        if self.is_cage(t):
+            return "small-parts cage"
+        f = self._fname.get(id(t))
+        if f is not None and getattr(t, "source", None):
+            lab = f.part_label
+            suffix = t.name[len(f.stem):] if f.stem and t.name.startswith(f.stem) and t.name != f.stem else ""
+            return (lab + suffix) if lab else t.name
+        return t.name
+
+    def label_of(self, p):
+        """a copy as the operator report names it: consumer code, part label and copy number ('A bracket 2')"""
+        if p is None:
+            return "?"
+        t = p.template
+        code = self.code_of(t)
+        return f"{code} {self.part_label(t)} {p.copy}".strip() if code else f"{self.part_label(t)} {p.copy}"
+
+    def texture_of(self, t):
+        r = self.consumer_row(t)
+        return int(r.get("texture") or 0) if r else 0
+
+    # ---- colours: the app's colours first (summary['templates'] / summary['colors']), else template_colors; the
+    # build report colours by consumer (knapsack 7: the consumer table's colour, Unassigned grey, the cage its own)
     def _colors(self):
         self.color = {}
         by_name = {}
@@ -591,8 +727,19 @@ class _Job:
         self.color_by_name = dict(by_name)
         for t in self.templates:
             self.color_by_name.setdefault(t.name, self.color[id(t)])
+        if self.by == "consumer":
+            for t in self.templates:
+                if self.is_cage(t):
+                    self.color[id(t)] = by_name.get(t.name, CAGE_RGB)
+                    continue
+                r = self.consumer_row(t)
+                self.color[id(t)] = _rgb(r.get("color")) if r and r.get("color") else _rgb(UNASSIGNED_HEX)
+                self.color_by_name[t.name] = self.color[id(t)]
 
     def color_of(self, t):
+        if id(t) not in self.color and self.by == "consumer" and t is not None and not self.is_cage(t):
+            r = self.consumer_row(t)
+            return _rgb(r.get("color")) if r and r.get("color") else _rgb(UNASSIGNED_HEX)
         return self.color.get(id(t), (0.6, 0.62, 0.66))
 
     # ---- fused area per height: the engine's profile, else computed from the placements
@@ -603,7 +750,7 @@ class _Job:
         if after:
             A = np.array([_num(x) or 0.0 for x in after], float) * 100.0          # cm² -> mm²
             before = np.array([_num(x) or 0.0 for x in cs["before"]], float) * 100.0 if cs.get("before") and cs.get("after") else None
-            # an edited layout (knapsack_edit): before = the packed layout, after = the edited one
+            # the cross-section optimizer: before = the layout after packing, after = the final one
             return dict(dz=dz, A=A, before=before, source="engine", before_label=cs.get("before_label") or "after packing",
                         after_label=cs.get("after_label") or "final")
         if not self.placed:
@@ -860,12 +1007,14 @@ def _rasterize(Tx, Ty, D, gid, W, H, zbuf, gbuf, max_cand=1_500_000):
             merge((py * W + px)[ins], dep[ins], g[ins])
 
 
-def render_view(items, box, cam, px, ss=2, walls=None, floor=True, keep=False, view_box=None):
+def render_view(items, box, cam, px, ss=2, walls=None, floor=True, keep=False, view_box=None, item_textures=None):
     """shaded orthographic view of placed parts. items: [(mesh, R, t, rgb)] with rgb one colour or one per face (n, 3),
     px: scene mm per output pixel; floor: draw the build platform (views from above). Returns dict(img (H, W, 3) float, extent (x0, x1, y0, y1) in screen mm, lines [(xs, ys, visible)]).
     keep: also the supersampled per-pixel item index cid (-1 nothing, -2 floor), shade and the outline / crease masks,
     so one rendering is recoloured per part type (recolor) instead of rasterised again. view_box: the box whose
-    corners set the image extent (default box; a lower one crops the empty height of a front view)."""
+    corners set the image extent (default box; a lower one crops the empty height of a front view). item_textures:
+    the texture tier of each item (0 none, 1 stripes at 45°, 2 at 135°: the consumer textures of knapsack_consumers),
+    9 px stripes of 3 px at the output resolution, 0.62 x the shaded colour."""
     X, Y, Z = box
     VX, VY, VZ = view_box if view_box is not None else box
     corners = np.array([[x, y, z] for x in (0, VX) for y in (0, VY) for z in (0, VZ)], float)
@@ -929,6 +1078,13 @@ def render_view(items, box, cam, px, ss=2, walls=None, floor=True, keep=False, v
             col = np.asarray(rgbs[k], np.float32)
             col = col[face[idx]] if col.ndim == 2 else col[None, :]
             img[hit[idx]] = np.clip(col * shade * 0.94 + 0.06, 0, 1)
+        if item_textures is not None:
+            tier = np.asarray(list(item_textures) + [0] * (len(items) - len(list(item_textures))), int)[cp]
+            if (tier > 0).any():
+                jj, ii = np.divmod(hit, Ws)
+                P_, W_ = 9 * ss, 3 * ss
+                stripe = ((tier == 1) & (((ii + jj) % P_) < W_)) | ((tier == 2) & (((ii - jj) % P_) < W_))
+                img[hit[stripe]] *= 0.62
     # the build platform (seen from above)
     if floor and cam.c[2] > 0.05:
         jj, ii = np.divmod(np.flatnonzero(cid == -1), Ws)
@@ -1020,14 +1176,32 @@ def item_centres(view, n):
     return c, cnt
 
 
-def draw_view(page, x, y, w, h, view, caption=None, used_h=None, box=None, cam=None):
-    """place a rendered view centred in the rectangle (mm) with its box lines; returns the image rect"""
-    xa, xb, ya, yb = view["extent"]
+def view_rect(view, x, y, w, h, crop=None):
+    """(ix, iy, iw, ih): where draw_view puts the view (or its crop (sx0, sx1, sy0, sy1), screen mm) in the rectangle"""
+    xa, xb, ya, yb = crop if crop is not None else view["extent"]
+    sc = min(w / (xb - xa), h / (yb - ya))
+    iw, ih = (xb - xa) * sc, (yb - ya) * sc
+    return x + (w - iw) / 2, y + (h - ih) / 2, iw, ih
+
+
+def draw_view(page, x, y, w, h, view, caption=None, used_h=None, box=None, cam=None, crop=None):
+    """place a rendered view centred in the rectangle (mm) with its box lines; returns the image rect. crop: a part of
+    the view (sx0, sx1, sy0, sy1 in screen mm) scaled to the rectangle instead of the whole view"""
+    xa, xb, ya, yb = crop if crop is not None else view["extent"]
     sc = min(w / (xb - xa), h / (yb - ya))
     iw, ih = (xb - xa) * sc, (yb - ya) * sc
     ix, iy = x + (w - iw) / 2, y + (h - ih) / 2
     ax = page.axes(ix, iy, iw, ih)
-    ax.imshow(view["img"], extent=(xa, xb, ya, yb), interpolation="none", origin="upper", zorder=0)
+    img, ext = view["img"], view["extent"]
+    if crop is not None:                                # embed only the cropped pixels (a zoomed crop of a big view)
+        X0, X1, Y0, Y1 = ext
+        H, W = img.shape[:2]
+        pw = (X1 - X0) / W
+        c0, c1 = max(int(math.floor((xa - X0) / pw)) - 1, 0), min(int(math.ceil((xb - X0) / pw)) + 1, W)
+        r0, r1 = max(int(math.floor((Y1 - yb) / pw)) - 1, 0), min(int(math.ceil((Y1 - ya) / pw)) + 1, H)
+        if c1 > c0 and r1 > r0:
+            img, ext = img[r0:r1, c0:c1], (X0 + c0 * pw, X0 + c1 * pw, Y1 - r1 * pw, Y1 - r0 * pw)
+    ax.imshow(img, extent=ext, interpolation="none", origin="upper", zorder=0)
     for ex, ey, vis, kind in view["lines"]:
         col_v = "#8a93a3" if kind == "box" else "#b9c0cb"
         lw = 0.7 if kind == "box" else 0.45
@@ -1054,10 +1228,12 @@ def draw_view(page, x, y, w, h, view, caption=None, used_h=None, box=None, cam=N
 
 
 def _views(job):
-    """iso, top and front renderings (cached on the job)"""
+    """iso, top and front renderings (cached on the job), with the per-pixel item index (keep=True: the issue anchors
+    and their visibility); in the build report coloured by consumer with the consumers' textures"""
     if getattr(job, "_views_cache", None) is not None:
         return job._views_cache
     items = [(p.template.mesh, p.R, p.t, job.color_of(p.template)) for p in job.placed]
+    tex = [job.texture_of(p.template) for p in job.placed] if getattr(job, "by", "parts") == "consumer" else None
     X, Y, Z = job.box
     walls = (float(job.cfg.get("wall_xy", 10.0) or 0), float(job.cfg.get("wall_z", 10.0) or 0),
              float(job.cfg.get("wall_top", job.cfg.get("wall_z", 10.0)) or 0))
@@ -1068,7 +1244,7 @@ def _views(job):
         sx, sy, _ = cam.project(corners)
         px = max(np.ptp(sx) * 1.06 / (w_mm / 25.4 * VIEW_DPI), np.ptp(sy) * 1.06 / (h_mm / 25.4 * VIEW_DPI))
         t0 = time.time()
-        out[k] = render_view(items, job.box, cam, px, ss=2, walls=walls)
+        out[k] = render_view(items, job.box, cam, px, ss=2, walls=walls, keep=True, item_textures=tex)
         out[k]["cam"] = cam
         out[k]["time"] = time.time() - t0
     job._views_cache = out
@@ -1111,233 +1287,892 @@ def _copy_terms(job, budget_s=8.0):
 
 
 def _part_settings(job, t):
+    """the part's own settings in knapsack 7: the quantity, the grouping and the orientation (set by the operator in
+    the part dialog; the packer turns the part about Z only)"""
     r = getattr(t, "rules", None) or {}
-    out = []
+    out = [f"qty {int(getattr(t, 'qty', 0) or 0)}"]
     try:
         g = rb.part_grouping(t, job.sns)
         out.append(f"{g}" + ("" if r.get("grouping") in ("grouped", "scattered") else " (build)"))
     except Exception:
         pass
-    mode = r.get("orientation", "auto")
-    if mode and mode != "auto":
-        out.append(f"orientation {mode}")
-    if r.get("critical"):
-        out.append("critical")
-    if r.get("holes_critical"):
-        out.append("holes critical")
-    pr = r.get("priority")
-    if pr and pr != "build":
-        if pr == "custom" and isinstance(r.get("emphasis"), dict):
-            out.append("goal " + "/".join(f"{g[:3]} {float(r['emphasis'].get(g, 0)):.0f}" for g in rb.GOALS))
-        else:
-            out.append(f"goal {rb.PRIORITY_LABELS.get(pr, pr).lower()}")
-    if r.get("quality") not in (None, ""):
-        out.append(f"quality {_f(r.get('quality'), 2)}")
-    if r.get("gap"):
-        out.append(f"gap {_f(r.get('gap'), 1)} mm")
-    faces = [f for f in (r.get("faces") or []) if isinstance(f, dict)]
-    if faces:
-        roles = {}
-        for f in faces:
-            roles[f.get("role", "cosmetic")] = roles.get(f.get("role", "cosmetic"), 0) + 1
-        out.append("faces: " + ", ".join(f"{k.replace('_', ' ')}" + (f" x{v}" if v > 1 else "") for k, v in roles.items()))
-    if r.get("cosmetic"):
-        out.append(f"cosmetic normals x{len(r['cosmetic'])}")
-    if r.get("load_axis"):
-        out.append(f"load axis {_vec(r['load_axis'])}")
+    out.append("orientation: operator, Z turns only")
     return out
 
 
 # =========================================================================== pages
-def page_cover(doc, job, views):
+# =========================================================================== knapsack 7: logo, build meta
+LOGO_HEADER_H, LOGO_COVER_H = 7.0, 14.0             # mm: the header slot and the overview's / cover's slot
+
+
+def logo_path(meta=None):
+    """the report logo (spec 5.12), the first that exists of: meta['logo'] (app or command line --logo), the environment
+    variable KNAPSACK_LOGO, ~/.knapsack7/branding/logo.png, <app folder>/branding/logo.png; None without one. A PNG
+    with a transparent background, at least 1200 px wide (the header slot is 7 mm high)."""
+    cands = [(meta or {}).get("logo"), os.environ.get("KNAPSACK_LOGO"),
+             Path.home() / ".knapsack7" / "branding" / "logo.png", Path(__file__).resolve().parent / "branding" / "logo.png"]
+    for c in cands:
+        if c and Path(str(c)).is_file():
+            return Path(str(c))
+    return None
+
+
+_LOGO_CACHE = {}
+
+
+def _logo_image(path):
+    """the logo as an image array (PNG or JPEG through matplotlib), None when there is none or it cannot be read"""
+    if not path:
+        return None
+    key = str(path)
+    if key not in _LOGO_CACHE:
+        try:
+            import matplotlib.image as mpimg
+            _LOGO_CACHE[key] = mpimg.imread(key)
+        except Exception as e:
+            log.warning("logo %s cannot be read: %s", path, e)
+            _LOGO_CACHE[key] = None
+    return _LOGO_CACHE[key]
+
+
+def _packed_text(job, with_time=True):
+    """'10 Dec 2026 14:32' of summary build.packed_at (knapsack_v7.enrich_summary), else now"""
+    s = _d(job.s, "build", "packed_at")
+    try:
+        dt = datetime.fromisoformat(str(s)) if s else datetime.now()
+    except ValueError:
+        dt = datetime.now()
+    return dt.strftime("%d %b %Y %H:%M" if with_time else "%d %b %Y")
+
+
+def _build_info(job):
+    """the build's identity for headers and covers: id, printer, material label, profile label, version"""
+    b = job.s.get("build") if isinstance(job.s.get("build"), dict) else {}
+    meta = getattr(job, "meta", None) or {}
+    material = str(job.cfg.get("material", "PA12")).upper()
+    prof = str(job.cfg.get("print_profile", "balanced")).lower()
+    try:
+        import knapsack_core as pc
+        version = str(b.get("version") or pc.__version__)
+    except Exception:
+        version = str(b.get("version") or "?")
+    return dict(id=str(meta.get("build_id") or b.get("id") or job.name), printer=meta.get("printer") or b.get("printer")
+                or job.printer(), material=b.get("material_label") or rb.MATERIALS.get(material, material),
+                profile=rb.PRINT_PROFILES.get(prof, prof), version=version)
+
+
+def _marks_mod():
+    import knapsack_report_marks as krm             # lazy: the marks module imports this one
+    return krm
+
+
+def _sev_cell(sev, doc, size=None):
+    krm = _marks_mod()
+    d = {"text": f"{krm.SEV_ICON.get(sev, '')} {krm.SEV_WORD.get(sev, sev)}", "color": krm.SEV_COLOR.get(sev, MUTED),
+         "weight": doc.ty.semibold}
+    if size:
+        d["size"] = size
+    return d
+
+
+def consumer_swatch(page, x, y, rgb, tier, s=3.6):
+    """a consumer swatch: the colour with its texture (45° or 135° stripes in a darker step), y = text baseline"""
+    from matplotlib.patches import Rectangle as _R
+    rgb = _rgb(rgb)
+    dark = tuple(0.62 * c for c in rgb)
+    y0 = y - s * 0.85
+    page.ax.add_patch(_R((x, y0), s, s, fc=rgb, ec=dark if tier else (0, 0, 0, 0.25), lw=0.0 if tier else 0.4,
+                         hatch={1: "////", 2: "\\\\\\\\"}.get(int(tier or 0)), zorder=2))
+    page.ax.add_patch(_R((x, y0), s, s, fc="none", ec=(0, 0, 0, 0.35), lw=0.4, zorder=3))
+
+
+def _copies_of(job, t):
+    return sorted([p for p in job.placed if p.template is t], key=lambda q: q.copy)
+
+
+def _cons_counts(job):
+    """{consumer key: (part types, copies placed)} over the placed copies (the cage left out)"""
+    out = {}
+    for t in job.templates:
+        if job.is_cage(t):
+            continue
+        n = sum(1 for p in job.placed if p.template is t)
+        k = job.consumer_key(t)
+        a, b = out.get(k, (0, 0))
+        out[k] = (a + (1 if n or any(u is t for u, _ in job.unplaced_t) else 0), b + n)
+    return out
+
+
+# =========================================================================== knapsack 7: views with markers
+RAIL_PAD = 7.0                                      # mm beside a marked image for its margin rails
+
+
+def _marked_main(doc, p, job, views, marks, key, x, y, w, h, caption=None):
+    """view `key` drawn in the slot with its issue markers: the view's images are planned on the image rect
+    (knapsack_report_marks.place_view), the main image and its markers drawn, the locator rectangles of its zoomed
+    crops drawn on it; the overflow and zoom images wait in marks['pending'] for the issue pages. Returns the rect."""
+    krm = _marks_mod()
+    v = views[key]
+    rect = view_rect(v, x + RAIL_PAD, y, w - 2 * RAIL_PAD, h)
+    ix, iy, iw, ih = draw_view(p, *rect, v)
+    xa, xb, ya, yb = v["extent"]
+    sc = iw / (xb - xa)
+    to_page = lambda sx, sy: (ix + (sx - xa) * sc, iy + (yb - sy) * sc)
+    iss = [i for i in marks["issues"] if i.get("view_key") == key and i.get("screen") is not None]
+    anchors = [to_page(*i["screen"]) for i in iss]
+    imgs = krm.place_view((ix, iy, iw, ih), anchors, zoom_max_h=120.0)
+    for img in imgs:
+        name = krm.image_name(key, img)
+        for k in img["idx"]:
+            iss[k]["image"] = name if iss[k]["visible"] else "hidden"
+    ov = krm.overlay(p)
+    if key == "front":                                  # height issues: a short dashed tick at their height
+        for i in marks["issues"]:
+            if i["kind"] == "height":
+                ex, ey, _ = v["cam"].project(np.array([[0.0, 0.0, i["z_mm"]], [0.08 * job.box[0], 0.0, i["z_mm"]]]))
+                (x0, y0), (x1, y1) = to_page(ex[0], ey[0]), to_page(ex[1], ey[1])
+                ov.plot([x0, x1], [y0, y1], color=krm.SEV_COLOR.get(i["severity"], WARN), lw=0.9, ls=(0, (2, 1.2)),
+                        zorder=6)
+    for img in imgs[1:]:
+        if img["kind"] == "zoom":
+            bx0, by0, bx1, by1 = img["crop"]
+            ov.add_patch(Rectangle((bx0, by0), bx1 - bx0, by1 - by0, fc="none", ec=INK, lw=0.6, ls=(0, (2.5, 1.5)),
+                                   zorder=7))
+            ov.text(bx0 + 0.8, by0 - 0.8, f"zoom {img['k']}", fontsize=6.0, color=INK, fontweight="bold",
+                    fontfamily=doc.ty.families, zorder=7)
+    drawn = krm.draw_markers(p, imgs[0], iss, ix, iy, ov=ov)
+    marks["drawn"].setdefault(key, []).append(drawn)
+    marks["pending"][key] = dict(view=v, rect=(ix, iy, iw, ih), images=imgs[1:], issues=iss)
+    if caption:
+        p.text(x + w / 2, iy + ih + 3.6, caption, 6.8, "normal", MUTED, ha="center")
+    return ix, iy, iw, ih
+
+
+def _marked_extra(doc, job, marks, key):
+    """the overflow views and zoomed crops of view `key` (spec 5.5), each on the flow with its title"""
+    krm = _marks_mod()
+    pend = marks["pending"].get(key)
+    if not pend or not pend["images"]:
+        return
+    v, (ix, iy, iw, ih), iss = pend["view"], pend["rect"], pend["issues"]
+    xa, xb, ya, yb = v["extent"]
+    sc = iw / (xb - xa)
+    label = {"iso": "ISO VIEW", "top": "TOP VIEW", "front": "FRONT VIEW"}[key]
+    for img in pend["images"]:
+        w, h = img["size"]
+        nums = sorted(iss[k]["n"] for k in img["idx"])
+        rng_ = f"issue{'s' if len(nums) > 1 else ''} {_num_ranges(nums)}"
+        title = f"{label} (continued): {rng_}" if img["kind"] == "overflow" else f"{label} (zoom {img['k']}): {rng_}"
+        doc.need(h + 11.0)
+        p = doc.cur
+        p.text(MX, p.y + 3.4, title, 7.4, doc.ty.semibold, INK)
+        x0, y0 = MX + (CW - w) / 2, p.y + 6.0
+        if img["kind"] == "zoom":
+            bx0, by0, bx1, by1 = img["crop"]
+            crop = (xa + (bx0 - ix) / sc, xa + (bx1 - ix) / sc, yb - (by1 - iy) / sc, yb - (by0 - iy) / sc)
+            p.rect(x0, y0, w, h, fc="white", ec=LINE, lw=0.5, z=0)
+            draw_view(p, x0, y0, w, h, v, crop=crop)
+        else:
+            draw_view(p, x0, y0, w, h, v)
+        drawn = krm.draw_markers(p, img, iss, x0, y0)
+        marks["drawn"].setdefault(key, []).append(drawn)
+        p.y = y0 + h + 5.0
+
+
+def _num_ranges(nums):
+    out, run = [], []
+    for n in sorted(nums):
+        if run and n == run[-1] + 1:
+            run.append(n)
+        else:
+            if run:
+                out.append(f"{run[0]}-{run[-1]}" if len(run) > 2 else ", ".join(map(str, run)))
+            run = [n]
+    if run:
+        out.append(f"{run[0]}-{run[-1]}" if len(run) > 2 else ", ".join(map(str, run)))
+    return ", ".join(out)
+
+
+# =========================================================================== knapsack 7: overview (page 1)
+def page_overview(doc, job, views, marks):
+    """P1 (spec 5.2): the build ID, the key numbers, the iso view coloured by consumer with the numbered issue markers
+    best seen from this side, the consumer legend, the copies not placed and the contents with the print range"""
+    krm = _marks_mod()
     p = doc.page()
+    doc.log.append("Overview")
+    doc.toc.append(("Overview", 1))
+    bi = _build_info(job)
     p.y = 22.0
     p.text(MX, p.y + 3.0, "BUILD REPORT", 7.4, doc.ty.semibold, ACCENT)
-    title_lines = doc.ty.wrap(job.name, CW, 24, "bold")
-    if len(title_lines) > 2:
-        title_lines = [title_lines[0], doc.ty.wrap(title_lines[1] + " ...", CW, 24, "bold")[0]]
-        if not title_lines[1].endswith("..."):
-            title_lines[1] = " ".join(title_lines[1].split(" ")[:-1]) + " ..."
+    lw = doc.draw_logo(p, PAGE_W - MX, 20.0, LOGO_COVER_H, align="right")
+    tw_max = CW - (lw + 6.0 if lw else 0.0)
+    lines = doc.ty.wrap(bi["id"], tw_max, 24, "bold")[:2]
     y = p.y + 14.0
-    for ln in title_lines:
+    for ln in lines:
         p.text(MX, y, ln, 24, "bold", INK)
         y += 9.6
-    X, Y, Z = job.box
-    sub = (f"{datetime.now().strftime('%d %B %Y, %H:%M')}  ·  {job.printer()}  ·  box {X:g} × {Y:g} × {Z:g} mm  ·  "
-           f"{rb.MATERIALS.get(str(job.cfg.get('material', 'PA12')).upper(), job.cfg.get('material', 'PA12'))}")
-    y = p.para(MX, y - 2.0, CW, sub, 8.6, color=MUTED)
-    p.y = y + 3.0
+    sub = (f"Packed {_packed_text(job)}  ·  {bi['printer']}  ·  {bi['material']}  ·  {bi['profile']}  ·  "
+           f"knapsack {bi['version']}")
+    p.y = p.para(MX, y - 2.0, CW, sub, 8.6, color=MUTED) + 3.0
     # key numbers
-    tw, gapx, th = (CW - 4 * 3.0) / 5, 3.0, 29.0
+    iss = marks["issues"]
+    n_fail = sum(1 for i in iss if i["severity"] in ("FAIL", "ERROR"))
+    n_warn = sum(1 for i in iss if i["severity"] == "WARN")
+    n_chk = sum(1 for i in iss if i["severity"] == "AMBIG")
+    named = [r for r in job.consumers if r.get("key") is not None]
+    unassigned = next((r for r in job.consumers if r.get("key") is None), None)
     all_in = job.n_req > 0 and job.n_placed >= job.n_req and not job.unplaced
     lo, hi, src = job.density_target()
     d = job.density
-    dstat = None if d is None else ("PASS" if lo <= d <= hi else "WARN")
-    gap_req = job.gap_required()
-    gs = job.gap_stats()
-    gval, gsub = job.min_gap, f"required >= {gap_req:g} mm"
-    gstat = None if job.min_gap is None or not np.isfinite(job.min_gap) else ("PASS" if job.min_gap >= gap_req - 0.01 else "FAIL")
-    if gs is not None:                                  # per part against its own requirement, cage pairs apart
-        gval = gs["min_out"] if gs["min_out"] is not None else gs["min_cage"]
-        gstat = "PASS" if gs["worst"] >= -0.01 else "FAIL"
-        gsub = (f"{-gs['worst']:.2f} mm short of a part's requirement" if gstat == "FAIL" else gsub) + (
-            f"; cage {gs['min_cage']:.1f} mm" if gs["min_cage"] is not None and gs["min_out"] is not None else "")
-    opt = job.s.get("optimizer") if isinstance(job.s.get("optimizer"), dict) else {}
-    jg = _num(opt.get("J_greedy"))
-    tr = _tiers(job)                                    # J = J0 (fit) + J1 (your requirements) + Js (soft block)
-    tiles = [
-        ("Parts placed", f"{job.n_placed} / {job.n_req}", None if job.n_req == 0 else ("PASS" if all_in else "FAIL"),
-         None if job.n_req == 0 else ("all placed" if all_in else f"{len(job.unplaced)} not placed"), None),
-        ("Build height", _f(job.height, 1, "mm") if job.placed or job.height else "-", None, None,
-         f"of {Z:g} mm box height"),
-        ("Packing density", _pct(d), dstat, None if d is None else ("in target" if dstat == "PASS" else
-                                                                     ("below target" if d < lo else "above target")),
-         f"target {100 * lo:.0f}-{100 * hi:.0f} % ({src})"),
-        ("Min gap", _f(gval, 2, "mm") if gval is not None and np.isfinite(gval) else "-", gstat,
-         None if gstat is None else ("ok" if gstat == "PASS" else "too small"), gsub),
-        ("Objective J", _f(job.J, 1), None, None, (f"J0 {tr['J0']:.0f} · J1 {tr['J1']:.0f} · Js {tr['Js']:.1f}" if tr else
-                                                   f"greedy {jg:.1f}" if jg is not None else "lower is better")
-         if job.J is not None else "not reported by the engine"),
-    ]
+    tw, gx, th = (CW - 4 * 3.0) / 5, 3.0, 27.0
+    tiles = [("Copies", f"{job.n_placed} / {job.n_req}", None if job.n_req == 0 else ("PASS" if all_in else "FAIL"),
+              None if job.n_req == 0 else ("all placed" if all_in else f"{len(job.unplaced)} not placed"), None),
+             ("Build", _f(job.height, 0, "mm") if job.placed or job.height else "-", None, None,
+              f"of {job.box[2]:g} mm box height"),
+             ("Density", _pct(d), None, None, f"target {100 * lo:.0f}-{100 * hi:.0f} % ({src})"),
+             ("Consumers", str(len(named)), None, None, "+ unassigned files" if unassigned else "from the file names"),
+             ("Issues", f"✕ {n_fail}  ▲ {n_warn}" + (f"  ? {n_chk}" if n_chk else ""),
+              "FAIL" if n_fail else ("WARN" if n_warn or n_chk else "PASS"), "FAIL · WARN" + (" · CHECK" if n_chk else ""),
+              "numbered on the views; list on page 2")]
     for i, (lab, val, st, stt, sub_) in enumerate(tiles):
-        tile(p, MX + i * (tw + gapx), p.y, tw, th, lab, val, sub_, st, stt)
-    p.y += th + 7.0
-    # setup (left) and the build (right)
-    colw = 84.0
+        tile(p, MX + i * (tw + gx), p.y, tw, th, lab, val, sub_, st, stt)
+    p.y += th + 5.0
+    # the iso view with its markers (left) and the consumer legend (right)
+    vw, vh = 122.0, 104.0
     ytop = p.y
-    p.text(MX, p.y + 3.2, "Setup", 10.5, "bold")
-    sh = job.s.get("goal_shares") if isinstance(job.s.get("goal_shares"), dict) else None
-    if sh is None:
-        try:
-            sh = rb.goal_shares(job.cfg.get("priority", "balanced"), job.cfg.get("emphasis"))
-        except Exception:
-            sh = None
-    prof = str(job.cfg.get("print_profile", "balanced")).lower()
-    sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else {}
-    rx = job.s.get("relaxed_search") if isinstance(job.s.get("relaxed_search"), dict) else {}
-    searched = _relax_searched(job.s)                                            # the relaxed search ran
-    wt = job.cfg.get("wall_top", job.cfg.get("wall_z"))
-    q = _num(job.cfg.get("quality"))
-    relax = job.cfg.get("relax_orientation", True)
-    rel = job.relaxed()
-    items = [
-        ("Printer", job.printer()),
-        ("Material", rb.MATERIALS.get(str(job.cfg.get("material", "PA12")).upper(), str(job.cfg.get("material", "PA12")))),
-        ("Print profile", rb.PRINT_PROFILES.get(prof, prof)),
-        ("Packed with", _engine_text(job.s)),
-        ("Rule book", f"{rb.RULEBOOK_VERSION}, HP documents only (HP56 first)"),
-        ("Goal mix", job.s.get("priority_text") or rb.PRIORITY_LABELS.get(job.cfg.get("priority", "balanced"), "-")),
-        ("Quality", _f(q, 2) + ("  (orientation locked to the rule-book best)" if q is not None and q >= 0.5 else "")),
-        ("Relaxed orientation", ("on" if relax else "off") + (f": {_short_list(rel, 3)}" if rel else (
-            ", searched, no copy fitted in a relaxed orientation" if searched else ", none needed") if relax else "")),
-        ("Loosened for the build", _loosen_text(job.s)),
-        ("Grouping (default)", str(job.cfg.get("grouping", "scattered")) + _stagger_text(job.cfg)),
-        ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + _scarcity_text(sc, job.cfg)),
-        ("Gaps", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
-        ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
-        ("Run time", _f(job.s.get("runtime_s"), 1, "s") + f"  ({_budgets_text(job.cfg)})"),
-    ]
-    yk = kv_list(p, MX, p.y + 7.0, colw, items, size=7.6, key_w=30.0)
-    if sh:
-        # goal mix as a thin stacked bar (look / accuracy / mechanical) with its shares below
-        p.y = yk + 0.6
-        x = MX + 30.0; bw_ = colw - 30.0
-        cols = {"look": ACCENT, "accuracy": SERIES_BASE, "mechanical": "#c9ced6"}
-        for g in rb.GOALS:
-            w_ = bw_ * float(sh.get(g, 0) or 0)
-            if w_ > 0.2:
-                p.rect(x, p.y, max(w_ - 0.5, 0.1), 2.4, fc=cols[g])
-            x += w_
-        p.text(MX, p.y + 2.2, "Goal shares", 7.6, "normal", MUTED)
-        x = MX + 30.0
-        for g, lab in (("look", "Look"), ("accuracy", "Accuracy"), ("mechanical", "Mechanical")):
-            s = f"{lab} {100 * float(sh.get(g, 0) or 0):.0f} %"
-            p.swatch(x, p.y + 6.6, cols[g], s=2.0)
-            p.text(x + 2.8, p.y + 6.6, s, 6.4, "normal", MUTED)
-            x += doc.ty.width(s, 6.4) + 6.5
-        yk = p.y + 9.5
-    hx, hw = MX + colw + 6.0, CW - colw - 6.0
-    hh = max(yk - ytop, 88.0)
-    if views:
-        draw_view(p, hx, ytop, hw, hh, views["iso"])
+    if views and "iso" in views:
+        _marked_main(doc, p, job, views, marks, "iso", MX - 4.0, ytop, vw, vh)
+        more = marks["pending"].get("iso", {}).get("images") or []
+        p.text(MX, ytop + vh + 3.4, "ISO VIEW, coloured by consumer  ·  issues best seen from this side"
+               + ("  ·  crowded spots and further markers: zoomed views on the Issues pages" if more else ""),
+               6.4, "normal", MUTED)
     else:
-        p.rect(hx, ytop, hw, hh, fc="#f7f8fa", r=2)
-        p.text(hx + hw / 2, ytop + hh / 2, "no placed parts to show", 8, "normal", MUTED, ha="center")
-    p.y = max(yk, ytop + hh) + 5.0
-    # unplaced parts
-    if job.n_req == 0 and not job.placed:
-        p.note_box("This job has no parts.", "INFO")
+        p.rect(MX, ytop, vw - 6, vh, fc="#f7f8fa", r=2)
+        p.text(MX + vw / 2, ytop + vh / 2, "no placed parts to show", 8, "normal", MUTED, ha="center")
+    lx, lwid = MX + vw + 2.0, CW - vw - 2.0
+    yy = ytop + 3.0
+    p.text(lx, yy, "Consumers", 9.0, "bold", INK)
+    yy += 5.2
+    counts = _cons_counts(job)
+    rows = named + ([unassigned] if unassigned else [])
+    room = int((vh - 26.0) // 7.6)
+    for r in rows[:room]:
+        tyn, ncp = counts.get(r.get("key"), (0, 0))
+        consumer_swatch(p, lx, yy, r.get("color"), r.get("texture", 0))
+        p.text(lx + 5.0, yy, r.get("code", "–"), 7.4, "bold", INK)
+        nm = r.get("display") if r.get("key") is not None else "Unassigned"
+        nm_l = doc.ty.wrap(nm, lwid - 11.0, 7.2)
+        p.text(lx + 10.5, yy, nm_l[0] + (" ..." if len(nm_l) > 1 else ""), 7.2, "normal", INK)
+        p.text(lx + 10.5, yy + 3.3, f"{tyn} type{'' if tyn == 1 else 's'} · {ncp} cop{'y' if ncp == 1 else 'ies'}",
+               6.4, "normal", MUTED)
+        yy += 7.6
+    if len(rows) > room:
+        p.para(lx, yy, lwid, f"+ {len(rows) - room} more: the sorting checklists list every consumer.", 6.4,
+               color=MUTED)
+        yy += 6.0
+    note = None
+    try:
+        import knapsack_consumers as kc
+        note = kc.legend_note(job.consumers)
+    except Exception:
+        pass
+    if note:
+        yy = p.para(lx, yy, lwid, note, 6.2, color=WARN) + 1.0
+    yy = max(yy + 2.0, ytop + vh - 16.0)
+    krm.legend_markers(p, lx, yy, size=6.2) if lwid > 60 else _legend_markers_stacked(p, lx, yy)
+    p.text(lx, yy + 14.0, "Numbers = issue list, page 2", 6.4, "normal", MUTED)
+    p.y = ytop + vh + 7.0
+    # not placed
+    if job.unplaced_t:
+        per = {}
+        for t, c in job.unplaced_t:
+            per[id(t)] = (t, per.get(id(t), (t, 0))[1] + 1)
+        txt = ", ".join(f"{job.code_of(t)} {job.part_label(t)} ×{n}" for t, n in per.values())
+        p.note_box(f"Not placed: {len(job.unplaced_t)} cop{'y' if len(job.unplaced_t) == 1 else 'ies'} ({txt}).", "FAIL")
     elif job.unplaced:
-        p.note_box(f"Not placed ({len(job.unplaced)}): {_short_list(job.unplaced, 30)}. The box is too small for them "
-                   f"with the current clearances; split the job or reduce the quantities.", "FAIL")
-    else:
-        p.note_box(f"All {job.n_req} requested parts are placed.", "PASS")
-    me = job.s.get("manual_edits") if isinstance(job.s.get("manual_edits"), dict) else None
-    if me and int(_num(me.get("n_moves")) or 0) > 0:     # the layout editor (knapsack_edit): moves after packing
-        o0 = me.get("original") or {}
-        moved = [x.get("name") for x in me.get("parts") or [] if isinstance(x, dict)]
-        n_mv = int(_num(me.get('n_moves')) or 0)
-        p.note_box(f"Layout edited by hand after packing: {n_mv} move{'s' if n_mv != 1 else ''} of "
-                   f"{len(moved)} part{'s' if len(moved) != 1 else ''} ({_short_list(moved, 8)}); every move passed the "
-                   f"final check (box, gaps{', detangling' if job.s.get('nesting') is not None else ''}). J "
-                   f"{_f(_num(o0.get('J')), 1)} packed -> {_f(_num((job.s.get('objective') or {}).get('J')), 1)} edited"
-                   + (f"; turned out of the orientation lock: {_short_list(me.get('spun_out_of_lock'), 6)}"
-                      if me.get("spun_out_of_lock") else "") + ".", "INFO")
-    doc.toc_y = p.y + 3.0                               # the contents go here once the page numbers are known
-    p.closed = True                                     # no section flows onto the cover
+        p.note_box(f"Not placed: {len(job.unplaced)} copies ({_short_list(job.unplaced, 12)}).", "FAIL")
+    nop = [r for r in rows if r.get("copies_placed") == 0 and r.get("key") is not None]
+    if nop:
+        p.note_box("No copy placed, so no consumer report: " + ", ".join(f"{r.get('code')} {r.get('display')}" for r in nop)
+                   + ".", "FAIL")
+    doc.toc_y = p.y + 1.0
+    p.closed = True
     return p
 
 
-def cover_contents(doc):
+def _legend_markers_stacked(p, x, y):
+    from matplotlib.patches import Circle
+    krm = _marks_mod()
+    p.text(x, y, "Markers", 6.2, p.ty.semibold, MUTED)
+    xx = x
+    for k, (sev, lab) in enumerate((("FAIL", "FAIL"), ("WARN", "WARN"), ("AMBIG", "CHECK"), (None, "inside the build"))):
+        yy = y + 3.6 + (k // 2) * 3.6
+        xx = x + (k % 2) * 22.0
+        col = krm.SEV_COLOR.get(sev or "WARN")
+        p.ax.add_patch(Circle((xx + 1.2, yy - 0.9), 1.2, fc="white" if sev is None else col,
+                              ec=MUTED if sev is None else INK, lw=0.5, zorder=3))
+        p.text(xx + 3.2, yy, lab, 6.2, "normal", INK)
+
+
+def overview_contents(doc):
+    """the overview's contents line with page ranges and the print range of the unpacking set (unpacking page and
+    sorting checklists), once the page numbers are known"""
     p = doc.pages[0]
     y = getattr(doc, "toc_y", None)
-    if y is None or y + 7.0 + 4.6 * len(doc.toc) > BOTTOM:
+    if y is None:
         return
-    p.text(MX, y + 3.0, "Contents", 10.5, "bold")
-    y += 9.0
+    starts = {}
     for name, pg in doc.toc:
-        p.text(MX, y, name, 7.8, "normal", INK)
-        p.text(MX + 92.0, y, str(pg), 7.8, doc.ty.semibold, MUTED, ha="right")
-        p.hline(MX, MX + 92.0, y + 1.6, GRID, 0.4)
-        y += 4.9
+        starts.setdefault(name, pg)
+    order = [("Overview", "Overview"), ("Issues", "Issues"), ("Unpacking", "Unpacking"),
+             ("Fused area per height", "Fused area"), ("Sorting checklists", "Sorting checklists"),
+             ("Build views", "Technical pages")]
+    have = [(k, lab, starts[k]) for k, lab in order if k in starts]
+    n = len(doc.pages)
+    parts, rng = [], {}
+    for j, (k, lab, pg) in enumerate(have):
+        end = (have[j + 1][2] - 1) if j + 1 < len(have) else n
+        rng[k] = (pg, end)
+        pgs = f"p{pg}" if end <= pg else (f"p{pg}-{end}" if k != "Build views" else f"p{pg}-")
+        parts.append(f"{j + 1} {lab} {pgs}")
+    txt = "  ·  ".join(parts)
+    pr = []
+    if "Unpacking" in rng:
+        a, b = rng["Unpacking"]
+        pr.append(f"{a}" if a == b else f"{a}-{b}")
+    if "Sorting checklists" in rng:
+        a, b = rng["Sorting checklists"]
+        pr.append(f"{a}" if a == b else f"{a}-{b}")
+    if y + 12.0 > BOTTOM:
+        return
+    p.text(MX, y + 3.0, "Contents", 9.0, "bold")
+    yy = p.para(MX + 18.0, y + 3.0, CW - 18.0, txt, 7.2, color=INK)
+    if pr:
+        p.para(MX + 18.0, yy + 0.4, CW - 18.0, f"Print page{'s' if len(pr) > 1 or '-' in pr[0] else ''} "
+               f"{' and '.join(pr)} for unpacking (the unpacking list and the sorting checklists).", 7.0,
+               color=MUTED)
+
+
+# =========================================================================== knapsack 7: issues (page 2...)
+def page_issue_list(doc, job, views, marks):
+    """P2 (spec 5.2): the top and front views with their markers (height ticks for fused-area jumps), the overflow and
+    zoomed views, then the numbered issue list"""
+    krm = _marks_mod()
+    p = doc.page("Issues", "Build", section="Issues")
+    p.intro("Every issue of the build, numbered as the markers on the views (iso view on page 1). Severity: ✕ FAIL (a "
+            "hard rule broken), ▲ WARN (a rule not met), ? CHECK (the guides leave it open). Issues of the whole build "
+            "and copies not placed have no marker. Consumer colours as on page 1; the markers' colour is the severity.",
+            size=7.0)
+    if views:
+        y0 = p.y
+        _marked_main(doc, p, job, views, marks, "top", MX - 4.0, y0, CW / 2 + 4.0, 74.0, caption="TOP VIEW (X right, Y up)")
+        _marked_main(doc, p, job, views, marks, "front", MX + CW / 2, y0, CW / 2 + 4.0, 74.0,
+                     caption="FRONT VIEW (X right, Z up)")
+        p.y = y0 + 74.0 + 7.0
+        for key in ("iso", "top", "front"):
+            _marked_extra(doc, job, marks, key)
+    iss = marks["issues"]
+    doc.need(20)
+    doc.cur.h2("Issue list", f"{len(iss)} issue{'s' if len(iss) != 1 else ''}" if iss else "none")
+    if not iss:
+        doc.cur.note_box("No issue of status FAIL, WARN, CHECK or ERROR in this build.", "PASS")
+    else:
+        cols = [_Col("n", "#", 7, "right", weight="bold"), _Col("sev", "Sev.", 15), _Col("c", "Consumer", 27),
+                _Col("part", "Part · copies", 29), _Col("w", "Where (x, y, z mm)", 20), _Col("v", "View", 13),
+                _Col("r", "Rule", 21, weight=doc.ty.semibold), _Col("what", "What / action", 46)]
+        rows = []
+        for i in iss:
+            rows.append(dict(n=str(i["n"]), sev=_sev_cell(i["severity"], doc), c=_issue_consumer(job, i),
+                             part=_issue_part(job, i), w=_issue_where(i), v=_issue_view(i), r=i["rule"],
+                             what=(i["what"] + (f": {i['action']}" if i.get("action") else ""))))
+        tail = _legend_h(doc, "Issues of status INFO and PASS are on the Rule audit page.", 6.6)
+        table(doc, cols, rows, size=6.6, tail=tail)
+    _legend(doc, "Issues of status INFO and PASS are on the Rule audit page. Where: the arrow's point in the box frame "
+                 "(mm from the front-left corner of the build floor). View: the image that marks it ('hidden': inside "
+                 "the build, a hollow marker on the iso view).", 6.6)
+
+
+def _issue_consumer(job, i):
+    if i["kind"] in ("height",) or i.get("consumer") == "build":
+        return {"text": "—", "color": MUTED}
+    keys = [k for k in (i.get("consumers") or [i.get("consumer")])]
+    rows = [job.cons_by_key.get(k) for k in keys]
+    codes = [r.get("code", "–") if r else "–" for r in rows]
+    if len(set(codes)) > 1:
+        return " / ".join(codes)
+    r = rows[0] if rows else None
+    if r is None or r.get("key") is None:
+        return "– Unassigned"
+    return f"{r.get('code')} {r.get('display')}"
+
+
+def _issue_part(job, i):
+    by = {p.name: p for p in job.placed}
+    if i["kind"] == "pair" and i.get("pair"):
+        a, b = (by.get(x) for x in i["pair"])
+        la = f"{job.part_label(a.template)} {a.copy}" if a is not None else i["pair"][0]
+        lb = f"{job.part_label(b.template)} {b.copy}" if b is not None else i["pair"][1]
+        return f"{la} / {lb}"
+    if i["kind"] == "height":
+        return "build"
+    t = next((x for x in job.templates if x.name == i.get("template")), None)
+    if t is None:
+        return "build" if not i.get("template") else str(i["template"])
+    nums = sorted(int(by[c].copy) for c in i.get("copies") or [] if c in by)
+    if i["kind"] == "unplaced":
+        nums_u = sorted(int(str(c).rsplit("_", 1)[1]) for c in i.get("copies") or [] if str(c).rsplit("_", 1)[-1].isdigit())
+        return f"{job.part_label(t)} · cop{'y' if len(nums_u) == 1 else 'ies'} {', '.join(map(str, nums_u))}"
+    n_all = len(_copies_of(job, t))
+    cp = (f"all {n_all}" if nums and len(nums) == n_all and n_all > 1 else
+          f"cop{'y' if len(nums) == 1 else 'ies'} {', '.join(map(str, nums))}") if nums else ""
+    return f"{job.part_label(t)}" + (f" · {cp}" if cp else "")
+
+
+def _issue_where(i):
+    if i["kind"] == "height" and i.get("z_mm") is not None:
+        return f"z {i['z_mm']:.0f}"
+    a = i.get("anchor_mm")
+    if a is None:
+        return {"text": "—", "color": MUTED}
+    return f"{a[0]:.0f}, {a[1]:.0f}, {a[2]:.0f}"
+
+
+def _issue_view(i):
+    if i.get("anchor_mm") is None and i["kind"] != "height":
+        return {"text": "—", "color": MUTED}
+    if not i.get("visible"):
+        return {"text": "hidden", "color": MUTED}
+    return i.get("image") or i.get("view") or "—"
+
+
+# =========================================================================== knapsack 7: unpacking (spec 5.8)
+UNPACK_TW, UNPACK_TH = 34.0, 30.0
+UNPACK_MAX_THUMBS = 40
+
+
+def _unpacking(job):
+    """summary['unpacking'] (knapsack_v7.enrich_summary), else built here from the summary's nesting rows"""
+    u = job.s.get("unpacking")
+    if isinstance(u, dict):
+        return u
+    try:
+        import knapsack_v7 as v7
+        return v7.unpacking(job.s, job.placed, job.consumer_key)
+    except Exception as e:
+        log.debug("unpacking: %s", e)
+        return dict(nested=[], cage=dict(present=False), removed=[], order_ok=True)
+
+
+def _thumb_cam(d):
+    """the camera that shows a way out longest: iso front right, iso back right, top, front"""
+    d = np.asarray(d, float)
+    cams = [_Camera(24, -55), _Camera(24, 35), _Camera(90, -90), _Camera(0, -90)]
+    return max(cams, key=lambda c: float(np.linalg.norm(d - (d @ c.c) * c.c)))
+
+
+def unpack_thumb(job, host, guest, row, w=UNPACK_TW, h=UNPACK_TH):
+    """the picture of one nested copy: the host lightened (its colour 55 % towards white), the nested copy in full
+    colour with its texture, and the way out (anchor -> exit) in screen mm. Returns (view, (anchor, exit) screen) or
+    None"""
+    d = row.get("dir_box")
+    if d is None:
+        return None
+    pts = []
+    for q in (host, guest):
+        pts.append(np.asarray(q.template.mesh.vertices, float) @ np.asarray(q.R, float).T + np.asarray(q.t, float))
+    a = np.asarray(row.get("anchor_mm") or (pts[1].min(0) + pts[1].max(0)) / 2, float)
+    e = np.asarray(row.get("exit_mm") or a + 30.0 * np.asarray(d, float), float)
+    allp = np.vstack(pts + [a[None, :], e[None, :]])
+    lo = allp.min(0)
+    box = tuple(float(x) for x in np.maximum(allp.max(0) - lo, 1.0))
+    cam = _thumb_cam(d)
+    hc = np.asarray(job.color_of(host.template), float)
+    items = [(host.template.mesh, host.R, np.asarray(host.t, float) - lo, tuple(0.45 * hc + 0.55)),
+             (guest.template.mesh, guest.R, np.asarray(guest.t, float) - lo, job.color_of(guest.template))]
+    corners = np.array([[x, y, z] for x in (0, box[0]) for y in (0, box[1]) for z in (0, box[2])], float)
+    sx, sy, _ = cam.project(corners)
+    px = max(np.ptp(sx) * 1.06 / (w / 25.4 * VIEW_DPI), np.ptp(sy) * 1.06 / (h / 25.4 * VIEW_DPI), 1e-3)
+    tex = [0, job.texture_of(guest.template)]
+    v = render_view(items, box, cam, px, ss=2, floor=False, item_textures=tex, keep=True)
+    g = render_view(items[1:], box, cam, px, ss=2, floor=False, item_textures=tex[1:], keep=True)
+    ss = v["ss"]
+    H, W = v["img"].shape[:2]
+    alone = (g["cid"] >= 0).reshape(H, ss, W, ss).any(axis=(1, 3))
+    shown = (v["cid"] == 1).reshape(H, ss, W, ss).any(axis=(1, 3))
+    xray = alone & ~shown                               # where the host hides the nested copy: drawn through it
+    img = np.array(v["img"])
+    img[xray] = 0.70 * g["img"][xray] + 0.30 * img[xray]
+    edge = xray & ~(np.roll(xray, 1, 0) & np.roll(xray, -1, 0) & np.roll(xray, 1, 1) & np.roll(xray, -1, 1))
+    img[edge] = img[edge] * 0.35 + np.array(_rgb(INK)) * 0.65
+    v = dict(img=img, extent=v["extent"], lines=[], px=v["px"])
+    (ax_, ay_, _), (ex_, ey_, _) = cam.project((a - lo)[None, :]), cam.project((e - lo)[None, :])
+    return v, ((float(ax_[0]), float(ay_[0])), (float(ex_[0]), float(ey_[0])))
+
+
+def page_unpacking(doc, job, marks):
+    """P4 (spec 5.8): the nested copies in the engine's verified take-apart order, each with its host chain, a picture
+    with the way out and the direction in the box and in the host's own frame; the small-parts cage and its contents"""
+    krm = _marks_mod()
+    p = doc.page("Unpacking", "Unpacking", section="Unpacking")
+    p.text(MX + CW, p.y - 6.0, "take the parts out in this order", 7.2, doc.ty.semibold, MUTED, ha="right")
+    u = _unpacking(job)
+    by = {q.name: q for q in job.placed}
+    nested = [r for r in u.get("nested") or [] if isinstance(r, dict)]
+    nest_iss = {}
+    for i in marks["issues"]:
+        if i.get("rule") == "P-NEST" or i.get("nested"):
+            for c in i.get("copies") or []:
+                nest_iss.setdefault(c, []).append(i["n"])
+    if not nested:
+        p.intro("No part lies in a cavity of another part in this build: take the parts out in any order.", size=7.4,
+                color=INK)
+    else:
+        p.intro("A nested copy lies in an open cavity of another part (its host). Take it out along its way out before "
+                "you blast or rinse the host; the way out is checked by the engine with the meshes and keeps the part "
+                "gap. The direction is given in the box (+Z is up) and in the host's own CAD frame, which stays right "
+                "once the host lies on the bench. Pictures: the host lightened, the nested copy in full colour (drawn "
+                "through the host where the host hides it), the arrow its way out.", size=6.8)
+    t0 = time.time()
+    for k, r in enumerate(nested):
+        host, guest = by.get(str(r.get("host"))), by.get(str(r.get("copy")))
+        lab = lambda q, nm: (f"{job.part_label(q.template)} ({job.code_of(q.template)}) · copy {q.copy}" if q is not None
+                             else str(nm))
+        chain = [lab(by.get(c), c) for c in r.get("chain") or []]
+        lines = [f"lies in: {chain[0]}" + "".join(f" → which lies in: {c}" for c in chain[1:]) if chain else
+                 f"lies in: {lab(host, r.get('host'))}"]
+        way = f"way out: {r.get('dir_text') or _dir_text(r.get('direction'))}"
+        if _num(r.get("path_mm")) is not None:
+            way += f" · {float(r['path_mm']):.0f} mm"
+        if r.get("dir_host_text") and host is not None:
+            way += " · " + str(r["dir_host_text"]).replace("the host's", f"the {job.part_label(host.template)}'s")
+        lines.append(way)
+        if _num(r.get("clearance_mm")) is not None:
+            lines.append(f"distance on the way {float(r['clearance_mm']):.1f} mm (at least {_f(r.get('required_mm'), 1)} mm)")
+        wl = [ln2 for ln in lines for ln2 in doc.ty.wrap(ln, CW - UNPACK_TW - 16.0, 7.0)]
+        h = max(UNPACK_TH + 3.0, 8.0 + len(wl) * 7.0 * PT * 1.4)
+        doc.need(h)
+        p = doc.cur
+        y0 = p.y
+        p.text(MX + 2.0, y0 + 5.0, str(r.get("step", k + 1)), 11.0, "bold", INK)
+        tx = MX + 9.0
+        if host is not None and guest is not None and k < UNPACK_MAX_THUMBS and time.time() - t0 < 20.0:
+            try:
+                th = unpack_thumb(job, host, guest, r)
+            except Exception:
+                log.exception("unpacking picture of %s", r.get("copy"))
+                th = None
+            if th is not None:
+                v, (a_s, e_s) = th
+                p.rect(tx, y0, UNPACK_TW, UNPACK_TH, fc="white", ec=LINE, lw=0.5, r=1.2)
+                ix, iy, iw, ih = draw_view(p, tx + 0.8, y0 + 0.8, UNPACK_TW - 1.6, UNPACK_TH - 1.6, v)
+                xa, xb, ya, yb = v["extent"]
+                sc = iw / (xb - xa)
+                tp = lambda q: (ix + (q[0] - xa) * sc, iy + (yb - q[1]) * sc)
+                import matplotlib.patheffects as pe
+                ov = krm.overlay(p)
+                ov.annotate("", xy=tp(e_s), xytext=tp(a_s), zorder=8,
+                            arrowprops=dict(arrowstyle="-|>,head_length=0.5,head_width=0.25", lw=0.9, color=INK,
+                                            mutation_scale=10, shrinkA=0, shrinkB=0,
+                                            path_effects=[pe.Stroke(linewidth=2.2, foreground="white"), pe.Normal()]))
+        x1 = tx + UNPACK_TW + 4.0
+        g = f"{lab(guest, r.get('copy'))}"
+        p.text(x1, y0 + 4.0, g, 8.4, "bold", INK)
+        if guest is not None:
+            consumer_swatch(p, x1 + doc.ty.width(g, 8.4, "bold") + 2.0, y0 + 4.0, job.color_of(guest.template),
+                            job.texture_of(guest.template), s=3.0)
+        nums = sorted(set(nest_iss.get(str(r.get("copy")), []) + nest_iss.get(str(r.get("host")), [])))
+        xb_ = MX + CW
+        for n in nums[::-1]:
+            iss = next(i for i in marks["issues"] if i["n"] == n)
+            krm.draw_marker(krm.overlay(p), doc.ty, xb_ - krm.MARK_R, y0 + 2.6, n, iss["severity"])
+            xb_ -= 2 * krm.MARK_R + 1.5
+        yy = y0 + 4.0 + 7.0 * PT * 1.6
+        for ln in wl:
+            p.text(x1, yy, ln, 7.0, "normal", INK)
+            yy += 7.0 * PT * 1.4
+        p.y = y0 + h
+        p.hline(MX, MX + CW, p.y - 1.2, LINE, 0.4)
+    if not u.get("order_ok", True):
+        doc.need(12)
+        doc.cur.note_box("The engine could not confirm that the whole layout comes apart part by part in this order: "
+                         "check the nested parts before you unpack.", "FAIL", size=7.2)
+    if u.get("removed"):
+        doc.need(12)
+        doc.cur.note_box("Left out: could not be taken out of the parts around them: "
+                         + ", ".join(str(x) for x in u["removed"]), "FAIL", size=7.2)
+    # the small-parts cage
+    cage = u.get("cage") if isinstance(u.get("cage"), dict) else {}
+    if cage.get("present"):
+        doc.need(22)
+        p = doc.cur
+        p.h2("Small-parts cage")
+        sz = cage.get("size_mm") or []
+        an = cage.get("anchor_mm") or []
+        where = ""
+        if len(an) >= 2:
+            fx = "left" if an[0] < job.box[0] / 3 else ("right" if an[0] > 2 * job.box[0] / 3 else "middle")
+            fy = "front" if an[1] < job.box[1] / 2 else "back"
+            where = f" at x {an[0]:.0f}, y {an[1]:.0f} ({fy} {fx}" + (", floor)" if len(an) > 2 and an[2] < 40 else ")")
+        p.text(MX, p.y + 3.0, f"{' x '.join(f'{float(x):.0f}' for x in sz)} mm{where}" if sz else "in the build", 7.6,
+               "normal", INK)
+        p.y += 5.0
+        per = {}
+        for c in cage.get("contents") or []:
+            q = by.get(str(c.get("copy")))
+            if q is None:
+                continue
+            k_ = (job.code_of(q.template), job.part_label(q.template))
+            per[k_] = per.get(k_, 0) + 1
+        txt = " · ".join(f"{code} {nm} ×{n}" for (code, nm), n in sorted(per.items()))
+        p.y = p.para(MX, p.y + 3.0, CW, f"open the cage and take out: {txt}" if txt else "the cage holds no part", 7.4,
+                     color=INK) + 2.0
+
+
+# =========================================================================== knapsack 7: sorting checklists (5.10)
+CHECK_ROWS, CHECK_ROW_H, CHECK_PIC = 12, 17.0, 14.0
+CHECK_BOX, CHECK_BOX_GAP, CHECK_BOXES_LINE = 3.0, 0.45, 8
+_THUMBS = {}                                        # (id(mesh), faces, rounded R, colour, tier) -> (mesh, image)
+_THUMBS_MAX = 400
+
+
+def part_thumb(t, R, rgb, tier=0, size=CHECK_PIC):
+    """the part alone in orientation R, iso camera from the front right, in rgb with its texture tier: a render_view
+    result (no lines), cached across the build report and the consumer reports by template mesh and rounded R"""
+    R = np.asarray(R, float)
+    key = (id(t.mesh), len(t.mesh.faces), np.round(R, 3).tobytes(), tuple(round(float(c), 3) for c in _rgb(rgb)),
+           int(tier or 0), float(size))
+    hit = _THUMBS.get(key)
+    if hit is not None and hit[0] is t.mesh:
+        return hit[1]
+    V = np.asarray(t.mesh.vertices, float) @ R.T
+    lo = V.min(0)
+    box = tuple(float(x) for x in np.maximum(V.max(0) - lo, 1e-3))
+    cam = _Camera(24, -55)
+    corners = np.array([[x, y, z] for x in (0, box[0]) for y in (0, box[1]) for z in (0, box[2])], float)
+    sx, sy, _ = cam.project(corners)
+    px = max(np.ptp(sx), np.ptp(sy)) * 1.06 / (size / 25.4 * VIEW_DPI)
+    v = render_view([(t.mesh, R, -lo, _rgb(rgb))], box, cam, max(px, 1e-3), ss=2, floor=False,
+                    item_textures=[int(tier or 0)])
+    v["lines"] = []
+    if len(_THUMBS) >= _THUMBS_MAX:
+        _THUMBS.pop(next(iter(_THUMBS)))
+    _THUMBS[key] = (t.mesh, v)
+    return v
+
+
+def _consumer_parts(job, key):
+    """the part types of one consumer (key; None = Unassigned) in name order: [dict(t, cps, unpl)]"""
+    out = []
+    for t in job.templates:
+        if job.is_cage(t) or job.consumer_key(t) != key:
+            continue
+        cps = _copies_of(job, t)
+        unpl = sorted(c for u, c in job.unplaced_t if u is t)
+        if cps or unpl:
+            out.append(dict(t=t, cps=cps, unpl=unpl))
+    out.sort(key=lambda e: (job.part_label(e["t"]).casefold(), e["t"].name))
+    return out
+
+
+def page_sorting(doc, job, marks):
+    """P5 (spec 5.10): one page per consumer, then the unassigned files: a picture, the part, its volume, size and
+    height range, the quantity, one tick box per copy and where to find the copies (cavity -> unpacking step, cage).
+    Two columns of up to 12 part types: 24 fit on one page; more continue on the next."""
+    u = _unpacking(job)
+    step = {str(r.get("copy")): r.get("step") for r in u.get("nested") or [] if isinstance(r, dict)}
+    caged = {str(c.get("copy")) for c in (u.get("cage") or {}).get("contents") or [] if isinstance(c, dict)}
+    rows = [r for r in job.consumers if r.get("key") is not None] + \
+           [r for r in job.consumers if r.get("key") is None]
+    first = True
+    for r in rows:
+        ents = _consumer_parts(job, r.get("key"))
+        if not ents:
+            continue
+        for k0 in range(0, len(ents), 2 * CHECK_ROWS):
+            chunk = ents[k0:k0 + 2 * CHECK_ROWS]
+            disp = r.get("display") if r.get("key") is not None else "Unassigned files"
+            p = doc.page(disp if k0 == 0 else f"{disp} (checklist continues)", "Sorting checklist  ·  print for unpacking",
+                         section="Sorting checklists" if first else None)
+            p.label = "sorting checklist"
+            p.right = f"{job.name}  ·  {_packed_text(job, with_time=False)}"
+            first = False
+            _checklist_head(doc, p, job, r, ents)
+            y0 = p.y
+            colw = (CW - 4.0) / 2
+            for j, e in enumerate(chunk):
+                col, row_ = divmod(j, CHECK_ROWS)
+                _checklist_row(doc, p, job, e, MX + col * (colw + 4.0), y0 + row_ * CHECK_ROW_H, colw, step, caged)
+            p.y = y0 + min(len(chunk), CHECK_ROWS) * CHECK_ROW_H + 3.0
+            if k0 + 2 * CHECK_ROWS >= len(ents):
+                miss = [(e["t"], len(e["unpl"])) for e in ents if e["unpl"]]
+                if miss:
+                    p.text(MX, p.y + 3.0, "NOT IN THIS BUILD:  " + "   ".join(f"{job.part_label(t)} ×{n}  (not placed)"
+                                                                           for t, n in miss), 7.4, "bold", FAIL)
+                    p.y += 6.0
+                y = max(p.y + 4.0, BOTTOM - 10.0)
+                for i, (lab, w_) in enumerate((("Notes", 62.0), ("Sorted by", 40.0), ("Checked by", 40.0), ("Date", 28.0))):
+                    x = MX + sum((62.0, 40.0, 40.0, 28.0)[:i]) + 2.6 * i
+                    p.text(x, y, lab, 6.8, "normal", MUTED)
+                    p.hline(x + doc.ty.width(lab, 6.8) + 1.5, x + w_, y + 0.6, INK, 0.5)
+
+
+def _checklist_head(doc, p, job, r, ents):
+    n_cp = sum(len(e["cps"]) for e in ents)
+    vols = sorted({v for v in (_vol_of(job, e["t"]) for e in ents) if v})
+    consumer_swatch(p, MX, p.y + 3.0, r.get("color"), r.get("texture", 0), s=4.0)
+    p.text(MX + 5.6, p.y + 3.0, r.get("code", "–"), 10.0, "bold", INK)
+    txt = f"{n_cp} cop{'y' if n_cp == 1 else 'ies'} of {len(ents)} part{'' if len(ents) == 1 else 's'}"
+    if vols:
+        txt += "  ·  volume " + ", ".join(vols[:6]) + (" ..." if len(vols) > 6 else "")
+    p.text(MX + CW, p.y + 3.0, txt, 7.6, "normal", INK, ha="right")
+    p.y += 6.5
+    p.hline(MX, MX + CW, p.y, INK, 0.5)
+    p.y += 1.5
+
+
+def _vol_of(job, t):
+    f = job._fname.get(id(t)) if hasattr(job, "_fname") else None
+    return f.volume if f is not None and f.recognised else None
+
+
+def _checklist_row(doc, p, job, e, x, y, w, step, caged):
+    t, cps = e["t"], e["cps"]
+    ty = doc.ty
+    p.rect(x, y + 0.6, w, CHECK_ROW_H - 1.2, fc="#f9fafb", ec=LINE, lw=0.4, r=1.0)
+    if cps:
+        try:
+            v = part_thumb(t, cps[0].R, job.color_of(t), job.texture_of(t))
+            draw_view(p, x + 1.2, y + 1.5, CHECK_PIC, CHECK_PIC, v)
+        except Exception:
+            log.exception("checklist picture of %s", t.name)
+    tx = x + CHECK_PIC + 3.0
+    lab = job.part_label(t)
+    vol = _vol_of(job, t)
+    lw_ = w - CHECK_PIC - 3.0 - 9.0 - CHECK_BOXES_LINE * (CHECK_BOX + CHECK_BOX_GAP) - 1.0
+    ll = ty.wrap(lab, lw_, 7.6, "bold")
+    p.text(tx, y + 4.6, ll[0] + (" ..." if len(ll) > 1 else ""), 7.6, "bold", INK)
+    if vol:
+        p.text(tx, y + 8.0, vol, 6.4, "normal", MUTED)
+    d = (t.info or {}).get("dims") or []
+    size = "×".join(f"{float(x_):.0f}" for x_ in d[:3]) if len(d) >= 3 else "-"
+    if cps:
+        zl = min(float(_bounds(q)[0][2]) for q in cps)
+        zh = max(float(_bounds(q)[1][2]) for q in cps)
+        size += f" · z {zl:.0f}–{zh:.0f}"
+    p.text(tx, y + 11.2, size, 6.4, "normal", INK)
+    hints = []
+    nest = sorted({step[q.name] for q in cps if q.name in step and step[q.name] is not None})
+    n_nest = sum(1 for q in cps if q.name in step)
+    if n_nest:
+        hints.append(f"{n_nest} in a cavity → unpacking step {', '.join(map(str, nest))}")
+    n_cage = sum(1 for q in cps if q.name in caged)
+    if n_cage:
+        hints.append("in small-parts cage" if n_cage == len(cps) else f"{n_cage} in small-parts cage")
+    if hints:
+        hl = ty.wrap("; ".join(hints), w - CHECK_PIC - 4.0, 6.0)
+        p.text(tx, y + 14.4, hl[0] + (" ..." if len(hl) > 1 else ""), 6.0, ty.semibold, ACCENT)
+    bx = x + w - CHECK_BOXES_LINE * (CHECK_BOX + CHECK_BOX_GAP) - 0.6
+    p.text(bx - 1.6, y + 5.0, f"×{len(cps)}", 8.4, "bold", INK, ha="right")
+    n = len(cps)
+    if n > 2 * CHECK_BOXES_LINE:
+        p.text(bx, y + 5.0, f"__ / {n}", 8.4, "normal", INK)
+        p.text(bx, y + 9.0, "count the copies", 5.8, "normal", MUTED)
+    else:
+        for k in range(n):
+            r_, c_ = divmod(k, CHECK_BOXES_LINE)
+            p.rect(bx + c_ * (CHECK_BOX + CHECK_BOX_GAP), y + 2.4 + r_ * (CHECK_BOX + 1.0), CHECK_BOX, CHECK_BOX,
+                   fc="white", ec=INK, lw=0.5, r=0.35, z=2)
+
+
+def _setup_items(job):
+    """the Setup list (moved from the 6.x cover to the technical part): printer, material, profile, gaps, walls, cage,
+    cavities, run time and the values knapsack 7 fixes"""
+    prof = str(job.cfg.get("print_profile", "balanced")).lower()
+    sc = job.s.get("scarcity") if isinstance(job.s.get("scarcity"), dict) else {}
+    wt = job.cfg.get("wall_top", job.cfg.get("wall_z"))
+    try:
+        import knapsack_v7 as v7
+        pinned = v7.pinned_text(job.sns)
+    except Exception:
+        pinned = ("Orientation: set by the operator; the packer turns parts about Z only. Goal mix and quality are "
+                  "fixed in knapsack 7.")
+    cage = job.cfg.get("cage_small", True)
+    nest = job.cfg.get("nest_cavities", True)
+    return [("Printer", _build_info(job)["printer"]),
+            ("Material", rb.MATERIALS.get(str(job.cfg.get("material", "PA12")).upper(), str(job.cfg.get("material", "PA12")))),
+            ("Print profile", rb.PRINT_PROFILES.get(prof, prof)),
+            ("Packed with", _engine_text(job.s)),
+            ("Rule book", f"{rb.RULEBOOK_VERSION}, HP documents only (HP56 first)"),
+            ("Fixed in knapsack 7", pinned),
+            ("Grouping (default)", str(job.cfg.get("grouping", "scattered")) + _stagger_text(job.cfg)),
+            ("Floor rule", str(job.cfg.get("floor_mode", "auto")) + _scarcity_text(sc, job.cfg)),
+            ("Gaps", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
+            ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
+            ("Small-parts cage", (f"on, parts below {_f(job.cfg.get('cage_volume', 1.0), 1)} cm³, gap "
+                                  f"{_f(job.cfg.get('cage_gap', 3.0), 1)} mm") if cage else "off"),
+            ("Parts in cavities", (f"on, openings from {_f(job.cfg.get('nest_min_cavity_mm', 15.0), 0)} mm") if nest
+             else "off"),
+            ("Run time", _f(job.s.get("runtime_s"), 1, "s") + f"  ({_budgets_text(job.cfg)})")]
+
+
+def consumer_legend(doc, p, job, x, y, w, size=7.0):
+    """one row per consumer: swatch with its texture, code, name, part types and copies; returns the y below"""
+    counts = _cons_counts(job)
+    rows = [r for r in job.consumers if r.get("key") is not None] + [r for r in job.consumers if r.get("key") is None]
+    colw = (w - 4.0) / 2
+    for k, r in enumerate(rows):
+        cx = x + (k % 2) * (colw + 4.0)
+        cy = y + (k // 2) * (size * PT * 1.9)
+        tyn, ncp = counts.get(r.get("key"), (0, 0))
+        consumer_swatch(p, cx, cy, r.get("color"), r.get("texture", 0), s=3.2)
+        p.text(cx + 4.4, cy, r.get("code", "–"), size, "bold", INK)
+        nm = r.get("display") if r.get("key") is not None else "Unassigned (no consumer in the file name)"
+        lab = doc.ty.wrap(f"{nm}  ·  {tyn} type{'' if tyn == 1 else 's'}, {ncp} cop{'y' if ncp == 1 else 'ies'}",
+                          colw - 10.0, size)
+        p.text(cx + 9.5, cy, lab[0] + (" ..." if len(lab) > 1 else ""), size, "normal", INK)
+    return y + ((len(rows) + 1) // 2) * size * PT * 1.9
 
 
 def page_views(doc, job, views):
-    p = doc.page("Build views", "Build", section="Build views", flow=0.0 if job.placed else 60.0)
+    p = doc.page("Build views", "Technical pages", section="Build views", flow=0.0 if job.placed else 60.0)
     X, Y, Z = job.box
-    p.intro(f"Orthographic views of the box ({X:g} × {Y:g} × {Z:g} mm) with the part colours of the app. Dashed: the "
-            f"wall, floor and ceiling clearances. Blue in the front view: the build height ({_f(job.height, 1)} mm).")
+    items = _setup_items(job)
+    p.h2("Setup")
+    p.y = kv_list(p, MX, p.y + 1.0, CW, items, size=7.2, key_w=34.0) + 2.0
+    doc.need(60)
+    p = doc.cur
+    p.intro(f"Orthographic views of the box ({X:g} × {Y:g} × {Z:g} mm), every part in its consumer's colour (stripes "
+            f"for consumers 9-24; the code letters identify them). Dashed: the wall, floor and ceiling clearances. Blue "
+            f"in the front view: the build height ({_f(job.height, 1)} mm).")
     if not views:
         p.note_box("There are no placed parts to show." if not job.placed else "The views could not be rendered.", "INFO")
         return
-    draw_view(p, MX, p.y, CW, 122.0, views["iso"], "isometric (front right)")
-    p.y += 129.0
-    draw_view(p, MX, p.y, 87.0, 78.0, views["top"], "top (X right, Y up)")
-    draw_view(p, MX + CW - 87.0, p.y, 87.0, 78.0, views["front"], "front (X right, Z up)", used_h=job.height, box=job.box,
-              cam=views["front"]["cam"])
-    p.y += 86.0
-    # legend: colour, name, copies
-    counts = {}
-    for q in job.placed:
-        counts[id(q.template)] = counts.get(id(q.template), 0) + 1
-    x, y = MX, p.y + 3.0
-    for t in job.templates:
-        if id(t) not in counts:
-            continue
-        lab = f"{'protection cage' if job.is_cage(t) else t.name}  ×{counts[id(t)]}"
-        w = doc.ty.width(lab, 7.0) + 9.0
-        if x + w > MX + CW:
-            x, y = MX, y + 4.6
-        if y > BOTTOM - 2:
-            break
-        p.swatch(x, y, job.color_of(t))
-        p.text(x + 3.8, y, lab, 7.0, "normal", INK)
-        x += w
-    p.y = y + 4.0
+    doc.need(112.0)
+    p = doc.cur
+    draw_view(p, MX, p.y, CW, 106.0, views["iso"], "isometric (front right)")
+    p.y += 113.0
+    doc.need(86.0)
+    p = doc.cur
+    draw_view(p, MX, p.y, 87.0, 74.0, views["top"], "top (X right, Y up)")
+    draw_view(p, MX + CW - 87.0, p.y, 87.0, 74.0, views["front"], "front (X right, Z up)", used_h=job.height,
+              box=job.box, cam=views["front"]["cam"])
+    p.y += 81.0
+    n = len(job.consumers)
+    doc.need(6.0 + ((n + 1) // 2) * 7.0 * PT * 1.9)
+    p = doc.cur
+    p.y = consumer_legend(doc, p, job, MX, p.y + 3.0, CW) + 2.0
+    cage = [q for q in job.placed if job.is_cage(q.template)]
+    if cage:
+        p.swatch(MX, p.y + 2.0, job.color_of(cage[0].template))
+        p.text(MX + 3.8, p.y + 2.0, "small-parts cage (its contents in their consumers' colours)", 6.8, "normal", MUTED)
+        p.y += 4.0
 
 
-def page_profile(doc, job):
+def page_profile(doc, job, marks=None):
+    """the fused area per height (P-JUMPS) with the numbered spots of the build report's height issues on the area
+    chart and a strip of the front view under it that shares its height axis (where the parts sit at a jump)"""
     p = doc.page("Fused area per height", "Build", section="Fused area per height", flow=0.0 if job.placed else 60.0)
+    hi_iss = [i for i in (marks or {}).get("issues", []) if i.get("kind") == "height" and i.get("n")]
     jm, pr = job.jumps, job.profile
     L1, L5, PX = jm["limit_1mm"], jm["limit_5mm"], jm["limit_peak"]
     fast = str(job.cfg.get("print_profile", "balanced")).lower() == "fast"
@@ -1380,6 +2215,7 @@ def page_profile(doc, job):
     xmax = max(10.0, top * 1.04)
     # three panels sharing the height axis: area, change within 1 mm, change over 5 mm
     aw = CW - 22.0
+    y_area = p.y
     ax = p.axes(MX + 12.0, p.y, aw, 47.0)
     _style_axes(ax)
     if pr.get("before") is not None and len(pr["before"]):
@@ -1417,7 +2253,36 @@ def page_profile(doc, job):
             labels.append("peak / start / finish")
         ax.legend(handles, labels, loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=3, frameon=False,
                   handlelength=1.6, borderaxespad=0.2, prop=doc.ty.prop(6.4))
+    if hi_iss:                                          # the numbered spots of the height issues, at their worst violation
+        krm = _marks_mod()
+        (x0a, x1a), (y0a, y1a) = ax.get_xlim(), ax.get_ylim()
+        to_pg = lambda zz, aa: (MX + 12.0 + (zz - x0a) / (x1a - x0a) * aw, y_area + 47.0 - (aa - y0a) / (y1a - y0a) * 47.0)
+        pts = [to_pg(i["z_mm"], A[int(np.clip(round(i["z_mm"] / dz - 0.5), 0, len(A) - 1))] / 100.0) for i in hi_iss]
+        labs = krm.layout_markers((MX + 12.0, y_area, aw, 47.0), pts)
+        ov = krm.overlay(p)
+        for i, lab in zip(hi_iss, labs):
+            ax.axvline(i["z_mm"], color=krm.SEV_COLOR.get(i["severity"], WARN), lw=0.6, ls=(0, (2, 1.5)), zorder=1)
+            krm.draw_marker(ov, doc.ty, lab["x"], lab["y"], i["n"], i["severity"], ax=lab["ax"], ay=lab["ay"])
+        marks.setdefault("drawn", {}).setdefault("chart", []).append([i["n"] for i in hi_iss])
     p.y += 49.0
+    fv = ((marks or {}).get("views") or {}).get("front")
+    if fv is not None and hi_iss:                       # where-strip: the front view, z running left to right
+        img = fv["img"]
+        xa_, xb_, ya_, yb_ = fv["extent"]
+        H_ = img.shape[0]
+        pxv = (yb_ - ya_) / H_
+        r_top, r_bot = int(np.clip((yb_ - xmax) / pxv, 0, H_)), int(np.clip(yb_ / pxv, 0, H_))
+        if r_bot - r_top > 2:
+            strip = np.rot90(img[r_top:r_bot], -1)
+            axs = p.axes(MX + 12.0, p.y, aw, 14.0)
+            axs.imshow(strip, extent=(yb_ - r_bot * pxv, yb_ - r_top * pxv, 0, 1), aspect="auto",
+                       interpolation="antialiased")
+            axs.set_xlim(0, xmax); axs.set_ylim(0, 1); axs.set_axis_off()
+            for i in hi_iss:
+                axs.axvline(i["z_mm"], color=_marks_mod().SEV_COLOR.get(i["severity"], WARN), lw=0.8, ls=(0, (2, 1.5)))
+            p.text(MX + 11.0, p.y + 6.0, "where", 6.2, doc.ty.semibold, MUTED, ha="right")
+            p.text(MX + 11.0, p.y + 9.0, "(front)", 5.8, "normal", MUTED, ha="right")
+            p.y += 16.0
     rel = jm.get("rel") or {}
     for kind, lim, lab in (("1mm", L1, "within 1 mm"), ("5mm", L5, "over 5 mm")):
         ax2 = p.axes(MX + 12.0, p.y, aw, 21.0)
@@ -1471,11 +2336,16 @@ def page_profile(doc, job):
             mrows[-1]["n"] = f"{sum(int(_num(v) or 0) for v in moves.values())}: " + ", ".join(f"{k} {v}" for k, v in moves.items())
         table(doc, cols, mrows, size=6.8, pad=1.0)
     if nv or ng:
-        # four violations per row: height, check, value / limit
+        # four violations per row: the issue number, height, check, value / limit
         cols = []
         for g in range(4):
-            cols += [_Col(f"z{g}", "Height", 12.5, "right", weight=doc.ty.semibold), _Col(f"k{g}", "Check", 16.0),
-                     _Col(f"v{g}", "Value / limit", 16.0, "right", color=MUTED)]
+            cols += [_Col(f"n{g}", "#", 5.0, "right", weight="bold"), _Col(f"z{g}", "Height", 10.5, "right",
+                                                                            weight=doc.ty.semibold),
+                     _Col(f"k{g}", "Check", 12.5), _Col(f"v{g}", "Value / limit", 16.5, "right", color=MUTED)]
+        num_of = {}
+        for i in hi_iss:
+            for zc in i.get("cluster") or [i["z_mm"]]:
+                num_of[round(float(zc), 3)] = str(i["n"])
         # as many as fit on the page; beyond that the worst ones by value / limit, listed by height
         doc.need(26)                                    # the heading and the first rows on one page
         viol = list(jm["violations"])
@@ -1489,35 +2359,71 @@ def page_profile(doc, job):
         for v in viol:
             kind = str(v["kind"]).lower()
             val, lim = _num(v["value"]), _num(v["limit"])
+            nn = num_of.get(round(float(v["z_mm"]), 3), "")
             if "gap" in kind:
-                cells.append((_f(v["z_mm"], 1), "zero gap", f"{_f(v['value'], 1)} mm"))
+                cells.append((nn, _f(v["z_mm"], 1), "zero gap", f"{_f(v['value'], 1)} mm"))
             elif kind in ("peak", "onset", "finish"):           # ratios to the reference area
                 lab = {"peak": "peak", "onset": "start", "finish": "finish"}[kind]
-                cells.append((_f(v["z_mm"], 1), lab, ("-" if val is None else f"{val:.2f}×") + " / "
+                cells.append((nn, _f(v["z_mm"], 1), lab, ("-" if val is None else f"{val:.2f}×") + " / "
                               + ("-" if lim is None else f"{lim:g}×")))
             else:
                 lab = "over 5 mm" if "5" in kind else "in 1 mm"
                 fmt = lambda x: "-" if x is None else (f"{100 * x:.0f} %" if x <= 5 else f"{x:.2f}")
-                cells.append((_f(v["z_mm"], 1), lab, f"{fmt(val)} / {fmt(lim)}"))
+                cells.append((nn, _f(v["z_mm"], 1), lab, f"{fmt(val)} / {fmt(lim)}"))
         rows = []
         for i in range(0, len(cells), 4):
             row = {}
-            for g, (zt, kt, vt) in enumerate(cells[i:i + 4]):
-                row.update({f"z{g}": zt, f"k{g}": kt, f"v{g}": vt})
+            for g, (nt, zt, kt, vt) in enumerate(cells[i:i + 4]):
+                row.update({f"n{g}": nt, f"z{g}": zt, f"k{g}": kt, f"v{g}": vt})
             rows.append(row)
         n_all = len(jm["violations"])
         doc.cur.h2("Violations", f"{n_all} found" + (f", the {len(viol)} largest (value / limit) listed" if len(viol) < n_all else ""))
         table(doc, cols, rows, size=6.6, pad=1.0)
 
 
+def _tilt(R):
+    """knapsack_v7.tilt_of of a rotation, None when knapsack_v7 cannot be imported"""
+    try:
+        import knapsack_v7 as v7
+        return v7.tilt_of(R)
+    except Exception:
+        return None
+
+
+def _tilt_short(tl):
+    """a tilt readout in one short line: '27.0° · CAD +Z → +Y', '0.0° · as imported', '90.0° · CAD +Y up'"""
+    if not tl:
+        return "-"
+    t = float(tl["tilt_deg"])
+    if t < 0.05:
+        return "0.0° · as imported"
+    if t > 179.95:
+        return "180.0° · upside down"
+    if tl.get("lean_to"):
+        return f"{t:.1f}° · CAD {tl['axis_up']} → {tl['lean_to']}"
+    return f"{t:.1f}° · CAD {tl['axis_up']} up"
+
+
+def _spin(job, q):
+    """the packer's turn about Z of a copy (knapsack_v7.spin_deg against the operator's rotation), degrees"""
+    try:
+        import knapsack_v7 as v7
+        return v7.spin_deg(q.R, rb.base_rotation(getattr(q.template, "rules", None)))
+    except Exception:
+        return None
+
+
 def page_parts(doc, job, terms):
-    p = doc.page("Parts", "Parts", section="Parts", flow=0.0 if job.placed or job.templates else 60.0)
-    p.intro("One block per part: classes from the rule book, the part's own settings, then every copy with its position "
-            "(centre x, y), Z range, orientation (Euler xyz), the rule-book penalty of that orientation and its largest "
-            "weighted terms (rule ids as in the rule audit).")
-    cols = [_Col("part", "Part / copy", 38), _Col("pos", "Position x, y [mm]", 25, "right"),
-            _Col("z", "Z range [mm]", 22, "right"), _Col("ori", "Orientation xyz [°]", 29, "right"),
-            _Col("pen", "HP penalty", 15, "right"), _Col("terms", "Largest terms (rule, weighted)", 49)]
+    p = doc.page("Parts", "Technical pages", section="Parts", flow=0.0 if job.placed or job.templates else 60.0)
+    p.intro("One block per part type with its consumer (code), then every copy: the volume number, the tilt the "
+            "operator set (the angle between the part's CAD +Z and the build's up axis), the packer's turn about Z, "
+            "the centre x, y, the Z range, the rule-book penalty recomputed on the copy's pose and its largest "
+            "weighted terms (rule ids as in the rule audit). Copy labels carry the consumer code (A3 = consumer A, "
+            "copy 3).")
+    cols = [_Col("part", "Part / copy", 36), _Col("vol", "Volume", 19), _Col("tilt", "Tilt", 12, "right"),
+            _Col("spin", "Z turn", 12, "right"), _Col("pos", "Centre x, y [mm]", 23, "right"),
+            _Col("z", "Z range [mm]", 21, "right"), _Col("pen", "HP penalty", 14, "right"),
+            _Col("terms", "Largest terms (rule, weighted)", 41)]
     by_t = {}
     for q in job.placed:
         by_t.setdefault(id(q.template), []).append(q)
@@ -1525,43 +2431,53 @@ def page_parts(doc, job, terms):
     for t, c in job.unplaced_t:
         unpl.setdefault(id(t), []).append(c)
     rows, n_inexact = [], 0
-    ts = list(job.templates)
+    ts = list(job.templates) + [t for t, _ in job.unplaced_t if all(t is not x for x in job.templates)]
+    ts = list({id(t): t for t in ts}.values())
+    ts.sort(key=lambda t: (job.code_rank(job.consumer_key(t)) if not job.is_cage(t) else 10 ** 7,
+                           job.part_label(t).casefold()))
     if not ts and isinstance(job.s.get("per_part"), list):
         for d in (d for d in job.s["per_part"] if isinstance(d, dict)):
             rows.append(dict(part={"text": str(d.get("name", "?")), "weight": "bold",
                                    "swatch": job.color_by_name.get(str(d.get("name")), (0.6, 0.62, 0.66))},
-                             pos={"text": f"placed {d.get('placed', '?')} / {d.get('requested', '?')}  ·  "
+                             vol={"text": f"placed {d.get('placed', '?')} / {d.get('requested', '?')}  ·  "
                                           f"(details need the placed parts; restored job)", "color": MUTED},
-                             _span="pos", _bg="#f4f5f8", _top=1.2))
+                             _span="vol", _bg="#f4f5f8", _top=1.2))
     for t in ts:
         cps = sorted(by_t.get(id(t), []), key=lambda q: q.copy)
         cage = job.is_cage(t)
         req = int(getattr(t, "qty", 0) or 0)
+        code = job.code_of(t)
         if cage:
             head = f"generated protection cage for the small parts (B-CAGE)  ·  {_vec(_d(job.s, 'cage', 'size_mm') or [], 4)} mm"
         else:
             cls = ", ".join((t.info or {}).get("classes") or []) or "no special class"
             st = _part_settings(job, t)
             in_cage = " · in the cage" if (t.info or {}).get("in_cage") else ""
-            relaxed = "  ·  relaxed orientation" if t.name in job.relaxed() else ""
-            head = f"placed {len(cps)} / {req}{in_cage}{relaxed}  ·  {cls}" + (f"  ·  {'; '.join(st)}" if st else "")
-        rows.append(dict(part={"text": t.name if not cage else "protection cage", "weight": "bold", "swatch": job.color_of(t)},
-                         pos={"text": head, "color": INK}, _span="pos", _bg="#f4f5f8", _top=1.2))
+            row_c = job.consumer_row(t)
+            who = (f"{row_c.get('display')}" if row_c and row_c.get("key") is not None else "unassigned")
+            head = f"{who}  ·  placed {len(cps)} / {req}{in_cage}  ·  {cls}" + (f"  ·  {'; '.join(st)}" if st else "")
+        rows.append(dict(part={"text": (f"{code} " if code else "") + job.part_label(t), "weight": "bold",
+                               "swatch": job.color_of(t)},
+                         vol={"text": head, "color": INK}, _span="vol", _bg="#f4f5f8", _top=1.2))
+        f = job._fname.get(id(t)) if not cage else None
+        vol = f.volume if f is not None and f.recognised else "-"
         for q in cps:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                e = Rot.from_matrix(np.asarray(q.R, float)).as_euler("xyz", degrees=True)
-            e = [0.0 if abs(x) < 0.05 else x for x in e]
             c = 0.5 * (np.asarray(q.lo, float) + np.asarray(q.hi, float))
             pen, ex, exact = terms.get(id(q), (None, [], True))
-            rows.append(dict(part={"text": f"#{q.copy}", "color": MUTED}, pos=f"{c[0]:.1f}, {c[1]:.1f}",
-                             z=f"{float(q.lo[2]):.1f} - {float(q.hi[2]):.1f}", ori=f"{e[0]:.1f}, {e[1]:.1f}, {e[2]:.1f}",
+            tl = _tilt(q.R)
+            sp = _spin(job, q)
+            rows.append(dict(part={"text": f"{code}{q.copy}" if code else f"#{q.copy}", "color": MUTED},
+                             vol={"text": vol, "color": MUTED},
+                             tilt=f"{tl['tilt_deg']:.1f}°" if tl else "-",
+                             spin=f"{sp:.0f}°" if sp is not None else "-",
+                             pos=f"{c[0]:.1f}, {c[1]:.1f}", z=f"{float(q.lo[2]):.1f} - {float(q.hi[2]):.1f}",
                              pen=_f(pen, 2) + ("" if exact or pen is None else "*"),
                              terms=", ".join(f"{rule or term} {cv:.2f}" for rule, term, cv in ex[:3]) or
                              ("-" if not cage else "")))
             n_inexact += 0 if exact or pen is None else 1
         for c in sorted(unpl.get(id(t), [])):
-            rows.append(dict(part={"text": f"#{c}", "color": MUTED}, pos={"text": "not placed", "status": "FAIL"}, _span="pos"))
+            rows.append(dict(part={"text": f"{code}{c}" if code else f"#{c}", "color": MUTED},
+                             vol={"text": "not placed", "status": "FAIL"}, _span="vol"))
     if not rows:
         p.note_box("No parts in this job.", "INFO")
     else:
@@ -1570,19 +2486,10 @@ def page_parts(doc, job, terms):
             doc.need(6)
             doc.cur.intro(f"* without the cross-section term O-XSEC ({n_inexact} copies; its time budget ran out).",
                           size=6.6)
-        q = _num(job.cfg.get("quality"))
-        rel = job.relaxed()
-        doc.need(10)
-        doc.cur.intro(("Orientation lock: from quality 0.5 up every copy keeps its part's rule-book best orientation (the "
-                       "one the Parts step shows) and its rotations about Z. " if q is None or q >= 0.5 else
-                       f"Quality {q:.2f}: below 0.5 the packer may take orientations up to "
-                       f"{0.05 + 1.5 * (1 - 2 * q) ** 2:.2f} worse than the rule-book best for a denser packing. ")
-                      + (f"Relaxed orientation for {_short_list(rel, 6)}: some of its copies fit in no locked orientation, "
-                         f"so the packer searched again with a wider tolerance (the box and the gaps come before the "
-                         f"orientation rules); each relaxed copy costs a requirement unit in the objective (J1)."
-                         if rel else "The relaxed search ran for the copies left over; none of them fitted in a "
-                         "relaxed orientation either." if _relax_searched(job.s) else
-                         "No part needed a relaxed orientation."), size=6.6)
+        doc.need(8)
+        doc.cur.intro("Orientation: set by the operator for every part (knapsack 7); the packer only turns parts about "
+                      "Z, which never changes the tilt. The rule terms judge the operator's orientation and the "
+                      "packer's turn together.", size=6.6)
     page_groups(doc, job)
     page_nesting(doc, job)
 
@@ -1689,7 +2596,10 @@ def page_groups(doc, job):
         else:
             st = {"text": "", "status": "PASS" if _family_check(job, f)[0] else "WARN"}
         name = str(f.get("template", "?"))
-        rows.append(dict(t={"text": name + ("  (relaxed)" if name in rel else ""), "swatch": job.color_by_name.get(name)},
+        tt = next((x for x in job.templates if x.name == name), None)
+        shown = (f"{job.code_of(tt)} {job.part_label(tt)}".strip() if tt is not None and hasattr(job, "code_of") else name)
+        rows.append(dict(t={"text": shown + ("  (relaxed)" if name in rel else ""),
+                            "swatch": job.color_of(tt) if tt is not None else job.color_by_name.get(name)},
                          g=str(f.get("grouping", "-")), m=str(f.get("members", "-")) if not isinstance(f.get("members"), list)
                          else str(len(f["members"])),
                          o="-" if osame is None else ("yes" if osame else "no"),
@@ -1734,15 +2644,18 @@ def page_nesting(doc, job):
     cols = [_Col("c", "Copy", 48), _Col("h", "Lies in", 48), _Col("d", "Take out towards", 28),
             _Col("k", "Distance on the way [mm]", 34, "right"), _Col("p", "Path [mm]", 20, "right")]
     rows = []
+    by_name = {q.name: q for q in job.placed}
     for r in rows_s:
         if not isinstance(r, dict):
             continue
         copy, host = str(r.get("copy", "?")), str(r.get("host", "?"))
         cl, rq = _num(r.get("clearance_mm")), _num(r.get("required_mm"))
         ok = r.get("direction") is not None and (cl is None or rq is None or cl >= rq - 0.01)
-        tname = copy.rsplit("_", 1)[0]
-        rows.append(dict(c={"text": copy, "swatch": job.color_by_name.get(tname)},
-                         h={"text": host, "swatch": job.color_by_name.get(host.rsplit("_", 1)[0])},
+        qc, qh = by_name.get(copy), by_name.get(host)
+        rows.append(dict(c={"text": job.label_of(qc) if qc is not None else copy,
+                            "swatch": job.color_of(qc.template) if qc is not None else job.color_by_name.get(copy.rsplit("_", 1)[0])},
+                         h={"text": job.label_of(qh) if qh is not None else host,
+                            "swatch": job.color_of(qh.template) if qh is not None else job.color_by_name.get(host.rsplit("_", 1)[0])},
                          d={"text": _dir_text(r.get("direction")) if r.get("direction") is not None else "none",
                             "color": INK if ok else FAIL},
                          k=(f"{cl:.1f} (>= {rq:g})" if cl is not None and rq is not None else _f(cl, 1)),
@@ -1796,30 +2709,43 @@ def _part_issues(job, terms, budget_s=25.0):
         cps = sorted(by_t.get(id(t), []), key=lambda q: q.copy)
         if not cps or getattr(t, "mesh", None) is None:
             continue
-        q = cps[0]
-        R = np.asarray(q.R, float)
-        e = dict(t=t, q=q, R=R, copies=len(cps), issues=[], part=[], views=None, note=None,
-                 n_dirs=len({np.round(np.asarray(c.R, float)[2], 2).tobytes() for c in cps}))
-        im = None
-        try:
-            im = rb.issue_map(t, R, job.sns, rb.part_weights(t, job.sns))
-            e["issues"] = sorted((d for d in im["issues"] if d["faces"] > 0), key=lambda d: -d["share"])
-        except Exception as ex:
-            log.exception("issue map of %s failed", t.name)
-            e["note"] = f"The face problems could not be computed: {type(ex).__name__}: {ex}"
-        e["pen"], ex_terms, e["exact"] = terms.get(id(q), (None, [], True))
-        e["part"] = [(rule, term, c) for rule, term, c in ex_terms if term not in FACE_TERMS and c >= PART_TERM_MIN]
-        if im is not None and e["issues"]:
-            if time.time() - t0 < budget_s:
-                try:
-                    e["views"] = _issue_views(t.mesh, R, rb.issue_colors(im["mask"], base=ISSUE_BASE))
-                except Exception as ex:
-                    log.exception("issue view of %s failed", t.name)
-                    e["note"] = f"The view could not be rendered: {type(ex).__name__}: {ex}"
-            else:
-                e["note"] = "View not rendered: the report's time budget for part views ran out."
-        out.append(e)
+        poses = {}                                      # knapsack 7: copies differ by the packer's Z turn (tiger)
+        for q in cps:
+            poses.setdefault(np.round(np.asarray(q.R, float), 3).tobytes(), []).append(q)
+        for group in list(poses.values())[:PART_ISSUE_POSES]:
+            out.append(_part_issue(job, terms, t, cps, group, t0, budget_s, len(poses)))
     return out
+
+
+PART_ISSUE_POSES = 3                                # print-risk entries per part type: its first distinct poses
+
+
+def _part_issue(job, terms, t, cps, group, t0, budget_s, n_poses):
+    """the print-risk entry of the copies `group` of part type t (one pose): the face problems (issue_map), the
+    part-level terms and the two coloured views while the time budget lasts"""
+    q = group[0]
+    R = np.asarray(q.R, float)
+    e = dict(t=t, q=q, R=R, copies=len(cps), issues=[], part=[], views=None, note=None, group=group,
+             n_poses=n_poses, n_dirs=len({np.round(np.asarray(c.R, float)[2], 2).tobytes() for c in cps}))
+    im = None
+    try:
+        im = rb.issue_map(t, R, job.sns, rb.part_weights(t, job.sns))
+        e["issues"] = sorted((d for d in im["issues"] if d["faces"] > 0), key=lambda d: -d["share"])
+    except Exception as ex:
+        log.exception("issue map of %s failed", t.name)
+        e["note"] = f"The face problems could not be computed: {type(ex).__name__}: {ex}"
+    e["pen"], ex_terms, e["exact"] = terms.get(id(q), (None, [], True))
+    e["part"] = [(rule, term, c) for rule, term, c in ex_terms if term not in FACE_TERMS and c >= PART_TERM_MIN]
+    if im is not None and e["issues"]:
+        if time.time() - t0 < budget_s:
+            try:
+                e["views"] = _issue_views(t.mesh, R, rb.issue_colors(im["mask"], base=ISSUE_BASE))
+            except Exception as ex:
+                log.exception("issue view of %s failed", t.name)
+                e["note"] = f"The view could not be rendered: {type(ex).__name__}: {ex}"
+        else:
+            e["note"] = "View not rendered: the report's time budget for part views ran out."
+    return e
 
 
 def _share(s):
@@ -1856,16 +2782,21 @@ def _issue_block(doc, job, e):
     # name line
     t = e["t"]
     p.swatch(MX, y0 + 4.0, job.color_of(t), 3.0)
-    p.text(MX + 4.6, y0 + 4.0, t.name, 8.6, "bold", INK)
+    tname = (f"{job.code_of(t)} " if job.code_of(t) else "") + job.part_label(t)
+    p.text(MX + 4.6, y0 + 4.0, tname, 8.6, "bold", INK)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         eu = [0.0 if abs(x) < 0.05 else x for x in Rot.from_matrix(e["R"]).as_euler("xyz", degrees=True)]
-    sub = f"copy #{e['q'].copy} of {e['copies']}  ·  orientation {eu[0]:.0f}, {eu[1]:.0f}, {eu[2]:.0f}°"
-    if e["n_dirs"] > 1:
-        sub += f"  ·  the copies use {e['n_dirs']} Z directions, the first is shown"
+    grp = e.get("group") or [e["q"]]
+    nums = ", ".join(str(c.copy) for c in grp[:6]) + (" ..." if len(grp) > 6 else "")
+    tl = _tilt(e["R"])
+    sub = (f"cop{'y' if len(grp) == 1 else 'ies'} {nums} of {e['copies']}"
+           + (f"  ·  tilt {tl['tilt_deg']:.1f}°" if tl else f"  ·  orientation {eu[0]:.0f}, {eu[1]:.0f}, {eu[2]:.0f}°"))
+    if e.get("n_poses", 1) > 1:
+        sub += f"  ·  one of {e['n_poses']} poses (turns about Z)"
     if e["pen"] is not None:
         sub += f"  ·  HP penalty {_f(e['pen'], 2)}" + ("" if e.get("exact", True) else "*")
-    p.text(MX + 4.6 + ty.width(t.name, 8.6, "bold") + 3.0, y0 + 4.0, sub, 6.8, "normal", MUTED)
+    p.text(MX + 4.6 + ty.width(tname, 8.6, "bold") + 3.0, y0 + 4.0, sub, 6.8, "normal", MUTED)
     y = y0 + 7.5
     # views
     if e["views"]:
@@ -1911,8 +2842,9 @@ def _issue_block(doc, job, e):
 
 
 def page_issues(doc, job, issues):
-    p = doc.page("Print-risk areas", "Parts", section="Print-risk areas", flow=0.0 if issues else 60.0)
-    p.intro("Each part type in the build orientation of its first copy, seen from above and from below. Faces are coloured "
+    p = doc.page("Print-risk areas", "Technical pages", section="Print-risk areas", flow=0.0 if issues else 60.0)
+    p.intro("Each part type in the pose of its copies (up to three poses when the packer turned copies differently about "
+            "Z), seen from above and from below. Faces are coloured "
             "by the problem they get when printed this way (knapsack_rules.issue_map: the thresholds of the rule-book "
             "penalty), grey faces are fine; a face with several problems takes the colour that comes first in the key. "
             "Problems of the whole part (warpage, cross-section changes, height, ...) have no face and are listed with "
@@ -1937,7 +2869,8 @@ def page_issues(doc, job, issues):
         p.note_box("No placed parts: the print risks are shown for the parts in their build orientation.", "INFO")
         return
     shown = [e for e in issues if e["issues"] or e["part"] or e["note"]]
-    clean = [e["t"].name for e in issues if not (e["issues"] or e["part"] or e["note"])]
+    clean = list(dict.fromkeys(f"{job.code_of(e['t'])} {job.part_label(e['t'])}".strip() for e in issues
+                               if not (e["issues"] or e["part"] or e["note"])))
     p.hline(MX, MX + CW, p.y, INK, 0.5)
     p.y += 1.5
     for e in shown:
@@ -1974,8 +2907,13 @@ def _invariant_title(rid):
         return ""
 
 
+V7_HIDDEN_NA = ("U-FACE", "U-HOLES", "U-LOAD", "U-CRIT")     # per-part keys knapsack 7 dropped: always 'not applicable'
+
+
 def page_audit(doc, job, rows, how):
-    p = doc.page("Rule audit", "Rules", section="Rule audit", flow=60.0)
+    p = doc.page("Rule audit", "Technical pages", section="Rule audit", flow=60.0)
+    if rows is not None:
+        rows = [r for r in rows if not (str(r.get("rule")) in V7_HIDDEN_NA and str(r.get("status", "")).upper() == "INFO")]
     if rows is None:
         p.intro("Every rule of the rule book is checked against the packed build by knapsack_audit (statuses PASS, WARN, "
                 "FAIL, AMBIG, INFO, ERROR).", gap=3.5)
@@ -2074,7 +3012,7 @@ def _relevant_conflicts(job):
 
 
 def page_rules(doc, job):
-    p = doc.page("Rule hierarchy and conflicts", "Rules", section="Hierarchy and conflicts", flow=110.0)
+    p = doc.page("Rule hierarchy and conflicts", "Technical pages", section="Hierarchy and conflicts", flow=110.0)
     mode = "hp"                                         # rule book 4: one resolution per conflict
     p.intro(f"Rule book {rb.RULEBOOK_VERSION}: HP documents and HP partners only - the official 5600 guide (HP56) first, "
             f"other HP / HP-partner documents only where HP56 is silent; knapsack defaults (PB) where HP gives no number. "
@@ -2155,8 +3093,7 @@ def _step_xy(x, y):
 def _tiers(job):
     """the tiered J of the summary (knapsack_core.objective: J = J0 + J1 + Js), or None for an engine before the
     tiers. objective.terms are contributions to J (they add up to J: 'unplaced' = J0, 'quality' and 'group' hold their
-    J1 units, the continuous terms their share of Js); objective.terms_raw the same terms uncompressed and without
-    learned multipliers. Returns dict(J0, J1, Js, r, cap, J1q, J1g, soft {term: its share of Js}, raw {term: as it
+    J1 units, the continuous terms their share of Js); objective.terms_raw the same terms uncompressed. Returns dict(J0, J1, Js, r, cap, J1q, J1g, soft {term: its share of Js}, raw {term: as it
     enters r}, items [what makes up J1])."""
     obj = job.s.get("objective") if isinstance(job.s.get("objective"), dict) else {}
     tr = obj.get("tiers")
@@ -2206,7 +3143,7 @@ def _term_bars(doc, p, ks, vals, notes, h):
 
 def page_optimizer(doc, job):
     tiers = _tiers(job)                                 # the tiles, the text and the bars stay on one page
-    p = doc.page("Holistic layout", "Build", section="Holistic layout", flow=150.0 if tiers else 90.0)
+    p = doc.page("Holistic layout", "Technical pages", section="Holistic layout", flow=150.0 if tiers else 90.0)
     p.intro("How the layout was judged and searched: the holistic objective J (DESIGN 3.4, lower is better), the global "
             "optimizer (parallel tempering over part order and orientations, a relaxed search for copies that fit in no "
             "locked orientation, then compaction, the level merge of grouped families, the cross-section optimizer and, "
@@ -2252,7 +3189,7 @@ def page_optimizer(doc, job):
             doc.need(12.0 + 5.2 * len(ks))
             p = doc.cur
             p.text(MX, p.y + 3.0, "Soft block Js by term: each term's contribution to J (they add up to Js); raw = the "
-                   "term as it enters r (terms_raw: before the soft cap, without learned multipliers)", 6.6, "normal", MUTED)
+                   "term as it enters r (terms_raw: before the soft cap)", 6.6, "normal", MUTED)
             p.y += 5.0
             h = 6.0 + 5.2 * len(ks)
             _term_bars(doc, p, ks, np.array([T["soft"][k] for k in ks]),
@@ -2641,7 +3578,7 @@ def _tick(page, x, y, status):
 
 
 def page_checklist(doc, job, terms):
-    p = doc.page("Process advice and pre-slice checklist", "Before printing", section="Advice and pre-slice checklist")
+    p = doc.page("Process advice and pre-slice checklist", "Technical pages", section="Advice and pre-slice checklist")
     adv = job.s.get("advice")
     if not isinstance(adv, list):
         try:
@@ -2701,10 +3638,6 @@ GAP_CLOSE_MM = 0.5                                  # a copy this close to its g
 MEASURE_COPIES = 6                                  # measured columns per table (more copies: a further table)
 BLANK_ROWS = 6                                      # empty rows for the inspector's own features
 MEASURE_KEEP = 2                                    # rows of the last table that stay with the sign-off lines
-FACE_VIEWS_MAX = 12                                 # pictures of the face roles: up to this many copy orientations
-ROLE_AZIMUTHS = (-55.0, 35.0, 125.0, -145.0)        # the role pictures' camera sides (front right first)
-ORIENT_SHORT = {"fixed": "as imported", "upright": "upright", "free": "free (best fit)",   # rules.orientation, not auto
-                "fixed+R": "kept as turned", "upright+R": "upright as turned"}               # +R: the user's turn
 GREY_RGB = (0.86, 0.87, 0.89)                       # the other parts in a locator view
 LOC_W = (CW - 6.0) / 2                              # one locator view (top / front), mm
 
@@ -2766,20 +3699,6 @@ def _tol(v):
 def _lims(job):
     """(up, down) stair limits of the material and profile (HP56 p24)"""
     return rb.stair_limits(job.cfg.get("material", "PA12"), job.cfg.get("print_profile", "balanced"))
-
-
-def _face_checks(job, t, R):
-    """U-FACE per role region in orientation R (knapsack_audit.face_checks), cached per part and R"""
-    cache = job.__dict__.setdefault("_fc", {})
-    key = (id(t), np.round(np.asarray(R, float), 4).tobytes())
-    if key not in cache:
-        try:
-            from knapsack_audit import face_checks
-            cache[key] = face_checks(t, R, job.cfg.get("material", "PA12"), _lims(job))
-        except Exception as e:
-            log.debug("face checks of %s: %s", t.name, e)
-            cache[key] = None
-    return cache[key]
 
 
 def _holes(t):
@@ -3044,13 +3963,6 @@ def _copy_info(job, terms):
     cage_gap = max(_num(job.cfg.get("cage_gap", 3.0)) or 3.0, 3.0)
     lz = job.s.get("loosened") if isinstance(job.s.get("loosened"), dict) else {}
     loosened = {str(c.get("copy")): c for c in lz.get("copies") or [] if isinstance(c, dict)}
-    # a layout edited by hand: the copies the user turned out of their lock (knapsack_audit.hand_turned, as the audit's
-    # ORI-lock row reads summary.manual_edits)
-    try:
-        from knapsack_audit import hand_turned
-        by_hand = hand_turned(job.s)
-    except Exception:
-        by_hand = None
     out = {}
     for q in job.placed:
         t = q.template
@@ -3068,7 +3980,6 @@ def _copy_info(job, terms):
         name = f"{t.name}_{q.copy}"
         loose = loosened.get(name)                                         # LOOSEN: summary loosened
         relaxed = bool(getattr(q, "turn", None) is not None or not lock) and loose is None
-        hand = bool(not lock and by_hand is not None and by_hand(name))
         try:
             pens = (float(t.penalty[int(q.orient_index)]), float(t.pen_lock))
         except Exception:
@@ -3076,7 +3987,7 @@ def _copy_info(job, terms):
         out[id(q)] = dict(name=name, n=int(q.copy), lo=lo, hi=hi, c=(lo + hi) / 2, R=R, pens=pens,
                           layers=(int(math.floor(lo[2] / LAYER_MM + 1e-6)) + 1, max(int(math.ceil(hi[2] / LAYER_MM - 1e-6)), 1)),
                           euler=_euler(R), axes=_axes_text(t, R), gap=gap, req=req,
-                          relaxed=relaxed, hand=hand, lock=lock, in_cage=in_cage, loose=loose,
+                          relaxed=relaxed, lock=lock, in_cage=in_cage, loose=loose, tilt=_tilt(R),
                           nest=nest.get(name), terms=terms.get(id(q), (None, [], True)))
     return out
 
@@ -3180,47 +4091,6 @@ def _locator_marks(page, x, w, view, labels, kind, caption, rect):
     return ix, iy, iw, ih
 
 
-def _role_azimuth(t, R, regs):
-    """the azimuth of the role pictures' cameras for orientation R: 'from above' looks from that side, 'from below'
-    from the opposite side (the two cameras point opposite ways, so every face faces one of them). Of the four
-    three-quarter views, the one that shows the role regions most squarely (each region's projected share counted
-    equally); on a tie the one that shows them from above (a face standing sideways then lies in the first picture),
-    then the front right, as in the build report"""
-    m = t.mesh
-    N = np.asarray(m.face_normals, float) @ np.asarray(R, float).T
-    a = np.asarray(m.area_faces, float)
-    best, score = ROLE_AZIMUTHS[0], None
-    for az in ROLE_AZIMUTHS:
-        c = _Camera(24, az).c
-        s = s_up = 0.0
-        for _, f in regs:
-            f = np.asarray(f, int)
-            if len(f):
-                d, A = N[f] @ c, max(float(a[f].sum()), 1e-12)
-                s += float((a[f] * np.abs(d)).sum() / A)
-                s_up += float((a[f] * np.clip(d, 0.0, None)).sum() / A)
-        sc = (round(s, 3), round(s_up, 3))
-        if score is None or sc > score:
-            best, score = az, sc
-    return best
-
-
-def _role_views(job, t, R):
-    """the part in orientation R from above and from below (from opposite sides, turned so the face-role regions face
-    the cameras: _role_azimuth), the regions in their colours (cached)"""
-    cache = job.__dict__.setdefault("_rv", {})
-    key = (id(t), np.round(np.asarray(R, float), 4).tobytes())
-    if key in cache:
-        return cache[key]
-    rgb = np.tile(np.asarray(ISSUE_BASE, float), (len(t.mesh.faces), 1))
-    regs = rb.face_role_regions(t)
-    for role, f in regs:
-        rgb[f] = _rgb(rb.FACE_ROLE_COLORS.get(role, "#d55181"))
-    az = _role_azimuth(t, R, regs)
-    cache[key] = _issue_views(t.mesh, R, rgb, azim=az, below_azim=az + 180.0)
-    return cache[key]
-
-
 def _part_rows_of(job, t, names):
     """the audit rows that concern part t: by their 'copies' list, else by the label (older rows)"""
     out = []
@@ -3299,8 +4169,8 @@ def _part_warnings(job, t, cps, ci, unpl):
     out, said = [], set()                               # said: (rule, copy) the audit rows already report
     for r, mine in _part_rows_of(job, t, names):
         st = str(r.get("status", "")).upper()
-        if st not in ("FAIL", "ERROR", "WARN", "AMBIG"):
-            continue
+        if st not in ("FAIL", "ERROR", "WARN", "AMBIG") or str(r.get("rule")) == "ORI-lock":
+            continue                                    # ORI-lock: inert for operator-oriented parts (knapsack 7)
         # the ': stair' rows of ORI-lock judge stair-stepping, not the lock (the relaxed row below stays for them)
         rk = str(r.get("rule", "")) + (":stair" if str(r.get("part", "")).endswith(": stair") else "")
         said |= {(rk, names[m]) for m in mine}
@@ -3330,20 +4200,6 @@ def _part_warnings(job, t, cps, ci, unpl):
                     + (" (one of your explicit requirements, L1)" if term in rb.L1_TERMS else "") + "."))
     for q in cps:
         d = ci[id(q)]
-        if d["relaxed"] and ("ORI-lock", d["n"]) not in said:         # else the audit's ORI-lock row names the copy
-            pen = f" (the packer's HP penalty {d['pens'][0]:.2f}, the lock allows {d['pens'][1]:.2f})" if d["pens"] and \
-                not d["lock"] and all(np.isfinite(d["pens"])) else ""
-            out.append(("WARN", [d["n"]], "ORI-lock", f"Turned out of the orientation lock by hand in the layout editor"
-                        f"{pen}: the user's choice, not the engine's; it counts as a relaxed copy, an L1 unit of J." if d["hand"]
-                        else "Relaxed orientation: the copy fitted in no orientation within the quality tolerance of the "
-                        f"rule-book best at its turn, so it takes a worse one{pen} (an L1 unit of J)."))
-        if d.get("loose") and ("ORI-lock", d["n"]) not in said:
-            lz = d["loose"]
-            risk = sorted({tm.get("risk") for tm in lz.get("terms") or [] if tm.get("risk")})
-            out.append(("WARN", [d["n"]], "ORI-lock", f"Loosened for the build: {lz.get('excess', 0):.2f} above the "
-                        f"orientation lock (penalty {lz.get('penalty', 0):.2f}), taken because the whole build gained more "
-                        f"than the price the objective charges for it ({lz.get('price', 0):.2f})."
-                        + (f" Watch for {', '.join(risk)}." if risk else "")))
         if d["gap"] is not None and np.isfinite(d["gap"]) and d["gap"] < 1e5:
             m = d["gap"] - d["req"]
             if m < -0.01:
@@ -3457,9 +4313,9 @@ def page_parts_cover(doc, job, entries, views):
     p.intro("Find a copy: every part section starts with the top and front view of the build, this part's copies in "
             "colour and numbered #1, #2, ... (the number ends the copy's name in the 3MF / STEP file: "
             f"{entries[0]['t'].name + '_3' if entries else 'bracket_3'} is #3), and a table of where each copy sits. "
-            "Then the settings it was packed with, the faces picked for special treatment and how each copy holds "
-            "them, the warnings for this part, and a measurement sheet to fill in after depowdering (the same rows as "
-            "the measurement CSV).", size=7.4, color=INK)
+            "Then the settings it was packed with (quantity, grouping, the operator's orientation), the warnings for "
+            "this part, and a measurement sheet to fill in after depowdering (the same rows as the measurement CSV).",
+            size=7.4, color=INK)
     if job.unplaced:
         doc.need(14)
         doc.cur.note_box(f"Not placed ({len(job.unplaced)}): {_short_list(job.unplaced, 30)}. They are not in this build.",
@@ -3477,7 +4333,12 @@ def _section_header(doc, job, e):
     d = info.get("dims") or []
     vol = _num(info.get("volume_cm3"))
     src = Path(str(getattr(t, "source", "") or "-")).name
-    head = (f"{src}  ·  {len(e['cps'])} of {e['req']} copies placed  ·  "
+    row = job.consumer_row(t)
+    f = job._fname.get(id(t))
+    who = (f"consumer {row.get('code')} {row.get('display')}" if row and row.get("key") is not None else "unassigned")
+    if f is not None and f.recognised:
+        who += f", volume {f.volume}"
+    head = (f"{src}  ·  {who}  ·  {len(e['cps'])} of {e['req']} copies placed  ·  "
             + (f"{_f(d[0], 1)} × {_f(d[1], 1)} × {_f(d[2], 1)} mm (L × W × H, oriented box)" if len(d) >= 3 else "size -")
             + (f"  ·  {vol:.1f} cm³" if vol is not None else "")
             + (f"  ·  {', '.join(info.get('classes') or [])}" if info.get("classes") else ""))
@@ -3528,13 +4389,10 @@ def _section_position(doc, job, e, views):
                  f"{LAYER_MM:g} mm counted from the floor.", 6.6, "normal", MUTED)
     doc.cur.y += 4.2
     table(doc, cols, rows, size=6.9)
-    # orientation and clearance; a part with its own orientation mode (not 'auto') has no rule-book lock
-    mode = str((getattr(t, "rules", None) or {}).get("orientation") or "auto")
-    if mode in ("fixed", "upright") and rb.base_rotation(getattr(t, "rules", None)) is not None:
-        mode += "+R"                                # the user's orientation from the part popup (rules R)
+    # orientation and clearance: the operator's tilt (knapsack 7 packs every part as the operator turned it)
     cols = [_Col("c", "Copy", 13, weight=doc.ty.semibold), _Col("e", "Rotation x, y, z [°]", 27, "right"),
             _Col("a", "Part axes in the build", 45), _Col("g", "Nearest part / required", 30, "right"),
-            _Col("o", "Orientation", 22), _Col("n", "Nested in / cage", 41)]
+            _Col("o", "Tilt", 30), _Col("n", "Nested in / cage", 33)]
     rows = []
     for q in cps:
         d = ci[id(q)]
@@ -3548,22 +4406,13 @@ def _section_position(doc, job, e, views):
             nest.append("in the small-parts cage")
         rows.append(dict(c=f"#{d['n']}", e="{:.1f}, {:.1f}, {:.1f}".format(*d["euler"]), a=d["axes"],
                          g={"text": f"{g} / {d['req']:g}", "color": WARN if low else INK},
-                         o={"text": "turned by hand" if d["hand"] else "relaxed", "color": WARN} if d["relaxed"] else
-                         {"text": "loosened", "color": WARN} if d.get("loose") else
-                         {"text": "locked" if mode == "auto" else ORIENT_SHORT.get(mode, mode), "color": MUTED},
+                         o={"text": _tilt_short(d.get("tilt")), "color": INK},
                          n=", ".join(nest) or {"text": "-", "color": MUTED}))
     leg = ("Rotation: Euler angles x, y, z of the copy against the CAD file (the matrix R of the STEP / 3MF). "
            "Part axes: the long / mid / thin edge of the part's oriented box and the build axis it lies along. "
-           + ("Locked: within the quality tolerance of the rule-book best orientation; relaxed: a worse one, "
-              "because no locked orientation fitted at the copy's turn; loosened: a slightly worse one the packer "
-              "chose because the whole build gained more than its price; turned by hand: out of the lock in the "
-              "layout editor. " if mode == "auto" else
-              f"{ORIENT_SHORT.get(mode, mode).capitalize()}: the part's own orientation mode "
-              f"'{rb.ORIENT_RULES.get(mode.split('+')[0], mode)}'" + (" with the orientation turned by hand in the part popup"
-                                                                   if mode.endswith("+R") else "")
-              + " (Settings used); the rule book's orientation lock does not "
-              "apply to it. ")
-           + "Nearest part of a copy in the small-parts cage: the cage packs its contents at the cage gap.")
+           "Tilt: the angle between the part's CAD +Z and the build's up axis, as the operator set it in the part "
+           "dialog, and the CAD side that points up; the packer only turns the part about Z, which never changes it. "
+           "Nearest part of a copy in the small-parts cage: the cage packs its contents at the cage gap.")
     doc.need(16)
     doc.cur.y += 2.0
     table(doc, cols, rows, size=6.9, tail=_legend_h(doc, leg, 6.5))
@@ -3582,47 +4431,23 @@ def _section_settings(doc, job, e):
     left = [("Printer", f"{job.printer()}, box {job.box[0]:g} × {job.box[1]:g} × {job.box[2]:g} mm"),
             ("Material", rb.MATERIALS.get(str(job.cfg.get("material", "PA12")).upper(), str(job.cfg.get("material", "PA12")))),
             ("Print profile", rb.PRINT_PROFILES.get(prof, prof)),
-            ("Quality (build)", _f(job.cfg.get("quality"), 2)),
-            ("Goal (build)", job.s.get("priority_text") or rb.PRIORITY_LABELS.get(job.cfg.get("priority", "balanced"), "-")),
             ("Gap (build)", f"{_f(job.gap_required(), 1)} mm, dense parts {_f(job.cfg.get('dense_gap'), 1)} mm"),
             ("Walls / floor / top", f"{_f(job.cfg.get('wall_xy'), 1)} / {_f(job.cfg.get('wall_z'), 1)} / {_f(wt, 1)} mm"),
             ("Floor rule", str(job.cfg.get("floor_mode", "auto"))),
             ("Cooling", cool or "no cooling advice for this build"),
             ("Layer", f"{LAYER_MM:g} mm (the layer numbers of this report; the printer's setting decides)")]
     try:
-        sh = rb.part_shares(t, job.sns)
-        mix = " · ".join(f"{g} {100 * float(sh.get(g, 0)):.0f} %" for g in rb.GOALS)
-    except Exception:
-        mix = "-"
-    own = lambda k: " (own)" if r.get(k) not in (None, "", "build") else " (build)"
-    try:
-        q = rb.part_quality(t, job.sns)
-    except Exception:
-        q = None
-    try:
         grp = rb.part_grouping(t, job.sns)
     except Exception:
         grp = "-"
     reqs = sorted({round(ci[id(x)]["req"], 2) for x in cps})
-    roles = {}
-    for f in (r.get("faces") or []):
-        if isinstance(f, dict):
-            roles[f.get("role", "cosmetic")] = roles.get(f.get("role", "cosmetic"), 0) + 1
-    om = rb.ORIENT_RULES.get(r.get("orientation", "auto"), str(r.get("orientation", "auto")))
-    if r.get("orientation") in ("fixed", "upright") and rb.base_rotation(r) is not None:
-        om = ("Keep: the orientation turned in the part popup" if r.get("orientation") == "fixed"
-              else "Upright only: the orientation turned in the part popup, spun about Z")
-    right = [("Orientation mode", om),
-             ("Critical", "yes: centred and low in the build (U-CRIT)" if r.get("critical") else "no"),
-             ("Holes critical", "yes: hole axes vertical (U-HOLES, L1)" if r.get("holes_critical") else "no"),
-             ("Quality", (_f(q, 2) if q is not None else "-") + own("quality")),
-             ("Goal mix", mix + own("priority")),
-             ("Gap requirement", ", ".join(f"{g:g}" for g in reqs) + " mm" + (f" (own gap {_f(r.get('gap'), 1)} mm)" if r.get("gap") else "")
-              if reqs else "-"),
-             ("Grouping", f"{grp}{own('grouping')}"),
-             ("Stair limits", f"up {up:g}°, down {dn:g}° (HP56 p24, {job.cfg.get('material', 'PA12')} {prof})"),
-             ("Load axis", _vec(r["load_axis"]) + " (in the XY plane, U-LOAD)" if r.get("load_axis") else "-"),
-             ("Face roles", ", ".join(f"{rb.FACE_ROLE_LABELS.get(k, k)}" + (f" ×{v}" if v > 1 else "") for k, v in roles.items()) or "none")]
+    tl = ci[id(cps[0])].get("tilt") if cps else _tilt(rb.base_rotation(r) if rb.base_rotation(r) is not None else np.eye(3))
+    right = [("Quantity", f"{int(getattr(t, 'qty', 0) or 0)}"),
+             ("Grouping", f"{grp}" + (" (own)" if r.get("grouping") in ("grouped", "scattered") else " (build)")),
+             ("Orientation", "set by the operator in the part dialog; the packer turns the part about Z only"),
+             ("Tilt", " · ".join(tl["text"]) if tl else "-"),
+             ("Gap requirement", ", ".join(f"{g:g}" for g in reqs) + " mm" if reqs else "-"),
+             ("Stair limits", f"up {up:g}°, down {dn:g}° (HP56 p24, {job.cfg.get('material', 'PA12')} {prof})")]
     cw = (CW - 6.0) / 2
     # the heading, the column titles and the longer of the two lists on one page (never into the footer)
     doc.need(9.0 + 4.0 + max(_kv_h(doc.ty, cw, left, 7.0, 27.0), _kv_h(doc.ty, cw, right, 7.0, 27.0)) + 2.0)
@@ -3634,153 +4459,6 @@ def _section_settings(doc, job, e):
     yl = kv_list(p, MX, y0 + 4.0, cw, left, size=7.0, key_w=27.0)
     yr = kv_list(p, MX + cw + 6.0, y0 + 4.0, cw, right, size=7.0, key_w=27.0)
     p.y = max(yl, yr) + 2.0
-
-
-def _section_faces(doc, job, e):
-    t, cps, ci = e["t"], e["cps"], e["ci"]
-    r = getattr(t, "rules", None) or {}
-    doc.need(30)
-    p = doc.cur
-    p.h2("Faces for special treatment", "face roles picked on the part (U-FACE), each copy judged in its own orientation")
-    try:
-        regs = rb.face_role_regions(t)
-    except Exception:
-        regs = []
-    hc = bool(r.get("holes_critical")) and any(c.get("holes") for c in (t.info or {}).get("_cyl") or [])
-    lax = r.get("load_axis")
-    if (regs or hc or lax) and not cps:
-        p.para(MX, p.y + 2.6, CW, "No copy of this part was placed: there is no orientation to judge.", 7.6, color=INK)
-        p.y += 6.0
-        return
-    if not regs and not hc and not lax:
-        p.para(MX, p.y + 2.6, CW, "No faces marked for special treatment.", 7.6, color=INK)
-        p.y += 6.0
-        return
-    # the pictures: one pair per up direction (a copy turned about Z looks the same from another side: _role_views
-    # turns its cameras with the part); the table: one row per orientation R, since a copy's normal in the build (and
-    # a hole or load axis) turns with its Z spin too
-    groups, rgroups = {}, {}
-    for q in cps:
-        groups.setdefault(tuple(np.round(ci[id(q)]["R"][2], 3)), []).append(q)
-        rgroups.setdefault(tuple(np.round(ci[id(q)]["R"], 3).ravel()), []).append(q)
-    groups, rgroups = list(groups.values()), list(rgroups.values())
-    if regs:
-        # small pictures: the part as placed, from above and below (opposite sides), the roles in their colours - one
-        # pair per up direction of the copies, in rows of three; the key of the role colours on a line above them
-        shown = groups[:FACE_VIEWS_MAX]
-        vw = 30.0 if len(shown) <= 2 else 26.0
-        vh = 0.9 * vw
-        per_row = max(1, int((CW + 3.0) // (2 * vw + 4.5)))
-        doc.need(vh + 22.0)
-        p = doc.cur
-        x, ky, seen = MX, p.y + 3.4, []
-        for role, _ in regs:
-            if role in seen:
-                continue
-            seen.append(role)
-            lab = rb.FACE_ROLE_LABELS.get(role, role)
-            w = doc.ty.width(lab, 6.6) + 9.0
-            if x > MX and x + w > MX + CW:
-                x, ky = MX, ky + 3.6
-            p.swatch(x, ky, _rgb(rb.FACE_ROLE_COLORS.get(role, "#d55181")), 2.6)
-            p.text(x + 3.6, ky, lab, 6.6, "normal", INK)
-            x += w
-        p.y = ky + 1.6
-        pw = 2 * vw + 1.5                               # one pair of pictures: the captions stay within it
-        for r0 in range(0, len(shown), per_row):
-            row = []
-            for g in shown[r0:r0 + per_row]:
-                # the pictures show the group's first copy and the copies in the same orientation; the copies with the
-                # same up direction but another Z spin are named under them: the same pictures seen from another side
-                # (_role_views turns the cameras with the part, towards the marked faces)
-                same = [q for q in g if np.abs(ci[id(q)]["R"] - ci[id(g[0])]["R"]).max() < 1e-3]
-                spun = [q for q in g if all(q is not r_ for r_ in same)]
-                cpt = _copies_text([q.copy for q in same], len(cps))
-                lines = [(ln, 6.2, INK) for ln in _wrap_max(doc.ty, "all copies" if cpt == "all" else
-                                                            f"cop{'y' if len(same) == 1 else 'ies'} {cpt}", pw, 6.2)]
-                if spun:
-                    lines += [(ln, 5.8, MUTED) for ln in _wrap_max(
-                        doc.ty, f"also {_copies_text([q.copy for q in spun], 0)}: turned about Z", pw, 5.8)]
-                row.append((g, lines))
-            h = vh + 3.0 + max(sum(s * PT * 1.38 for _, s, _ in ls) for _, ls in row) + 1.5
-            doc.need(h + 1.0)
-            p = doc.cur
-            y0, x = p.y + 1.0, MX
-            for g, lines in row:
-                try:
-                    vs = _role_views(job, t, ci[id(g[0])]["R"])
-                except Exception:
-                    log.exception("role view of %s", t.name)
-                    vs = None
-                for j, k in enumerate(("above", "below")):
-                    xk = x + j * (vw + 1.5)
-                    p.rect(xk, y0, vw, vh, fc="white", ec=LINE, lw=0.5, r=1.2)
-                    if vs:
-                        draw_view(p, xk + 0.8, y0 + 0.8, vw - 1.6, vh - 1.6, vs[k])
-                    p.text(xk + vw / 2, y0 + vh + 3.0, f"from {k}", 6.2, "normal", MUTED, ha="center")
-                yl = y0 + vh + 3.0
-                for ln, s, colr in lines:
-                    yl += s * PT * 1.38
-                    p.text(x + pw / 2, yl, ln, s, "normal", colr, ha="center")
-                x += pw + 4.5
-            p.y = y0 + h
-        if len(groups) > len(shown):
-            k = len(groups) - len(shown)
-            p.text(MX, p.y + 1.0, f"{k} more orientation{'s' if k > 1 else ''} of the copies: in the table only.", 6.4,
-                   "normal", MUTED)
-            p.y += 4.5
-    cols = [_Col("role", "Role", 38), _Col("area", "Faces / area", 22, "right"), _Col("cp", "Copies", 18),
-            _Col("n", "Normal in the build", 30, "right"), _Col("up", "To up", 12, "right"), _Col("res", "Result", 58)]
-    rows = []
-    for i, (role, f) in enumerate(regs):
-        first = True
-        for g in rgroups:
-            fc = _face_checks(job, t, ci[id(g[0])]["R"])
-            if not fc or i >= len(fc):
-                continue
-            c = fc[i]
-            rows.append(dict(role={"text": f"{i + 1}  {rb.FACE_ROLE_LABELS.get(role, role)}" if first else "",
-                                   "swatch": _rgb(rb.FACE_ROLE_COLORS.get(role, "#d55181")) if first else None},
-                             area=f"{c['faces']} / {c['area_mm2']:.0f} mm²" if first else "",
-                             cp=_copies_text([q.copy for q in g], len(cps)),
-                             n=_unit_text(c["normal_build"]), up=f"{c['up_deg']:.0f}°",
-                             res={"text": c["reason"], "status": "PASS" if c["ok"] else "WARN"},
-                             _top=0.8 if first and rows else 0.0))
-            first = False
-    if hc:
-        cyl = [c for c in (t.info or {}).get("_cyl") or [] if c.get("holes")]
-        first = True
-        for g in rgroups:
-            R = ci[id(g[0])]["R"]
-            for cl in cyl[:rb.HOLE_CLUSTERS]:                       # the clusters U-HOLES judges
-                v = R @ np.asarray(cl["ax"], float)
-                a = math.degrees(math.acos(min(1.0, abs(float(v[2])) / (np.linalg.norm(v) + 1e-12))))
-                rows.append(dict(role={"text": "Holes (critical)" if first else ""},
-                                 area=f"{cl['holes']} hole(s)", cp=_copies_text([q.copy for q in g], len(cps)),
-                                 n="axis " + _axis_name(v), up=f"{a:.0f}°",
-                                 res={"text": "axis vertical (<= 10°)" if a <= 10.0 else
-                                      f"axis {a:.0f}° from vertical: holes print oval (stand it upright)",
-                                      "status": "PASS" if a <= 10.0 else "WARN"}, _top=0.8 if first and rows else 0.0))
-                first = False
-    if lax:
-        first = True
-        for g in rgroups:
-            v = ci[id(g[0])]["R"] @ (np.asarray(lax, float) / (np.linalg.norm(lax) + 1e-12))
-            a = math.degrees(math.asin(min(1.0, abs(float(v[2])))))
-            rows.append(dict(role={"text": "Load axis" if first else ""}, area="", cp=_copies_text([q.copy for q in g], len(cps)),
-                             n=_unit_text(v), up=f"{90 - a:.0f}°",
-                             res={"text": "in the XY plane (<= 10° out)" if a <= 10.0 else f"{a:.0f}° out of the XY plane "
-                                  "(the layers are weakest across Z)", "status": "PASS" if a <= 10.0 else "WARN"},
-                             _top=0.8 if first and rows else 0.0))
-            first = False
-    leg = ("Normal: the direction the face points in the build (unit vector, box frame); to up: its angle to +Z "
-           "(0° faces up, 180° faces down). Cosmetic, datum and embossed-text faces face down, debossed text up "
-           "(HP56 p7, p24), flat or tilted out of the stepping band."
-           + (" Pictures: the copies named under them as they lie in the build, from above and from below on "
-              "opposite sides, from the side the marked faces face; a copy 'turned about Z' has the same up "
-              "direction and looks the same from another side (the table gives its own normal)." if regs else ""))
-    table(doc, cols, rows, size=6.8, tail=_legend_h(doc, leg, 6.5))
-    _legend(doc, leg, 6.5)
 
 
 def _section_warnings(doc, job, e):
@@ -4053,7 +4731,6 @@ def write_part_report_pdf(summary, placed, unplaced, templates, settings, path, 
             section(_section_header, e, name=e["t"].name)
             section(_section_position, e, views, name=f"{e['t'].name}: position")
             section(_section_settings, e, name=f"{e['t'].name}: settings")
-            section(_section_faces, e, name=f"{e['t'].name}: faces")
             section(_section_warnings, e, name=f"{e['t'].name}: warnings")
             section(_section_measure, e, name=f"{e['t'].name}: measurements")
         _fill_marks(doc)
@@ -4127,23 +4804,40 @@ def measure_csv_path(pdf_path):
 
 
 # =========================================================================== entry point
-def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None) -> str:
-    """write the PDF report of a packed build and return its path. summary: the dict of knapsack_core.pack (any v3 key
-    optional); placed: [Placement] (may be empty or None for a summary-only report); unplaced: [(Template, copy)] or
-    names; templates: [Template] (the cage is added from the placements); settings: Settings, dict or None (then
-    summary['settings']); audit: rows of knapsack_audit.audit, else it is run when importable."""
+def build_marks(job, rows, views):
+    """the numbered issues of the build report (knapsack_report_marks): collected from the audit rows, the unplaced
+    copies and the material check, anchored in the views, numbered. Returns dict(issues, views, pending, drawn)."""
+    krm = _marks_mod()
+    issues = krm.collect_issues(job, rows or [])
+    if views:
+        krm.anchor_issues(job, issues, views, im_cache=job.__dict__.setdefault("_im_cache", {}))
+    krm.number_issues(issues, job.code_rank)
+    return dict(issues=issues, views=views or {}, pending={}, drawn={})
+
+
+def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit=None, title=None, meta=None) -> str:
+    """write the build report (A4 PDF, knapsack 7) and return its path. summary: the dict of knapsack_core.pack (with
+    knapsack_v7.enrich_summary's keys when available; every key optional); placed: [Placement] (may be empty or None
+    for a summary-only report); unplaced: [(Template, copy)] or names; templates: [Template] (the cage is added from
+    the placements); settings: Settings, dict or None (then summary['settings']); audit: rows of knapsack_audit.audit,
+    else it is run when importable; meta: {build_id, printer, packed_at, company, logo} (the app's report_meta(), the
+    command line). Pages: overview, issues, unpacking, fused area, sorting checklists, then the technical pages."""
     t0 = time.time()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    meta = dict(meta or {})
     try:
         import knapsack_core as pc
         version = _release(getattr(pc, "__version__", "?"), getattr(pc, "__date__", None))
     except Exception:
         version = "?"
-    job = _Job(summary, placed, unplaced, templates, settings, title, path)
+    bid = meta.get("build_id") or _d(summary if isinstance(summary, dict) else {}, "build", "id")
+    job = _Job(summary, placed, unplaced, templates, settings, bid or title, path, by="consumer")
+    job.meta = meta
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    doc = _Doc(job.name, f"knapsack {version}  ·  rule book {rb.RULEBOOK_VERSION}  ·  generated {stamp}")
-    rc = {"font.family": doc.ty.family, "pdf.fonttype": doc.ty.fonttype, "axes.unicode_minus": False,
+    doc = _Doc(job.name, f"knapsack {version}  ·  rule book {rb.RULEBOOK_VERSION}  ·  generated {stamp}",
+               logo=logo_path(meta), company=meta.get("company"))
+    rc = {"font.family": doc.ty.families, "pdf.fonttype": doc.ty.fonttype, "axes.unicode_minus": False,
           "pdf.compression": 9, "font.size": 7.0, "axes.titlesize": 7.0, "legend.fontsize": 6.4}
     timing = {}
     with matplotlib.rc_context(rc):
@@ -4161,11 +4855,21 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
         except Exception:
             log.exception("part terms failed")
             terms = {}
+        ta = time.time()
         rows, how = _audit_rows(audit, summary, placed, unplaced, templates, settings)
+        timing["audit"] = time.time() - ta
         job.audit_rows = rows or []                     # the checklist takes the audit's status where it judges an item
+        try:
+            tm = time.time()
+            marks = build_marks(job, rows, views)
+            timing["marks"] = time.time() - tm
+        except Exception:
+            log.exception("issue markers failed")
+            marks = dict(issues=[], views=views or {}, pending={}, drawn={})
 
         def section(fn, *a, name=""):
             n0 = len(doc.pages)
+            ts = time.time()
             try:
                 fn(doc, job, *a)
             except Exception as e:
@@ -4174,10 +4878,14 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
                     doc.page(name, "Report")
                 doc.need(20)
                 doc.cur.note_box(f"This section could not be completed: {type(e).__name__}: {e}", "ERROR")
+            timing[f"page {name}"] = round(time.time() - ts, 2)
 
-        section(page_cover, views, name="Cover")
+        section(page_overview, views, marks, name="Overview")
+        section(page_issue_list, views, marks, name="Issues")
+        section(page_unpacking, marks, name="Unpacking")
+        section(page_profile, marks, name="Fused area per height")
+        section(page_sorting, marks, name="Sorting checklists")
         section(page_views, views, name="Build views")
-        section(page_profile, name="Fused area per height")
         section(page_parts, terms, name="Parts")
         try:
             ti = time.time()
@@ -4191,17 +4899,28 @@ def write_report_pdf(summary, placed, unplaced, templates, settings, path, audit
         section(page_rules, name="Rule hierarchy and conflicts")
         section(page_optimizer, name="Holistic layout")
         section(page_checklist, terms, name="Pre-slice checklist")
-        cover_contents(doc)
+        overview_contents(doc)
         doc.finish()
-        with PdfPages(str(path), metadata={"Title": f"knapsack build report - {job.name}", "Author": "knapsack",
+        with PdfPages(str(path), metadata={"Title": f"{job.name} · build report", "Author": doc.company or "knapsack",
                                            "Subject": "HP Multi Jet Fusion build report",
                                            "Creator": f"knapsack {version} (rule book {rb.RULEBOOK_VERSION})"}) as pdf:
             for p in doc.pages:
                 pdf.savefig(p.fig)
     timing["total"] = time.time() - t0
-    log.info("report %s: %d pages in %.1f s (views %.1f s, part views %.1f s)", path, len(doc.pages), timing["total"],
-             timing.get("views", 0.0), timing.get("issues", 0.0))
+    log.info("report %s: %d pages in %.1f s (views %.1f s, markers %.1f s, part views %.1f s)", path, len(doc.pages),
+             timing["total"], timing.get("views", 0.0), timing.get("marks", 0.0), timing.get("issues", 0.0))
+    drawn = [n for v in marks.get("drawn", {}).values() for lst in v for n in lst]
     write_report_pdf.last_info = dict(pages=len(doc.pages), seconds=round(timing["total"], 2),
                                       views_seconds=round(timing.get("views", 0.0), 2),
-                                      part_views_seconds=round(timing.get("issues", 0.0), 2))
+                                      part_views_seconds=round(timing.get("issues", 0.0), 2),
+                                      marks_seconds=round(timing.get("marks", 0.0), 2), timing=timing,
+                                      log=list(doc.log), toc=list(doc.toc), issues=marks["issues"], drawn=drawn,
+                                      drawn_by_view={k: [list(x) for x in v] for k, v in marks.get("drawn", {}).items()})
     return str(path)
+
+
+def write_consumer_reports(*args, **kw):
+    """the consumer reports and their zip (knapsack_report_consumer.write_consumer_reports), reachable from this module
+    as well, so a caller holding the report module needs no second import"""
+    import knapsack_report_consumer as krc         # lazy: the consumer module imports this one
+    return krc.write_consumer_reports(*args, **kw)

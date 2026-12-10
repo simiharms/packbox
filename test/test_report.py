@@ -1,14 +1,11 @@
 """unit tests of the part reports (knapsack 6, knapsack_report.write_part_report_pdf / write_measure_csv): a small packed
-job (a STEP bracket with holes and a datum face role set through face ids, three copies; a block, two copies), the PDF
-read back with pdftotext (every copy name, the centre coordinates of each copy, the section headings, the role with its
-PASS / WARN, a hole-diameter row, the measurement form), the measurement CSV, an edited layout (a move through
-knapsack_edit moves the printed coordinates), summary-only / empty / odd inputs without an ERROR section, the new
-report_rows keys and the audit's copies lists, the CLI flag, and the app's export (ok, 409 while the edit draft is
-invalid, dropped by a saved edit). Review cases: an inside fillet or a slot end is no hole (STEP and STL alike), the
-cage's contents get no close-gap warning, a copy turned out of its lock by hand is said to be, the CLI tries the part
-reports when the build report fails, the sheet of placements without bounds, the faces table per copy orientation, the
-role pictures show a face standing sideways, no words drawn over each other (captions, legends into the footer), no
-page of the measurement sheet without its rows, a part that keeps its imported orientation is not 'locked'.
+job (a STEP bracket with holes, three copies; a block, two copies), the PDF read back with pdftotext (every copy name,
+the centre coordinates of each copy, the section headings, a hole-diameter row, the measurement form), the measurement
+CSV, summary-only / empty / odd inputs without an ERROR section, the new report_rows keys and the audit's copies lists,
+the CLI flag, and the app's export. Review cases: an inside fillet or a slot end is no hole (STEP and STL alike), the
+cage's contents get no close-gap warning, the CLI tries the part reports when the build report fails, the sheet of
+placements without bounds, no words drawn over each other (captions, legends into the footer), no page of the
+measurement sheet without its rows, a part that keeps its imported orientation shows its tilt (not 'locked').
 
     python -m unittest discover -s test -p "test_report.py"        (about a minute)
 """
@@ -116,29 +113,14 @@ class PartReportTest(unittest.TestCase):
         self.assertGreaterEqual(self.info["pages"], 5)
         self.assertEqual(self.info["parts"], 2)
         self.assertEqual(self.info["copies"], 5)
-        for h in ("PART REPORTS", "Coordinate frame", "Position in the build", "Settings used",
-                  "Faces for special treatment", "Warnings", "bracket: measurements", "block: measurements",
-                  "Measured", "Inspector", "Signature", "FRONT", "No faces marked for special treatment"):
+        for h in ("PART REPORTS", "Coordinate frame", "Position in the build", "Settings used", "Warnings",
+                  "bracket: measurements", "block: measurements", "Measured", "Inspector", "Signature", "FRONT"):
             self.assertIn(h, self.txt, h)
         self.assertNotIn("could not be completed", self.txt)
         self.assertLess(self.info["seconds"], 60)
         # the cover's table points at the sections (page numbers filled in)
         self.assertNotRegex(self.txt, r"\{m?pg:\d+\}")
-
-    def test_face_role_judged_per_copy(self):
-        import knapsack_audit as ka
-        t = next(p.template for p in self.parts() if p.template.name == "bracket")
-        flat = re.sub(r"\s+", " ", text_of(self.pdf, layout=False))
-        self.assertIn("Datum / sealing face (down)", flat)
-        import knapsack_rules as rb
-        lim = rb.stair_limits(self.s.material, self.s.print_profile)
-        for p in self.parts():
-            if p.template is not t:
-                continue
-            fc = ka.face_checks(t, p.R, self.s.material, lim)
-            self.assertEqual(len(fc), 1)
-            self.assertIn(fc[0]["reason"][:24], flat)
-            self.assertIn("PASS" if fc[0]["ok"] else "WARN", flat)
+        self.assertNotIn("Faces for special treatment", self.txt)      # knapsack 7: no face roles
 
     def test_hole_rows_and_measure_csv(self):
         self.assertRegex(self.txt, r"Hole diameter \(x2\).*\b8\.00\b")
@@ -160,35 +142,6 @@ class PartReportTest(unittest.TestCase):
         self.assertEqual({r["copy"] for r in hole}, {p.name for p in self.parts() if p.template.name == "bracket"})
         L = [r for r in rows if r["part"] == "block" and r["feature"].startswith("Length L")]
         self.assertTrue(L and all(abs(float(r["designed_mm"]) - 40.0) < 0.05 and r["build_axis"] for r in L))
-
-    def test_edited_layout_moves_the_coordinates(self):
-        import knapsack_edit as ke
-        lay = ke.EditLayout(self.placed, self.unplaced, self.tl, self.s, summary=self.summ)
-        res = lay.validate([])
-        name = "block_1"
-        p0 = next(p for p in res["parts"] if p["name"] == name)
-        moves = None
-        for a in (0, 1, 2):
-            for sg in (1, -1):
-                d = [0.0, 0.0, 0.0]
-                d[a] = 3.0 * sg
-                if lay.validate([dict(op="move", part=name, d=d)])["ok"]:
-                    moves = [dict(op="move", part=name, d=d)]
-                    break
-            if moves:
-                break
-        if not moves:
-            self.skipTest("no free direction")
-        S, placed, _ = lay.build(moves, final=True)
-        S.pop("_trapped", None)
-        pdf = kr.write_part_report_pdf(S, placed, lay.unplaced, self.tl, self.s, self.tmp / "edited_parts.pdf")
-        txt = text_of(pdf)
-        q = next(p for p in placed if p.name == name)
-        c_new, c_old = centre(q), (np.asarray(p0["lo"]) + np.asarray(p0["hi"])) / 2
-        self.assertAlmostEqual(float(np.abs(c_new - c_old).max()), 3.0, places=3)
-        row = [ln for ln in txt.splitlines() if name in ln and all(f"{x:.1f}" in ln for x in c_new)]
-        self.assertTrue(row, f"the moved copy's new centre {np.round(c_new, 1)} is not printed")
-        self.assertNotIn("could not be completed", txt)
 
     # ------------------------------------------------------------------ odd inputs
     def test_summary_only_empty_and_odd_inputs(self):
@@ -333,9 +286,9 @@ def section_of(txt, part):
 
 @unittest.skipIf(PDFTOTEXT is None, "pdftotext is not installed")
 class PartReportCasesTest(unittest.TestCase):
-    """findings of the review: fillets are no holes, the cage's gap, a copy turned by hand, the CLI with a failing
-    build report, the measurement sheet of placements without bounds, the faces table per orientation, the role
-    pictures' cameras, the layout of captions, legends and the sheet's pages, the wording of the orientation"""
+    """findings of the review: fillets are no holes, the cage's gap, the CLI with a failing build report, the
+    measurement sheet of placements without bounds, the layout of captions, legends and the sheet's pages, the wording
+    of the orientation"""
 
     @classmethod
     def setUpClass(cls):
@@ -386,54 +339,6 @@ class PartReportCasesTest(unittest.TestCase):
             self.assertNotIn("Check the powder between them", sec, name)      # packed at the cage gap by design
             self.assertNotIn("below the required", sec, name)
 
-    def test_hand_turned_copy(self):
-        import knapsack_audit as ka
-        import knapsack_edit as ke
-        summ, placed, unplaced, tl, s = boxes_job(self.tmp, [
-            ("bar", trimesh.creation.box((160.0, 14.0, 8.0)), 2), ("plate", trimesh.creation.box((90.0, 60.0, 3.0)), 2),
-            ("block", trimesh.creation.box((40.0, 30.0, 20.0)), 1)], (300.0, 250.0, 150.0))
-        lay = ke.EditLayout(placed, unplaced, tl, s, summary=summ)
-        # a turn in place where the packed layout leaves room, else after lifting the copy above the others
-        # (v6 packs these parts so closely that no copy turns 90 deg about Z where it stands)
-        found = None
-        for dz in (0.0, 40.0, 80.0, 100.0):
-            for p in placed:
-                for deg in (90, 270, 180):
-                    mv = ([dict(op="move", part=p.name, d=[0.0, 0.0, dz])] if dz else []) + [dict(op="rotate", part=p.name, deg=deg)]
-                    r = lay.validate(mv)
-                    if r["ok"] and next(x for x in r["parts"] if x["name"] == p.name).get("out_of_lock"):
-                        found = mv
-                        break
-                if found:
-                    break
-            if found:
-                break
-        self.assertIsNotNone(found, "no copy can be turned out of its lock, in place or lifted")
-        name = found[0]["part"]
-        S, pl2, _ = lay.build(found, final=True)
-        S.pop("_trapped", None)
-        self.assertIn(name, S["manual_edits"]["spun_out_of_lock"])
-        rows = ka.audit(S, pl2, lay.unplaced, tl, s)
-        lock = [r for r in rows if r["rule"] == "ORI-lock" and name in (r.get("copies") or [])
-                and not r["part"].endswith(": stair")]
-        self.assertTrue(lock)
-        for r in lock:                                           # the user's turn, not the engine's relaxed search
-            self.assertIn("by hand", r["note"])
-            self.assertNotIn("fit in no locked orientation", r["note"])
-        self.assertEqual([r for r in rows if r["status"] in ("FAIL", "ERROR")], [])
-        txt = text_of(kr.write_part_report_pdf(S, pl2, lay.unplaced, tl, s, self.tmp / "turned_parts.pdf", audit=rows),
-                      layout=False)
-        sec = re.sub(r"\s+", " ", section_of(txt, name.rsplit("_", 1)[0]))
-        self.assertIn("turned by hand", sec)
-        self.assertNotIn("fitted in no orientation", sec)
-        self.assertEqual(len(re.findall(r"ORI-lock", sec)), 1, sec)       # one row for the copy, not two
-        # without the audit the report's own row says the same
-        txt2 = text_of(kr.write_part_report_pdf(S, pl2, lay.unplaced, tl, s, self.tmp / "turned2_parts.pdf", audit=[]),
-                       layout=False)
-        sec2 = re.sub(r"\s+", " ", section_of(txt2, name.rsplit("_", 1)[0]))
-        self.assertIn("by hand in the layout editor", sec2)
-        self.assertNotIn("fitted in no orientation", sec2)
-
     def test_cli_tries_both_reports(self):
         import os
         from unittest import mock
@@ -459,15 +364,11 @@ class PartReportCasesTest(unittest.TestCase):
         self.assertTrue((out / "c_parts.pdf").exists())           # the other one is written all the same
         self.assertTrue((out / "c_measure.csv").exists())
 
-    def test_measure_rows_without_bounds_and_faces_per_orientation(self):
+    def test_measure_rows_without_bounds(self):
         import copy
-        import knapsack_audit as ka
-        import knapsack_rules as rb
         tmp = self.tmp / "spun"
         summ, placed, unplaced, tl, s = pack(tmp)
-        br = [p for p in placed if p.template.name == "bracket"]
-        # the bracket copies tilted alike (one up direction) with other Z spins, by hand (t kept): the datum normal
-        # turns with the spin, so every copy has its own normal in the build
+        # the bracket copies tilted alike (one up direction) with other Z spins, by hand (t kept)
         c, sn = np.cos(np.radians(20.0)), np.sin(np.radians(20.0))
         Rx = np.array([[1.0, 0, 0], [0, c, -sn], [0, sn, c]])
         qs = []
@@ -489,47 +390,12 @@ class PartReportCasesTest(unittest.TestCase):
         txt = re.sub(r"\s+", " ", text_of(kr.write_part_report_pdf(summ, qs, unplaced, tl, s, tmp / "spun_parts.pdf",
                                                                    audit=[]), layout=False))
         self.assertNotIn("could not be completed", txt)
-        lim = rb.stair_limits(s.material, s.print_profile)
-        t = br[0].template
-        normals = set()
-        for q in qs:
-            if q.template is t:                                  # each copy's own normal is on the page
-                n = ", ".join(f"{0.0 if abs(x) < 0.005 else x:.2f}"
-                              for x in ka.face_checks(t, q.R, s.material, lim)[0]["normal_build"])
-                self.assertIn("[" + n, txt)
-                normals.add(n)
-        self.assertEqual(len(normals), len(br))
-        self.assertIn("turned about Z", txt)                     # the pictures say which copy they show
-
-    def test_role_pictures_show_a_face_standing_sideways(self):
-        # a cosmetic role on the box's -X side: whatever the copy's Z spin, one of the two pictures shows it (the
-        # cameras turn with the part, towards the marked face), and every spin gives the same pictures
-        m = trimesh.creation.box((40.0, 30.0, 20.0))
-        t = pc.Template(name="side", source="side.stl", mesh=m, qty=1, uid="side")
-        t.rules = dict(faces=[dict(role="cosmetic", face_ids=np.flatnonzero(m.face_normals @ [-1, 0, 0] > 0.99).tolist())])
-        pc.analyze(t)
-
-        class Job:
-            pass
-        seen = []
-        for deg in (0, 90, 180, 270):
-            a = np.radians(deg)
-            R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1.0]])
-            vs = kr._role_views(Job(), t, R)
-            px = []
-            for k in ("above", "below"):
-                img = np.asarray(vs[k]["img"], float)
-                img = img / 255.0 if img.max() > 1.5 else img
-                px.append(int((np.abs(img[..., 0] - img[..., 1]) > 0.12).sum()))     # the role colour, not grey
-            self.assertGreater(px[0], 500, (deg, px))             # the side face, in the picture from above
-            seen.append(px)
-        self.assertTrue(all(abs(x[0] - seen[0][0]) <= 0.02 * seen[0][0] for x in seen), seen)
-        # the build report's pictures keep their cameras (both from the front right)
-        self.assertEqual(kr._issue_views.__defaults__, (-55.0, None))
+        import knapsack_v7 as v7
+        for q in qs:                                             # every copy's tilt (the operator's) is on the page
+            self.assertIn(f"{v7.tilt_of(q.R)['tilt_deg']:.1f}°", txt)
 
     def test_sheet_pages_captions_and_wording(self):
-        # eight copies (two measurement tables), a cosmetic role (the pictures with their captions), a plate that
-        # keeps its imported orientation, a plate spun about Z
+        # eight copies (two measurement tables), a plate that keeps its imported orientation, a plate spun about Z
         m = trimesh.creation.box((22.0, 16.0, 10.0))
         down = np.flatnonzero(m.face_normals @ [0, 0, -1] > 0.99).tolist()
         summ, placed, unplaced, tl, s = boxes_job(self.tmp, [
@@ -544,10 +410,8 @@ class PartReportCasesTest(unittest.TestCase):
             self.assertIn("Length L", x)
         last = next(x for x in sheet if "Inspector" in x)
         self.assertIn("#8", last)                                # the sign-off comes with the last table
-        flat = re.sub(r"\s+", " ", text_of(pdf, layout=False))
-        self.assertRegex(flat, r"cop(y|ies) #\d")               # the copies under the pictures
         sec = re.sub(r"\s+", " ", section_of(text_of(pdf, layout=False), "plate"))
-        self.assertIn("as imported", sec)                        # its own mode, not the rule book's lock
+        self.assertIn("as imported", sec)                        # its tilt, not the rule book's lock
         self.assertNotIn("locked", sec)
         # a flat part spun about Z: the angle reads 'from X' as in every other case
         t = next(x for x in tl if x.name == "plate")
@@ -575,7 +439,8 @@ class PartReportApiTest(unittest.TestCase):
         import knapsack_app as ka
         cls.ka = ka
         cls.tmp = Path(tempfile.mkdtemp(prefix="knapsack_report_api_"))
-        ka.LEARN_DIR = str(cls.tmp / "learn")
+        if hasattr(ka, "LEARN_DIR"):                             # knapsack 6.x app: keep its learning data out
+            ka.LEARN_DIR = str(cls.tmp / "learn")
         cls.srv, cls.port = ka.serve(cls.tmp / "work", port=0)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         parts = []
@@ -598,7 +463,7 @@ class PartReportApiTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.srv.shutdown()
         cls.srv.server_close()
-        cls.ka.stop_share_worker()
+        getattr(cls.ka, "stop_share_worker", lambda: None)()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     @classmethod
@@ -615,21 +480,9 @@ class PartReportApiTest(unittest.TestCase):
             raise AssertionError(f"{method} {path}: {code} (expected {expect}): {out[:400]!r}")
         return out if raw else (json.loads(out) if out else None), code
 
-    def V(self, moves, expect=200):
-        return self.call("POST", f"/api/job/{self.job}/edit/validate", dict(moves=moves), expect=expect)[0]
-
     def test_export_parts(self):
         cfg = self.call("GET", "/api/config")[0]
         self.assertTrue(cfg["parts_report"])
-        self.assertEqual(set(cfg["face_role_labels"]), set(cfg["face_role_colors"]))
-        # an invalid draft of the layout editor blocks the export (409); valid again, the export works
-        r0 = self.V([])
-        a, b = [p for p in r0["parts"] if p["name"] in ("block_1", "block_2")]
-        d = list((np.array(b["lo"]) + b["hi"]) / 2 - (np.array(a["lo"]) + a["hi"]) / 2)
-        self.assertFalse(self.V([dict(op="move", part=a["name"], d=d)])["ok"])
-        e, _ = self.call("POST", f"/api/job/{self.job}/export/parts", None, expect=409)
-        self.assertIn("blocked", e["error"])
-        self.assertTrue(self.V([])["ok"])
         d, _ = self.call("POST", f"/api/job/{self.job}/export/parts", None)
         self.assertTrue(d["ok"])
         self.assertEqual(d["url"], f"/api/job/{self.job}/file/parts")
@@ -649,19 +502,6 @@ class PartReportApiTest(unittest.TestCase):
         self.assertTrue(p["ok"])
         job = self.ka.STATE.jobs[self.job]
         self.assertIsNotNone(job.get("audit_rows"))
-        # a saved edit drops them: made again from the edited layout
-        r0 = self.V([])
-        top = max(r0["parts"], key=lambda q: q["hi"][0])
-        room = BOX[0] - 10 - 0.05 - top["hi"][0]
-        if room < 1.0:
-            self.skipTest("no room in +x")
-        moves = [dict(op="move", part=top["name"], d=[round(min(room - 0.2, 5.0), 2), 0, 0])]
-        S = self.call("POST", f"/api/job/{self.job}/edit/save", dict(moves=moves))[0]["summary"]
-        for k in ("parts", "measure", "pdf"):
-            self.assertNotIn(k, S["files"])
-        self.assertNotIn("audit_rows", job)
-        d, _ = self.call("POST", f"/api/job/{self.job}/export/parts", None)
-        self.assertGreater(d["seconds"], 0)
 
 
 if __name__ == "__main__":

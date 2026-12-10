@@ -1,0 +1,250 @@
+"""the build report of knapsack 7 (knapsack_report.write_report_pdf, knapsack_report_marks): on the invented layout of
+test_privacy (three consumers and unassigned files, a copy nested in another consumer's part, a gap pair across
+consumers, a copy not placed) the report renders its pages in order (overview, issues, unpacking, fused area, one
+sorting checklist per consumer, then the technical pages), every issue with a position has exactly one numbered
+marker and the list's numbers are the drawn ones; the marker layout keeps its rules on synthetic anchor clouds; the
+gap rows carry every violating pair; a checklist takes one page up to 24 part types; the logo slot works without a
+logo, with one and with the placeholder; the consumer textures stripe only their own items; the time is logged.
+
+    python -m unittest discover -s test -p "test_report_v7.py"        (about a minute)
+"""
+import math
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import trimesh
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import knapsack_core as pc  # noqa: E402
+import knapsack_report as kr  # noqa: E402
+import knapsack_report_marks as krm  # noqa: E402
+import knapsack_v7 as v7  # noqa: E402
+import test_privacy as fx  # noqa: E402
+
+
+def cloud(rng, n, kind, rect):
+    x0, y0, w, h = rect
+    if kind == "spread":
+        return np.c_[rng.uniform(x0, x0 + w, n), rng.uniform(y0, y0 + h, n)]
+    if kind == "clustered":
+        return np.c_[rng.normal(x0 + w / 2, 12.0, n).clip(x0, x0 + w), rng.normal(y0 + h / 2, 10.0, n).clip(y0, y0 + h)]
+    return np.c_[rng.uniform(x0 + 1, x0 + 19, n), rng.uniform(y0 + 1, y0 + 19, n)]     # one corner
+
+
+class MarkerLayoutTest(unittest.TestCase):
+    def check(self, rect, pts):
+        images = krm.place_view(rect, pts)
+        seen = []
+        for img in images:
+            labs = [l for l in img["labels"] if l is not None]
+            self.assertLessEqual(len(labs), krm.MAX_PER_IMAGE)
+            self.assertEqual(len(labs), len(img["idx"]))
+            b = krm.layout_bounds((0.0, 0.0) + tuple(img["size"]))
+            cs = [(l["x"], l["y"]) for l in labs]
+            for i, c in enumerate(cs):
+                self.assertTrue(b[0] <= c[0] <= b[2] and b[1] <= c[1] <= b[3], (c, b))
+                for d in cs[i + 1:]:
+                    self.assertGreaterEqual(math.dist(c, d), krm.LABEL_SEP - 1e-6)
+            leaders = [krm._leader((l["x"], l["y"]), (l["ax"], l["ay"])) for l in labs]
+            for i in range(len(leaders)):
+                for j in range(i + 1, len(leaders)):
+                    self.assertFalse(krm._cross(*leaders[i], *leaders[j]), (img["kind"], i, j))
+            seen += img["idx"]
+        self.assertEqual(sorted(seen), list(range(len(pts))))     # every anchor exactly one marker
+        return images
+
+    def test_marker_layout(self):
+        rng = np.random.default_rng(7)
+        rect = (20.0, 40.0, 150.0, 110.0)
+        for n in (5, 30, 60):
+            for kind in ("spread", "clustered"):
+                with self.subTest(n=n, kind=kind):
+                    self.check(rect, cloud(rng, n, kind, rect))
+        imgs = self.check(rect, cloud(rng, 120, "corner", rect))
+        self.assertGreaterEqual(sum(1 for i in imgs if i["kind"] == "zoom"), 4)
+        # more than 30 spread anchors: an overflow view of the same camera
+        imgs = self.check(rect, cloud(rng, 45, "spread", rect))
+        self.assertTrue(any(i["kind"] == "overflow" for i in imgs) or any(i["kind"] == "zoom" for i in imgs))
+
+    def test_marker_rules(self):
+        labs = krm.layout_markers((0.0, 0.0, 100.0, 80.0), [(50.0, 40.0), (52.0, 41.0)])
+        self.assertFalse(labs[0]["rail"])
+        a = (labs[0]["x"] - 50.0, labs[0]["y"] - 40.0)
+        self.assertAlmostEqual(math.hypot(*a), 7.0, places=6)          # 7 mm, up-right first
+        self.assertGreater(a[0], 0)
+        self.assertLess(a[1], 0)
+        self.assertEqual(krm.SEV_WORD["AMBIG"], "CHECK")
+
+
+class GapPairsTest(unittest.TestCase):
+    def test_every_violating_pair(self):
+        """a crowded row of blocks 2 mm apart: more than 6 violating pairs, all of them in the rows' pairs, and one
+        pair issue per pair"""
+        import knapsack_audit as ka
+        t = fx.template("pa12_hp-Anna_Muster-100001_O1-tile.stl", trimesh.creation.box((10.0, 10.0, 6.0)), qty=10)
+        P = [fx.place(t, np.eye(3), (40.0 + 12.0 * k, 100.0, 20.0), k + 1) for k in range(10)]
+        s = v7.pin_settings(pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0))))
+        a = ka._Audit({}, P, [], [t], s)
+        a.c_gap()
+        rows = {r["rule"]: r for r in a.rows if r["rule"] in ("INV-gap", "C-GAP") and r["status"] == "FAIL"}
+        self.assertEqual(set(rows), {"INV-gap", "C-GAP"})
+        for r in rows.values():
+            self.assertEqual(len(r["pairs"]), 9)                    # neighbours only: 2 mm; the next ones 14 mm
+            self.assertTrue(all(abs(p[2] - 2.0) < 0.05 and p[3] >= 3.0 for p in r["pairs"]))
+        self.assertGreater(len(rows["C-GAP"]["pairs"]), 6)          # more than the note's six
+        job = kr._Job({}, P, [], [t], s, "x", "x", by="consumer")
+        job.audit_rows = a.rows
+        issues = krm.collect_issues(job, a.rows)
+        pairs = [i for i in issues if i["kind"] == "pair"]
+        self.assertEqual(len(pairs), 9)                             # one issue per pair (the two rules' rows merged)
+        self.assertEqual({frozenset(i["pair"]) for i in pairs}, {frozenset(p[:2]) for p in rows["C-GAP"]["pairs"]})
+
+
+class OperatorReportTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import knapsack_audit as ka
+        cls.tmp = Path(tempfile.mkdtemp(prefix="knapsack_report_v7_"))
+        cls.summary, cls.placed, cls.unplaced, cls.templates, cls.s, cls.meta = fx.layout()
+        cls.rows = ka.audit(cls.summary, cls.placed, cls.unplaced, cls.templates, cls.s)
+        cls.pdf = kr.write_report_pdf(cls.summary, cls.placed, cls.unplaced, cls.templates, cls.s,
+                                      cls.tmp / f"{fx.BUILD}_report.pdf", audit=cls.rows, meta=cls.meta)
+        cls.info = dict(kr.write_report_pdf.last_info)
+        print(f"\nbuild report: {cls.info['pages']} pages in {cls.info['seconds']} s (views {cls.info['views_seconds']} s,"
+              f" markers {cls.info['marks_seconds']} s)", file=sys.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_pages_in_order(self):
+        log = self.info["log"]
+        heads = [x for x in log if not x.endswith("(continued)")]
+        order = ["Overview", "Issues", "Unpacking", "Fused area per height", "Anna Muster", "Ben Beispiel",
+                 "Chloé Exemple", "Unassigned files", "Build views", "Parts", "Print-risk areas", "Rule audit",
+                 "Rule hierarchy and conflicts", "Holistic layout", "Process advice and pre-slice checklist"]
+        pos = [heads.index(x) for x in order]
+        self.assertEqual(pos, sorted(pos), heads)
+        toc = dict(self.info["toc"])
+        self.assertEqual(toc["Overview"], 1)
+        self.assertLess(toc["Sorting checklists"], toc["Build views"])     # the checklists before the technical pages
+        txt = " ".join(self.info["log"])
+        self.assertNotIn("could not be completed", txt)
+
+    def test_every_anchored_issue_has_one_marker(self):
+        issues = self.info["issues"]
+        self.assertTrue(issues)
+        self.assertEqual([i["n"] for i in issues], list(range(1, len(issues) + 1)))
+        drawn = [n for k, v in self.info["drawn_by_view"].items() if k != "chart" for lst in v for n in lst]
+        anchored = sorted(i["n"] for i in issues if i.get("screen") is not None)
+        self.assertEqual(sorted(drawn), anchored)                  # each once, across views, overflows and zooms
+        listed_only = [i for i in issues if i["kind"] in ("build", "unplaced")]
+        self.assertTrue(all(i["n"] not in drawn for i in listed_only))
+        kinds = {i["kind"] for i in issues}
+        self.assertIn("pair", kinds)
+        self.assertIn("unplaced", kinds)
+        gap = next(i for i in issues if i["kind"] == "pair" and set(i["pair"]) == {Path(fx.CUP).stem + "_1",
+                                                                                 Path(fx.CLIP).stem + "_1"})
+        self.assertAlmostEqual(gap["anchor_mm"][0], 211.05, delta=1.0)    # midway in the 2.1 mm gap
+        if any(i["kind"] == "height" for i in issues):
+            self.assertIn("chart", self.info["drawn_by_view"])
+        for i in issues:                                            # severity first
+            self.assertIn(i["severity"], krm.SEVERITIES)
+        ranks = [-kr.STATUS_RANK[i["severity"]] for i in issues]
+        self.assertEqual(ranks, sorted(ranks))
+
+    def test_consumer_legend_rows(self):
+        job = kr._Job(self.summary, self.placed, self.unplaced, self.templates, self.s, "x", "x", by="consumer")
+        doc = kr._Doc("x", "footer")
+        p = doc.page("t")
+        n0 = len(p.ax.texts)
+        kr.consumer_legend(doc, p, job, kr.MX, 40.0, kr.CW)
+        codes = [t.get_text() for t in p.ax.texts[n0:] if t.get_text() in ("A", "B", "C", "–")]
+        self.assertEqual(codes, [r["code"] for r in self.summary["consumers"]])
+        self.assertEqual(len(codes), 4)
+
+    def test_time_budget_logged(self):
+        self.assertIn("timing", self.info)
+        self.assertLess(self.info["seconds"], 60.0)
+
+
+class ChecklistPagesTest(unittest.TestCase):
+    def job(self, n):
+        ts, P = [], []
+        for k in range(n):
+            t = fx.template(f"pa12_hp-Anna_Muster-100001_O1-part{k:02d}.stl", trimesh.creation.box((8.0, 6.0, 4.0)))
+            ts.append(t)
+            P.append(fx.place(t, np.eye(3), (30.0 + 14.0 * (k % 20), 30.0 + 14.0 * (k // 20), 20.0)))
+        s = v7.pin_settings(pc.Settings.from_dict(dict(box=(380.0, 284.0, 380.0))))
+        return kr._Job({}, P, [], ts, s, "x", "x", by="consumer")
+
+    def test_one_page_for_24_types_two_for_25(self):
+        for n, pages in ((24, 1), (25, 2)):
+            with self.subTest(n=n):
+                doc = kr._Doc("x", "footer")
+                kr.page_sorting(doc, self.job(n), dict(issues=[]))
+                self.assertEqual(len(doc.pages), pages)
+
+
+class LogoTest(unittest.TestCase):
+    def doc_images(self, doc):
+        p = doc.page("t")
+        doc.finish()
+        return p, [ax for ax in p.fig.axes if ax.images]
+
+    def test_logo_slot(self):
+        with tempfile.TemporaryDirectory() as d:
+            png = Path(d) / "logo.png"
+            import matplotlib.image as mpimg
+            img = np.zeros((300, 1200, 4), np.float32)
+            img[..., 2] = 0.6
+            img[60:240, 100:1100, 3] = 1.0
+            mpimg.imsave(str(png), img)
+            with mock.patch.dict(os.environ, {"KNAPSACK_LOGO_PLACEHOLDER": "", "KNAPSACK_LOGO": ""}):
+                self.assertEqual(kr.logo_path(dict(logo=str(png))), png)          # meta['logo'] comes first
+                with mock.patch.dict(os.environ, {"KNAPSACK_LOGO": str(png)}):
+                    self.assertEqual(kr.logo_path({}), png)                       # then the environment
+                _, ims = self.doc_images(kr._Doc("x", "f", logo=None))
+                self.assertEqual(ims, [])                          # no logo: no image
+                p, ims = self.doc_images(kr._Doc("x", "f", logo=kr.logo_path(dict(logo=str(png))), company="Example AG"))
+                self.assertEqual(len(ims), 1)                       # the header holds the logo
+                b = ims[0].get_position()
+                self.assertAlmostEqual(b.height * kr.PAGE_H, 7.0, delta=0.3)     # 7 mm high, width by aspect
+                self.assertAlmostEqual(b.width * kr.PAGE_W, 28.0, delta=0.5)
+            with mock.patch.dict(os.environ, {"KNAPSACK_LOGO_PLACEHOLDER": "1"}):
+                p, ims = self.doc_images(kr._Doc("x", "f", logo=None))
+                self.assertEqual(ims, [])
+                self.assertIn("LOGO", [t.get_text() for t in p.ax.texts])
+            with mock.patch.dict(os.environ, {"KNAPSACK_LOGO_PLACEHOLDER": ""}):
+                p, _ = self.doc_images(kr._Doc("x", "f", logo=None, company="Example AG"))
+                self.assertIn("Example AG", [t.get_text() for t in p.ax.texts])
+
+
+class TextureTest(unittest.TestCase):
+    def test_stripes_only_on_the_textured_item(self):
+        m = trimesh.creation.box((40.0, 40.0, 40.0))
+        items = [(m, np.eye(3), np.array([30.0, 50.0, 20.0]), (0.2, 0.5, 0.8)),
+                 (m, np.eye(3), np.array([90.0, 50.0, 20.0]), (0.2, 0.5, 0.8))]
+        cam = kr._Camera(24, -55)
+        plain = kr.render_view(items, (120.0, 100.0, 60.0), cam, 0.5, keep=True)
+        tex = kr.render_view(items, (120.0, 100.0, 60.0), cam, 0.5, keep=True, item_textures=[0, 1])
+        diff = np.abs(plain["img"] - tex["img"]).sum(-1) > 1e-6
+        cid = tex["cid"][::tex["ss"], ::tex["ss"]][:diff.shape[0], :diff.shape[1]]
+        self.assertTrue(diff.any())
+        H, W = diff.shape
+        jj, ii = np.nonzero(diff)
+        owner = tex["cid"].reshape(H, tex["ss"], W, tex["ss"])[jj, :, ii, :]
+        self.assertTrue(np.all((owner == 1).any(axis=(1, 2))))      # changed pixels belong to item 1 only
+        self.assertFalse(np.any(diff[(cid == 0)]))
+
+
+if __name__ == "__main__":
+    unittest.main()
