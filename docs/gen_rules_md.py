@@ -27,7 +27,8 @@ def panel_section():
     L.append("The part dialog of knapsack 7 shows every orientation rule of a part live while the operator sets its "
              "tilt with the rings (`knapsack_rulepanel.panel`, `GET /api/part/<uid>/rulebook`). A rule is **green** "
              "when its value meets the audit's PASS limit (the numbers of `knapsack_audit`, so the panel and the "
-             "audit never disagree on green), **red** when the value is beyond its red limit and the rule weighs at "
+             "audit never disagree on green; the one exception is O-HEIGHT, see its row), **red** when the value is "
+             "beyond its red limit and the rule weighs at "
              f"least {rp.RED_WEIGHT:g} for the part (the audit's weight gate; the weights are the goal mix of the "
              "weight table, pinned to Balanced in knapsack 7), and **yellow** otherwise. The red limits are knapsack "
              "defaults (PB), not HP numbers. Rules marked *turn* change with a turn about Z, which the packer "
@@ -47,8 +48,12 @@ def panel_section():
     L.append("\nClicking a rule highlights the faces it concerns, also for a rule judged on an axis or an outline (the "
              "faces that define the axis are painted and the arrow drawn on top). A highlight `mask` names a problem "
              "of the issue map; every highlight of a full answer also carries the faces as bits "
-             "(`knapsack_rulepanel.rule_faces`). Selections by a condition (stair band, flat faces, tiger stripes, "
-             "material surface, problem faces of the issue map) are empty when nothing meets it.\n")
+             "(`knapsack_rulepanel.rule_faces`). A rule about a condition (stair band, flat faces, thin vertical "
+             "walls, tiger stripes, material surface) shows the faces its measure counts, so nothing only when the "
+             "measure is 0. A rule about a feature (plate faces, long sides, holes and cylinders, thin regions, rib "
+             "face, inner shells, box-axis faces, the part's two ends, the slab of the largest fused area) shows the "
+             "feature at any tilt, whatever its status. The inner shells of O-HOLLOW lie inside the part: their "
+             "highlight says `xray: true`, for the view to draw them through its X-ray mode.\n")
     L.append("### Expected surface quality per side (reports)\n")
     L.append("`knapsack_rulepanel.surface_sides` grades every face of a part in its pose; the first grade of this "
              "list that applies is the face's grade. Faces belong to the CAD side (+-X, +-Y, +-Z of the part's own "
