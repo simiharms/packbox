@@ -18,13 +18,14 @@ Checks (each prints PASS / FAIL; the exit code is 1 when one fails or the page l
               ring turn the part 30° with snap 15°, in the orthographic view) and shows "X +30°" next to the
               pointer; the tilt readout leaves 0.0°; the release sends exactly one full rating and the counts update;
               tiltOf in the page against test/data/tilt_cases.json
-  3 panel     rows red -> yellow -> green after the release; O-STAIR isolates its mask; O-XSEC paints its faces and
-              outlines them; an axis rule (O-LONG on a bar) draws its arrow and paints its faces; Esc clears; at 1000 px
-              the panel stacks below the view
-  4 parts     cards grouped by consumer, chips with the code, the material chip of a TPU file on a PA12 build, the
-              near-miss chip of a name that cannot be read
-  4b run      the pre-check rows, Execute asks before it packs a part that fits in no turn, the Build ID default
-              build_YYYYMMDD_HHMM in local time
+  3 panel     rows red -> yellow -> green after the release; a rule with no faces at this tilt says so and takes no
+              highlight; O-STAIR isolates its mask (one snap step back: 15°); a second click or Esc clears it; O-XSEC
+              paints its faces and outlines them; an axis rule (O-LONG on a bar) draws its arrow and paints its faces;
+              the keys work after a click on a Copies radio; at 1000 px the panel stacks below the view
+  4 parts     cards grouped by consumer, chips with the code, the card dots in the consumer colours, the material chip
+              of a TPU file on a PA12 build, the near-miss chip of a name that cannot be read
+  4b run      the pre-check rows, the text on the fixed settings names the chosen turn step, Execute asks before it
+              packs a part that fits in no turn, the Build ID default build_YYYYMMDD_HHMM in local time
   5 result    colour mode Consumers; every copy in its own consumer's colour (through summary.parts, also for an
               unassigned pa12.stl next to pa12_hp-... files and a duplicate upload); the hover tip "B · Ben Beispiel ·
               pin_1"; the legend hover dims the others; the consumer zip downloads; stripes for consumer 9 (a
@@ -184,13 +185,29 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
   const st = await rowsStatus(page), rank = (c) => (/st-bad/.test(c) ? 0 : /st-warn/.test(c) ? 1 : /st-ok/.test(c) ? 2 : 3);
   check('3 panel: rows red -> yellow -> green after the release', st.length > 0 && st.every((r, i) => i === 0 || rank(st[i - 1][1]) <= rank(r[1])), st.map((r) => `${r[0]}:${rank(r[1])}`).join(' '));
   await shot(page, 'ui_v7_2b_dialog_dark.png');
-  if (await page.$('#pd-rb .rb-row[data-id="O-STAIR"] .rb-main')) {
-    await page.click('#pd-rb .rb-row[data-id="O-STAIR"] .rb-main'); await page.waitForTimeout(800);
+  const stair = '#pd-rb .rb-row[data-id="O-STAIR"]';
+  if (await page.$(`${stair} .rb-main`)) {
+    // the box at 30° has no face in the stepping band: the row says so and takes no highlight (it would grey the part)
+    const g30 = await page.textContent(`${stair} .rb-glyph`);
+    await page.click(`${stair} .rb-main`); await page.waitForTimeout(500);
+    check('3 panel: a rule with no faces at this tilt takes no highlight', g30 === '[no faces]' && (await dbg(page)).highlight === null, g30);
+    // one snap step back along the X ring (0.3 rad of arc = 15°): the wide faces now lie in the stepping band
+    const ring = (t) => page.evaluate(async (a) => (await import('/web/popup.js')).ringPoint('X', a), t);
+    const b0 = await ring(2.8);
+    await page.mouse.move(b0[0], b0[1]); await page.waitForTimeout(200); await page.mouse.down();
+    for (let k = 1; k <= 6; k++) { const q = await ring(2.8 - 0.05 * k); await page.mouse.move(q[0], q[1], { steps: 2 }); }
+    await page.mouse.up(); await page.waitForTimeout(2000);
+    const tilt2 = await page.textContent('#pd-tilt b'), g15 = await page.textContent(`${stair} .rb-glyph`);
+    await page.click(`${stair} .rb-main`); await page.waitForTimeout(800);
     s = await dbg(page);
-    check('3 panel: O-STAIR isolates its mask', s.highlight === 'O-STAIR' && s.vertexColors, JSON.stringify({ hl: s.highlight, vc: s.vertexColors }));
+    check('3 panel: O-STAIR isolates its mask', s.highlight === 'O-STAIR' && s.vertexColors && g15 === '[faces]', JSON.stringify({ hl: s.highlight, vc: s.vertexColors, glyph: g15, tilt: tilt2 }));
     await shot(page, 'ui_v7_2c_stair.png');
+    await page.click(`${stair} .rb-main`); await page.waitForTimeout(400);     // the pointer still rests on the row
+    check('3 panel: a second click on the rule clears the highlight', (await dbg(page)).highlight === null);
+    await page.click(`${stair} .rb-main`); await page.waitForTimeout(400);
+    const again = (await dbg(page)).highlight;
     await page.keyboard.press('Escape'); await page.waitForTimeout(400);
-    check('3 panel: Esc clears the highlight', (await dbg(page)).highlight === null && (await page.$('#part-dlg[open]')) !== null);
+    check('3 panel: Esc clears the highlight', again === 'O-STAIR' && (await dbg(page)).highlight === null && (await page.$('#part-dlg[open]')) !== null);
   } else check('3 panel: O-STAIR row', false, 'no O-STAIR row');
   if (await page.$('#pd-rb .rb-row[data-id="O-XSEC"] .rb-main')) {     // a 'part' highlight: its faces, their outline, the box
     await page.click('#pd-rb .rb-row[data-id="O-XSEC"] .rb-main'); await page.waitForTimeout(800);
@@ -221,6 +238,10 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
       await page.keyboard.press('Escape');
     } else check('3 panel: O-LONG row on the bar', false, (await rowsStatus(page)).map((r) => r[0]).join(' '));
     check('3 panel: the fit banner of a part that fits in no turn', !(await page.$eval('#pd-fitwarn', (e) => e.classList.contains('hidden'))), await page.textContent('#pd-fitwarn'));
+    // the keys stay with the dialog after a click on Copies: grouped (the focus is on the radio)
+    const Rk = JSON.stringify((await dbg(page)).R);
+    await page.check('#part-dlg input[name="pd-group"][value="grouped"]'); await page.keyboard.press('t'); await page.waitForTimeout(600);
+    check('2 dialog: T turns the part after a click on a Copies radio', JSON.stringify((await dbg(page)).R) !== Rk);
     await page.click('#pd-cancel');
     await page.waitForFunction(() => !document.querySelector('#part-dlg[open]'));
   } else check('3 panel: the bar card', false, 'not found');
@@ -230,6 +251,10 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
   check('4 parts: cards grouped by consumer', groups.length >= 4 && /Unassigned/.test(groups[groups.length - 1]), groups.join(' | '));
   const codes = await page.$$eval('#parts .pcard .pcons .ccode', (els) => els.map((e) => e.textContent));
   check('4 parts: consumer chips with the code', codes.includes('A') && codes.includes('–'), codes.join(' '));
+  // colour mode Consumers (the default with named consumers): the dot of a card is the swatch of its consumer chip
+  const dots = await page.$$eval('#parts .pcard', (els) => els.map((e) => { const a = e.querySelector('.pname .swatch'), b = e.querySelector('.pcons .cswatch'); return [e.querySelector('.pcons .ccode')?.textContent || '', getComputedStyle(a).backgroundColor, b ? getComputedStyle(b).backgroundColor : null]; }));
+  const off = dots.filter((d) => d[2] && d[1] !== d[2]);
+  check('4 parts: the card dots carry the consumer colours', (await dview(page)).colorMode === 'consumers' && dots.some((d) => d[2]) && off.length === 0, off.length ? JSON.stringify(off) : `${dots.length} cards`);
   const chips = await page.$$eval('#parts .chip.warnc', (els) => els.map((e) => e.textContent));
   check('4 parts: material chip of the TPU file', chips.some((t) => /file: TPU · build: PA12/.test(t)), chips.join(' | '));
   check('4 parts: near-miss chip', chips.some((t) => /name not read/.test(t)), chips.join(' | '));
@@ -248,6 +273,11 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
   await page.waitForTimeout(800);
   const pre = await page.textContent('#precheck');
   check('4b run: pre-check rows', /fits? the box in no turn about Z/.test(pre) && /another material/.test(pre) && /could not be read/.test(pre), pre.replace(/\s+/g, ' ').slice(0, 220));
+  const setOrient = (v) => page.evaluate((x) => { const e = document.getElementById('orient'); e.value = x; e.dispatchEvent(new Event('input', { bubbles: true })); }, v);
+  await setOrient('thorough'); await page.waitForTimeout(300);
+  const fixedTxt = (await page.textContent('#job-summary')) + ' ' + (await page.textContent('#pinned-hint'));
+  await setOrient('normal'); await page.waitForTimeout(300);
+  check('4b run: the fixed-settings text names the chosen turn step', (fixedTxt.match(/\(15° steps\)/g) || []).length === 2 && !/45° steps/.test(fixedTxt), fixedTxt.replace(/\s+/g, ' ').slice(-200));
   const bid = await page.inputValue('#build-id');
   const now = new Date(), p2 = (n) => String(n).padStart(2, '0');
   const day = `build_${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}_`;
