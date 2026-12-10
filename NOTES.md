@@ -33,6 +33,14 @@ written (the parts' own rules, most of them the engine's orientation search; the
 6.x checkout. The numbers in the entry below are of that first form (automatic orientations, before the port into
 knapsack 7); the entries on the cavity placement and the optimizer are measured in the knapsack 7 mode.
 
+First run in the knapsack 7 mode after the port (seed 0, 60 evaluations, 1 worker, every research switch at its
+provisional value; one seed - a check that the mode runs, not a measurement): `cavity` 38 / 38 placed, J 40.3, height
+94.0 mm, 7.0 %, 1 mm 66 %, 5 mm 60 %, peak 2.38, 5 copies nested (open box 1, tube 2, bowl 2), 118 s - the optimizer
+kept the greedy start (J 43.9), the cross-section pass brought it to 40.3, compaction and the pass were cut by the
+clock; `mix` 32 / 32, J 46.0, 61.0 mm, 6.1 %, 1 mm 67 %, 5 mm 72 %, peak 3.70, none nested, 82 s (greedy 52.8,
+optimizer 51.1, after the cross-section pass 46.0; nothing cut). The tilts of that run: `cavity` discs and blocks
+30 deg, hosts, cubes and pins as imported; `mix` discs and rings 30 deg, clips 60 deg, the rest as imported.
+
 * **Measure before changing: a multi-seed bench and the optimizer's provenance** (research item 1; parallel tempering
   ladders are tuned from swap statistics: Katzgraber 2006, Syed 2022). `bench_seeds.py` packs built-in synthetic jobs
   (`mix`, `cavity` - an open box, a bowl, a tube and a frame with 34 small parts that fit their cavities -,
@@ -64,6 +72,16 @@ knapsack 7); the entries on the cavity placement and the optimizer are measured 
 (Entry to be written with its measurements in the knapsack 7 mode. The code: `knapsack_core` `CAVITY_PREFER` and its
 constants, `DEC_EXACT_RERANK`, `DEC_ABOVE_TOP`, `DEC_J_WEIGHTS`, `DEC_CONTACT`; tests `test/test_research_place.py`.
 The values of the switches are provisional until that entry gives the numbers.)
+
+State at the port (2026-12-10), for whoever writes that entry. Two tests show the placement is not finished:
+
+* `test_research_place.CavityTest.test_roomy_build_nests` fails: one of the four cups lies in the open box, the test
+  asks for three. The port did not cause it - the research code fails the same way on its own, and it passed one change
+  earlier (since then the snug bonus is read at the safe spacing).
+* `test_v7_engine.CavityTest.test_cavity_when_roomy`, the test knapsack 7.0 waits for, still fails and keeps its
+  expected-failure mark: the block lies on the floor beside the open box with `nest_cavities` on and off (height
+  80.05 mm both ways, J 65.6 / 65.4, no nesting row), although the decoder put a copy into a cavity 6 times during
+  the run (`timing.cavity_placed_n`). Which stage drops the nested layout is not yet known.
 
 ### Optimizer
 
