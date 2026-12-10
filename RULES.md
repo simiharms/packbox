@@ -357,6 +357,51 @@ Material and print-profile factors: PA12S capillarity x0.7, PA12FR capillarity x
 | face | Required face wrong way | U-FACE | `#6250d6` / `#9085e9` | a face role picked on the part stands 60 deg or more from the way it should face, or lies in the stair band | re-orient or change the face role |
 | tiger | Tiger stripes | O-TIGER | `#e34948` / `#e66767` | PA12S / PA12W: plane facing the front or rear (Y) | turn the plane away from Y |
 
+## Rule panel limits
+
+The part dialog of knapsack 7 shows every orientation rule of a part live while the operator sets its tilt with the rings (`knapsack_rulepanel.panel`, `GET /api/part/<uid>/rulebook`). A rule is **green** when its value meets the audit's PASS limit (the numbers of `knapsack_audit`, so the panel and the audit never disagree on green; the one exception is O-HEIGHT, see its row), **red** when the value is beyond its red limit and the rule weighs at least 0.5 for the part (the audit's weight gate; the weights are the goal mix of the weight table, pinned to Balanced in knapsack 7), and **yellow** otherwise. The red limits are knapsack defaults (PB), not HP numbers. Rules marked *turn* change with a turn about Z, which the packer chooses: the panel judges them at the packer's first turn (the first pose of `v7_order` that fits the box) and the reports show the final one. While the rings are dragged, O-XSEC and, on meshes above 50,000 faces, O-RAMP wait for the release (shown as …). U-FACE, U-HOLES and U-LOAD are not shown: knapsack 7 has no per-part face roles, critical holes or load axis.
+
+| rule | title | applies when | measure | green (= audit PASS) | red (PB) | turn about Z | highlight |
+|---|---|---|---|---|---|---|---|
+| O-STAIR | Stair-stepping on shallow surfaces | always | stair term: area share of shallow faces (up below the stair limit x1, down x0.3, 0-1° x2) | ≤ 5 % | > 15 % | invariant | mask stair |
+| O-CAPIL | Capillarity: small horizontal top areas | always | top term: near-horizontal up-facing area share | ≤ 10 % | > 25 % | invariant | faces the term counts: facing up, flatter than the stair limit |
+| O-FIRST | Start small | always | first term: flat down-facing area in the part's first band | ≤ 8 % | > 20 % | invariant | faces the term counts: facing down, flatter than the stair limit, in the first band |
+| O-LAST | Finish with a small area (abraded tops, sinks) | always | last term: flat up-facing area in the part's last band | ≤ 8 % | > 20 % | invariant | faces the term counts: facing up, flatter than the stair limit, in the last band |
+| O-BLEED | No big mass above a narrow base (thermal bleed) | always | bleed term: flat down-facing area above the part's first band | ≤ 5 % | > 15 % | invariant | faces the term counts: facing down, flatter than the stair limit, above the first band |
+| O-XSEC | The part's own cross-section changes gradually | always | xsec term (full=1 only) | ≤ 0.05 | > 0.15 | invariant | faces crossing the 2 mm slab of the largest fused area, plus the part outline |
+| O-HEIGHT | Minimise the part's Z dimension | always | part height in Z / length against the lowest over candidate_orientations(t, 'fast') | ≤ lowest + 0.05. Not the audit's PASS in knapsack 7: the audit compares a copy with the part's own turns about Z, which all have one height, so it passes every tilt | never (productivity, L5) | invariant | faces lying within 1 mm of the lowest and the highest point (an end on an edge or a corner: the faces reaching into that 1 mm), plus a dimension line |
+| O-RAMP | Start and end with a small fused area | watertight and a weight > 0 | ramp term (full=1 only above 50000 faces) | ≤ 0.50 | never (soft rule, audit INFO) | invariant | faces lying within the first and the last band (an end on an edge or a corner: the faces reaching into its band) |
+| O-WARP | Flat & thin parts (warpage) | info.plate | thin-axis angle φ from vertical; long axis at the packer's first turn | φ ≤ 3°; a small plate also φ ≥ 85° with the long axis within 15° of Y | 10° < φ < 80° | turn for a small plate (on its side along Y), else invariant | axis _thin_axis and the two big plate faces |
+| O-LONG | Thin & long parts | info.long_thin | long axis from vertical a (+ strip edge e) | a ≥ 80° (and e ≤ 10°) | a < 60° | invariant | axis _long_axis and the long sides |
+| O-LONGY | Long parts along Y | long_thin, or plate & big | X share of the horizontal long axis at the first turn | ≤ 0.26 | > 0.71 (more than 45° off Y) | turn | axis _long_axis and the long sides |
+| O-HOLES | Holes, pins and cylinders vertical | info._cyl and not long_thin | worst hole / cylinder axis from vertical | ≤ 10° | > 15° | invariant | faces of the holes and cylinders (cylinder_patches), at any tilt |
+| O-SMALL | Small features upside down | _thin_faces non-empty | thin-region height score s | ≤ 0 | > 0.30 | invariant | faces of the thin regions (_thin_faces), at any tilt |
+| O-THINWALL | Thin walls not vertical | thin_share ≥ 5 % | share of thin walls within 15° of vertical | ≤ 25 % | > 50 % | invariant | faces the measure counts: thin regions within 15° of vertical |
+| O-RIBS | Ribs on large flat areas face down | _rib_up | z of the big flat face normal | ≥ 0.87 | < 0.50 | invariant | axis _rib_up and the big flat face |
+| O-HOLLOW | Hollow enclosed parts not flat (hot spots) | info.hollow | hollow term: horizontal area share | ≤ 5 % | > 15 % | invariant | faces of the inner shells (xray: true, the client draws them through the X-ray mode) |
+| O-DENSE | Dense parts at an angle | dense and _obb_axes | closest box axis from vertical | ≥ 20° | < 10° | invariant | axis (closest box axis) and the two face sets normal to it |
+| O-TIGER | PA12S / PA12W: few planes facing front or rear | material PA12S / PA12W | share facing ±Y at the first turn | ≤ 5 % | > 15 % | turn | faces facing ±Y at the packer's first turn |
+| O-MATSURF | Material-specific horizontal faces | material PA12W / PA12FR / TPU | PA12W matsurf; PA12FR top; TPU matsurf | ≤ 2 % / 10 % / 10 % | > 6 % / 25 % / 25 % | invariant | faces the measure counts: PA12W down, within 5° of horizontal; PA12FR up, flatter than the stair limit; TPU up and down, within 5° of horizontal |
+
+Clicking a rule highlights the faces it concerns, also for a rule judged on an axis or an outline (the faces that define the axis are painted and the arrow drawn on top). A highlight `mask` names a problem of the issue map; every highlight of a full answer also carries the faces as bits (`knapsack_rulepanel.rule_faces`). A rule about a condition (stair band, flat faces, thin vertical walls, tiger stripes, material surface) shows the faces its measure counts, so nothing only when the measure is 0. A rule about a feature (plate faces, long sides, holes and cylinders, thin regions, rib face, inner shells, box-axis faces, the part's two ends, the slab of the largest fused area) shows the feature at any tilt, whatever its status. The inner shells of O-HOLLOW lie inside the part: their highlight says `xray: true`, for the view to draw them through its X-ray mode.
+
+### Expected surface quality per side (reports)
+
+`knapsack_rulepanel.surface_sides` grades every face of a part in its pose; the first grade of this list that applies is the face's grade. Faces belong to the CAD side (+-X, +-Y, +-Z of the part's own frame) of the largest component of their normal; a side's headline is its first grade covering 10 % of it. The material grade uses the faces of the panel's O-MATSURF highlight, so both always agree.
+
+| grade | condition | words | source |
+|---|---|---|---|
+| ✕ rough | issue map bit bleed | rough: flat overhang (thermal bleed) | O-BLEED · HP56 p26 |
+| ✕ porosity | issue map bit thinwall | thin vertical wall: porosity risk | O-THINWALL · HP56 p32 |
+| ▲ steps | issue map bit stair | visible layer steps | O-STAIR · HP56 p7 |
+| ▲ material | the build's material only (the O-MATSURF faces): TPU within 5° of horizontal, up and down; PA12W within 5° of horizontal, facing down; PA12FR facing up, flatter than the stair limit (in practice its exactly flat tops: a tilted one is graded steps first) | down-facing flat area: rougher, darker (PA12W) / flat top: capillarity marks (PA12FR) / large horizontal area: porous, weaker surface (TPU) | O-MATSURF · HP56 p30 (PA12W) / O-MATSURF · FAM-TPU (TPU) |
+| ▲ flat_top | issue map bit capil, facing up | possible sinks / marks on the flat top | O-CAPIL · HP56 p28 |
+| ▲ flat_start | issue map bit capil, facing down | flat first layers: may warp slightly | O-FIRST · HP56 p28-29 |
+| ▲ tiger | issue map bit tiger | possible tiger stripes | O-TIGER · HP56 p31 |
+| ▲ fine_up | issue map bit smallup | fine detail facing up: may be less crisp | O-SMALL · HP56 p7 |
+| ✓ smooth | facing down more than 15° (nz < -sin 15°), none of the above | smooth (down-facing) | HP56 p24 |
+| ✓ good | every other face | good | - |
+
 ## Conflicts and how they are resolved
 
 **K1 — Big thin flat parts: flat, or tilted against capillarity and stepping**  
