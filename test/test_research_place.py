@@ -3,8 +3,8 @@ especially more aware of part placement in large cavities"): the placement decod
   * ProfileCost: the profile cost pulled out of Packer.run (6.3's thermal() closure) - J's weights (DEC_J_WEIGHTS), J's
     exact cost on the 1 mm profile (jump_cost_rows, DEC_EXACT_RERANK), a change for adding or removing a copy
   * free anchors above the top while the score is not monotone in z (DEC_ABOVE_TOP)
-  * large cavities (CAVITY_PREFER): candidates in the open cavities of placed hosts, a bonus there; the contact term
-    of scarce builds (DEC_CONTACT)
+  * large cavities (CAVITY_PREFER): candidates in the open cavities of placed hosts, a bonus there; a nest is kept by
+    the passes after the decoder (CAVITY_KEEP); the contact term of scarce builds (DEC_CONTACT)
   * with every new switch off, Packer.run gives the layout of 6.3 (commit 03bb25e)
 
     python -m unittest discover -s test -p "test_research_place.py"        (about a minute)
@@ -314,6 +314,128 @@ class CavityTest(unittest.TestCase):
         for a in range(len(on[1])):
             for b in range(a + 1, len(on[1])):
                 self.assertGreaterEqual(pc.dist(pc.Packer._obj(on[1][a]), pc.Packer._obj(on[1][b])), 5.0)
+
+    def test_in_a_cavity_by_share(self):
+        """cavity_share / in_cavity_of / cavity_guests: a placed copy lies in a large cavity by the share of its voxels
+        alone - in the open box, not beside it, not in the closed one, and not with nest_cavities off"""
+        from types import SimpleNamespace as NS
+        s = settings(box=(200.0, 200.0, 120.0), gap=5.0)
+        pk = pc.Packer(s, log=None)
+        box, closed, cup = stl("open_box_120x120x70.stl", 1), stl("closed_box_120x120x70.stl", 1), stl("cup_46x46x30.stl", 1)
+        for t in (box, closed, cup):
+            pk.prepare(t)
+        i0 = lambda t: int(np.argmin(t.penalty[:t.n_free]))
+        S = pk.cavity_share(cup, i0(cup), box, i0(box))
+        self.assertIsNotNone(S)
+        self.assertEqual(S.shape, tuple(np.array(pk.kernel(box, i0(box))[0].shape) - pk.kernel(cup, i0(cup))[0].shape + 1))
+        self.assertIsNone(pk.cavity_share(cup, i0(cup), closed, i0(closed)))
+        self.assertIsNone(pk.cavity_share(box, i0(box), cup, i0(cup)))                 # a host smaller than the copy
+        room = pk.cavity_room(cup, i0(cup), box, i0(box), pk.tight_r(5.0))
+        self.assertTrue(np.all(S[room[:, 0], room[:, 1], room[:, 2]]))               # every anchor with room has the share
+        at = np.array([20, 20, 10])
+        host = NS(template=box, orient_index=i0(box), abc=tuple(int(x) for x in at))
+        inside = NS(template=cup, orient_index=i0(cup), abc=tuple(int(x) for x in at + room[len(room) // 2]))
+        beside = NS(template=cup, orient_index=i0(cup), abc=(2, 2, 10))
+        self.assertEqual(pk.in_cavity_of(cup, i0(cup), [inside.abc, beside.abc], [host]).tolist(), [True, False])
+        self.assertTrue(pk.cavity_guest(inside, [host, inside, beside]))
+        self.assertFalse(pk.cavity_guest(beside, [host, inside, beside]))
+        self.assertFalse(pk.cavity_guest(host, [host, inside, beside]))
+        self.assertEqual(pk.cavity_guests([host, inside, beside]), [inside])
+        with Switches(CAVITY_PREFER=False):
+            self.assertEqual(pk.cavity_guests([host, inside, beside]), [])
+        off = pc.Packer(settings(box=(200.0, 200.0, 120.0), gap=5.0, nest_cavities=False), log=None)
+        self.assertEqual(off.cavity_guests([host, inside, beside]), [])
+
+    def test_keep_filter(self):
+        """CountGrids.cavity_keep (CAVITY_KEEP): a guest may only move to an anchor in a large cavity, its host only
+        where the guest stays in it; a copy that is neither moves freely"""
+        s = settings(box=(320.0, 260.0, 160.0), gap=5.0, quality=0.5)
+        ts = [stl("open_box_120x120x70.stl", 1, dict(orientation="upright"), "obox"),
+              stl("cup_46x46x30.stl", 1, dict(orientation="upright"), "cup"),
+              T("far", trimesh.creation.box((20.0, 20.0, 20.0)), 1, dict(orientation="upright"))]
+        pk = pc.Packer(s, log=None, ctx=pc.JobContext(s, sc=0.3, H_min=80.0, A_ref=600.0))
+        for t in ts:
+            pk.prepare(t)
+        placed, unplaced = pk.run(ts, [0, 1])
+        self.assertEqual(len(unplaced), 0)
+        box, cup = placed
+        self.assertTrue(pk.cavity_guest(cup, placed))
+        # a third copy in the far corner of the build box, in no cavity
+        K = pk.kernel(ts[2], 0)[0]
+        far = pc.Placement(ts[2], 1, ts[2].orients[0], np.zeros(3), 99.0, None, 0, np.zeros(3), np.ones(3), 5.0,
+                           tuple(int(x) for x in pk.in_hi - np.array(K.shape)), pk.dil_of(5.0))
+        placed = [box, cup, far]
+        g = pc.CountGrids()
+        g.pk, g.placed = pk, placed
+        self.assertIsNone(g.cavity_keep(2))
+        keep = g.cavity_keep(1)                                                   # the guest
+        out = tuple(int(x) for x in pk.in_lo)
+        self.assertEqual(keep(cup.orient_index, [cup.abc, out], [box, far]).tolist(), [True, False])
+        self.assertEqual(keep(cup.orient_index, [cup.abc], [far]).tolist(), [False])     # no host placed: nowhere
+        keep = g.cavity_keep(0)                                                   # the host
+        up = (box.abc[0], box.abc[1], box.abc[2] + 2)
+        away = (box.abc[0] + 70, box.abc[1], box.abc[2])
+        self.assertEqual(keep(box.orient_index, [box.abc, away], [cup, far]).tolist(), [True, False])
+        self.assertEqual(keep(box.orient_index, [up], [cup, far]).tolist(),
+                         [bool(pk.in_cavity_of(ts[1], cup.orient_index, [cup.abc],
+                                               [pc.Placement(ts[0], 1, box.R, box.t, 0.0, None, box.orient_index, box.lo,
+                                                             box.hi, 5.0, up, box.r)])[0])])
+        self.assertIsNone(g.cavity_keep(0, out=(1,)))                             # the guest taken out with its host
+        with Switches(CAVITY_KEEP=False):
+            self.assertIsNone(g.cavity_keep(1))
+
+    def test_cross_section_pass_keeps_a_nest(self):
+        """the cross-section pass leaves a nested block in its host (CAVITY_KEEP); without the rule it takes it out for
+        a slightly lower jump cost - J and the pass's cost have no term for a nest"""
+        def run():
+            ts = [stl("open_box_120x120x70.stl", 1, dict(orientation="upright"), "obox"),
+                  T("block", trimesh.creation.box((15.0, 15.0, 10.0)), 1, dict(orientation="upright"))]
+            res = pack(ts, settings(box=(300.0, 300.0, 300.0), quality=0.5, cross_section=True, run_time="quick"))
+            self.assertEqual(len(res[2]), 0)
+            return [r["copy"] for r in res[0].get("nesting") or [] if str(r.get("host", "")).startswith("obox")], res
+        nested, res = run()
+        self.assertEqual(nested, ["block_1"])
+        row = res[0]["nesting"][0]
+        self.assertIsNotNone(row["direction"])
+        self.assertGreater(row["path_mm"], 0.0)
+        self.assertTrue(res[0]["nest_check"]["order_ok"])
+        with Switches(CAVITY_KEEP=False):
+            self.assertEqual(run()[0], [])
+
+    def test_tilted_guest_keeps_its_tilt(self):
+        """knapsack 7 parts (upright in the operator's rotation, turned about Z only, no relaxed orientations): a
+        tilted block nests in the open box in one of its Z turns and keeps its tilt"""
+        from scipy.spatial.transform import Rotation
+        B = Rotation.from_euler("x", 30.0, degrees=True).as_matrix()
+        ts = [stl("open_box_120x120x70.stl", 1, dict(orientation="upright"), "obox"),
+              T("block", trimesh.creation.box((24.0, 14.0, 10.0)), 2, dict(orientation="upright", R=B.tolist()))]
+        res = pack(ts, settings(box=(300.0, 300.0, 200.0), gap=5.0, quality=0.5))
+        self.assertEqual(len(res[2]), 0)
+        self.assertFalse(res[0]["relaxed_orientation"])
+        rows = [r for r in res[0].get("nesting") or [] if str(r.get("host", "")).startswith("obox")]
+        self.assertGreaterEqual(len(rows), 1, res[0].get("nesting"))
+        for r in rows:
+            self.assertIsNotNone(r["direction"])
+            self.assertGreater(r["path_mm"], 0.0)
+        self.assertTrue(res[0]["nest_check"]["order_ok"])
+        for p in res[1]:
+            if p.template.name == "block":
+                self.assertTrue(np.allclose(np.asarray(p.R)[2], B[2], atol=1e-6))
+                self.assertTrue(np.isinf(p.template.pen_lock))
+
+    def test_no_copy_lost_to_refused_nests(self):
+        """a copy whose positions in the cavities are all refused still takes its best position outside (the open
+        candidates beside the cavity ones): with CAVITY_TRIES 0 no position in a cavity is checked at all, and every
+        cup is placed, on the floor"""
+        def job():
+            return [stl("open_box_120x120x70.stl", 1, dict(orientation="upright"), "obox"),
+                    stl("cup_46x46x30.stl", 4, dict(orientation="upright"), "cup")]
+        s = settings(box=(320.0, 260.0, 160.0), gap=5.0, quality=0.5)
+        with Switches(CAVITY_TRIES=0):
+            res = pack(job(), s)
+        self.assertEqual(len(res[2]), 0)
+        self.assertEqual([r for r in res[0].get("nesting") or [] if str(r.get("host", "")).startswith("obox")], [])
+        self.assertEqual(res[0]["timing"].get("cavity_placed_n", 0), 0)
 
     def test_tight_spacing_in_a_tube(self):
         """dense pins (10 mm gap) fit an open tube D50 / 42 only at the tight spacing: with CAVITY_PREFER they are
