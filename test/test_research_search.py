@@ -12,6 +12,10 @@ the changes of the research comparison, each behind a module switch, on small sy
     copy the full-resolution decode would lose, checked exactly (OPT_COARSE_POSE, Packer.run hints), temperatures from
     the swap statistics (OPT_ADAPTIVE_LADDER)
 
+The packed jobs are in the packing mode of knapsack 7 (knapsack_v7.coerce_rules, pin_settings): every part upright in
+the operator's rotation, turned about Z only - the orientation gene spans the part's poses in the order of
+knapsack_rules.v7_turns / v7_order, and no switch may take a copy out of them (V7ModeTest).
+
     python -m unittest discover -s test -p "test_research_search.py"
 """
 import json
@@ -22,37 +26,48 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import knapsack_core as pc  # noqa: E402
 import knapsack_optimizer as po  # noqa: E402
 import knapsack_report as kr  # noqa: E402
+import knapsack_rules as pr  # noqa: E402
+import knapsack_v7 as v7  # noqa: E402
 import bench_seeds as bs  # noqa: E402
 
 PDFTOTEXT = shutil.which("pdftotext")
 
 
+def _rot(seq, *deg):
+    return Rotation.from_euler(seq, deg, degrees=True).as_matrix()
+
+
 def _small_job():
-    """6 grouped discs and 6 blocks: a small job the optimizer improves on in a few rounds"""
+    """6 grouped discs tilted by 60 deg and 6 blocks tilted by 30 deg and turned by 20 deg, with the rules of knapsack 7
+    (every part upright in the operator's rotation R): a small job the optimizer improves on in a few rounds"""
     import trimesh
     out = []
     for name, mesh, q, rules in (("disc", trimesh.creation.cylinder(radius=18.0, height=4.0, sections=48), 6,
-                                  dict(grouping="grouped")),
-                                 ("blk", trimesh.creation.box((30.0, 20.0, 15.0)), 6, {})):
-        t = pc.Template(name=name, source=name + ".stl", mesh=mesh, qty=q, uid=name, rules=dict(rules))
+                                  dict(grouping="grouped", R=_rot("x", 60.0).tolist())),
+                                 ("blk", trimesh.creation.box((30.0, 20.0, 15.0)), 6,
+                                  dict(R=_rot("xz", 30.0, 20.0).tolist()))):
+        t = pc.Template(name=name, source=name + ".stl", mesh=mesh, qty=q, uid=name, rules=v7.coerce_rules(rules))
         pc.analyze(t)
         out.append(t)
     return out
 
 
 def _pack(**kw):
-    d = dict(learn_log=False, use_learned="off", seed=0, workers=1, attempts=3, orient_level="fast", cage_small=False,
-             optimizer_evals=24, box=(140.0, 140.0, 120.0), quality=0.0, compact=False, cross_section=False)
+    """the small job packed as knapsack 7 packs (the settings it fixes: knapsack_v7.pin_settings), evaluation mode"""
+    d = dict(seed=0, workers=1, attempts=3, orient_level="fast", cage_small=False, optimizer_evals=24,
+             box=(140.0, 140.0, 120.0), compact=False, cross_section=False)
     d.update(kw)
-    s = pc.Settings.from_dict(d)
+    s = v7.pin_settings(pc.Settings.from_dict(d))
     tpl = _small_job()
     with tempfile.TemporaryDirectory() as tmp:
         summ, placed, unplaced = pc.pack(tpl, s, str(Path(tmp) / "k"), "tessellated", False, log=lambda m: None,
@@ -62,6 +77,20 @@ def _pack(**kw):
 
 def _layout(placed):
     return sorted((p.name, tuple(np.round(np.asarray(p.lo, float), 4))) for p in placed)
+
+
+def _base(t):
+    """the operator's rotation of a part (rules 'R'; as imported without one)"""
+    B = pr.base_rotation(t.rules)
+    return np.eye(3) if B is None else B
+
+
+def _off_tilt(placed):
+    """the copies that do not stand in one of their part's poses - the turns about Z of the operator's rotation
+    (Packer.orientations), so R[2] is the operator's: knapsack 7 keeps the tilt"""
+    return [p.name for p in placed
+            if not np.allclose(np.asarray(p.R)[2], _base(p.template)[2], atol=1e-9)
+            or not any(np.allclose(p.R, R, atol=1e-9) for R in p.template.orients)]
 
 
 class ProvenanceTest(unittest.TestCase):
@@ -110,7 +139,10 @@ class ProvenanceTest(unittest.TestCase):
         self.assertEqual(sorted(c["T_rank"] for c in pv["chains"]), list(range(opt["chains"])))
 
     def test_same_seed_same_provenance(self):
-        """evaluation mode: the provenance is as reproducible as the layout"""
+        """evaluation mode: the provenance is as reproducible as the layout (the packing mode of knapsack 7: every
+        copy in one of its part's poses, the operator's tilt kept)"""
+        self.assertEqual(self.summ["placed"], self.summ["requested"])
+        self.assertEqual(_off_tilt(self.placed), [])
         summ2, placed2, _, _, _ = _pack()
         self.assertEqual(_layout(placed2), _layout(self.placed))
         self.assertEqual(summ2["optimizer"]["provenance"], self.summ["optimizer"]["provenance"])
@@ -220,7 +252,6 @@ class BenchTest(unittest.TestCase):
     def test_jobs_in_v7_mode(self):
         """mode v7 (the default): every part upright in a rotation fixed per job, hosts with their opening up, the
         other parts a mix of tilted and as imported, the grouping kept; mode auto: the parts' own rules"""
-        import knapsack_v7 as v7
         hosts = ("obox", "bowl", "tube", "frame")
         for job in bs.JOBS:
             tpl, _ = bs.job_templates(job, pc)
@@ -262,7 +293,6 @@ class BenchTest(unittest.TestCase):
     def test_settings_of_a_run(self):
         """mode v7: the settings knapsack 7 fixes over the job's and --settings, the variant's over them; mode auto:
         nothing fixed"""
-        import knapsack_v7 as v7
         var = lambda **kw: dict(name="x", attrs=[], settings=kw)
         spec = dict(mode="v7", seed=3, workers=1, evals=40, settings=dict(compact_time=600), variant=var())
         st = dict(quality=0.0, search="exact", box=(100.0, 100.0, 100.0))
@@ -493,6 +523,87 @@ class CoarsePoseTest(unittest.TestCase):
                 self.assertGreaterEqual(pc.dist(a.obj, b.obj), 5.0)
 
 
+class V7ModeTest(unittest.TestCase):
+    """the optimizer in the packing mode of knapsack 7 (every part upright in the operator's rotation, turned about Z
+    only): the orientation gene of a part spans its poses in the order of knapsack_rules.v7_turns / v7_order - the gene
+    move draws them with 0.7^rank, the smallest footprint most often - and the coarse pose of a copy
+    (OPT_COARSE_POSE, Packer.run hints) is taken only in one of these poses: the operator's tilt stays"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = v7.pin_settings(pc.Settings.from_dict(dict(box=(140.0, 140.0, 120.0), cage_small=False)))
+        import trimesh
+        cls.tpl = _small_job()
+        flat = pc.Template(name="flat", source="flat.stl", mesh=trimesh.creation.box((30.0, 20.0, 15.0)), qty=2,
+                           uid="flat", rules=v7.coerce_rules({}))          # as imported: half of its turns are one pose
+        pc.analyze(flat)
+        cls.tpl.append(flat)
+        cls.pk = pc.Packer(cls.s, log=None)
+        for t in cls.tpl:
+            cls.pk.prepare(t)
+
+    def test_genes_in_the_order_of_the_turns(self):
+        """gene_choices: every distinct pose of the part once (two turns with one voxel kernel are one gene), in the
+        order of v7_order, the smallest footprint first; every pose keeps the operator's tilt"""
+        for t in self.tpl:
+            B = _base(t)
+            want = [R for R in pr.v7_order(t, pr.v7_turns(t, B, self.s.orient_level), pc.part_weights(t, self.s), B=B)
+                    if self.pk._fits(t, R)]
+            self.assertEqual(len(t.orients), len(want), t.name)
+            for R, X in zip(t.orients, want):
+                self.assertTrue(np.allclose(R, X, atol=1e-9) and np.allclose(R[2], B[2], atol=1e-9), t.name)
+            ch = po.gene_choices(t, self.pk)
+            kern = [self.pk.kernel(t, i)[3] for i in range(len(t.orients))]
+            self.assertEqual([kern[i] for i in ch], list(dict.fromkeys(kern)), t.name)
+            self.assertEqual((ch, ch[0]), (sorted(ch), 0), t.name)
+        self.assertEqual(len(po.gene_choices(self.tpl[1], self.pk)), 12)       # the tilted block: 45 deg steps and the
+        self.assertEqual(len(po.gene_choices(self.tpl[2], self.pk)), 4)        # operator's quarter turns; as imported: 4
+
+    def test_gene_move_draws_by_rank(self):
+        """Chain._neighbour, the gene move: a pose is drawn with 0.7^rank in the order of the part's turns"""
+        prob = po.Problem(self.tpl, self.pk.ctx, pk=self.pk)
+        ch = prob.choices[1]
+        chain = po.Chain.__new__(po.Chain)                       # the move alone: no decoder
+        chain.prob, chain.rng = prob, __import__("random").Random(5)
+        blk = [c for c, ti in enumerate(prob.tmpl) if ti == 1]
+        chain.sol = po.Solution(range(len(prob.tmpl)), [prob.choices[ti][-1] for ti in prob.tmpl], 0)
+        n = dict.fromkeys(ch, 0)
+        with mock.patch.object(po, "MOVES", (("gene", 1.0),)):
+            for _ in range(1500):
+                kind, sol, k = chain._neighbour()
+                for c in blk:
+                    if sol.genes[c] != chain.sol.genes[c]:
+                        n[sol.genes[c]] += 1
+        tot = sum(n.values())
+        w = [0.7 ** r for r in range(len(ch) - 1)]               # the current gene (the last rank) is drawn again
+        self.assertGreater(tot, 400)
+        for r in range(4):
+            self.assertAlmostEqual(n[ch[r]] / tot, w[r] / sum(w), delta=0.06, msg=f"rank {r}: {n}")
+        self.assertGreater(n[ch[0]], n[ch[1]])
+        self.assertGreater(n[ch[1]], n[ch[3]])
+
+    def test_coarse_pose_keeps_the_tilt(self):
+        """Packer.run hints with tilted parts: a copy the search leaves out (max_verify 0) takes the pose of the
+        hinted decode, one of its part's poses; a hint in a rotation that is not one of them (the part lying flat) is
+        not used - that copy is left out"""
+        order = [0] * 6 + [1] * 6
+        A = self.pk.run(self.tpl, order, seed=0)
+        self.assertEqual(len(A[0]), 12)
+        hints = {(self.tpl.index(p.template), p.copy): (p.orient_index, p.R, p.t) for p in A[0]}
+        self.pk.timing.clear()
+        pl, un = self.pk.run(self.tpl, order, seed=0, max_verify=0, hints=hints)
+        self.assertEqual((len(pl), len(un), self.pk.timing.get("coarse_pose_placed_n")), (12, 0, 12))
+        self.assertEqual(_off_tilt(pl), [])
+        a = {p.name: np.array(p.abc) for p in A[0]}
+        for p in pl:
+            self.assertLessEqual(int(np.abs(np.array(p.abc) - a[p.name]).max()), pc.COARSE_POSE_R, p.name)
+        bad = dict(hints)
+        bad[(1, 2)] = (hints[(1, 2)][0], _rot("z", 20.0), hints[(1, 2)][2])
+        pl, un = self.pk.run(self.tpl, order, seed=0, max_verify=0, hints=bad)
+        self.assertEqual([(t.name, c) for t, c in un], [("blk", 2)])
+        self.assertEqual(_off_tilt(pl), [])
+
+
 class DiverseFinishTest(unittest.TestCase):
     """research item 10b (OPT_DIVERSE_FINISH): the finish set distinct by copies placed and by order / genes /
     strategy (knapsack_optimizer._diverse, _prefix)"""
@@ -594,6 +705,9 @@ class GapSwitchesTest(unittest.TestCase):
         self.assertAlmostEqual(opt["J_optimizer"], min([opt["J_greedy"]] + [r[2] for r in rows]), delta=2e-3)
         pv = opt["provenance"]
         self.assertEqual(len(pv["candidates"]), len(rows))
+        if pv["source"] == "optimizer":                 # the gap of the winner: its J on both grids, as its finish row
+            self.assertEqual([pv["J_coarse"], pv["J_full"]], rows[pv["candidate"] - 1][1:3])
+        self.assertEqual(_off_tilt(self.placed), [])    # knapsack 7: no switch takes a copy out of its part's poses
 
     def test_ladder_follows_the_swaps(self):
         pv = self.summ["optimizer"]["provenance"]

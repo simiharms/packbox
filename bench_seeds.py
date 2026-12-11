@@ -70,7 +70,7 @@ One JSON line per run: job, seed, variant, mode (v7: with the parts' tilts), req
 terms and tiers, height, density, the fused-area jumps (summary 'jumps': interior max within 1 mm / 5 mm, peak, start,
 finish, violations), the nested copies (summary 'nesting'), the grouped families' levels (summary 'groups'), run time
 and stage times (summary 'timing'), the optimizer (evaluations, rounds, stopped by, J greedy / optimizer / final,
-finish rows, provenance), the cross-section pass (metrics and jump cost before / after) and the stages of J. A failed
+finish rows, provenance, the choice by nests if one was made), the cross-section pass (metrics and jump cost before / after) and the stages of J. A failed
 run is a line with 'error'.
 The table: per job x variant the median and the IQR (below 5 seeds the min-max) of each metric, and the median of the
 paired differences (same job and seed) to the first variant, with how many seeds it was better / worse.
@@ -412,7 +412,8 @@ def run_metrics(summ, placed, unplaced, runtime, pc):
                               J_greedy=opt.get("J_greedy"), J_optimizer=opt.get("J_optimizer"),
                               J_final=opt.get("J_final"), improved=opt.get("improved"),
                               moves_accepted=opt.get("moves_accepted"), temperatures=opt.get("temperatures"),
-                              finish_rows=(opt.get("finish") or {}).get("rows"), provenance=opt.get("provenance")),
+                              finish_rows=(opt.get("finish") or {}).get("rows"), provenance=opt.get("provenance"),
+                              nest_choice=opt.get("nest_choice")),
                cross_section=dict(metrics_before=cs.get("metrics_before"), metrics_after=cs.get("metrics_after"),
                                   score_before=cs.get("score_before"), score_after=cs.get("score_after"),
                                   moves=cs.get("moves"), reverted=cs.get("reverted"), stopped_by=cs.get("stopped_by")),
