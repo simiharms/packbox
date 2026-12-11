@@ -311,7 +311,7 @@ printer and shows every consumer's name. Its pages, in this order:
    while sorting the unpacked parts.
 6. **Technical pages.** The build views with the setup (including the settings knapsack 7 fixes), the parts table,
    the print-risk views per part type, the rule audit, the rule hierarchy and conflicts, the build score and the
-   optimizer, and the HP-based pre-slice checklist.
+   optimizer (with one sentence on where the layout it chose came from), and the HP-based pre-slice checklist.
 
 A sample: **[docs/sample_report.pdf](docs/sample_report.pdf)**, the operator report of an invented build (16 copies
 for three consumers and one file without a consumer).
@@ -513,7 +513,8 @@ footprints HP's rules that depend on the turn decide: long parts along Y, and fo
 front and rear (tiger stripes). No rule ever removes a turn; the packer picks the one that fits and gives the best
 build.
 
-**Packing.** The rest of the engine is that of knapsack 6:
+**Packing.** The rest of the engine is that of knapsack 6.3, with one addition: small parts are placed in the
+large open cavities of other parts ([Parts inside large cavities](#parts-inside-large-cavities)).
 
 1. **Analysis.** Size, volume, wall thickness, holes, thin walls, enclosed cavities and the classes the rules need
    (flat & thin, thin & long, dense, hollow, …).
@@ -521,9 +522,11 @@ build.
    the floor rule and the build height count.
 3. **Greedy placement.** Parts are placed one after the other at the best free position of a voxel search, with the
    placement rules of each class (warpage-prone parts low, grouped copies side by side on one level, no peaks and no
-   jumps of the fused area). Every position is confirmed with an exact distance check.
+   jumps of the fused area, a small part into a large open cavity). Every position is confirmed with an exact
+   distance check.
 4. **Global optimizer** (parallel tempering). Several chains change the order of the copies, their turns and the
-   placement strategy, and keep what places more copies or gives a better build score.
+   placement strategy, and keep what places more copies or gives a better build score. Among layouts of nearly the
+   same score it takes the one with the most parts in large cavities.
 5. **Compaction**, the **level merge** of grouped families, a **slide** pass and the **cross-section pass** that
    smooths the fused area per layer. With floor mode *always* a final settle pass.
 6. **Final check** of every distance and limit, and the check that every part comes apart from its neighbours along
@@ -553,9 +556,29 @@ pass.
 When a build has room, a small part should still go into the open cavity of a larger part where that does not make
 the build taller, instead of taking free space next to it. Such a part always has a straight way out, and the
 unpacking list and the sorting checklists of the operator report name every part that must be taken out of
-another one.
+another one. A large cavity is one with an opening of at least 30 mm. Switching *Parts inside cavities* off in the
+Build step (`--nest off`) switches this placement off as well.
 
-<!-- integrator: measured cavity results go here -->
+The table shows three test jobs of synthetic parts, each packed with this placement and without it. A run with it
+and the run without it use the same seed. The numbers are means over the runs; for the parts in cavities the
+table gives the lowest and the highest run.
+
+| test job | small parts in cavities | build height | build score J | largest 1 mm jump |
+|---|---|---|---|---|
+| roomy: 4 open hosts, 34 small parts (5 runs) | 14 to 18; without 1 to 5 | 92 mm; without 108 mm | 40.1; without 33.8 | 62 %; without 56 % |
+| space is scarce: 4 hosts, 26 small parts (3 runs) | 20 to 24; without 20 | 65.1 mm both ways | 63.6; without 63.8 | 52 %; without 54 % |
+| no large cavity: 32 parts (1 run) | none | 63.4 mm both ways | 46.8 both ways | 67 % both ways |
+
+In the roomy job the build with the placement was never higher than the build without it, in any run, and no part
+was left out. It has a price there: the build score J is higher (lower is better), and so is the largest change of
+the fused area within 1 mm of height. In 4 of the 5 runs the hosts stand at the bottom with their guests, and the
+build starts with the floor of the open box. Where space is scarce, the height and J stay as they were. A job
+without a large cavity ends in the same layout. Placing takes longer when a build has large cavities: one
+placement pass of the roomy job takes 1.65 times as long.
+
+The limit: a nest that would cost more than 6 % of J, or more than 3 % in a layout that is higher, is not taken.
+The full measurements are in [NOTES.md](NOTES.md) (*Cavity-aware placement*); whether the price in a roomy build is
+right is an open question there.
 
 ## Testbench
 
@@ -575,6 +598,15 @@ It writes `report.html` (rule × status matrix with sources, issues by severity)
 the exit code is 1 when a row is FAIL or ERROR. FAIL = a broken hard rule or a bug, ERROR = a check or a job
 raised an exception, WARN = a rule not met but allowed by the settings, AMBIG = the guides do not decide (with the
 conflict id), INFO = a measurement. See **[TESTBENCH.md](TESTBENCH.md)**.
+
+Two more tools measure the packing itself. They are for development and not part of the app:
+
+* `bench_seeds.py` packs built-in test jobs over several seeds, with the engine as it is and with single switches
+  changed, and tabulates the differences. It packs as knapsack 7 does: every part upright in a fixed tilt, turned
+  about Z only. The measurements of the cavity placement and of the optimizer in NOTES.md come from it
+  (TESTBENCH.md, *The multi-seed bench*).
+* `tools/bench_v7.py` is the release comparison: the same builds packed by knapsack 6.3 and by knapsack 7, to
+  decide the settings that knapsack 7 fixes (NOTES.md, *Packing settings against knapsack 6.3*).
 
 ## Independent check
 
