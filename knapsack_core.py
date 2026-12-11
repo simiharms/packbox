@@ -2023,8 +2023,14 @@ CAVITY_J_TOL = 0.03                 # the optimizer's choice: of the layouts wit
                                     # as few copies left out) the one with the most copies in large cavities - J has
                                     # no term for a nest, and a roomy build's J moves by a percent with where one small
                                     # part lies (the block of a two-part build: 65.6 beside its host, 66.1 in it)
-CAVITY_J_TOL_H = 0.0                # ... and within this larger share a layout that is not higher than the one with
-                                    # the lowest J ('a nest that does not raise the build'; 0: no second bound)
+CAVITY_J_TOL_H = 0.06               # ... and within this larger share a layout that is not higher than the one with
+                                    # the lowest J (a nest that does not raise the build; 0: no second bound). Review
+                                    # of 2026-12-11: with 3 % alone a whole run left a 46 mm cup beside the open box
+                                    # of a two-part build - the nest costs 3.6 % of J there, and the build with it is
+                                    # 2 mm lower. 0.06 is the smallest round bound that takes that nest; larger ones
+                                    # were not measured. Bench (knapsack 7 mode, 150 evaluations; the roomy cavity job
+                                    # seeds 0-4, the scarce one 0-2): the same layout as with 0 in 7 of 8 runs, on
+                                    # roomy seed 1 18 nests against 17 and 86 against 112 mm for J 34.6 against 32.0
 CAVITY_KEEP = True                  # the passes after the decoder (compaction, cross-section) leave a copy that lies
                                     # in a large cavity in a large cavity, and move a host only where its guests stay
                                     # in it: their own costs know nothing of the nest (the cross-section pass took the

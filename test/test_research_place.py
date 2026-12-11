@@ -533,6 +533,46 @@ class CavityTest(unittest.TestCase):
             want = B[2] if p.template.name == "block" else np.array([0.0, 0.0, 1.0])
             self.assertTrue(np.allclose(np.asarray(p.R)[2], want, atol=1e-6))
 
+    def test_cup_sized_guest_through_the_whole_run(self):
+        """a whole knapsack 7 run (pinned settings, a short search) of the open box and one 46 mm cup in a 300 mm
+        box. J alone puts the cup beside the box: the nest costs more than CAVITY_J_TOL there. The bound of a layout
+        that is not higher (CAVITY_J_TOL_H) takes the layout with the cup in the box: the build no higher than without
+        nests, the cup with its row, its way out and its place in the unpacking list, the choice named in the
+        optimizer's provenance. With that bound off the cup stays beside the box"""
+        import knapsack_v7 as v7
+
+        def run(**kw):
+            ts = [stl("open_box_120x120x70.stl", 1, v7.coerce_rules({}), "obox"),
+                  stl("cup_46x46x30.stl", 1, v7.coerce_rules({}), "cup")]
+            s = v7.pin_settings(pc.Settings.from_dict(dict(run_time="quick", optimizer_evals=8, workers=1, seed=0,
+                                                            box=(300.0, 300.0, 300.0), **kw)))
+            summ, placed, unplaced = pack(ts, s)
+            self.assertEqual(len(unplaced), 0)
+            return summ, placed, ts, s
+        rows = lambda summ: [r for r in summ.get("nesting") or [] if str(r.get("host", "")).startswith("obox")]
+        summ, placed, ts, s = run()
+        self.assertEqual([r["copy"] for r in rows(summ)], ["cup_1"], summ.get("nesting"))
+        self.assertIsNotNone(rows(summ)[0]["direction"])
+        self.assertGreater(rows(summ)[0]["path_mm"], 0.0)
+        self.assertTrue(summ["nest_check"]["order_ok"])
+        nc = summ["optimizer"]["provenance"]["nest_choice"]                       # the choice is on record
+        self.assertEqual((nc["nested"], nc["nested_lowest_J"]), (1, 0))
+        self.assertGreater(nc["J"], nc["lowest_J"] * (1.0 + pc.CAVITY_J_TOL))     # beyond the first bound ...
+        self.assertLessEqual(nc["J"], nc["lowest_J"] * (1.0 + pc.CAVITY_J_TOL_H) + 1e-6)
+        self.assertLessEqual(nc["height"], nc["height_lowest_J"] + 1e-6)          # ... and not higher
+        self.assertEqual(nc["tolerance"], pc.CAVITY_J_TOL_H)
+        S = v7.enrich_summary(dict(summ), placed, [], ts, s, dict(build_id="build_20261211_0900"))
+        self.assertEqual([r["copy"] for r in S["unpacking"]["nested"]], ["cup_1"])
+        for p in placed:
+            self.assertTrue(np.allclose(np.asarray(p.R)[2], [0.0, 0.0, 1.0], atol=1e-6))
+        without = run(nest_cavities=False)[0]
+        self.assertLessEqual(summ["used_height_mm"], without["used_height_mm"] + 1e-6)
+        with Switches(CAVITY_J_TOL_H=0.0):
+            low = run()[0]
+        self.assertEqual(rows(low), [])
+        self.assertNotIn("nest_choice", low["optimizer"]["provenance"])
+        self.assertLess(low["optimizer"]["J_optimizer"], summ["optimizer"]["J_optimizer"])   # the price, in J
+
     def test_no_copy_lost_to_refused_nests(self):
         """a copy whose positions in the cavities are all refused still takes its best position outside (the open
         candidates beside the cavity ones): with CAVITY_TRIES 0 no position in a cavity is checked at all, and every
