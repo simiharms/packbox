@@ -4987,10 +4987,16 @@ class CrossSectionOptimizer(CountGrids):
             n = min(len(ok), len(ov2)); ok = ok[:n] & (ov2[:n] < 0.5)
         return ok
 
-    def family_vertical(self, ks, cur, safe=False):
+    def family_vertical(self, ks, cur, safe=False, rigid=False):
         """U-GROUP: one level of a grouped family moves only as a whole - every copy by the same number of layers, so
         the copies keep their common plane and their neighbourhood. The copies are removed from the grids by the
-        caller. safe: the shifts at the safe spacing (after CS_SAFE_AFTER exact gap failures at the packer's)"""
+        caller. safe: the shifts at the safe spacing (after CS_SAFE_AFTER exact gap failures at the packer's).
+        rigid (a host with its guests, CAVITY_KEEP): every copy keeps its own mesh pose and moves by the same
+        translation, d layers, instead of being posed again at its voxel anchor. The slide pass leaves a free copy up
+        to half a voxel off its anchor, each by its own amount, so posing the members again moved them against each
+        other by up to a voxel: a cup 5.2 mm from its host's floor ended 4.5 mm from it at a 5 mm gap (review of
+        2026-12-11). Either way the gaps inside the group are checked before the shift is taken: the exact check of
+        a member sees only the copies outside the group."""
         P = self.pk.pitch
         rs = {k: packer_spacing(float(self.placed[k].gap_req), P, "safe") for k in ks}
         dz = None
@@ -5012,6 +5018,10 @@ class CrossSectionOptimizer(CountGrids):
                 p = self.placed[k]
                 zmin, zmax = self.ext(p.template, p.orient_index)
                 zb = max((p.abc[2] + d) * P + zmin, self.lim_lo[2]); top = zb + zmax - zmin
+                if rigid:                                # its own pose moved, not clamped: inside the limits or not at all
+                    zb, top = float(p.lo[2]) + d * P, float(p.hi[2]) + d * P
+                    if zb < self.lim_lo[2] - 1e-9:
+                        ok = False; break
                 if top > self.lim_hi[2] + 1e-6 or (low and d > 0 and top > self.low_top + 1e-6):
                     ok = False; break
                 A += profile_at(self.prof(p.template, p.orient_index), zb, self.nz)
@@ -5023,6 +5033,49 @@ class CrossSectionOptimizer(CountGrids):
                     cands.append((c, d))
         others = [q for j, q in enumerate(self.placed) if j not in ks]
         n_gap, n_try, n_J = 0, 0, 0
+
+        def moved(p, d):
+            """rigid: copy p moved up by d layers as it lies - (R, t, lo, hi)"""
+            off = np.array([0.0, 0.0, d * P])
+            return p.R, np.asarray(p.t, float) + off, np.asarray(p.lo, float) + off, np.asarray(p.hi, float) + off
+
+        def try_moved(p, d, abc):
+            """rigid: Packer._try for that pose - the voxel way-out test at the anchor abc with the pose's offset from
+            it, then the exact gaps and sweeps against the copies outside the group; None when refused"""
+            pk = self.pk
+            R, tr, vlo, vhi = moved(p, d)
+            if np.any(vlo < self.lim_lo - 1e-9) or np.any(vhi > self.lim_hi + 1e-9):
+                pk.fail, pk.fail_by = "box", None
+                return None
+            K, o = pk.kernel(p.template, p.orient_index)[:2]
+            nest = None
+            nb = pk._neighbours(p.template, p.orient_index, abc, others)
+            if nb:
+                nest, by = pk._extraction(p.template, p.orient_index, abc, nb, float(p.gap_req), True,
+                                          float(np.abs(tr - (np.array(abc) * P - o)).max()))
+                if by is not None:
+                    pk.fail, pk.fail_by = "trap", by
+                    return None
+            chk = pk.check(p.template, np.asarray(R, float), tr, vlo, vhi, others, float(p.gap_req), nest=nest)
+            return None if chk is None else (R, tr, chk[0], chk[1], vlo, vhi, K)
+
+        def group_gap(res):
+            """the smallest exact distance of each member to the other members at the new poses ({k: mm}), or None
+            when a pair is closer than its gap"""
+            near = {k: float("inf") for k, _, _ in res}
+            for a in range(len(res)):
+                ka, _, (_, _, _, oa, loa, hia, _) = res[a]
+                for b in range(a + 1, len(res)):
+                    kb, _, (_, _, _, ob, lob, hib, _) = res[b]
+                    need = max(float(self.placed[ka].gap_req), float(self.placed[kb].gap_req)) + 2 * TESS_TOL
+                    dd = float(max(np.max(lob - hia), np.max(loa - hib)))
+                    if dd < need:                        # (boxes further apart than the gap: no exact distance needed)
+                        dd = dist(oa, ob)
+                        if dd < need:
+                            return None
+                    near[ka], near[kb] = min(near[ka], dd), min(near[kb], dd)
+            return near
+
         for c, d in sorted(cands):
             if n_try >= 4 or n_J >= CS_TRIES_J:
                 break
@@ -5031,8 +5084,11 @@ class CrossSectionOptimizer(CountGrids):
                 mv = {}
                 for k in ks:
                     p = self.placed[k]
-                    R, tr, _, vlo, vhi = self.pk.pose(p.template, p.orient_index, (p.abc[0], p.abc[1], int(p.abc[2]) + d),
-                                                      self.lim_lo, self.lim_hi)
+                    if rigid:
+                        R, tr, vlo, vhi = moved(p, d)
+                    else:
+                        R, tr, _, vlo, vhi = self.pk.pose(p.template, p.orient_index,
+                                                          (p.abc[0], p.abc[1], int(p.abc[2]) + d), self.lim_lo, self.lim_hi)
                     mv[k] = (R, tr, vlo, vhi, p.orient_index)
                 J = self._J_with(mv)
                 if J > self.J + 1e-9:
@@ -5044,15 +5100,20 @@ class CrossSectionOptimizer(CountGrids):
             for k in ks:
                 p = self.placed[k]
                 abc = (p.abc[0], p.abc[1], int(p.abc[2]) + d)
-                r = self.pk._try(p.template, p.orient_index, abc, others, self.lim_lo, self.lim_hi, p.gap_req)
+                r = try_moved(p, d, abc) if rigid else \
+                    self.pk._try(p.template, p.orient_index, abc, others, self.lim_lo, self.lim_hi, p.gap_req)
                 if r is None:
                     n_gap += self.pk.fail == "gap"
                     break
                 res.append((k, abc, r))
             if len(res) < len(ks):
                 continue
+            near = group_gap(res)
+            if near is None:                             # two members closer than their gap at the new poses
+                continue
             for k, abc, (R, tr, dd, obj, vlo, vhi, K) in res:
                 p = self.placed[k]
+                dd = min(float(dd), near[k])
                 p.R, p.t, p.obj, p.lo, p.hi, p.abc, p.gap = R, tr, obj, vlo, vhi, tuple(int(x) for x in abc), dd
                 self.C[k] = self.contrib(p, float(vlo[2]))
                 self.tops[k] = float(vhi[2])
@@ -5062,7 +5123,7 @@ class CrossSectionOptimizer(CountGrids):
             self._moved()
             return True
         if not safe and n_gap >= CS_SAFE_AFTER and any(rs[k] > self.placed[k].r for k in ks):
-            return self.family_vertical(ks, cur, safe=True)
+            return self.family_vertical(ks, cur, safe=True, rigid=rigid)
         return False
 
     def pk_lock_alts(self, t, i0, per_up=1):
@@ -5187,7 +5248,7 @@ class CrossSectionOptimizer(CountGrids):
                                or self.placed[j].template.rules.get("critical") for j in ks):
                         for j in ks:
                             self.stamp(self.placed[j], -1)
-                        ok = self.family_vertical(ks, cur)
+                        ok = self.family_vertical(ks, cur, rigid=True)   # as they lie: the slide pass moved them
                         for j in ks:
                             self.stamp(self.placed[j], +1)
                 else:

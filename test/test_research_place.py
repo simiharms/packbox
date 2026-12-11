@@ -390,33 +390,65 @@ class CavityTest(unittest.TestCase):
             self.assertIsNone(g.nest_group(0))
 
     def test_host_moves_with_its_guest(self):
-        """the cross-section pass moves a host and its guest by the same number of layers (family_vertical on
-        nest_group): the guest stays where it was in its host"""
-        s = settings(box=(320.0, 260.0, 160.0), gap=5.0, quality=0.5)
-        ts = [stl("open_box_120x120x70.stl", 1, dict(orientation="upright"), "obox"),
-              stl("cup_46x46x30.stl", 1, dict(orientation="upright"), "cup")]
-        pk = pc.Packer(s, log=None, ctx=pc.JobContext(s, sc=0.3, H_min=80.0, A_ref=600.0, allowance=40.0))
-        for t in ts:
-            pk.prepare(t)
-        placed, unplaced = pk.run(ts, [0, 1])
+        """the cross-section pass moves a host and its guest by one translation (family_vertical on nest_group, rigid).
+        The slide pass before it leaves each of them off its voxel anchor by its own amount; the guest stays where it
+        was in its host and keeps its exact gap to it. Posed again at their anchors - a family level's way - the two
+        would end closer than the gap (4.5 mm at 5 mm): that shift is refused by the check inside the group"""
+        need = 5.0 + 2 * pc.TESS_TOL
+
+        def start():
+            s = settings(box=(320.0, 260.0, 160.0), gap=5.0, quality=0.5)
+            ts = [stl("open_box_120x120x70.stl", 1, dict(orientation="upright"), "obox"),
+                  stl("cup_46x46x30.stl", 1, dict(orientation="upright"), "cup")]
+            pk = pc.Packer(s, log=None, ctx=pc.JobContext(s, sc=0.3, H_min=80.0, A_ref=600.0, allowance=40.0))
+            for t in ts:
+                pk.prepare(t)
+            placed, unplaced = pk.run(ts, [0, 1])
+            self.assertTrue(pk.cavity_guest(placed[1], placed))
+            pc.slide_pass(pk, placed, unplaced, pk.ctx)                           # as the run orders the passes
+            cs = pc.CrossSectionOptimizer(pk, ts, placed, ctx=pk.ctx)             # (no J per move: any shift counts)
+            self.assertEqual(cs.nest_group(0), [0, 1])
+            return pk, placed, cs
+
+        def off_anchor(pk, p):
+            """how far the copy's mesh lies above its voxel anchor, mm"""
+            return float(p.t[2] - (p.abc[2] * pk.pitch - pk.kernel(p.template, p.orient_index)[1][2]))
+
+        def gap(placed):
+            """the exact distance of host and guest, from objects made of their poses"""
+            a, b = (pc.fcl.CollisionObject(pc.make_bvh(q.template.mesh),
+                                           pc.fcl.Transform(np.asarray(q.R, float), np.asarray(q.t, float))) for q in placed)
+            return pc.dist(a, b)
+
+        def move(cs, placed, **kw):
+            for j in (0, 1):
+                cs.stamp(placed[j], -1)
+            ok = cs.family_vertical([0, 1], float("inf"), **kw)                   # any shift that lowers the cost
+            for j in (0, 1):
+                cs.stamp(placed[j], +1)
+            return ok
+
+        pk, placed, cs = start()
         box, cup = placed
-        self.assertTrue(pk.cavity_guest(cup, placed))
-        cs = pc.CrossSectionOptimizer(pk, ts, placed, ctx=pk.ctx)               # (no J per move: any shift counts)
-        ks = cs.nest_group(0)
-        self.assertEqual(ks, [0, 1])
+        self.assertGreater(abs(off_anchor(pk, box) - off_anchor(pk, cup)), 0.2)   # the case: each off by its own amount
+        g0 = gap(placed)
+        self.assertGreaterEqual(g0, need)
         z0 = (int(box.abc[2]), int(cup.abc[2]))
-        rel = np.array(cup.t) - np.array(box.t)
-        for j in ks:
-            cs.stamp(placed[j], -1)
-        self.assertTrue(cs.family_vertical(ks, float("inf")))                     # any shift that lowers the cost
-        for j in ks:
-            cs.stamp(placed[j], +1)
+        rel, tb = np.array(cup.t) - np.array(box.t), np.array(box.t)
+        self.assertTrue(move(cs, placed, rigid=True))
         dz = int(box.abc[2]) - z0[0]
         self.assertNotEqual(dz, 0)
         self.assertEqual(int(cup.abc[2]) - z0[1], dz)
-        np.testing.assert_allclose(np.array(cup.t) - np.array(box.t), rel, atol=1e-6)
+        np.testing.assert_allclose(np.array(box.t) - tb, [0.0, 0.0, dz * pk.pitch], atol=1e-9)   # by whole layers
+        np.testing.assert_allclose(np.array(cup.t) - np.array(box.t), rel, atol=1e-9)
+        self.assertAlmostEqual(gap(placed), g0, places=6)
+        self.assertLessEqual(cup.gap, g0 + 1e-6)                                  # its nearest copy is its host
         self.assertTrue(pk.cavity_guest(cup, placed))
         self.assertTrue(pc.nesting_check(placed)["ok"])
+        # posed again at the anchors: no shift that brings the two closer than the gap is taken
+        pk, placed, cs = start()
+        move(cs, placed)
+        self.assertGreaterEqual(gap(placed), need)
 
     def test_cross_section_pass_keeps_a_nest(self):
         """the cross-section pass leaves a nested block in its host (CAVITY_KEEP); without the rule it takes it out for
