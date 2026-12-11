@@ -1,11 +1,125 @@
-# knapsack 6 — project notes
+# knapsack 7 — project notes
 
 Notes for the owner: what the viewer leaves out because it costs too much, decisions knapsack had to take where
-the guides or the brief leave room, known limits, and open questions. The day-to-day details of each part of the
-program are in `docs/notes_ui.md`, `docs/notes_report.md` and `docs/notes_audit.md`. v3 history, kept for reference
+the guides or the brief leave room, known limits, and open questions. The sections on knapsack 6.x and earlier are
+history: they describe features as they were then, and knapsack 7 removed some of them (the first section lists
+which). More detail on single parts of the program: `docs/notes_ui.md` (the themes, the colours, the section view),
+`docs/notes_report.md` (the report writer up to knapsack 6) and `docs/notes_audit.md`. v3 history, kept for reference
 and partly outdated: `docs/notes_engine.md`, the review of v3 with every finding and fix `docs/REVIEW_v3.md` and
 the v3 contract `docs/DESIGN_v3.md` (their shop-handbook references are removed; v4 changes: the section "What v4
-changed" below). The learning data platform and the collection server: `docs/LEARNING_DATA.md`.
+changed" below). The learning documents (`LEARNING.md`, `docs/LEARNING_DATA.md`) went with the Learning section;
+they are in the history of branch `v6`.
+
+## What knapsack 7 changed (2026-12-11)
+
+What the owner asked for (2026-12-10): a simplified version. The operator sets the orientation of every part, with
+rings that show the degrees. The playground goes. The rule book is at hand while the orientation is set. The
+program's own work is the packing, the compaction and the cross-section. And a better build report: one for the
+operator and one per consumer. knapsack 7.0 is built on knapsack 6.3 (commit 03bb25e). It is a separate program,
+and 6.x stays usable next to it (README, *Side by side with 6.x*).
+
+**Removed.**
+
+* **The Learning section:** labelled orientations, print feedback, the learned weights and their model page
+  (`knapsack_learn.py`, `web/learn.js`, `LEARNING.md`, `docs/LEARNING_DATA.md` and its notebook). Nothing is logged
+  for learning and no learned weights are read.
+* **The layout editor and the training box** (`knapsack_edit.py`, `web/editor.js`, `web/training.js`): no moves by
+  hand after packing. The audit's "edited by hand" rows went with them.
+* **Rate / flag and sharing** (`web/feedback.js`, `knapsack_share.py`, the collection server
+  `knapsack_collect.py`): they only fed the learning data.
+* **The goal mix controls** of the Build step (priority, the three goals, quality) and the Run step's switches for
+  relaxed orientations, loosening and the search mode. Their values are fixed (below).
+* **Per-part settings other than quantity and grouping:** goal and emphasis, quality, gap, critical, holes critical,
+  load axis, face roles, and the orientation modes Auto / Keep / Upright only / Free. A knapsack 6 job file still
+  runs; its other part settings are dropped (README, *Old job files*).
+* **What went with them:** the tests of the removed modules (`test_learn.py`, `test_learn_e2e.py`,
+  `test_share_collect.py`, `test_edit.py`, `test_edit_api.py`), their routes in the app (`test_app_v7.py` checks that
+  they are gone), the weights page `docs/rule_weights.html`, and the screenshots and the sample report of 6.x.
+* **Switched off, not deleted:** the engine's orientation search with its lock, the relaxed searches, LOOSEN and
+  reshape. Every part is upright in the operator's rotation, so they never run (`test_v7_engine.py`: no orientation
+  search, no relaxed steps, no learning).
+
+**The part dialog** (`web/popup.js`, `web/rater.js`; README, *The part dialog*).
+
+* Two rings, one for a turn about X and one about Y. While a ring is dragged, a label at the pointer shows the ring
+  and the angle (`X +30°`). There is no ring for Z.
+* The tilt readout: the angle between the part's CAD +Z and the build's up axis, and which side of the part points
+  up (`knapsack_v7.tilt_of`). A turn about Z never changes it, so the dialog, the Result and the reports show the
+  same number.
+* The packer keeps that tilt. Every part runs as *upright in the operator's rotation* (`knapsack_v7.coerce_rules`),
+  and the packer chooses among a fixed set of turns about Z (`knapsack_rules.v7_turns`, ordered by `v7_order`): the
+  heading with the smallest footprint and the operator's own heading, each with its quarter turns, in steps of 90°,
+  45° or 15°. That is at most 8, 12 or 28 poses per part. A part that fits the box in none of them is reported as
+  not placed; the dialog and the pre-check of the Run step warn before packing.
+
+**The rule-book panel** (`knapsack_rulepanel.py`, `web/rulepanel.js`, `GET /api/part/<uid>/rulebook`). Beside the
+view it lists every orientation rule that applies to the part, judged in the orientation shown: red, yellow or
+green, the measured value, the limits and the source. It follows the rings while they are dragged. A click on a
+rule paints the faces the rule concerns. Green is the limit the rule audit of the reports calls PASS (one
+exception, O-HEIGHT: see *Open questions*); the red limits are knapsack defaults. RULES.md lists every limit (*Rule
+panel limits*).
+
+**The fixed settings** (`knapsack_v7.V7_PINNED`; `pin_settings` applies them in the app, on the command line, in the
+testbench and in the benches).
+
+| setting | fixed at | why |
+|---|---|---|
+| learning (`learn_log`, `use_learned`, `learned_weights`) | off | the Learning section is removed |
+| `relax_orientation`, `loosen` | off | both change a part's orientation; the operator's tilt is kept |
+| goal mix (`priority`, `emphasis`) | Balanced, no emphasis | knapsack 7 has no goal controls |
+| `quality` | 0.5 | provisional: the release comparison below has to confirm it |
+| `search` | fast | provisional: the release comparison below has to confirm it |
+| `optimize` (the global optimizer) | on | |
+
+A job file or a command-line option that sets one of them gets one log line (`knapsack 7: <key> is fixed at
+<value>`). Everything else can still be set: the box and the material, the gaps and clearances, the floor rule, the
+small-parts cage, parts inside cavities, the spreading of a roomy build, the run time, the step of the turns about
+Z, the fused-area limits, grouping with staggered bottoms, compaction and the cross-section pass.
+
+**Consumers from the file name** (`knapsack_names.py`, `knapsack_consumers.py`; README, *File names*). The pattern
+is `<material>-<First>_<Last>-<order>_<position>-<part>.<ext>`. A consumer is a name plus an order number. Up to
+three fields of extra text before a material knapsack knows are ignored. A file whose name does not fit the pattern
+is packed like any other part and is *Unassigned*: these files share one report. A name that looks like a consumer
+name but cannot be read is flagged on the card and in the pre-check, and no report prints it. The consumer is read
+from the file name every time it is needed (`consumer_of`) and is never stored with the part's analysis, so it
+survives a change of the class thresholds.
+
+**The reports** (`knapsack_report.py`, `knapsack_report_marks.py`, `knapsack_report_consumer.py`; README,
+*Reports*).
+
+* **The operator report:** the overview, then the issues (each one numbered, with a marker and an arrow in the
+  views, in the colour of its severity), the unpacking list, the fused area per height and one sorting checklist per
+  consumer. The pages of the 6.x report follow as the technical pages, without its cover and without the sections
+  of the removed features.
+* **One report per consumer** with that consumer's own parts only, and one shared report for the unassigned files.
+  *Consumer reports (ZIP)* in the Result step (`--consumer-reports` on the command line) writes them all with one
+  click.
+* **The privacy rule:** a consumer report shows nothing of the whole build (no build height, no density, no totals)
+  and nothing of another consumer (no name, no order number, no file name, no part, not even in grey). Its issue
+  texts are fixed sentences filled with the consumer's own numbers. Before a report is saved, a guard reads every
+  text of every page and the PDF properties. When it finds another consumer's data, that report is not written; the
+  others are. `test/test_privacy.py` guards the rule, and `test/test_hygiene.py` keeps real names out of the
+  repository.
+
+**The engine.** On top of the 6.3 engine came the research of 2026-12-10: small parts go into the large open
+cavities of other parts when that does not raise the build, and the optimizer records where its result came from.
+The next section has what changed, every measurement and every default.
+
+### Packing settings against knapsack 6.3 (the release comparison)
+
+knapsack 7 fixes the quality and the search mode, and it packs without the relaxed and loosened orientations of
+6.x, so the fixed values are measured before the release. `tools/bench_v7.py` packs the same builds on two sides:
+with knapsack 6.3 (a checkout of commit 03bb25e, every part upright in the same tilt) and with the knapsack 7 engine
+in every combination of search (fast or exact), quality (0 or 0.5) and the step of the turns about Z (90° or 45°):
+eight variants. The builds are the testbench's holistic builds and three made for knapsack 7 (40 small parts with random
+tilts, 12 long bars, a roomy mixed build with two open hosts), synthetic parts only; per build and seed it records
+the copies placed, the used height, the packing density, the P-JUMPS violations, the cross-section score and the
+run time. The decision rule: a variant may not place fewer copies than 6.3 on any build; among the others the
+lowest mean height wins, within 2 % of it the fewest P-JUMPS violations, then the shortest run time; and if the
+chosen variant is more than 3 % worse than 6.3 in mean height or mean density, the release stops and the owner
+decides.
+
+<!-- gate-table -->
 
 ## What knapsack 7 changed in the engine (research of 2026-12-10)
 
@@ -417,7 +531,7 @@ fixed orientations and quality 1 where the report shows them. Runs on this conta
   the first layout of the 150-part stand-in went from 4 extra levels to 0). J counts levels by the band, the level
   snap shifts a split level as a whole by whole voxel layers into the target's band, a level merge staggers the merged
   copies in the band again where J gains (`restagger`), the audit checks the band (a job packed before it, without
-  the key: one plane). Measured: see README (first layout 1 mm 32 -> 20 %, 5 mm 57 -> 50 %, J 554 -> 59; finished,
+  the key: one plane). Measured: README of 6.3 (first layout 1 mm 32 -> 20 %, 5 mm 57 -> 50 %, J 554 -> 59; finished,
   seeds 0 / 1, 85 / 16 % and 85 / 33 %, J 70 / 546). The runs vary with the time-budgeted optimizer: the code before the
   second review's fixes gave 15 / 16 % and 27 / 33 % on the same seeds, J 47 / 546; seed 0 now keeps a layout with no
   split family but five families within 15 mm (a 2.4x peak), which J prefers over a split (L1 over L4). A first trial
@@ -428,7 +542,7 @@ fixed orientations and quality 1 where the report shows them. Runs on this conta
   terms: long parts along Y) - the engine counts it by its candidate and J charges the excess; the audit's ORI-lock
   called that a broken lock (FAIL), now a WARN naming the excess (the room check made such turns more frequent: a
   copy turns to stay on its level).
-* **Reviews.** Two review workflows (four lanes, then the fixes; every finding checked by two skeptics), 26 + 7
+* **Reviews.** Two review workflows (four parts, then the fixes; every finding checked by two skeptics), 26 + 7
   findings, all fixed but one (below): the quality-0 gate on the volume's scarcity (not the height's: the 15:44 stand-in now tilts a
   frame 30 deg, 6 mm higher (inside the 10 mm bound), 5 mm change 52 -> 31 %, peak 1.12 -> 0.78x, J 29.9 -> 29.7), the guards as strong as the term's swing
   and the growth guard measured from the cap, the cross-section limit never above the old one and the owner's extra
@@ -555,7 +669,7 @@ also for a much better cross-section.
   every non-critical part over its footprint (+20 mm, below the top of its tallest loosened pose) taken out - 8 or 12
   were not enough on the stand-in job (spots from 134 mm up), all (40 at most) were - the copy placed first with its
   bottom in the lowest quarter, then anywhere, the parts put back (locked, loosened, relaxed tiers); kept when every
-  part is back and J falls by J_tol. Before the cross-section pass, which then smooths around it. Reproduction job (`scratchpad` CadQuery stand-ins, Normal, seed 0, 2 workers), committed 6.2 -> now:
+  part is back and J falls by J_tol. Before the cross-section pass, which then smooths around it. Reproduction job (CadQuery stand-ins from scratch scripts, Normal, seed 0, 2 workers), committed 6.2 -> now:
   'always' plate flat -> 30 deg on the floor, largest jump 318.7 -> 66.8 cm2, peak 331.9 -> 88.9 cm2, cross-section
   cost 8.34 -> 8.29 vs 1.57 -> 0.16, H 200.8 -> 231.1 mm, 125 / 124 s; 'auto' 323.7 -> 75.5 cm2, 326.0 -> 85.7 cm2,
   H 198.3 -> 229.0 mm, 90 / 87 s (final code; audit clean both). The audit of the 'always' run FAILed FLOOR once: the cross-section pass had lifted
@@ -584,8 +698,8 @@ also for a much better cross-section.
   so oversize parts were never out of the volume while the audit excluded them by name (JUMPS reference FAIL);
   training_layout crashed on loose_mult (dict(**{int: ...})); the cross-section run without J per move kept the
   loosening ledger of the moves it undid.
-* **Review of the 6.2 diff** (workflow, four lanes, adversarial verification; 22 confirmed, 1 refuted - make room in
-  evaluation mode has its cap): see README. Test: `test/test_reshape.py` (7 tests).
+* **Review of the 6.2 diff** (workflow, four parts, adversarial verification; 22 confirmed, 1 refuted - make room in
+  evaluation mode has its cap): see the README of 6.3. Test: `test/test_reshape.py` (7 tests then).
 * **A measurement flaw of mine**: the scratch scripts that ran pack() with workers=2 had no `__main__` guard, so the
   optimizer's spawned workers re-imported them, re-ran the job and the optimizer never started ("no optimizer chain
   started"). The spreading and make-room numbers first written here came from such runs; re-measured with guarded
@@ -603,7 +717,7 @@ owner's choice over a single floor layer), 10 mm to the floor and 15 mm between 
 * **O-RAMP** (`knapsack_rules.ramp_term`, `ramp_value`): three slices in each end band against the part's size;
   the token-tilt guard (main faces in their stair band are levelled; thin & long parts are measured lying). K32: the
   quality filter keeps the best orientations with and without O-RAMP, the audit's ORI-optimal accepts either.
-  Measured (seed 0, 60 evaluations, the 6.0 defaults, `bench_angle.py`): example job jumps -43 % RMS / jump cost
+  Measured (seed 0, 60 evaluations, the 6.0 defaults, a scratch script): example job jumps -43 % RMS / jump cost
   -48 %, 70 small parts -9 % / -11 %; on 36 long parts O-RAMP alone made the build 22 % taller with worse jumps
   (tubes tilted, rods all starting on the floor) - the reason for the K32 lock and the staircase. With both (final
   6.1, same runs), against 6.0 - example job / 70 small / 36 long / guide job: RMS jumps per 1 mm -85 % / -2 % /
@@ -641,8 +755,8 @@ never part of knapsack) is dropped, and nothing in v6 is made for customers.
   the slide pass, the finish of the best 8 on the workers, the cross-section pass judged by J, one kernel cache per
   process. The small-parts cage prefers the turns that keep its contents in their orientation locks; the other
   turns stay a fallback where none of those fits (fitting first), charged like a relaxed copy and listed so in the
-  summary, the audit and the editor. The numbers: README, *Performance*; the decisions and the long-rod regression:
-  *Known limits* below.
+  summary, the audit and the editor. The numbers: the README of 6.3, *Performance*; the decisions and the long-rod
+  regression: *Known limits* below.
 * **Part reports** (`knapsack_report.write_part_report_pdf`, `write_measure_csv`): one section per part type; per copy
   its centre, X / Y / Z range, layers, rotation and part axes, locked / relaxed / turned by hand, nesting and cage; the
   faces for special treatment judged per copy orientation with the same function as the audit's U-FACE
@@ -650,8 +764,8 @@ never part of knapsack) is dropped, and nothing in v6 is made for customers.
   `docs/notes_report.md`.
 * **Turning parts in the learning views** (`web/rater.js`, `web/editor.js`, `web/learn.js`, `web/training.js`): turns
   about X / Y / Z, the rotate gizmo, lay a face on the plate, a ghost of the initial pose, and the live issue bar
-  (`GET /api/.../rate`, the rule book's `rate_orientation`). Saved turns are `orient_edit` labels. Details:
-  `docs/notes_ui.md`, `LEARNING.md`.
+  (`GET /api/.../rate`, the rule book's `rate_orientation`). Saved turns are `orient_edit` labels. Details: the
+  `LEARNING.md` of 6.x (removed in knapsack 7, like these views).
 * **Your orientation from the part popup** (2026-11-30): a turn in the popup is kept on Confirm (rules `R`, orientation mode *Keep*, or *Upright only*: turns about Z from it); `knapsack_rules.allowed_candidates` gives every caller the orientations a part may take. *Auto* and *Free* drop it. A job file can carry it too (`"rules": {"orientation": "fixed", "R": [[...], [...], [...]]}`, the rotation part -> build).
 * **Rule book 6.0**: one rating function for any rotation and one angle tolerance (`ANGLE_EPS`) at every limit, used by
   the popup, the editor, the issue bars, the audit and both reports.
@@ -682,7 +796,7 @@ consent, a data platform for the knapsack team's data scientist). No tool of v4 
 * **Rate / flag, sharing, collection server, data platform** (learning): a rating and flags per run as learning
   labels; opt-in sharing with consent per submission and an outbox; `knapsack_collect.py`; dataset tables, exports,
   model plugins, evaluation and model cards in `knapsack_learn.py`, documented in `docs/LEARNING_DATA.md` with a
-  notebook.
+  notebook (all removed in knapsack 7; they are in the history of branch `v6`).
 * **Together** (integration): the result step has one *Review this run* card (edit layout, rate / flag); the nested
   parts are shown in the result panel, the editor and the PDF report; *Parts inside cavities* is a Build-step setting;
   knapsack and its rule book are version 5.0.
@@ -743,7 +857,7 @@ consent, a data platform for the knapsack team's data scientist). No tool of v4 
   (height, orientation quality, thermal profile, homogeneity, centre, low, the rest of grouping).
 * **Run time:** preset Normal (about twice v3's search, up to ~5 min) or Quick (v3's budgets).
 
-## Rendering cost (build view, part popup)
+## Rendering cost (build view, part dialog)
 
 * **Cavities and fine edges** are drawn with depth shading (ambient occlusion, three.js GTAO, 16 samples) and
   crisp feature edges. The shading is computed once the camera has rested for 180 ms, not while it moves, and not
@@ -753,12 +867,13 @@ consent, a data platform for the knapsack team's data scientist). No tool of v4 
 * **Section (v5):** the cut faces are computed in the browser for every height you show (20-40 ms per million
   triangles of the parts the plane crosses, once per frame at most; while parts move in the build room at most every
   90 ms). Depth shading pauses while the section is on, because the bodies below the cut are see-through.
-* **Layout editor (v5):** a moved part is shown at once (the browser's own transform) and takes the server's checked
-  pose when the validation answers (about 50 ms); an invalid part is drawn twice (a red see-through skin over it).
-* **Issue colours:** only in the Parts step (upload popup and part cards). The build room and the result show
-  the layout without them; the PDF report keeps its print-risk section.
-* **Issue maps of big jobs:** one mask per distinct orientation of a part (about 76 kB per 28 000-face variant,
-  0.08 s to compute). A job with hundreds of differently spun copies sends a few MB on the first press of **I**.
+* **Issue colours:** only in the Parts step (the colour mode *Issues* of the selected part, and the highlights of
+  the rule-book panel in the part dialog). The build room and the result show the layout without them; the operator
+  report keeps its print-risk views.
+* **Issue map:** one mask for the selected part in the orientation the operator set (about 76 kB per 28 000 faces,
+  0.08 s to compute).
+* **Rule-book panel:** while a ring is dragged the panel gets a quick rating. O-XSEC and, on meshes above 50 000
+  faces, O-RAMP wait for the release of the ring (shown as …); the full rating follows then.
 * Lit surfaces make the issue colours look slightly lighter than the legend swatches; the legend labels and the
   hover list carry the meaning, never the colour alone.
 * The PDF report draws its part views with its own small rasteriser (matplotlib only, offline): 3-4 s for the
@@ -774,42 +889,46 @@ change.
 | Navy is the default | The navy theme opens whatever the operating system's light / dark setting says; v4's grey dark theme is replaced by navy, the light theme of v4 stays behind the theme button. A v4 choice stored under `theme` is not taken over (every browser opens v5 in navy once); the new choice is kept per browser under `knapsack.ui-theme` | knapsack - yours to overrule | `web/style.css`, `web/app.js` |
 | Part colours on navy | The engine's palette (the light steps of the dataviz palette) fails the lightness band on navy (orange, yellow, magenta too light), so on navy every part is drawn in the dark step of its slot. The files (STEP, 3MF, GLB, preview, PDF) keep the light steps. The result's GLB colours are shown sRGB-correct (v4 showed them lighter than the part cards) | knapsack - yours to overrule | `viewer.partColor`, `--parts` |
 | Section look | Cut face: the part's hue at full chroma, opaque and unlit, outlined by a 3.2 px screen-space line (near-black on light, white on navy). Body below the cut: 62 % (light) / 50 % (navy) towards white, 42 % / 20 % opaque, its feature edges always drawn; above the cut hidden. On navy the cut face and the pale body differ by only 1.8-2.0:1 in luminance; the cut face is told apart by its chroma, its opacity and the white outline. Depth shading pauses while the section is on (see-through bodies). The part popup had no section in v4 and has none now | knapsack - yours to overrule | `web/section.js`, `web/viewer.js` |
-| Cavity nesting (P-NEST) | Your requirement: smaller parts in the open cavities of larger ones only where each can be taken out after unpacking. knapsack reads it as an L0 rule on every PAIR of parts whose bounding boxes overlap: a straight path (the 26 lattice directions, or an axis of either part) along which one leaves the other's bounding box keeping the pair's gap; the relation is symmetric, so it is the same test for the part inside and for the host. Closed voids are solid; a cavity behind an opening narrower than 15 mm (`nest_min_cavity_mm`, a knapsack default; HP56 p11 only says small cavities collect powder that must be bead-blasted out) counts as closed. Precise cavities: a copy that fits nowhere at the packer's spacing (v6: about the gap; v5: about 1.5-2 x the gap) searches the cavities of the placed parts at a tight spacing (the voxel dilation one voxel smaller), every position exact-checked; it runs before a copy is relaxed or left out, so it can only fit more copies. A copy of a grouped family scores those positions with its others (its family's level in a box beats a new level above it: an L1 unit), and the level merge tries them when the normal spacing finds no joint layer; other copies keep it as the fallback, so a job without grouped parts pays nothing new. A host is first probed with 256 of the copy's voxels (an exact "no" in milliseconds) before it is correlated. Nesting only adds room: no orientation, grouping or term of J changes. On by default; the switch and the smallest opening are in the Build step next to the small-parts cage | knapsack - yours to overrule | `P-NEST`, `nesting_check`, `detangle_ok`, `Packer.tight_r` |
+| Cavity nesting (P-NEST) | Your requirement: smaller parts in the open cavities of larger ones only where each can be taken out after unpacking. knapsack reads it as an L0 rule on every PAIR of parts whose bounding boxes overlap: a straight path (the 26 lattice directions, or an axis of either part) along which one leaves the other's bounding box keeping the pair's gap; the relation is symmetric, so it is the same test for the part inside and for the host. Closed voids are solid; a cavity behind an opening narrower than 15 mm (`nest_min_cavity_mm`, a knapsack default; HP56 p11 only says small cavities collect powder that must be bead-blasted out) counts as closed. Precise cavities: a copy that fits nowhere at the packer's spacing (v6: about the gap; v5: about 1.5-2 x the gap) searches the cavities of the placed parts at a tight spacing (the voxel dilation one voxel smaller), every position exact-checked; it runs before a copy is relaxed or left out, so it can only fit more copies. A copy of a grouped family scores those positions with its others (its family's level in a box beats a new level above it: an L1 unit), and the level merge tries them when the normal spacing finds no joint layer; other copies keep it as the fallback, so a job without grouped parts pays nothing new. A host is first probed with 256 of the copy's voxels (an exact "no" in milliseconds) before it is correlated. Nesting only adds room: no orientation, grouping or term of J changes. knapsack 7 goes further: a small part is placed in a large open cavity also when the build has room (the engine section above, *Cavity-aware placement*). On by default; the switch and the smallest opening are in the Build step next to the small-parts cage | knapsack - yours to overrule | `P-NEST`, `nesting_check`, `detangle_ok`, `Packer.tight_r` |
 | Slide in every floor mode (v6) | After compaction and the level merge every free part (not a grouped copy, not critical; the small-parts cage as one) is lowered as far as the exact gaps allow, or slid towards the nearer side walls and lowered from there, in every floor mode - but only where J does not rise, so `off` and `auto` keep their meaning through J (a part the optimizer left floating to smooth the fused area stays); parts never move up (P-LOW) and keep their orientation. Floor mode `always` keeps its own settle pass at the end | knapsack - yours to overrule | `slide_pass`, `SLIDE` |
-| What counts as nested | A copy is listed as nested (summary `nesting`, the result panel, the editor, the PDF report) when at least half of its surface lies in the convex hull of a larger part whose box overlaps it (`NEST_SHARE` 0.5), with the smallest such host. The way-out test applies to every pair with overlapping boxes, whatever that share | knapsack - yours to overrule | `nest_share`, `NEST_SHARE` |
-| Ways out | The 26 lattice directions and the axes of both parts' own frames, with the pair's gap as clearance; a part that only comes out along another direction counts as trapped. The whole layout must also come apart part by part, one straight move each keeping the gap to every part still there whose box overlaps (the axes of the moving part and of the largest one around it): three frames hung like Borromean rings - no two linked, every pair comes apart - are locked together as a set and invalid (L0, since the review of 5.0; before it a diagnostic). The final check leaves the smallest part of such a set out as a last resort, the editor marks the set red, the audit FAILs it (`nest_check.order_ok` / `stuck` / `order`). Two-handed moves (a subassembly taken out together) are not tried | knapsack - yours to overrule | `extraction_dirs`, `take_apart`, `nesting_check` |
+| What counts as nested | A copy is listed as nested (summary `nesting`, the result panel, the operator report) when at least half of its surface lies in the convex hull of a larger part whose box overlaps it (`NEST_SHARE` 0.5), with the smallest such host. The way-out test applies to every pair with overlapping boxes, whatever that share | knapsack - yours to overrule | `nest_share`, `NEST_SHARE` |
+| Ways out | The 26 lattice directions and the axes of both parts' own frames, with the pair's gap as clearance; a part that only comes out along another direction counts as trapped. The whole layout must also come apart part by part, one straight move each keeping the gap to every part still there whose box overlaps (the axes of the moving part and of the largest one around it): three frames hung like Borromean rings - no two linked, every pair comes apart - are locked together as a set and invalid (L0, since the review of 5.0; before it a diagnostic). The final check leaves the smallest part of such a set out as a last resort, the audit FAILs it (`nest_check.order_ok` / `stuck` / `order`). Two-handed moves (a subassembly taken out together) are not tried | knapsack - yours to overrule | `extraction_dirs`, `take_apart`, `nesting_check` |
 | Merge budget | The level merge gets half the packing time, 3-15 s, and at least 10 s (`MERGE_FLOOR`) when a grouped family has 3 or more copies: the testbench's group_levels job (12 grouped pin blocks) needs 4.3 s for its two merges and hit the 3 s floor on a loaded machine (v4 too: 5 levels, 2 needed). It only costs time while a merge is still searching | knapsack - yours to overrule | `merge_levels`, `MERGE_FLOOR` |
-| Layout editor | Your moves are a list from the packed layout: undo / redo / reset are list operations, every request validates the whole list, and a saved edit can always go back to the packed layout. A part is invalid only by the final check's hard rules (L0): the box clearances with the packer's mesh tolerance (walls + 0.05 mm), every gap max(gap_i, gap_j) + 0.1 mm (the packer's own check), a part inside another's solid, and the detangling check (P-NEST, when the engine has it). The softer rules are not enforced: a move may raise J, split a grouped level or turn a part out of its orientation lock (marked, a relaxed copy in J) - your choice; the summary, the report and the audit say so | knapsack - yours to overrule | `knapsack_edit` |
-| Editor keys and steps | Shift = 5x the step (1 -> 5, 5 -> 25, 10 -> 50 mm; the brief gave no factor); turns ±90° about X / Y / Z (keys T, Y, R; T and Y were free in every key handler, R was the Z turn already), free rotation by the rings of three's rotate gizmo with a 15° snap (G, on by default), lay a picked face on the plate (L: the smallest rotation of its normal to -Z, so the heading stays); a turn keeps the part's XY centre and its bottom; one drag is one `orient` move (one undo step) and only the rating is asked while it lasts, the layout is checked on release; the small-parts cage moves as one part and only turns about Z; a turn the packer did not list for a part is appended to the job's orientation list with its penalty scored like the packer's own (O-XSEC recomputed when the part is tilted), at most 32 such per part (`EDIT_ORIENTS`: past that the least recently used one is reused, never one a saved layout holds); a saved edit turns every part tilted in it into an orientation label ("prints better") unless the box under the buttons is unticked | knapsack - yours to overrule | `web/editor.js`, `web/rater.js`, `knapsack_edit` |
-| Saving an edit | *Save layout* writes the 3D view and the CSV / JSON at once and drops STEP / 3MF / preview / PDF, which are made again from the edited layout when downloaded; the packer's report is kept once as `<name>_packed_report.json`; *Save* with no moves restores the packed layout (and, for a logged run, stores a learning label without moves that withdraws the earlier edit: only the newest edit of a run counts); while a part of the editor's draft is invalid the exports and the report downloads answer 409 (not the 3D view's file), until the draft is valid again, saved, or the editor closes (`POST /api/job/<id>/edit/close`: Close, another result, the page left or loaded again) | knapsack - yours to overrule | `knapsack_app.edit_save` |
-| Edited layouts in the audit | The audit runs on the edited layout. A FAIL of a check that judges what the engine chose (ORI-lock, ORI-optimal, U-GROUP, GROUP, FLOOR, P-FLOOR, JUMPS, P-JUMPS) becomes a WARN "edited by hand"; the L0 checks stay FAILs (the editor never saves such a layout); the optimizer rows judge the packed layout's J | knapsack - yours to overrule | `knapsack_audit.EDIT_SOFT` |
-| Editor's detangling check | Exactly the engine's final check, with shortcuts that never decide differently: a pair in its packed relative pose passed the engine's final check; two parts whose convex hulls stay the gap + 1 mm apart come apart along any lattice direction pointing away from their separating plane (no sweep); the rest is swept with the engine's own per-pair test (`pair_way` on the parts' models; `detangle_ok` otherwise); a part that already breaks the box or a gap is not swept. Every group of three or more parts whose boxes overlap and whose hulls are entangled is taken apart with the engine's `take_apart`: the parts not moved go first, in the order and along the directions the engine's final check took them out (`nest_check.order`; the editor takes the packed layout apart once itself when a job has no such order, e.g. a training box), so only the moved parts around them are swept; a group not moved that came apart there still does. Two parts whose convex hulls stay the gap + 1 mm apart do not block each other in that set test (a jam of convex parts is left to the save). Saving runs the engine's `nesting_check` on the whole layout once more. The editor lists the nested parts as the engine does (half the surface in a larger part's hull, the smallest host); a pair still in its packed pose keeps the engine's row, also while another part is invalid | knapsack - yours to overrule | `knapsack_edit._extract` |
-| Training box | A logged build is rebuilt from its learning record: the clearances a record does not keep are the defaults, lowered to what the logged layout keeps; J uses a context estimated from the record (the packed and the edited layout of a label always with the same one); parts in the small-parts cage are not logged, so the training box does not show them | knapsack - yours to overrule | `knapsack_edit.training_layout` |
-| One review card | The Result step has one card for judging a run, *Review this run*, under the figures: *Edit layout* with Save / Discard / Close, and *Rate / flag this run* as a quiet link at its end. No other flag control | knapsack - yours to overrule | `web/index.html`, `web/feedback.js` |
-| Edits and flags as learning data | A saved edit of a logged run is stored as a `layout_edit` label (source result: the edited layout better than the packed one), a training-box save as source training; either becomes a training pair only when both layouts have the same J0 and J1. Rated runs (and printed builds) pair only with rated ones of the same install - rating scales differ between users -, each with the next 32 in time (`RATED_WINDOW`: the pairs grow with N, not N²). A rating / flag refers to the run as the packer made it (the learning record keeps the packed layout; after a saved edit the dialog asks "How good is the packer's layout?" and says so). A run that is not in the learning data (learning off, another folder) is logged when you rate it - your explicit action | knapsack - yours to overrule | `label_layout_edit`, `flag_run`, `knapsack_app.learning_job` |
-| Sharing | Off by default. Set by the environment (`KNAPSACK_SHARE_URL` / `KNAPSACK_SHARE_TOKEN`), the learning folder's `share.json`, a `knapsack_share.json` next to the program or the app's `--share-url` / `--share-token` - not a packing setting, so packing never depends on it. https only (plain http only to this computer); consent asked for every submission, never remembered; a rating saved while sharing was offered without consent is private and never sent; a submission is checked with the server's own checks before it is queued; offline submissions are retried with backoff, a refused one is kept as rejected | knapsack - yours to overrule | `knapsack_share` |
-| Collection server | Standard library only; a bearer token; 100 MB per upload (`--max-mb`), 64 MB of JSON and 400 MB unpacked per submission; four uploads received at once, checked and merged one at a time; a stalled upload is answered 408, and every upload after 15 min (a 100 MB one needs 111 kB/s); provenance is the random install id of the submission, never an IP address or e-mail; HTTPS from a reverse proxy in front of it | knapsack - yours to overrule | `knapsack_collect` |
-| Learned multipliers | Whatever a model plugin predicts, the packer reads only the multipliers of the learnable terms, clipped to 0.5-2x. Rated builds, rated runs and layout edits all count as build-score data (8 together train the build weights). An orientation pair is scored with the terms and weights of its job record, not the numbers the label carries; the default fit scales a pair larger than twice the 90th percentile of all pairs down to that (`LEVERAGE`), so one label cannot set a multiplier to its bound | knapsack - yours to overrule | `knapsack_learn` |
-| Version | knapsack 5.0 and rule book 5.0 (P-NEST is a new rule); rule book 6.0: one angle tolerance (ANGLE_EPS) for every limit and O-XSEC off the round heights, so an orientation scores slightly apart from 5.0; learning records and submissions carry the rule-book version | knapsack - yours to overrule | `__version__`, `RULEBOOK_VERSION` |
+| Version | knapsack 5.0 and rule book 5.0 (P-NEST is a new rule); rule book 6.0: one angle tolerance (ANGLE_EPS) for every limit and O-XSEC off the round heights, so an orientation scores slightly apart from 5.0; knapsack 7.0 runs rule book 6.3 | knapsack - yours to overrule | `__version__`, `RULEBOOK_VERSION` |
+
+**Removed in knapsack 7.** This table also held the decisions on features that knapsack 7 no longer has. In short,
+for the record (the full rows are in the NOTES.md of 6.3, branch `v6`):
+
+* **Layout editor** (five rows: the moves as a list from the packed layout, the keys and steps, saving an edit,
+  edited layouts in the audit, the editor's detangling check). A move by hand was checked like the final check; the
+  softer rules were the operator's choice and the audit reported them as "edited by hand".
+* **Training box:** a logged build rebuilt from its learning record, to be edited as a learning label.
+* **One review card** in the Result step: *Edit layout* and *Rate / flag this run*.
+* **Edits and flags as learning data:** a saved edit and a rating became training pairs of the learned weights.
+* **Sharing and the collection server:** off by default, consent asked for every submission.
+* **Learned multipliers:** the packer read only the multipliers of the learnable terms, clipped to 0.5-2x.
 
 ## Decisions knapsack took in v4 (change them if you disagree)
+
+In knapsack 7 the operator sets the orientation. The rows marked *6.x only* describe the automatic orientation
+and a part setting that knapsack 7 dropped. Their code is still in the engine, but it never runs.
 
 | topic | decision | where |
 |---|---|---|
 | Hierarchy | L0 hard constraints > L1 your part requirements (weight 3, any goal) > L2 HP56 > L3 other HP / partner documents (only where HP56 is silent) > L4 thermal / fused-area smoothness > L5 productivity, binding only when the volume is scarce | `knapsack_rules.LEVELS`, RULES.md |
-| Orientation lock | quality >= 0.5: the best orientation and its near-ties (0.05) only; below 0.5 the tolerance grows to 1.55 at quality 0. Relaxed searches: 0.35, then 0.9, for copies that fit in no locked orientation; each continues from the best solution so far | `orient_delta`, `RELAX_STEPS` |
+| Orientation lock (6.x only) | quality >= 0.5: the best orientation and its near-ties (0.05) only; below 0.5 the tolerance grows to 1.55 at quality 0. Relaxed searches: 0.35, then 0.9, for copies that fit in no locked orientation; each continues from the best solution so far | `orient_delta`, `RELAX_STEPS` |
 | Floor first | Applies by scarcity (`floor_mode auto`): a compact pre-pack measures how full the box is; few parts need not sit on the plate. `always` = floor first whatever the scarcity, with a final settle pass; `off` = never | DESIGN 3.3 |
 | Fused-area limits | HP56 p6 asks to avoid drastic changes but gives no number; knapsack defaults: 40 % within 1 mm (50 % Fast), 25 % within 5 mm, peaks above 1.5x the reference area, first / last 3 mm below 1x. Settings `jump_1mm`, `jump_5mm`, `peak_x` | P-JUMPS, K24 |
 | Cross-section pass | Its only goal is the thermal profile; it may use extra height only while the volume is free; grouped families move as a whole | DESIGN 3.6 |
 | Thin & long parts | HP56 p18 "vertical (sideways)" read as *on its side*: long axis horizontal along Y; a small strip stands on its edge, a big one lies flat | K2, O-LONG |
-| Holes / threads critical | An L1 requirement: full weight 3 from 10° of tilt, so a critical bore stays vertical in every goal | U-HOLES |
+| Holes / threads critical (6.x only) | An L1 requirement: full weight 3 from 10° of tilt, so a critical bore stays vertical in every goal | U-HOLES |
 | Dense part | At least half of the material lies inside walls thicker than `dense_wall` (default 10 mm; HP56 itself names 10, 15 and 15-20 mm in different places) | O-DENSE, UNDEFINED_TERMS |
-| Gaps | Default 5 mm (HP56 p5), never below 3 mm (L0; HP's design guide allows 3 mm - excerpt); dense parts 10 mm; no TPU special case (HP gives none) | C-GAP, K13 |
-| Wall clearances | Side walls 10 mm (HP56 p39: avoid the 10-15 mm edge); floor 5 mm and top 10 mm are knapsack defaults | C-BOX, K15 |
-| Build score J | One function judges every layout, tiered by the hierarchy: J = J0 (1000 per part that did not fit) + J1 (your part requirements in whole units) + Js (the soft block: height scaled by scarcity, orientation quality, the thermal profile (20), homogeneity, centre, low, the rest of grouping, compressed below 150). Every selection compares (copies not placed, J) | DESIGN 3.4, `objective`, `docs/rule_weights.html` |
+| Gaps | Default 5 mm (HP56 p5), never below 3 mm (L0; HP's design guide allows 3 mm - excerpt); dense parts 15 mm (10 mm up to 6.0); no TPU special case (HP gives none) | C-GAP, K13 |
+| Wall clearances | Side walls 10 mm (HP56 p39: avoid the 10-15 mm edge); floor 10 mm (5 mm up to 6.0) and top 10 mm are knapsack defaults | C-BOX, K15 |
+| Build score J | One function judges every layout, tiered by the hierarchy: J = J0 (1000 per part that did not fit) + J1 (your part requirements in whole units) + Js (the soft block: height scaled by scarcity, orientation quality, the thermal profile (20), homogeneity, centre, low, the rest of grouping, compressed below 150). Every selection compares (copies not placed, J) | DESIGN 3.4, `objective` |
 | J1 units (2026-10-18) | 500 per base level of a grouped family beyond the levels it needs; 200 per grouped copy outside the family's majority up axis; 200 + 10 (RELAX_J) x the penalty above the lock per copy in a relaxed orientation (outside the lock). Copies above the grid quota on one level ('over') and uneven levels ('balance') stay soft terms inside Js: the grid quota is conservative, and a level holding more copies than the grid says means fewer levels, which is what you want | `L1_UNIT`, `group_terms` |
-| Soft block (2026-10-18) | SOFT_CAP 150 (Js = 150 r / (150 + r)), J1 units 200 / 500, a part 1000, the placement's thermal term capped at 2.5 points (under a grouped copy's 9-point level step). Learned build multipliers act inside r only. `objective.terms_raw` stays uncompressed (learning records read it); the P-JUMPS limits, the report's thermal figures and the cross-section pass use the raw jump terms | `SOFT_CAP`, `TH_CAP`, `knapsack_learn` |
-| Orientation lock, strict (2026-10-18) | From quality 0.5 every copy keeps the rule-book best orientation (Z spins only); a copy takes a relaxed orientation only as a fallback, when it fits in no locked orientation at its turn. No count-level variant for over-full jobs and no move that re-places locked copies to make room for a leftover: the example job stays at 15 / 16 (see Open questions) | `Packer.run`, D5 |
+| Soft block (2026-10-18) | SOFT_CAP 150 (Js = 150 r / (150 + r)), J1 units 200 / 500, a part 1000, the placement's thermal term capped at 2.5 points (under a grouped copy's 9-point level step). `objective.terms_raw` stays uncompressed; the P-JUMPS limits, the report's thermal figures and the cross-section pass use the raw jump terms | `SOFT_CAP`, `TH_CAP` |
+| Orientation lock, strict (2026-10-18; 6.x only) | From quality 0.5 every copy keeps the rule-book best orientation (Z spins only); a copy takes a relaxed orientation only as a fallback, when it fits in no locked orientation at its turn. No count-level variant for over-full jobs and no move that re-places locked copies to make room for a leftover: the example job stays at 15 / 16 (see Open questions) | `Packer.run`, D5 |
 | Level quota (2026-10-18) | Copies per level from the bounding-box grid (2 rings around the centre per level), the best over the family's locked Z spins; the reference copy is the one whose up axis most copies share | `level_quota`, `family_ref` |
 | Level merge (2026-10-18) | Always keeps the hard plate limit: a plate or long thin part goes no higher than the higher of the two levels unless it stays in the lowest quarter of the build (P-LOW, as compaction and the cross-section pass); no switch | `merge_levels` |
 
@@ -828,6 +947,24 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   `optimizer_evals`) stops after N evaluations, and the same seed then gives the same layout on any machine.
 
 ## Known limits
+
+**knapsack 7.**
+
+* A part that fits the box in no turn about Z in the tilt the operator set is not placed. knapsack 7 has no relaxed
+  orientations. The banner of the part dialog and the pre-check of the Run step warn before packing, and the
+  operator report lists the copies that were not placed.
+* The rule-book panel judges the rules that change with a turn about Z (O-LONGY, O-TIGER and, for a small plate,
+  the "on its side along Y" half of O-WARP) at the packer's first turn. The packer may choose another turn; the
+  reports show the final one.
+* A build with large cavities takes longer to place: one decode of the roomy cavity job takes 1.65 x as long (19.3 s
+  against 11.7 s). A run with a time budget pays that in evaluations (*Cavity-aware placement*, decoder speed).
+* The loss the four optimizer switches were made for (a copy placed on the coarse grid and lost at full resolution,
+  see below) did not occur in the knapsack 7 mode on the three jobs measured. Very full builds were not measured
+  (*Optimizer*).
+* The limits below that speak of locked, relaxed or loosened orientations were measured with the automatic
+  orientation of 6.x, which knapsack 7 switches off. They are kept because the engine under it is the same.
+
+**From 6.x and earlier.**
 
 * Voxel spacing (v6). Up to v5 the exact packer kept about 8-10 mm between parts for a 5 mm gap (conservative voxel
   dilation, as in v2). v6 dilates by about the gap (`packer_spacing`: ceil(gap / voxel - 0.5) voxels; the same
@@ -865,7 +1002,9 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   cavities. Where a cavity was wide enough v4 did nest - with no way-out test, so it also put parts behind lips,
   threaded rings onto shafts (the trap jobs nest_lip and nest_ring) and interlocked two F_lower_leg copies in its
   own seed-0 greedy of the example job.
-* **Cavity nesting** (P-NEST): limits of v5's test: a part that comes out only along a direction that is neither a
+* **Cavity nesting** (P-NEST; knapsack 7 added the placement into large cavities, which changes what is said
+  below about when a cavity is searched and about the coarse decoder: *Cavity-aware placement*). Limits of v5's
+  test: a part that comes out only along a direction that is neither a
   lattice direction nor an axis of one of the two parts counts as trapped; the voxel stage is conservative (a free
   way that the gap dilation hides is swept with FCL only when no lattice direction is free at all); the whole layout
   must come apart with one straight move per part (a layout that only comes apart with a two-handed move, a
@@ -920,39 +1059,19 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   big fleet40 copies it was measured on.
 * Short optimizer budgets (30 s) give only a few rounds on big jobs; most of the gain then comes from compaction
   and the cross-section pass. The automatic optimizer budget is twice the greedy time, clipped to 60-240 s (run time
-  Normal), or the greedy time clipped to 20-180 s (Quick); see README, Performance.
+  Normal), or the greedy time clipped to 20-180 s (Quick); see the README of 6.3, *Performance*.
 * The print-risk views of the PDF report show the orientation of a part's first copy.
 * The testbench's standard profile takes about an hour on one worker, the full one longer: run them on demand,
   not on every change.
-* **Layout editor:** a turn the packer did not list for the part is appended to the job's orientation list with its
-  penalty scored like the packer's own (every free drag with the snap off adds one, up to 32 per part; then the least
-  recently used is reused, which costs its kernels again when it comes back). The small-parts cage moves only
-  as a whole and turns only about Z. The live issue bar leaves out O-XSEC while a ring is dragged (marked
-  *estimate*); the exact rating follows on release. Speed (20-part job of the test parts with a cage, shared 4-core machine,
-  2026-10-19): the first check of a layout 0.23-0.27 s, then one move 48 ms (median; 89 ms at most) without the
-  detangling check and 56 ms (96 ms for 90 %, 282 ms at most) with it; a browser round trip 51-61 ms.
-* **Training box:** it rebuilds the logged build from its learning record: the clearances (records before schema 4
-  do not keep them: the defaults) lowered to what the logged layout keeps; a record before schema 4 also lost the
-  parts' face roles, so its orientation labels teach nothing where a face role was scored; parts in the small-parts cage are not logged; J is recomputed
-  with a context estimated from the record (reference area from its fused-area figures, scarcity from its height
-  term), so its figures can differ a little from the job's own - the packed and the edited layout of a label are
-  always compared with the same one.
 
 ## Open questions
 
 * **Weights:** the goal weights of every rule term (`TERM_WEIGHTS`) and of the build score (`OBJ_W`) are first
-  calibrations against the test parts. Tell me where a real build comes out wrong and which rule should have won.
+  calibrations against the test parts. In knapsack 7 the rule weights no longer choose an orientation: they decide
+  which rules the rule-book panel may show in red and how the HP penalty adds up. The build score still judges
+  every layout. Tell me where a real build comes out wrong and which rule should have won.
 * **Partner documents:** the HP17 / HPDG / HPSS / Forward AM statements are search excerpts. If you can upload
   those PDFs, knapsack can quote them by page like HP56.
-* **Over-full jobs:** when even the compact pre-pack leaves parts out (the example job), the relaxed searches
-  continue from the best layout found so far (no new greedy run), share the time up to the run-time target, and
-  still may not fit everything; knapsack then reports the copies that did not fit. Under the strict orientation lock
-  the example job places 15 of 16 (F_lower_leg_4 left out; Normal, 1 worker, seeds 0 / 1 / 2: 298 / 294 / 293 s,
-  mean HP penalty 1.06); the 16 / 16 of earlier v4 builds came from before the strict lock.
-* **Count-level orientation lock for over-full jobs?** Allow as many relaxed copies per part as the locked search
-  left over, whichever copies take them. Measured on the example: 16 / 16 on 2 of 3 seeds, on those two at a mean
-  HP penalty of 1.19 and a thermal cost of 3.6 / 4.1 (strict: 15 / 16 on all three, 1.06, 1.5-2.3). Not
-  implemented; the strict reading stays.
 * **P-LOW against P-JUMPS inside the soft block:** 'low' weighs 2, the thermal profile 20, so J alone would move
   plates to the top of a build (a level merge without the plate limit put grouped rings at 337-357 mm in the tests).
   Today only the movement limits of compaction, the cross-section pass and the level merge keep P-LOW (L2) above
@@ -962,3 +1081,66 @@ Packing is NP-hard, so no practical program can promise the global optimum. What
   capacity?
 * **Closeness in Z for quota-1 families:** a family whose copies cannot share a level (quota 1, e.g. job2's
   F_lower_leg on 4 levels at 5 / 41 / 122 / 160 mm) has no term that keeps its levels close together. Add one?
+
+The two questions of 6.x on over-full jobs and the orientation lock are gone: knapsack 7 has no relaxed
+orientations. What is open for very full builds is in the list below.
+
+### For knapsack 7
+
+The open points of this release. Each one names the default in use now.
+
+The engine (numbers and tables: *Cavity-aware placement* and *Optimizer* above):
+
+* **The price of nests in a roomy build - your decision.** With the cavity preference the roomy test job ends at
+  J 40.1 against 33.8 without it (+18 %; per seed +5.2, +2.9, +1.7, +11.0, +10.3), and its largest 1 mm jump is
+  62 % against 56 %. For that the build is 16 mm lower, with 16 instead of 3 small parts in cavities. Against the
+  engine before the research J is 39.2 against 37.0 on three seeds. Default: the preference is on
+  (`CAVITY_PREFER`); *Parts inside cavities* off in the Build step switches it off for a build.
+* **The 6 % bound** (`CAVITY_J_TOL_H`). A layout with more parts in cavities is taken when its J is within 6 % of
+  the lowest J and it is not higher (within 3 % when it is higher). The bound came late, from one two-part build
+  and eight bench runs. It changed one of the eight (roomy job, seed 1: +2.7 J, 26 mm lower, one more nest). J
+  alone gives no reason for it, and larger bounds were not measured. Default: 0.06; 0 gives the behaviour before
+  it.
+* **`DEC_J_WEIGHTS` is undecided.** With it the roomy job's build was lower on 5 of 5 seeds (88.8 against 97.6 mm)
+  with 2 to 4 more nests. But the final J was better on 4 seed pairs and worse on 4, and the first layout is worse
+  (J 50.0 against 45.0). Default: off.
+* **The four optimizer switches are off because they changed nothing here** (`OPT_EXACT_PEEK`,
+  `OPT_DIVERSE_FINISH`, `OPT_COARSE_POSE`, `OPT_ADAPTIVE_LADDER`). All 20 runs with one switch on ended in the
+  layout of the run without it. They were measured on three jobs, and none of these is a very full build. So off
+  means no gain here, not that they are useless. Default: all four off; the code stays in.
+* **A larger 1 mm jump on the mix job than before the research.** J is lower on 3 of 3 seeds (45.5 against 53.3),
+  but the largest 1 mm jump is 67 % against 52 to 56 %, and the P-JUMPS violations are 9 / 10 / 12 against
+  8 / 8 / 8. The release comparison against 6.3 (first section) should look at that. Default: the research
+  placement is on.
+* **Research left out of 7.0:** the items on compaction, on cross-section moves and on very full builds. A copy
+  that does not fit a very full build is reported as not placed, as before. Default: compaction and the
+  cross-section pass work as in 6.3, except that they keep a nest (`CAVITY_KEEP`).
+
+The product:
+
+* **Build ID:** is there a build or job number of your own system that the reports should show? Default: an
+  editable build ID, filled with `build_<date>_<time>` in local time.
+* **The leading field of a file name:** is the extra text before the material (the README's example starts with
+  `beb5aadf-1-`) your volume number? Default: no - up to three such fields are ignored and noted on the part card,
+  and the reports call the field after the name (`100001_O1`) the volume number.
+* **One person with two orders:** should they get one report? Default: two consumers and two reports, because two
+  different people can share a name and must not see each other's parts.
+* **A wrong consumer** (a typo in the file name, or no name). Default: rename the file and upload it again; the
+  app has no field for the consumer.
+* **Logo and company name:** the logo file and the exact spelling of the company name are still placeholders.
+  Default: none is built in; the reports are written without them until you set them (Build ▸ Advanced, or
+  `--logo` and `--company`), and the sample reports show a placeholder logo.
+* **Reports for external customers:** should a consumer report that leaves the company be trimmed further (the
+  rule ids, the HP page references, the knapsack line in the header and the footer)? Default: they are printed.
+* **A consumer whose whole name is one ordinary word.** When that word also stands on the pages of another
+  consumer's report (the test uses "May"), the privacy guard takes it for that consumer's name and stops the
+  report: the PDF is not written, the Consumers card says that the privacy check stopped it because of a one-word
+  name or a number, and the other reports are written. It fails safe, but a harmless report is missing. Default:
+  left so; rename the file so that the name has two words.
+* **O-HEIGHT in the panel and in the audit.** The rule-book panel compares the part's height with the lowest the
+  part can lie in any orientation. The audit compares a placed copy with the part's own turns about Z, which all
+  have one height, so it passes every tilt. The panel can therefore show yellow where the audit says PASS. Default:
+  left so; the panel is there to tell you when a tilt stands the part taller than needed.
+* **Copy labels in the views.** The tables of the operator report name a copy with its consumer code (`A3` =
+  consumer A, copy 3), but the views carry only the numbered issue markers, so a copy from a list cannot be found
+  in a picture by its label. Default: not drawn; the parts table gives every copy's centre and Z range.
