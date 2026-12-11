@@ -706,7 +706,7 @@ class OutOfTime(Exception):
 #   final check (nesting_check, also the audit's test): every pair with overlapping boxes is swept exactly with FCL;
 #     a pair that cannot come apart is a broken L0 rule, and so is a set of parts that cannot be taken apart part by
 #     part (take_apart: three rings linked as a set, no two of them linked). detangle_ok() is the pair test for two
-#     meshes (the layout editor, the audit). summary.nesting lists every copy that lies in a larger part (nest_share).
+#     meshes (the audit). summary.nesting lists every copy that lies in a larger part (nest_share).
 NEST_MARGIN = 4          # voxels beyond the 'safe' radius (packer_spacing: the voxels alone keep the gap, not the
                          # packer's spacing) after which a voxel path keeps the gap exactly: surface point to
                          # cell centre <= 1.5 pitch on each body (samples p/3 apart, deduped at p/6), path between two
@@ -927,7 +927,7 @@ def take_apart(idx, nb, vol, lo, hi, frames, free, seq=None, plan=None):
     them first; with one neighbour exactly the directions of the pair test (pair_way), so a pair alone passes here when it
     passes there. Taking a part out never blocks another, so the greedy order decides. seq: a list that receives
     (part, direction) in the order the parts came out (direction None: nothing around it any more). plan: such a
-    sequence of an earlier arrangement in which the planned parts stood as they stand now (the layout editor: the parts
+    sequence of an earlier arrangement in which the planned parts stood as they stand now (knapsack 6's layout editor: the parts
     it did not move, in the order the engine's final check took them out) - a planned part goes first along its own
     direction, which is known to clear the planned parts that came out after it there, so only the other parts around
     it are swept; when the plan is stuck, every part is tried in every direction. Returns the parts left (smallest
@@ -2165,7 +2165,7 @@ def cage_turn_cost(t, Rc, s):
     box they are Rc @ Rq): the largest excess of a content's penalty over its orientation lock (<= 0: every content
     stays within its lock or at its own penalty) and the names of the contents that leave their lock. O-XSEC depends on
     the up axis only, which a turn about Z keeps, so the change is that of the fast penalty. Used by
-    Packer._cage_turns, the summary's relaxed_orientation and the layout editor."""
+    Packer._cage_turns and the summary's relaxed_orientation."""
     worst, out = -np.inf, set()
     for tm, oi, Rq in getattr(t, "cage_members", None) or ():
         if tm.penalty is None or not 0 <= oi < len(tm.penalty):
@@ -6765,7 +6765,7 @@ def scarcity(work, settings, log=None, cancel=None):
                 oversize=sorted({t.name for t in oversize}), area_ref_cm2=round(A_ref / 100.0, 2),
                 spread=dict(density=list(s.spread_density), applied=sp_ref is not None) if s.spread_density else None,
                 runtime_s=round(time.time() - t0, 1),
-                # the job context unrounded: the layout editor (knapsack_edit) recomputes J of an edited layout with it
+                # the job context unrounded (knapsack 6's layout editor recomputed J of an edited layout with it)
                 exact=dict(s=float(ratio), sc=sc, H_min=float(H_min), floor_weight=float(fw), allowance=float(allow),
                            A_ref=float(A_ref), pre_unplaced=len(unplaced), vol=float(vol), sc_h=float(sc_h),
                            A_pk=float(A_pk)))
@@ -7048,8 +7048,8 @@ def expand_cage(placed, comp, cage_t, sub):
         Tm = _T(p)
         cage_t.orients, cage_t.penalty, cage_t.terms, cage_t.n_free = [np.eye(3)], np.zeros(1), [None], 1
         cage_t.bvh = make_bvh(cage_t.mesh)
-        # the block the stages packed (cage + contents, same pose as the cage): the layout editor (knapsack_edit) moves
-        # the cage as one part and recomputes J with it, as the engine did
+        # the block the stages packed (cage + contents, same pose as the cage); knapsack 6's layout editor moved the cage
+        # as one part with it and recomputed J, as the engine did
         cage_t.block, cage_t.block_index = comp, int(p.orient_index)
         R, t = Tm[:3, :3], Tm[:3, 3]
         V = cage_t.mesh.vertices @ R.T + t

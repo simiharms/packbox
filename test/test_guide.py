@@ -29,8 +29,11 @@ class GuideLayoutTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import fcl
+        # evaluation mode (optimizer_evals) and room for compaction and the cross-section pass (they stop when they
+        # converge): the layout then does not depend on how busy the machine is - under the automatic budgets of
+        # 'quick' a pass cut by the clock at another move left a plate at 43 mm against a limit of 38 mm
         s = cls.s = pc.Settings.from_dict(dict(learn_log=False, use_learned="off", seed=0, workers=1, optimizer_evals=60,
-                                               run_time="quick"))
+                                               run_time="quick", compact_time=600.0, cs_time=600.0))
         tpl = []
         tpl += pc.load_file(R_ / "block_60.step", 3)
         tpl += pc.load_file(R_ / "plate_150x100x3.step", 3)

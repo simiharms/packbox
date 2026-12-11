@@ -45,7 +45,7 @@ import numpy as np
 import knapsack_core as pc
 from knapsack_core import OBJ_W, GROUP_W, objective
 
-# the terms of J with the weights in use (docs/gen_weights_page.py shows them on the rule-weights page). J is tiered,
+# the terms of J with the weights in use. J is tiered,
 # J = J0 + J1 + Js (knapsack_core.objective): 'unplaced' is J0, the rows 'J1' and 'Js' say how the rest adds up; the
 # continuous rows (height ... group) are the terms of r, the sum the soft cap compresses into Js.
 OBJECTIVE_DOC = [
