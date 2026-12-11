@@ -38,14 +38,16 @@ the quality, no learning). What follows from that:
   instead of testing the engine. The traps `centre` and `plates` were built with critical parts; knapsack 7 drops
   that setting, so they now test the fit alone.
 
-**Unit tests** in `test/` (not part of `testbench.py`; about 310 tests in 18 files):
+**Unit tests** in `test/` (not part of `testbench.py`; 359 tests in 20 files):
 
 | file | tests | what it covers |
 |---|---|---|
 | `test_names.py` | 47 | the file-name parser: recognised and unreadable names, extra text before the material, the near-miss detector, the material check, ASCII file names, the build-ID privacy check |
 | `test_consumers.py` | 18 | the consumer table: order, code letters, colours and stripes, one name with two orders |
-| `test_v7_engine.py` | 25 | the turns about Z, the tilt readout, the coerced part rules and the pinned settings; packed jobs: every copy keeps its tilt, no orientation search, no learning |
+| `test_v7_engine.py` | 25 | the turns about Z, the tilt readout, the coerced part rules and the pinned settings; the decision rule of the release comparison (`tools/bench_v7.py`); packed jobs: every copy keeps its tilt, no orientation search, no learning, and a small part goes into an open host when the build has room (the test knapsack 7.0 waited for) |
 | `test_v7_summary.py` | 9 | `knapsack_v7.enrich_summary`: build, consumers, copy fields, the unpacking list, the material check |
+| `test_research_place.py` | 21 | the placement of the engine research: the fused-area cost of a candidate position, positions above the build top, and parts in large cavities (which cavities count, a roomy build nests, a nest survives compaction and the cross-section pass, a host moves only with its guests, every nest is listed with its way out, a tilted guest keeps its tilt), the contact term of scarce builds; with every new switch off the placement gives the layout of knapsack 6.3 |
+| `test_research_search.py` | 28 | the optimizer of the engine research: where the chosen layout came from (summary `optimizer.provenance`) and its sentence in the report, `bench_seeds.py` (seeds, variants, the knapsack 7 mode, the table), and the four optimizer switches that are off by default (the coarse pose, the diverse finish, the peeks, the temperature ladder); none of them takes a copy out of its turns about Z |
 | `test_rulepanel.py` | 44 | the rule-book panel of the part dialog: statuses at known rotations, parity with the audit, highlights, the fit test, speed while dragging, the surface grades |
 | `test_report_v7.py` | 21 | the operator report: page order, issue numbering and markers, unpacking, sorting checklists |
 | `test_privacy.py` | 22 | the consumer reports: one PDF per consumer, no other consumer's name, number or file on any page, the guard and what it does when it refuses |
@@ -273,6 +275,39 @@ orientation lock do not apply (see *knapsack 7* at the top).
 | CRASH | the packing job | no exception (packing and audit time in the value) | ERROR with the traceback | PB |
 | API | endpoint status and content (glTF magic, JSON keys, job finishes, the consumer zip and its PDFs) | 200 and the content; one PDF per consumer, none naming another | FAIL wrong answer or 404 / 501 (INFO with --lenient); INFO when pdftotext is missing | DESIGN 4.1 |
 
+## The multi-seed bench
+
+`bench_seeds.py` measures the packing itself, not the rules. It answers one question: does a change of the engine
+make the builds better, or is the difference smaller than the spread between two seeds? (The same code once gave a
+largest 1 mm change of 85 % on one seed and 16 % on another.) It is a development tool and not part of
+`testbench.py`.
+
+* **What it packs.** Built-in jobs of synthetic parts (`mix`, `cavity`, `cavity_scarce`, `scarce`, `clips`,
+  `overfull`) or a job file of your own, over several seeds and variants. A variant is the engine as it is (`base`)
+  or with switches or settings changed (`name:knapsack_core.CONST=value,s.FIELD=value`). Every run is its own
+  process, one after the other.
+* **The knapsack 7 mode is the default** (`--mode v7`). Every part is upright in a fixed rotation and turned about
+  Z only, with the settings knapsack 7 fixes (`knapsack_v7.coerce_rules`, `pin_settings`). The tilts of a job's
+  parts are drawn once per job, never by the seed, so every seed and variant packs the same job. `--mode auto` packs
+  with the parts' own rules and the engine's default settings; it is for a 6.x checkout (`--repo`).
+* **What it reports.** Per job and variant the median and the spread over the seeds: copies placed, J, build
+  height, density, the largest 1 mm and 5 mm jump, the peak, the nested copies, the extra levels of grouped
+  families and the run time. Beside them the median difference to the first variant on the same seed, with the
+  number of seeds that were better and worse. Every run is one line of `OUT/runs.jsonl`; the table is
+  `OUT/table.txt`.
+* **The same result on any machine.** The optimizer stops after a number of evaluations (`--evals`, default 200),
+  so a seed gives the same optimizer result under any load. Compaction and the cross-section pass keep their time
+  budgets; for small effects give them room (`--settings '{"compact_time": 600, "cs_time": 600}'`).
+
+```
+python bench_seeds.py --jobs mix,cavity --seeds 0-4 --variant base \
+    --variant "nocav:knapsack_core.CAVITY_PREFER=False" -o OUT     # the cavity placement on and off, 5 seeds
+python bench_seeds.py --table OUT                                  # the table again
+```
+
+`python bench_seeds.py --help` lists every option and job. The results for knapsack 7.0 are in NOTES.md, *What
+knapsack 7 changed in the engine*: the first run in the knapsack 7 mode, the cavity placement and the optimizer.
+
 ## Files
 
 * `knapsack_audit.py` - `audit(summary, placed, unplaced, templates, settings)` -> rows; `issue_consistency(t, R,
@@ -283,6 +318,10 @@ orientation lock do not apply (see *knapsack 7* at the top).
 * `knapsack_testparts.py` - parametric test parts (`make`, `all_parts`, `random_parts`, `robust_parts`,
   `region_parts`, `issue_parts`), their expected analysis and `verify`.
 * `testbench.py` - jobs, profiles, scenarios (HOLISTIC), traps (TRAPS, JOB_TRAPS), coverage and the report.
+* `bench_seeds.py` - the multi-seed bench (above).
+* `tools/bench_v7.py` - the release comparison: the same builds packed by knapsack 6.3 and by knapsack 7, to decide
+  the settings knapsack 7 fixes (NOTES.md, *Packing settings against knapsack 6.3*). Its decision rule is tested in
+  `test_v7_engine.py`.
 * `test/traps/` - the trap jobs hier_fit.json, hier_group.json, nest_box.json, nest_group.json, nest_tube.json, nest_closed.json,
   nest_lip.json and nest_ring.json (knapsack.py `--job` format) and their STL fixtures (plates 300 x 240 x 3 and 100 x 80
   x 3, tubes D50 x 260 and D50 x 200; open, closed and lipped boxes 120 x 120 x 70, a cup 46 x 46 x 30, a spool D60 x
