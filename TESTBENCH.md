@@ -139,7 +139,7 @@ with an evaluation budget instead (`optimizer_evals` 60, seed 0): the same layou
   | nest_tube (NEST-TUBE) | an open tube D50 / 42 x 200 (upright) and 2 solid pins D16 x 80 (dense: 10 mm gap); 75 x 75 x 225 | all 3 placed, both pins nested in the tube and listed with +-Z: the only room is inside, 13 mm around a pin, which the packer's spacing (v6: about the gap, 10.5 mm here) or the tight cavity search finds (v5's conservative 12 mm + a voxel closed it); with `nest_cavities` off the tube is left out (second row; v4: 2 / 3 as well) |
   | nest_closed (NEST-CLOSED) | a closed hollow box 120 x 120 x 70 (walls 4 mm) and 4 cups; 150 x 150 x 130 | all 5 placed, no cup in the closed void (it would be the lowest room) |
   | nest_lip (NEST-LIP) | a box 120 x 120 x 70 whose top has a 40 x 40 opening and 2 cups 46 x 46 x 30; 150 x 150 x 130 | all 3 placed, no pair that cannot come apart (the audit's P-NEST); the lowest room for a cup is inside, behind the lip (v4: a cup inside) |
-  | nest_ring (NEST-RING) | a spool (two discs D60 on a tube shaft D20 / 14, 120 mm long) and a ring OD 50 / ID 40 / 20 (orientation free); 144 x 84 x 100 | both placed, the ring not threaded on the shaft (the audit's P-NEST; v4: around the shaft) |
+  | nest_ring (NEST-RING) | a spool (two discs D60 on a tube shaft D20 / 14, 120 mm long) and a ring OD 50 / ID 40 / 20 (its job file says orientation free; knapsack 7 packs it as in its file, turned about Z); 144 x 84 x 100 | both placed, the ring not threaded on the shaft (the audit's P-NEST; v4: around the shaft) |
 
   Three checks without packing run with the traps: NEST-AUDIT (hand-made layouts of the nest fixtures: the audit's
   P-NEST must FAIL a cup behind the lip of the box and pass it in the open box, where the engine's `nesting_check`
@@ -153,18 +153,18 @@ with an evaluation budget instead (`optimizer_evals` 60, seed 0): the same layou
   orientation and the audit's count for copies placed at 45 deg must equal the 0 deg one, the best of the family's
   locked Z spins) and TIER-BOUNDS (`knapsack_audit.tier_bounds()` of the engine's constants).
 * **robust** - open mesh, inverted normals, two bodies in one STL, two solids in one STEP, a 2 mm cube (cage), a
-  700 mm bar (longer than the 577 mm usable space diagonal of the 5600 box: fits in no orientation; the ROBUST row
+  700 mm bar (longer than the 573 mm usable space diagonal of the 5600 box: fits in no orientation; the ROBUST row
   expects it unplaced only when it is longer than the diagonal of the box in use), a bracket exported in inches; all
   that load are packed in one audited job.
 * **random** - `--random N` parts of random kinds, sizes, orientations in the file and formats: analysis check plus
   one audited holistic job.
-* **api** - in-process app server on a free port, with a build of three consumers of invented names (the test plate
-  under two consumer file names and once without a name): config (knapsack 7, no learning or layout flags), upload,
+* **api** - in-process app server on a free port, with a build of two consumers of invented names and one file without a
+  name (the test plate under two consumer file names and once under its own): config (knapsack 7, no learning or layout flags), upload,
   part mesh / preview, the part rules (only the orientation and the grouping are kept), the rating of a rotation
   (`GET /api/part/<uid>/rate`), the rule-book panel (`GET /api/part/<uid>/rulebook`: a turn of 45° about Y reads as
   a tilt of 45°), the consumers (codes A, B, –), the pre-check, pack with a build ID, job, frames, job geometry, the
   consumers in the summary, the operator report, the part reports with their measurement sheet, and the consumer
-  reports: the zip holds one PDF per consumer and one for the file without a name and nothing else, a consumer's
+  reports: the zip holds one PDF per consumer and one for the file without a name (three in all) and nothing else, a consumer's
   PDF answers on its link, and (with pdftotext installed) no PDF names another consumer or their order number. An
   endpoint answering 404 / 501 is a FAIL; `--lenient` makes it INFO "not implemented: skipped" for a partial app.
   The logo and company name of this server are kept inside the output folder.
@@ -186,7 +186,7 @@ orientation lock do not apply (see *knapsack 7* at the top).
 |---|---|---|---|---|---|
 | INV-count | placed copies (cage excluded) + unplaced vs. requested; summary `placed` / `requested` | equal, no copy twice | - | a copy missing, duplicated or both placed and unplaced; summary disagrees | PB |
 | INV-box | bounds of every placed mesh from R, t (ceiling included); det(R); engine lo / hi | all inside `wall_xy` / `wall_z` / `wall_top` (+-0.001 mm) | - | a part outside; R not a rotation; stale lo / hi | HP56 p39, p28 Fig 25, HP17, PB |
-| C-BOX | same, per clearance; the clearance settings | inside | a clearance below 10 mm side walls (HP56 p39) or the floor / ceiling defaults 5 / 10 mm (PB) | outside | HP56 p39, p28, HP17, PB |
+| C-BOX | same, per clearance; the clearance settings | inside | a clearance below 10 mm side walls (HP56 p39) or the floor / ceiling defaults 10 / 10 mm (PB) | outside | HP56 p39, p28, HP17, PB |
 | P-NEST | every pair of parts whose bounding boxes overlap (cage contents left out): a straight path along the 26 lattice directions or the two parts' own axes along which the smaller part leaves the other's bounding box, every sample of the exact FCL sweep (`knapsack_core.sweep_clear`, the audit's own BVH models) at least the pair's gap + 0.1 mm; the layout taken apart part by part, one straight move each keeping the gap to the parts still there; summary `nesting` vs. the audit's own nested copies (`nest_share` >= 0.5 of the copy's surface in the convex hull of a larger part): listed with a direction that frees it from its host and a clearance >= the gap | every pair comes apart and the layout part by part; every nested copy listed correctly | - | a pair that cannot come apart (closed in, behind a lip, a ring around a peg); parts locked together as a set (no part of it comes away from the others: three rings linked, no two of them); a nested copy not listed, a listed copy that is not nested, a direction that does not free it | USER 2026-10-19, HP56 p11, PB |
 | INV-gap | exact mesh distance (FCL on the audit's own BVH models) of every pair vs. max(gap_i, gap_j), each never below 3 mm (K13); containment (own ray-parity test, no rtree) | every pair >= its requirement | - | a pair too close or one part inside another; engine gap requirement below the rule's | HP56 p5, HPDG, HP1200 |
 | C-GAP | the same minimum without the dense rule (part gap or build gap, never below 3 mm; every material alike - no TPU gap in v4, K31); the build gap and every part's own gap | >= 5 mm | a gap setting below 5 mm (HPDG allows 3 mm; a setting below 3 mm is packed with 3 mm, K13) | a pair below its requirement | HP56 p5, HPDG, HP1200 |
@@ -219,7 +219,7 @@ orientation lock do not apply (see *knapsack 7* at the top).
 | O-FIRST | first (planar down faces in the bottom 3 mm, H/4 below 12 mm) | <= 8 % | K3 when no candidate has both a small start and no overhang | HP56 p28-29 Fig 27, HP17 |
 | O-XSEC | xsec (part's own area profile) | <= 0.05 | - | HP56 p6 Fig 2, p13, PB |
 | O-BLEED | bleed (flat overhang above the base) | <= 5 % | (K3, see O-FIRST) | HP56 p26 Fig 23 |
-| O-HEIGHT | height / length | <= lowest candidate + 0.05 | - | HP56 p18-20 |
+| O-HEIGHT | height / length | <= lowest candidate + 0.05 (knapsack 7: the candidates are the part's turns about Z, which all have one height, so every tilt passes; the rule panel of the part dialog compares with the lowest the part can lie) | - | HP56 p18-20 |
 | O-WARP | tilt of the thin axis of flat & thin parts | big: flat (<= 3 deg); small: flat or sideways along Y | K17 (small thin parts with thin walls); K1 noted when look & feel tilts a flat part beyond the stair limit | HP56 p11, p14-17, HP17 |
 | O-LONG | long axis of thin & long parts; for strips (middle >= 1.5 x thin) the middle / thin axis | long axis horizontal (>= 80 deg); a strip on its edge when <= big_part_mm, flat when bigger (<= 10 deg) | INFO K20 for shafts | HP56 p13-15, p17-18, HP17 |
 | O-LONGY | share of the long axis along X (every copy) | <= sin 15 deg | - | HP56 p14 |
@@ -229,6 +229,7 @@ orientation lock do not apply (see *knapsack 7* at the top).
 | O-RIBS | normal of the big flat face of ribbed parts | z >= 0.87 (face up, ribs down) | - | HP56 p14 Fig 11 |
 | O-HOLLOW | horizontal area of parts with an enclosed cavity | <= 5 % | - | HP56 p35-36 |
 | O-DENSE | angle of the closest box axis to vertical | >= 20 deg (the audit's threshold) | - | HP56 p15 |
+| O-RAMP | ramp (the fused area in the part's first and last 3 mm against its size: 0 = an edge or a corner, 1 = a full face; closed meshes only) | <= 0.50; INFO otherwise (a soft rule), with the reason | K32 noted (the build's objective took a low orientation) | HP56 p6, p28-29 Fig 27, USER 2026-12-02 |
 | O-TIGER | PA12S / PA12W: surface facing +-Y (every copy) | <= 5 % | - | HP56 p31 |
 | O-MATSURF | PA12W: horizontal down-facing area; PA12FR: horizontal top area; TPU: horizontal area up and down (< 5 deg) | <= 2 % / <= 10 % / <= 10 % | (K23, K31 noted) | HP56 p30, FAM-TPU |
 

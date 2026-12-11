@@ -12,7 +12,8 @@ Execute. knapsack packs the build and only turns the parts about the vertical ax
 changed**. The rule book is built from the official **HP Jet Fusion 5600 process recommendations** (HP56) and other
 HP and HP-partner documents.
 
-knapsack 7 reads the consumer and the order number from each file name. It returns:
+knapsack 7 reads the **consumer** (the customer a part is printed for) and the order number from each file name
+([File names](#file-names)). It returns:
 
 * a **packed assembly STEP**, a 3MF of the same layout and a GLB for the 3D view,
 * an **operator report** (PDF): the build with every issue numbered and marked in the views, the unpacking list and
@@ -119,7 +120,7 @@ right opens the whole rule book (hierarchy, weights, conflicts, every rule with 
 |---|---|
 | **1 Parts** | Drag STEP / STL / 3MF files onto the window. Each part gets a card, and the part dialog opens so you can orient it. |
 | **2 Build** | Printer and box, material, print profile, distances, floor rule, small-parts cage, parts inside cavities, spreading of a roomy build. Under *Advanced*: the class thresholds, the material check, the company name and the report logo. |
-| **3 Run** | A summary of the job with a pre-check, the build ID, the run time (Normal / Quick), the step of the turns about Z, the fused-area limits, compaction and the cross-section optimizer. The big **Execute** button is at the bottom right. |
+| **3 Run** | A summary of the job with a pre-check, the build ID, the run time (Normal / Quick), the step of the turns about Z, the fused-area limits (how much the area the printer fuses per layer may change from one layer to the next), compaction and the cross-section optimizer. Under *Advanced*: the optimizer time, attempts, workers and how mesh parts are written into the STEP. The big **Execute** button is at the bottom right. |
 | **4 Build room** | The parts glide to their places while the engine packs (*show part motion* switches it off), with the stage list and the remaining time. |
 | **5 Result** | The figures of the build, the downloads, the consumers with their reports, the fused area per height, and a replay of the packing. |
 
@@ -166,7 +167,7 @@ Y. Drag a ring to tilt the part. There is no ring for Z: the turn about Z belong
   **G** hides or shows the rings.
 
 **Tilt readout.** The box at the top left of the view always shows the tilt: the angle between the part's CAD +Z
-axis and the build's up axis, and which side of the part points up. For example: `Tilt from imported 30.0°` and
+axis (the Z axis of the file) and the build's up axis, and which side of the part points up. For example: `Tilt from imported 30.0°` and
 `Up: CAD +Z, 30.0° towards CAD +Y`. The readout follows every ring move. A turn about Z, by you or by the packer,
 never changes it, so the same number appears on the card, in the Result and in the reports.
 
@@ -175,16 +176,18 @@ shown:
 
 * Each row has a status icon in the colour of the status: `✕` red, `▲` yellow or `✓` green (the tooltip says the
   word). It also shows the measured value, the green and the red limit and the source (for example HP56 p7).
-* Green means the value meets the limit the rule audit calls PASS. Red means it is clearly beyond; the red limits
-  are knapsack defaults, not HP numbers. Yellow is in between. RULES.md lists every limit (*Rule panel limits*).
+* Green means the value meets the limit that the rule audit of the reports calls PASS (one exception: O-HEIGHT is
+  green when the part lies nearly as low as it can). Red means it is clearly beyond; the red limits are knapsack
+  defaults, not HP numbers. Yellow is in between. RULES.md lists every limit (*Rule panel limits*).
 * The panel is **live**: it follows the rings while you drag (a quick rating) and gets the full rating when you let
   go. A slow rule shows `…` until then. The rows are sorted again, red first, only on release, so they do not jump
   while the part turns.
 * **Click a rule** to see where it applies: the faces it judges are painted on the part and the other faces turn
-  grey. A rule about an axis also draws an arrow, a rule about the whole part its outline. Faces inside a hollow part
-  are shown through the X-ray mode. A line under the view says what is highlighted. Click the rule again or press Esc
+  grey. A rule about an axis also draws an arrow, a rule about the whole part a box around it. Faces inside a hollow
+  part are shown through the X-ray mode. A line under the view says what is highlighted. Click the rule again or press Esc
   to clear it. Moving the pointer over a row shows the same highlight for as long as it stays there.
 * Open a row (▸) for the text of the guide, what knapsack measures with its limits, how to fix it and all sources.
+  The rules that do not apply to the part are listed under the rows (*Not applicable for this part*).
 
 ![A click on the rule O-STAIR: the faces with stair-stepping keep their colour, the other faces are
 grey](docs/ui7_dialog_highlight.png)
@@ -209,7 +212,7 @@ The Build step holds the settings of the box and the material. The Run step star
 
 **Build ID.** The build's name on every report and in the file names of the consumer reports. The default is
 `build_` plus the local date and time, for example `build_20261210_1432`; *now* makes a new one. It may be 1–60
-characters of `A-Z a-z 0-9 _ . -`. A build ID that contains a consumer's name or order number is refused, because
+characters of `A-Z a-z 0-9 _ . -` and may not start with a dot. A build ID that contains a consumer's name or order number is refused, because
 the ID is printed in every consumer's report.
 
 **Turns about Z.** The packer tries each part in turns about Z in steps of 90° (fast), 45° (normal, the default) or
@@ -268,8 +271,9 @@ pa12_hp-Anna_Muster-100001_O1-bracket.stl
   matter: `Anna_Muster` and `anna-muster` with the same order are one consumer.
 * Every consumer gets a **code letter** (A, B, C, …) in the order of the names, and a colour. The files without a
   consumer come last under the sign `–`.
-* **Extra text before the material** is ignored when the material follows it, for example the counter of a download
-  tool: `beb5aadf-1-pa12_hp-Anna_Muster-100001_O2-cover.stl`. The card says which text was ignored.
+* **Extra text before the material** is ignored: up to three fields separated by hyphens, in front of a material
+  knapsack knows (see the material check below). An example is the counter of a download tool:
+  `beb5aadf-1-pa12_hp-Anna_Muster-100001_O2-cover.stl`. The card says which text was ignored.
 * **Other files** are packed like any other part. They are *Unassigned* and share one report
   (`<build>_unassigned.pdf`). `spacer.stl` is such a file.
 * **A name that looks like a consumer name but cannot be read** is flagged on the card and in the pre-check, for
@@ -296,8 +300,9 @@ printer and shows every consumer's name. Its pages, in this order:
 1. **Overview.** The build ID, date, printer, material and print profile; the key numbers (copies, build height,
    density, consumers, issues); a view of the build coloured by consumer with numbered issue markers; the list of
    consumers; the copies that were not placed; the contents with the pages to print for unpacking.
-2. **Issues.** The top and the front view with the markers, and the issue list: number, severity (FAIL / WARN),
-   consumer, part and copies, where it is in the box, the rule, and what to do. A crowded spot gets a zoomed picture.
+2. **Issues.** The top and the front view with the markers, and the issue list: number, severity (FAIL: a hard
+   rule is broken; WARN: a rule is not met; CHECK: the guides leave it open), consumer, part and copies, where it is
+   in the box, the rule, and what to do. A crowded spot gets a zoomed picture.
 3. **Unpacking.** The parts that lie inside another part, in the order to take them out, each with its host and
    the direction; the small-parts cage and what is in it.
 4. **Fused area per height.** The chart against the limits, with the problem spots numbered.
@@ -378,6 +383,8 @@ python knapsack.py --box 380 284 380 --material PA12 --profile balanced ^
                   bracket.step:4  cover.stl:2  plates.3mf  -o build_042  --report-pdf build_042.pdf
 ```
 
+* The `^` at the end of a line continues the command in the Windows command prompt; on macOS and Linux write `\`
+  instead, or put the command on one line.
 * Arguments take the form `file:qty`, with a default quantity of 1; a folder is expanded to all
   `.step/.stp/.stl/.3mf` files in it.
 * Parts given this way are packed **as imported** (tilt 0) and turned about Z only.
@@ -424,7 +431,7 @@ sets up, so start the app once first.
 | `--gap` | 5 | minimum distance between parts, mm (at least 3; dense parts `--dense-gap` 15) |
 | `--wall-xy` / `--wall-z` / `--wall-top` | 10 / 10 / 10 | distance to the side walls (HP56 p39) / floor / maximum height (knapsack defaults) |
 | `--material` / `--profile` | PA12 / balanced | material and print profile: stair-stepping limits, capillarity, porosity and advice |
-| `--build-id ID` | `build_<date>_<time>` | the build's name on the reports and in the consumer reports' file names: 1–60 characters of `A-Z a-z 0-9 _ . -`. It may not contain a consumer's name or order number; the run stops with an error then |
+| `--build-id ID` | `build_<date>_<time>` | the build's name on the reports and in the consumer reports' file names: 1–60 characters of `A-Z a-z 0-9 _ . -`, not starting with a dot. It may not contain a consumer's name or order number; the run stops with an error then |
 | `--report-pdf PATH` | — | write the operator report |
 | `--consumer-reports ZIP` | — | write one PDF per consumer (from the file names), zipped into ZIP; the single PDFs go into the folder ZIP without `.zip` |
 | `--logo PNG` / `--company NAME` | — | the logo in the reports' header; the company name for the PDF author and the consumer reports' footer |
@@ -496,8 +503,9 @@ has a fixed set of turns:
 
 * the heading in which the tilted part has the **smallest footprint** seen from above, and the turns from there in
   the chosen step: 90° (fast), 45° (normal) or 15° (thorough);
-* **your own heading** and its quarter turns (0°, 90°, 180°, 270°). When the best heading is within half a degree
-  of these, the two sets are the same.
+* **your own heading** and its quarter turns (0°, 90°, 180°, 270°). When the best heading lies within half a
+  degree of your own heading's steps and the footprint there is as small (within 0.5 %), the first set starts at
+  your heading and already holds these four.
 
 That gives at most 8, 12 or 28 poses per part. The set is ordered by footprint, smallest first. Among equal
 footprints HP's rules that depend on the turn decide: long parts along Y, and for PA 12 S / W few faces towards the
@@ -563,8 +571,9 @@ python -m unittest discover -s test -p "test_*.py"          # the unit tests
 ```
 
 It writes `report.html` (rule × status matrix with sources, issues by severity), `results.csv/json` and `jobs.csv`;
-the exit code is 1 when anything FAILs. FAIL = a broken hard rule or a bug, WARN = a rule not met but allowed by
-the settings, AMBIG = the guides do not decide (with the conflict id), INFO = a measurement. See **TESTBENCH.md**.
+the exit code is 1 when a row is FAIL or ERROR. FAIL = a broken hard rule or a bug, ERROR = a check or a job
+raised an exception, WARN = a rule not met but allowed by the settings, AMBIG = the guides do not decide (with the
+conflict id), INFO = a measurement. See **[TESTBENCH.md](TESTBENCH.md)**.
 
 ## Independent check
 
