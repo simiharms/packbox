@@ -1972,10 +1972,12 @@ DEC_J_WEIGHTS = False               # the decoder's profile cost (ProfileCost) w
                                     # 2 - 4 more nests on every seed (NOTES.md, cavity-aware placement)
 DEC_EXACT_RERANK = True             # the best RERANK_N positions of an orientation re-ranked by J's own cost change on
                                     # the 1 mm profile (jump_cost_rows), while the thermal term is on (item 2b; sparrow).
-                                    # On: without it the final J was higher on 2 of 2 seeds of the roomy cavity job
-                                    # (+1.6, +2.6) and of the scarce one (+0.6, +1.3) and the first layout's J on the
-                                    # cavity and mix jobs (52.7 against 45.0, 55.5 against 52.8); on mix the final J
-                                    # was lower without it on 2 of 3 seeds (-1.1, +1.5, -8.4). About 1 % of a decode
+                                    # On for the first layout, which does not depend on the seed: its J is 45.0 with
+                                    # it against 52.7 without on the roomy cavity job and 52.8 against 55.5 on mix
+                                    # (the same on the scarce cavity job), for about 1 % of a decode. The final J
+                                    # does not decide: without it higher on 5 of 7 seed pairs (roomy +1.6, +2.6;
+                                    # scarce +0.6, +1.3; mix +1.5) and lower on two of mix (-1.1, -8.4) - in sum 2.8 J
+                                    # for 'off', far inside the spread between seeds (up to 10 J)
 RERANK_N = 12
 RERANK_TOP = True                   # ... the hull held open up to the expected build top H_ref (the decoder's proxy)
 DEC_ABOVE_TOP = True                # free anchors up to TH_GROW_MM + one full-resolution layer above the dilated top while
@@ -2021,6 +2023,8 @@ CAVITY_J_TOL = 0.03                 # the optimizer's choice: of the layouts wit
                                     # as few copies left out) the one with the most copies in large cavities - J has
                                     # no term for a nest, and a roomy build's J moves by a percent with where one small
                                     # part lies (the block of a two-part build: 65.6 beside its host, 66.1 in it)
+CAVITY_J_TOL_H = 0.0                # ... and within this larger share a layout that is not higher than the one with
+                                    # the lowest J ('a nest that does not raise the build'; 0: no second bound)
 CAVITY_KEEP = True                  # the passes after the decoder (compaction, cross-section) leave a copy that lies
                                     # in a large cavity in a large cavity, and move a host only where its guests stay
                                     # in it: their own costs know nothing of the nest (the cross-section pass took the

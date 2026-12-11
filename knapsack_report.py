@@ -2948,8 +2948,9 @@ def _finish_text(opt):
 def _provenance_text(opt):
     """one sentence on where the optimizer's winner came from (knapsack 7, summary optimizer.provenance; research:
     measure before changing - which chain, temperature, round, move and strategy gene, including a thermal multiplier
-    of 0, found it), or that the start layout was kept; then the replica swaps accepted per temperature pair. A summary
-    without it (an older summary, or the optimizer off): ''"""
+    of 0, found it), or that the start layout was kept; when the choice by nests took a layout other than the one with
+    the lowest J (provenance nest_choice), that with both J; then the replica swaps accepted per temperature pair. A
+    summary without it (an older summary, or the optimizer off): ''"""
     pv = opt.get("provenance") if isinstance(opt, dict) else None
     if not isinstance(pv, dict) or pv.get("source") not in ("optimizer", "start"):
         return ""
@@ -2961,6 +2962,12 @@ def _provenance_text(opt):
         gene = (f"strategy {int(_num(st['index']))} (floor weight x{_f(st.get('floor_weight'), 1)}, thermal {th}, "
                 f"room look-ahead {'on' if (_num(st.get('room')) or 0) > 0 else 'off'})")
     lad = pv.get("ladder") if isinstance(pv.get("ladder"), (list, tuple)) else []
+    nc = pv.get("nest_choice") if isinstance(pv.get("nest_choice"), dict) else {}
+    nest = ""
+    if None not in (_num(nc.get("nested")), _num(nc.get("J")), _num(nc.get("lowest_J"))):
+        n = int(_num(nc["nested"]))
+        nest = (f" - taken for its {n} cop{'y' if n == 1 else 'ies'} in large cavities, J {_f(nc['J'], 2)} against "
+                f"the lowest {_f(nc['lowest_J'], 2)} of the search")
     if pv["source"] == "optimizer":
         o = pv.get("origin") if isinstance(pv.get("origin"), dict) else {}
         who = []
@@ -2972,10 +2979,11 @@ def _provenance_text(opt):
         when = ("" if rnd is None else f" from its start ({o.get('chain_start') or 'start solution'})" if rnd == 0
                 else f" in round {int(rnd)}" + (f" by a {o['move']} move" if o.get("move") else ""))
         txt = (f"Winner: candidate #{pv.get('candidate', '-')}"
-               + (f", found by {', '.join(who)}{when}" if who else when) + (f", {gene}" if gene else ""))
+               + (f", found by {', '.join(who)}{when}" if who else when) + (f", {gene}" if gene else "") + nest)
     else:
         txt = ("Winner: the " + ("greedy layout" if pv.get("start") != "previous best" else "previous search's best")
-               + (f", {gene}" if gene else "") + " - no candidate of the search was better at full resolution")
+               + (f", {gene}" if gene else "")
+               + (nest or " - no candidate of the search was better at full resolution"))
     sw = [x for x in (pv.get("swaps") or []) if isinstance(x, dict) and _num(x.get("tried"))]
     if sw:
         txt += "; replica swaps accepted " + ", ".join(f"{int(_num(x.get('accepted')) or 0)}/{int(_num(x['tried']))}"

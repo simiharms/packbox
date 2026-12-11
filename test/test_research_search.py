@@ -7,7 +7,7 @@ the changes of the research comparison, each behind a module switch, on small sy
     optimizer.provenance: the replica-swap acceptance per temperature pair; which chain, temperature, round, move and
     strategy gene found the winner, or the start layout kept; knapsack_optimizer.PROVENANCE), named in the PDF report
 
-  * the coarse / full-resolution gap of the optimizer (research item 10, lane E): the search's best decoded at full
+  * the coarse / full-resolution gap of the optimizer (research item 10): the search's best decoded at full
     resolution every few rounds (OPT_EXACT_PEEK), a diverse finish set (OPT_DIVERSE_FINISH), the coarse pose of a
     copy the full-resolution decode would lose, checked exactly (OPT_COARSE_POSE, Packer.run hints), temperatures from
     the swap statistics (OPT_ADAPTIVE_LADDER)
@@ -202,6 +202,16 @@ class ProvenanceTextTest(unittest.TestCase):
         self.assertIn("no candidate of the search was better", txt)
         txt = kr._provenance_text(dict(provenance=dict(source="start", start="previous best")))
         self.assertIn("previous search's best", txt)
+        # the choice by nests took a layout other than the one with the lowest J: said, with both J - for the start
+        # layout instead of 'no candidate was better' (a candidate with a lower J existed)
+        nc = dict(candidate=None, nested=3, J=66.1, nested_lowest_J=0, lowest_J=65.4, tolerance=0.03)
+        txt = kr._provenance_text(dict(provenance=dict(source="start", start="greedy", nest_choice=nc)))
+        self.assertIn("taken for its 3 copies in large cavities, J 66.10 against the lowest 65.40", txt)
+        self.assertNotIn("no candidate of the search was better", txt)
+        txt = kr._provenance_text(dict(provenance=dict(source="optimizer", candidate=6, nest_choice=dict(nc, nested=1))))
+        self.assertIn("candidate #6 - taken for its 1 copy in large cavities", txt)
+        self.assertEqual(kr._provenance_text(dict(provenance=dict(source="optimizer", candidate=6, nest_choice="junk"))),
+                         "Winner: candidate #6.")
         # the run log's line (knapsack_optimizer.provenance_line)
         line = po.provenance_line(dict(source="optimizer", candidate=2, ladder=[0.01, 0.05, 0.2],
                                        strategy=po.strategy_gene(9), swaps=[dict(T_rank=[0, 1], tried=4, accepted=1)],
@@ -209,6 +219,9 @@ class ProvenanceTextTest(unittest.TestCase):
         self.assertEqual(line, "winner candidate 2 from chain 2 (temperature 1 of 3, 0 = coldest), round 12, move gene, "
                                "strategy 9 (floor x1.0, thermal off, room 1.0); swaps accepted 0-1 1/4")
         self.assertEqual(po.provenance_line(dict(source="start", start="greedy")), "winner the start layout (greedy)")
+        self.assertEqual(po.provenance_line(dict(source="start", start="greedy", nest_choice=nc)),
+                         "winner the start layout (greedy); taken for 3 copies in large cavities, J 66.1 against the "
+                         "lowest 65.4")
 
 
 class BenchTest(unittest.TestCase):

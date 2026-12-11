@@ -204,7 +204,7 @@ GOLDEN_63 = [
     ('plate_2', 0, [110.0, 103.67, 35.33]),
     ('rod_1', 0, [133.95, 48.96, 34.29]),
     ('rod_2', 19, [36.6, 131.67, 34.4]),
-]                                                                   # (lanes64/b/golden.py on 03bb25e)
+]                                             # (decode_job() run on a checkout of knapsack 6.3, commit 03bb25e)
 
 
 class AboveTopTest(unittest.TestCase):
@@ -548,16 +548,34 @@ class CavityTest(unittest.TestCase):
         self.assertEqual(res[0]["timing"].get("cavity_placed_n", 0), 0)
 
     def test_tight_spacing_in_a_tube(self):
-        """dense pins (10 mm gap) fit an open tube D50 / 42 only at the tight spacing: with CAVITY_PREFER they are
-        searched there with every other position (6.3: only after every orientation failed), and come out at its ends"""
+        """dense pins (10 mm gap) fit an open tube D50 / 42 only at the tight spacing. With CAVITY_PREFER those
+        positions are candidates beside every other one and a pin goes into the tube: a nesting row with the tube as
+        host and a way out along its axis, the 10 mm gap to the tube kept. Without the switch both pins stand beside
+        the tube (6.3 looks into it only after every orientation failed)"""
         def job():
             return [stl("tube_D50_H200.stl", 1, dict(orientation="upright"), "tube"),
                     stl("pin_D16_L80.stl", 2, dict(orientation="upright"), "pin")]
         s = settings(box=(160.0, 120.0, 225.0), gap=5.0, dense_gap=10.0, wall_z=5.0, quality=0.5)
+        in_tube = lambda res: [r for r in res[0].get("nesting") or [] if str(r.get("host", "")).startswith("tube")]
         on = pack(job(), s)
         self.assertEqual(len(on[2]), 0)
+        rows = in_tube(on)
+        self.assertGreaterEqual(len(rows), 1, on[0].get("nesting"))
+        for r in rows:
+            self.assertTrue(str(r["copy"]).startswith("pin"))
+            self.assertAlmostEqual(abs(float(r["direction"][2])), 1.0, places=6)      # out at an end of the tube
+            self.assertGreater(r["path_mm"], 0.0)
+        self.assertGreater(on[0]["timing"].get("cavity_placed_n", 0), 0)
+        tube = next(p for p in on[1] if p.template.name == "tube")
+        for p in on[1]:
+            if p.template.name == "pin":
+                self.assertGreaterEqual(pc.dist(pc.Packer._obj(p), pc.Packer._obj(tube)), 10.0)
         self.assertTrue(pc.nesting_check(on[1])["ok"])
         self.assertTrue(on[0]["nest_check"]["order_ok"])
+        with Switches(CAVITY_PREFER=False):
+            off = pack(job(), s)
+        self.assertEqual(len(off[2]), 0)
+        self.assertEqual(in_tube(off), [])
 
     def test_coarse_decoder_nests(self):
         """the optimizer's coarse decoder (2x pitch, voxel check only, exact=False) sees the nests its grid keeps open:

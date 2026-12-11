@@ -1156,21 +1156,29 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
     # tolerance of the lowest J - the start layout and the decoded candidates that leave as few copies out - the one
     # with the most copies in large cavities is taken (the lower J among equals, then the earlier one)
     tol = float(pc.CAVITY_J_TOL or 0.0)
-    if tol > 0 and pc.CAVITY_PREFER and getattr(pk.s, "nest_cavities", True):
+    tol_h = max(tol, float(pc.CAVITY_J_TOL_H or 0.0))    # the wider bound of a layout that is not higher
+    if tol_h > 0 and pc.CAVITY_PREFER and getattr(pk.s, "nest_cavities", True):
         J_low, n_low = out[0], nu(out[2])
+        top = lambda pl: max((float(p.hi[2]) for p in pl), default=0.0)
+        H_low = top(out[1])
         field = [(None, J_greedy, placed, unplaced)] + [(k, res[k][0], res[k][1], res[k][2]) for k in sorted(res)
                                                         if res[k] is not None]
-        field = [e for e in field if nu(e[3]) == n_low and e[1] <= J_low + tol * abs(J_low) + 1e-9]
+        field = [e for e in field if nu(e[3]) == n_low and (
+            e[1] <= J_low + tol * abs(J_low) + 1e-9
+            or (e[1] <= J_low + tol_h * abs(J_low) + 1e-9 and top(e[2]) <= H_low + 1e-6))]
         if len(field) > 1:
             nest = [len(pk.cavity_guests(e[2])) for e in field]
             n_win = len(pk.cavity_guests(out[1]))
             j = min(range(len(field)), key=lambda a: (-nest[a], field[a][1], a))
             if nest[j] > n_win:
                 k, J, pl, un = field[j]
+                tol_j = tol if J <= J_low + tol * abs(J_low) + 1e-9 else tol_h
                 log(f"    large cavities: {'the start layout' if k is None else f'candidate {k + 1}'} taken - {nest[j]} "
-                    f"copies in large cavities against {n_win}, J {J:.2f} against {J_low:.2f} (within {100 * tol:g} %)")
+                    f"copies in large cavities against {n_win}, J {J:.2f} against {J_low:.2f} (within {100 * tol_j:g} %"
+                    f"{'' if tol_j == tol else ', not higher'})")
                 info["nest_choice"] = dict(candidate=None if k is None else k + 1, nested=int(nest[j]), J=round(float(J), 3),
-                                           nested_lowest_J=int(n_win), lowest_J=round(float(J_low), 3), tolerance=tol)
+                                           nested_lowest_J=int(n_win), lowest_J=round(float(J_low), 3), tolerance=tol_j,
+                                           height=round(top(pl), 1), height_lowest_J=round(H_low, 1))
                 out, win_k = (J, pl, un), k
                 best_sol = Solution(*inits[0]) if k is None else Solution(cands[k][1], cands[k][2], cands[k][3], cands[k][7])
     fr = info.pop("finish_rows", {})
@@ -1191,6 +1199,8 @@ def optimize(pk, templates, ctx, order0, placed, unplaced, budget, log=print, pr
                                          "greedy" if init is None else "previous best", J_greedy)
         if OPT_ADAPTIVE_LADDER and ladder0:
             info["provenance"]["ladder_start"] = [_sig(T) for T in ladder0]
+        if info.get("nest_choice"):                      # the layout returned is not the one with the lowest J
+            info["provenance"]["nest_choice"] = dict(info["nest_choice"])
     placed = placed_o
     log(f"  optimizer: J {J_greedy:.2f} (greedy) -> {J_opt:.2f}{'' if info['improved'] else ' (greedy layout kept)'} in "
         f"{info['runtime_s']} s (stopped by {info['stopped_by'] or '-'})")
@@ -1315,7 +1325,8 @@ def _provenance(cands, res, win_k, best_sol, ladder, swaps, last, temps, start, 
     previous best) - and its placement-policy genes (copies per pc.PLACE_POLICIES index); the finish candidates'
     origins ([k, chain, T rank, round, move, strategy, coarse J, full J]); the replica swaps per temperature pair
     (coldest pair first: tried, accepted, forced by fitting first); per chain its evaluations, accepted moves and
-    final temperature rank"""
+    final temperature rank. optimize() adds 'nest_choice' when the choice by nests (knapsack_core.CAVITY_J_TOL) took
+    this layout instead of the one with the lowest J: its copies in large cavities, its J and the lowest J"""
     out = dict(source="optimizer" if win_k is not None else "start", start=start, candidate=None,
                ladder=[_sig(T) for T in ladder], J_start=round(float(J_greedy), 3),
                strategy=strategy_gene(best_sol.strat), policies=[best_sol.pol.count(k) for k in range(NP)])
@@ -1349,6 +1360,10 @@ def provenance_line(pv):
                f"{len(pv.get('ladder') or [])}, 0 = coldest), round {o.get('round')}, move {o.get('move')}{gene}")
     else:
         txt = f"winner the start layout ({pv.get('start')}){gene}"
+    nc = pv.get("nest_choice") or {}
+    if nc:
+        txt += (f"; taken for {nc.get('nested')} copies in large cavities, J {nc.get('J')} against the lowest "
+                f"{nc.get('lowest_J')}")
     sw = pv.get("swaps") or []
     return txt + ("; swaps accepted " + ", ".join(f"{x['T_rank'][0]}-{x['T_rank'][1]} {x['accepted']}/{x['tried']}"
                                                   for x in sw) if sw else "")
