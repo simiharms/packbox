@@ -209,9 +209,100 @@ evaluations when the run has a time budget.
 
 ### Optimizer
 
-(Entry to be written with its measurements in the knapsack 7 mode. The code: `knapsack_optimizer` `OPT_EXACT_PEEK`,
-`OPT_DIVERSE_FINISH`, `OPT_COARSE_POSE`, `OPT_ADAPTIVE_LADDER`, `knapsack_core.COARSE_POSE_R`; tests
-`test/test_research_search.py`. The values of the switches are provisional until that entry gives the numbers.)
+The research found one weak point in the optimizer: it searches on a coarse grid and decodes only its best layouts
+(eight in the runs below) at full resolution with the exact checks, and in 6.3 a candidate often placed a copy fewer
+there than on the coarse grid ("Known limits": 4-19 of 22-24 finish candidates). Four changes against that gap, each
+a switch of `knapsack_optimizer`, all **off** in knapsack 7.0 (the measurement below); tests
+`test/test_research_search.py`.
+
+* `OPT_EXACT_PEEK`: every 4 rounds the search's best layout so far is decoded at full resolution and kept, so the
+  finish chooses among its eight candidates and these.
+* `OPT_DIVERSE_FINISH`: the eight finish candidates are chosen to differ (by copies placed and by order, poses and
+  strategy over the first three quarters of the order) instead of the eight lowest coarse J.
+* `OPT_COARSE_POSE` (`knapsack_core.COARSE_POSE_R`): a copy that finds no place in a full-resolution decode tries the
+  pose it had on the coarse grid and the anchors next to it, checked exactly; a candidate that still places fewer
+  copies is decoded once more following its coarse layout. In the knapsack 7 mode a copy keeps its tilt there (test
+  `V7ModeTest`).
+* `OPT_ADAPTIVE_LADDER`: the two middle temperatures of the search follow the swap statistics every 4 rounds, so that
+  every neighbouring pair of temperatures swaps about equally often.
+
+**Measurement.** `bench_seeds.py` in the knapsack 7 mode, 150 evaluations, one worker, `compact_time` and `cs_time`
+600 (no stage cut by the clock), every layout audited (no FAIL row); 31 runs. Jobs: `mix` (32 parts), `cavity` (the
+roomy cavity job, 38 parts), `clips` (29 copies of five parts, the job with the most copies per part). The
+runs without a switch, per seed:
+
+| job | seed | placed | final J | J after optimizer | J first layout | height mm | 1 mm jump % | 5 mm jump % | winner: coarse J -> full-resolution J | candidates better than the first layout | optimizer s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| mix | 0 | 32 / 32 | 46.83 | 50.79 | 52.84 | 63.4 | 67 | 65 | 55.24 -> 50.79 (-4.45) | 7 of 8 | 72 |
+| mix | 1 | 32 / 32 | 44.57 | 47.84 | 52.84 | 61.0 | 67 | 66 | 54.78 -> 47.84 (-6.94) | 7 of 8 | 96 |
+| mix | 2 | 32 / 32 | 44.95 | 47.46 | 52.84 | 63.8 | 67 | 68 | 54.33 -> 47.46 (-6.87) | 8 of 8 | 83 |
+| cavity | 0 | 38 / 38 | 41.53 | 45.03 | 45.03 | 94.0 | 65 | 57 | first layout kept | 0 of 8 | 76 |
+| cavity | 1 | 38 / 38 | 31.96 | 42.13 | 45.03 | 112.0 | 58 | 57 | 47.66 -> 42.13 (-5.53) | 7 of 8 | 87 |
+| cavity | 2 | 38 / 38 | 41.53 | 45.03 | 45.03 | 94.0 | 65 | 57 | first layout kept | 0 of 8 | 86 |
+| cavity | 3 | 38 / 38 | 41.09 | 42.66 | 45.03 | 94.0 | 66 | 58 | 44.93 -> 42.66 (-2.27) | 8 of 8 | 93 |
+| cavity | 4 | 38 / 38 | 41.53 | 45.03 | 45.03 | 94.0 | 65 | 57 | first layout kept | 0 of 8 | 89 |
+| clips | 0 | 29 / 29 | 34.48 | 35.52 | 42.97 | 69.5 | 50 | 56 | 35.98 -> 35.52 (-0.46) | 8 of 8 | 259 |
+| clips | 1 | 29 / 29 | 31.13 | 39.56 | 42.97 | 69.5 | 59 | 53 | 36.93 -> 39.56 (+2.62) | 8 of 8 | 275 |
+| clips | 2 | 29 / 29 | 29.25 | 33.34 | 42.97 | 69.5 | 52 | 46 | 35.01 -> 33.34 (-1.67) | 8 of 8 | 313 |
+
+Each switch on by itself, on `mix` seeds 0-1, `cavity` seeds 0-1 and `clips` seed 0 (5 runs per switch, paired with
+the run above of the same job and seed):
+
+| switch on | final layout | what it did in the search | optimizer time x without (mix / cavity / clips) |
+|---|---|---|---|
+| `OPT_EXACT_PEEK` | the same as without in 5 of 5 runs | 1 to 3 more layouts decoded per run (9 to 11 instead of 8); none of them won | 1.23 / 1.33 / 1.06 |
+| `OPT_DIVERSE_FINISH` | the same in 5 of 5 | another finish set in 4 of 5 runs, but the three best full-resolution layouts were the same ones every time | 1.12 / 1.21 / 1.02 |
+| `OPT_COARSE_POSE` | the same in 5 of 5 | nothing: no copy was without a place, so no coarse pose was tried (0 uses in 5 runs) | 1.10 / 1.21 / 1.04 |
+| `OPT_ADAPTIVE_LADDER` | the same in 5 of 5 | the middle temperatures moved (`mix` seed 0: 0.126 / 0.465 to 0.083 / 0.246); in 1 of 5 runs one finish candidate changed, the winner never | 1.12 / 1.16 / 1.16 |
+
+**What the numbers say.**
+
+* *No switch changed a result.* All 20 runs with a switch end in the layout of the run without it, number for
+  number: the same final J, J after the optimizer, height, jumps and copies placed. So the final J is equal on every
+  seed and job and better on none.
+* *The gap the switches were made for did not occur in the knapsack 7 mode.* Of the 260 candidates decoded at full
+  resolution in the 31 runs none placed a copy fewer or lost a rule unit against its coarse decode. A knapsack 7 part
+  has at most its Z turns and no relaxed orientations; the copies these jobs place on the coarse grid they also place
+  exactly. The full-resolution J of the winner was lower than its coarse J in 7 of the 8 runs with a winner (by 0.5
+  to 6.9), higher in one (`clips` seed 1, +2.6).
+* *The coarse order says little about the full-resolution order.* The rank correlation of coarse and full-resolution
+  J among the eight finish candidates is 0.2 on average (-0.71 to 0.79 over the 11 runs), and the winner was the
+  coarse best in none of the 8 runs (rank 2 to 8). Decoding eight candidates and choosing by the full-resolution J is
+  what protects the result; `OPT_DIVERSE_FINISH` and `OPT_EXACT_PEEK` widen that set, and here the same layouts won.
+* *Time.* A switch does the same work as the run without it (`OPT_COARSE_POSE` and `OPT_DIVERSE_FINISH`: the same eight
+  decodes) or a little more (`OPT_EXACT_PEEK`: 1 to 3 decodes of 3 to 5 s each, 24 s on `clips`). The factors of 1.02 to 1.21 for the same
+  work are the shared machine, as in the cavity entry; only the peek's extra decodes are real cost.
+* *The roomy cavity job* keeps its first layout in 3 of 5 seeds: none of the eight candidates was better at full
+  resolution (the best 46.0, 48.0, 51.5 against 45.0), and the peeks did not find one either (seed 0: 11 decoded, none
+  better). The J that job loses to the nests arises in the passes after the optimizer (cavity entry); no switch here
+  addresses that.
+
+**Defaults.** The rule: a switch goes on only if the final J is better or equal on a majority of seeds and jobs with
+a real gain somewhere, no copy is lost, and the run takes at most about 10 % longer.
+
+| switch | value | why |
+|---|---|---|
+| `OPT_EXACT_PEEK` | off | no gain on any of 5 runs (the same layouts), for 1 to 3 more full-resolution decodes per run |
+| `OPT_DIVERSE_FINISH` | off | no gain on any of 5 runs (the same layouts) |
+| `OPT_COARSE_POSE` (`COARSE_POSE_R` 1) | off | never used in 5 runs: no copy was without a place at full resolution |
+| `OPT_ADAPTIVE_LADDER` | off | no gain on any of 5 runs (the same layouts); 19 swap tries per run are few for a schedule |
+
+Said plainly: the data does not show that a switch hurts, it shows that none helps on these three jobs. None of them
+is a very full build, where copies are left out and the gap between the grids costs a copy; that case is not part of
+7.0. The only place a switch ever changed a result was such a build in the first measurement (the automatic
+orientation mode, before the port; `overfull`, 34 cubes of which 3 to 8 stay out, 3 seeds, 200 evaluations):
+`OPT_COARSE_POSE` placed one more copy on 2 of 3 seeds, `OPT_EXACT_PEEK` and `OPT_DIVERSE_FINISH` on 1 of 3,
+`OPT_ADAPTIVE_LADDER` on none. Those numbers are not of the knapsack 7 mode; they are the reason the code stays in,
+behind its switches, for the work on very full builds.
+
+**What the provenance records** (`knapsack_optimizer.PROVENANCE`, on; bookkeeping only, the same layouts with it
+off): summary `optimizer.provenance` holds where the returned layout came from - the finish candidate with its coarse
+and full-resolution J, the chain, its temperature rank, the round and the move that produced it, its strategy and
+placement-policy genes, or `source: start` when the first layout was kept -, every finish candidate with both J, the
+swaps tried and accepted per pair of temperatures, the evaluations and accepted moves per chain, and the temperature
+ladder (with `OPT_ADAPTIVE_LADDER` also the ladder at the start). The finish rows mark a layout decoded by a peek
+(`peek <round>`) or by its coarse poses. The run log has one line of it, the report one sentence beside the finish
+line, and `bench_seeds.py` writes it into `runs.jsonl`.
 
 ## What 6.3 changed after the owner's builds of 2026-12-07
 

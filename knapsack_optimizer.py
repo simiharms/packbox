@@ -123,6 +123,10 @@ START_KIND = ("greedy", "extent order")   # what chain c starts from (_initial):
 # place a copy fewer at full resolution than on the coarse grid; 'its coarse gains did not survive the full-resolution
 # decode'). Research packers accept only what the exact check accepts and use their cheap checks as filters
 # (sparrow / jagua-rs, Gardeyn 2025). Each part below is a switch; the measured numbers are in NOTES.md (knapsack 7).
+# All four are off, by the measurement in the knapsack 7 mode (150 evaluations; mix and the roomy cavity job seeds 0-1,
+# clips seed 0): each switch on by itself ended in the layout of the run without it in 5 of 5 runs, and none of the 260
+# candidates decoded at full resolution placed a copy fewer than on the coarse grid - the gap they were made for did
+# not occur (a knapsack 7 part has its Z turns only). A very full build was not measured in that mode.
 OPT_EXACT_PEEK = False              # (a) every PEEK_EVERY rounds the search's coarse best (the cold chains') is decoded
                                     # at full resolution with the exact checks - in the main process, beside the worker
                                     # processes' round when there are any (it waits for them otherwise), in time mode
