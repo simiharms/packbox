@@ -320,9 +320,19 @@ class BenchGateTest(unittest.TestCase):
         self.assertIn("B seed 1", lines[0])
 
     def test_builds_that_pack_the_same_job_count_once(self):
-        builds, same = self.b.distinct_builds(["orient_relax", "orient_norelax", "v7_bars12"])
-        self.assertEqual(builds, ["orient_relax", "v7_bars12"])
-        self.assertEqual(same, [("orient_norelax", "orient_relax")])
+        # two testbench builds that differ only in a setting knapsack 7 pins are one job
+        spec = [("block", 4, None), ("ring", 2, {"grouping": "plane"})]
+        fake = {"relax_on": (spec, {"relax_orientation": True, "gap": 5.0}, ""),
+                "relax_off": (spec, {"relax_orientation": False, "gap": 5.0}, ""),
+                "other_gap": (spec, {"gap": 6.0}, "")}
+        keep = self.b.holistic_builds
+        self.b.holistic_builds = lambda: fake
+        try:
+            builds, same = self.b.distinct_builds(["relax_on", "relax_off", "other_gap", "v7_bars12"])
+        finally:
+            self.b.holistic_builds = keep
+        self.assertEqual(builds, ["relax_on", "other_gap", "v7_bars12"])
+        self.assertEqual(same, [("relax_off", "relax_on")])
 
 
 class TiltPackTest(unittest.TestCase):

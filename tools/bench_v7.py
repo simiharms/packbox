@@ -18,7 +18,7 @@ build's own box, material, profile, floor mode and limits) plus three made for k
 tilts, 12 long bars (O-LONGY), a roomy mixed build with two open hosts. Synthetic meshes only (knapsack_testparts,
 trimesh, the trap fixtures of test/traps). Settings the knapsack 7 pins are left at the 6.3 defaults on the reference
 side and set by the variant on the v7 side; a testbench build that then packs the same job as an earlier one
-(orient_norelax: orient_relax without relax_orientation) is left out, so no job counts twice in the means.
+(two builds that differ only in a pinned setting) is left out, so no job counts twice in the means.
 Metrics per build and seed: copies placed, used height, packing density, P-JUMPS violations (count, worst value / limit),
 cross-section score (J's fused-area term, objective terms_raw 'jumps'), run time.
 Decision rule (spec 2.10):
@@ -158,7 +158,8 @@ def build_key(name):
 
 def distinct_builds(builds):
     """(the builds without the ones that pack the same job as an earlier one, [(left out, same as)]): once the pinned
-    keys are removed, orient_norelax is orient_relax, and packing it again would count that job twice in the means"""
+    keys are removed, two builds that differ only in such a key are one job, and packing it again would count that job
+    twice in the means"""
     seen, out, same = {}, [], []
     for b in builds:
         k = build_key(b)
