@@ -166,10 +166,11 @@ Y. Drag a ring to tilt the part. There is no ring for Z: the turn about Z belong
   you click flat on the floor. **Ctrl+Z** undoes the last turn, **0** goes back to the orientation of the file,
   **G** hides or shows the rings.
 
-**Tilt readout.** The box at the top left of the view always shows the tilt: the angle between the part's CAD +Z
-axis (the Z axis of the file) and the build's up axis, and which side of the part points up. For example: `Tilt from imported 30.0°` and
-`Up: CAD +Z, 30.0° towards CAD +Y`. The readout follows every ring move. A turn about Z, by you or by the packer,
-never changes it, so the same number appears on the card, in the Result and in the reports.
+**Tilt readout.** The box at the top left of the view always shows the tilt: the angle between the part's CAD +Z axis
+(the Z axis of the file) and the build's up axis, and which side of the part points up. For example:
+`Tilt from imported 30.0°` and `Up: CAD +Z, 30.0° towards CAD +Y`. The readout follows every ring move. A turn about
+Z, by you or by the packer, never changes it, so the same number appears on the card, in the Result and in the
+reports.
 
 **Rule book panel.** The panel on the right lists every rule that applies to this part, judged in the orientation
 shown:
@@ -182,9 +183,9 @@ shown:
 * The panel is **live**: it follows the rings while you drag (a quick rating) and gets the full rating when you let
   go. A slow rule shows `…` until then. The rows are sorted again, red first, only on release, so they do not jump
   while the part turns.
-* **Click a rule** to see where it applies: the faces it judges are painted on the part and the other faces turn
-  grey. A rule about an axis also draws an arrow, a rule about the whole part a box around it. Faces inside a hollow
-  part are shown through the X-ray mode. A line under the view says what is highlighted. Click the rule again or press Esc
+* **Click a rule** to see where it applies: the faces it judges are painted on the part and the other faces turn grey.
+  A rule about an axis also draws an arrow, a rule about the whole part a box around it. Faces inside a hollow part
+  are shown through the X-ray mode. A line under the view says what is highlighted. Click the rule again or press Esc
   to clear it. Moving the pointer over a row shows the same highlight for as long as it stays there.
 * Open a row (▸) for the text of the guide, what knapsack measures with its limits, how to fix it and all sources.
   The rules that do not apply to the part are listed under the rows (*Not applicable for this part*).
@@ -210,10 +211,10 @@ The Build step holds the settings of the box and the material. The Run step star
 
 ![The Run step: the job, the settings knapsack 7 fixes and the pre-check](docs/ui7_run.png)
 
-**Build ID.** The build's name on every report and in the file names of the consumer reports. The default is
-`build_` plus the local date and time, for example `build_20261210_1432`; *now* makes a new one. It may be 1–60
-characters of `A-Z a-z 0-9 _ . -` and may not start with a dot. A build ID that contains a consumer's name or order number is refused, because
-the ID is printed in every consumer's report.
+**Build ID.** The build's name on every report and in the file names of the consumer reports. The default is `build_`
+plus the local date and time, for example `build_20261210_1432`; *now* makes a new one. It may be 1–60 characters of
+`A-Z a-z 0-9 _ . -` and may not start with a dot. A build ID that contains a consumer's name or order number is
+refused, because the ID is printed in every consumer's report.
 
 **Turns about Z.** The packer tries each part in turns about Z in steps of 90° (fast), 45° (normal, the default) or
 15° (thorough). Your tilt stays as you set it.
