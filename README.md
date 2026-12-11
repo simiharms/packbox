@@ -136,6 +136,12 @@ A multi-solid STEP or a 3MF build is split into its parts. Each card shows:
 * the classes knapsack recognised (flat & thin, thin & long, dense, hollow, thin walls, …);
 * the quantity, **Orient** (opens the part dialog) and remove.
 
+![The Parts step: the consumers read from the file names, and the cards under one header per
+consumer](docs/ui7_parts.png)
+
+*The pictures and the sample reports in this README show an invented build: the names and order numbers are made
+up.*
+
 *by consumer* above the list puts the cards under one header per consumer. A short list of the consumers with their
 files and copies stands above the cards. The colour switch of the 3D view has three modes: *Parts* (every part its
 own colour), *Consumers* (key **C**) and *Issues* (key **I**: the areas of the selected part that may print badly,
@@ -144,6 +150,9 @@ in your orientation).
 ### The part dialog: rings, tilt and the rule book
 
 The dialog opens after every upload (one part after the other for several files) and with **Orient** on a card.
+
+![The part dialog while the X ring is dragged: the label X +30° at the pointer, the tilt readout at the top left
+and the rule book panel on the right](docs/ui7_dialog_rings.png)
 
 **Rings.** The view shows the part in its current orientation with two rings, one for a turn about X and one about
 Y. Drag a ring to tilt the part. There is no ring for Z: the turn about Z belongs to the packer.
@@ -164,8 +173,8 @@ never changes it, so the same number appears on the card, in the Result and in t
 **Rule book panel.** The panel on the right lists every rule that applies to this part, judged in the orientation
 shown:
 
-* Each row has a status as an icon and a word: `✕ red`, `▲ yellow` or `✓ green`. It also shows the measured value
-  and the source (for example HP56 p7).
+* Each row has a status icon in the colour of the status: `✕` red, `▲` yellow or `✓` green (the tooltip says the
+  word). It also shows the measured value, the green and the red limit and the source (for example HP56 p7).
 * Green means the value meets the limit the rule audit calls PASS. Red means it is clearly beyond; the red limits
   are knapsack defaults, not HP numbers. Yellow is in between. RULES.md lists every limit (*Rule panel limits*).
 * The panel is **live**: it follows the rings while you drag (a quick rating) and gets the full rating when you let
@@ -176,6 +185,9 @@ shown:
   are shown through the X-ray mode. A line under the view says what is highlighted. Click the rule again or press Esc
   to clear it. Moving the pointer over a row shows the same highlight for as long as it stays there.
 * Open a row (▸) for the text of the guide, what knapsack measures with its limits, how to fix it and all sources.
+
+![A click on the rule O-STAIR: the faces with stair-stepping keep their colour, the other faces are
+grey](docs/ui7_dialog_highlight.png)
 
 A banner over the view warns when the part fits the box in no turn about Z in this tilt, or only just.
 
@@ -192,6 +204,8 @@ The Build step holds the settings of the box and the material. The Run step star
 * part types that fit only just and may stay unplaced,
 * files whose name says another material than the build's,
 * files whose name looks like a consumer name but could not be read.
+
+![The Run step: the job, the settings knapsack 7 fixes and the pre-check](docs/ui7_run.png)
 
 **Build ID.** The build's name on every report and in the file names of the consumer reports. The default is
 `build_` plus the local date and time, for example `build_20261210_1432`; *now* makes a new one. It may be 1–60
@@ -214,6 +228,9 @@ the code letter stands next to every swatch, and from the ninth consumer on the 
 pointer over a legend entry to dim all other consumers; a click keeps that. The tip of a copy names its consumer,
 for example `B · Ben Beispiel · pin_1`.
 
+![The Result step in the colour mode Consumers, with the legend and a part that did not
+fit](docs/ui7_result_consumers.png)
+
 **Consumers card.** One row per consumer: code and name, copies placed of copies requested, the number of issues,
 and a link to the consumer's PDF once the consumer reports are written.
 
@@ -221,6 +238,8 @@ and a link to the consumer's PDF once the consumer reports are written.
 reports (PDF) with their measurement sheet (CSV), the **consumer reports (ZIP)** and the report as CSV / JSON. The
 files marked ⇣ are made when you press the button. The consumer zip holds one PDF per consumer, named
 `<build>_<consumer>.pdf`, and one shared PDF for the files without a consumer.
+
+![The downloads and the Consumers card after the consumer reports were written](docs/ui7_downloads.png)
 
 Viewer keys: **1-4** views, **O** orthographic, **F** fit, **S** section, **E** edges, **X** X-ray, **B** outline,
 **A** depth shading, **C** consumer colours, **I** issue colours (Parts step only); hover shows the part, double-click
@@ -288,6 +307,13 @@ printer and shows every consumer's name. Its pages, in this order:
    the print-risk views per part type, the rule audit, the rule hierarchy and conflicts, the build score and the
    optimizer, and the HP-based pre-slice checklist.
 
+A sample: **[docs/sample_report.pdf](docs/sample_report.pdf)**, the operator report of an invented build (16 copies
+for three consumers and one file without a consumer).
+
+| page 1: overview | page 2: issues |
+|---|---|
+| ![Operator report, page 1: the overview](docs/report7_overview.png) | ![Operator report, page 2: the issue list](docs/report7_issues.png) |
+
 ### Consumer reports
 
 *Consumer reports (ZIP)* in the downloads, or `--consumer-reports ZIP` on the command line. One PDF per consumer,
@@ -302,6 +328,13 @@ made to be handed to that consumer:
 
 The files without a consumer share one report of the same kind, *Parts without a consumer in the file name*. A
 consumer with no copy placed gets no report; the Consumers card says so.
+
+A sample: **[docs/sample_consumer_report.pdf](docs/sample_consumer_report.pdf)**, the report of one consumer of the
+same invented build.
+
+| page 1: cover | page 3: the parts one by one |
+|---|---|
+| ![Consumer report, page 1: the cover](docs/consumer7_cover.png) | ![Consumer report, page 3: the parts one by one](docs/consumer7_part.png) |
 
 ### Privacy rules
 
