@@ -119,7 +119,7 @@ right opens the whole rule book (hierarchy, weights, conflicts, every rule with 
 | step | what you do |
 |---|---|
 | **1 Parts** | Drag STEP / STL / 3MF files onto the window. Each part gets a card, and the part dialog opens so you can orient it. |
-| **2 Build** | Printer and box, material, print profile, distances, floor rule, small-parts cage, parts inside cavities, spreading of a roomy build. Under *Advanced*: the class thresholds, the material check, the company name and the report logo. |
+| **2 Build** | Printer and box, material, print profile, distances, floor rule, small-parts cage, parts inside cavities, spreading of a roomy build. Under *Advanced*: the class thresholds (from which wall thickness a part counts as dense, from which length as big, below which wall as thin-walled), the material check, the company name and the report logo. |
 | **3 Run** | A summary of the job with a pre-check, the build ID, the run time (Normal / Quick), the step of the turns about Z, the fused-area limits (how much the area the printer fuses per layer may change from one layer to the next), compaction and the cross-section optimizer. Under *Advanced*: the optimizer time, attempts, workers and how mesh parts are written into the STEP. The big **Execute** button is at the bottom right. |
 | **4 Build room** | The parts glide to their places while the engine packs (*show part motion* switches it off), with the stage list and the remaining time. |
 | **5 Result** | The figures of the build, the downloads, the consumers with their reports, the fused area per height, and a replay of the packing. |
