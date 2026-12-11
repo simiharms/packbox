@@ -216,7 +216,7 @@ plus the local date and time, for example `build_20261210_1432`; *now* makes a n
 `A-Z a-z 0-9 _ . -` and may not start with a dot. A build ID that contains a consumer's name or order number is
 refused, because the ID is printed in every consumer's report.
 
-**Turns about Z.** The packer tries each part in turns about Z in steps of 90° (fast), 45° (normal, the default) or
+**Turns about Z.** The packer tries each part in turns about Z in steps of 90° (fast, the default), 45° (normal) or
 15° (thorough). Your tilt stays as you set it.
 
 ### Result: consumer colours and downloads
@@ -438,7 +438,7 @@ sets up, so start the app once first.
 | `--logo PNG` / `--company NAME` | — | the logo in the reports' header; the company name for the PDF author and the consumer reports' footer |
 | `--material-check warn/off` | warn | warn when a file name says another material than the build's |
 | `--report-parts PATH` | — | write the part reports (one section per part type) and the measurement sheet `<stem>_measure.csv` next to them |
-| `--orient fast/normal/thorough` | normal | the step of the turns about Z: 90°, 45° or 15° |
+| `--orient fast/normal/thorough` | fast | the step of the turns about Z: 90°, 45° or 15° |
 | `--run-time normal/quick` | normal | automatic time budgets: up to ~5 min (less for a small job in a roomy box), or shorter ones |
 | `--grouping scattered/grouped` | scattered | default for parts without their own grouping |
 | `--group-stagger MM` | 10 | the bottoms of a grouped family's level may differ by up to MM, so the copies' starts ramp instead of one step of the fused area; 0 = one plane |
@@ -503,7 +503,7 @@ rotation, so the tilt is exactly the same in the dialog, in the build and in the
 has a fixed set of turns:
 
 * the heading in which the tilted part has the **smallest footprint** seen from above, and the turns from there in
-  the chosen step: 90° (fast), 45° (normal) or 15° (thorough);
+  the chosen step: 90° (fast, the default), 45° (normal) or 15° (thorough);
 * **your own heading** and its quarter turns (0°, 90°, 180°, 270°). When the best heading lies within half a
   degree of your own heading's steps and the footprint there is as small (within 0.5 %), the first set starts at
   your heading and already holds these four.

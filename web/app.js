@@ -1394,7 +1394,7 @@ async function init() {
   const d = CFG.defaults;
   const def = { bx: d.box[0], by: d.box[1], bz: d.box[2], material: d.material, profile: d.print_profile, gap: d.gap, wxy: d.wall_xy, wz: d.wall_z,
     wtop: d.wall_top, 'dense-gap': d.dense_gap || 15, dense: d.dense_gap > 0, cage: d.cage_small, 'cage-vol': d.cage_volume, 'cage-bar': d.cage_bar,
-    'cage-gap': d.cage_gap, 'dense-wall': d.dense_wall, 'big-part': d.big_part_mm, 'thin-wall': d.thin_wall_mm, orient: d.orient_level || 'normal',
+    'cage-gap': d.cage_gap, 'dense-wall': d.dense_wall, 'big-part': d.big_part_mm, 'thin-wall': d.thin_wall_mm, orient: d.orient_level || 'fast',
     nest: d.nest_cavities ?? true, 'nest-min': d.nest_min_cavity_mm ?? 15,
     spread: (d.spread_density || [0.05, 0.08]).length === 2, 'spread-lo': Math.round(1000 * ((d.spread_density || [0.05])[0] || 0.05)) / 10,
     'spread-hi': Math.round(1000 * ((d.spread_density || [0, 0.08])[1] || 0.08)) / 10,

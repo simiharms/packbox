@@ -574,7 +574,7 @@ def request_settings(d):
     """Settings of a request (packing, part preview, issue map, rule-book panel, pre-check): the client's values with
     knapsack 7's pinned values on top (knapsack_v7.pin_settings: no learning, goal mix balanced, the pinned quality and
     search, no LOOSEN, no relaxed orientation). A learning folder or learned weights sent by the client do not count."""
-    s = pc.Settings.from_dict({k: v for k, v in (d if isinstance(d, dict) else {}).items()
+    s = pc.Settings.from_dict({k: v for k, v in dict(v7.V7_DEFAULTS, **(d if isinstance(d, dict) else {})).items()
                                if k not in ("learn_dir", "learned_weights")})
     return v7.pin_settings(s)
 
@@ -924,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
         are there (the PDF reports, the consumer reports, the rule-book panel) and knapsack 7's fixed values"""
         return dict(app="knapsack", version=VERSION, date=getattr(pc, "__date__", None), busy=bool(STATE.busy),
                     job=STATE.busy, presets=pc.BOX_PRESETS, rules=pc.HP_RULES,
-                    emphasis_presets=pc.EMPHASIS_PRESETS, defaults=dataclasses.asdict(pc.Settings()),
+                    emphasis_presets=pc.EMPHASIS_PRESETS, defaults=dict(dataclasses.asdict(pc.Settings()), **v7.V7_DEFAULTS),
                     work=str(STATE.work), rulebook=pr.rulebook_json(), settings_groups=SETTINGS_GROUPS,
                     floor_modes=FLOOR_MODES, run_times=RUN_TIMES, material_check=MATERIAL_CHECK, frames=FRAMES,
                     upload_cap=UPLOAD_CAP,
@@ -993,7 +993,7 @@ class Handler(BaseHTTPRequestHandler):
             sd = json.loads(qs.get("settings", ["{}"])[0] or "{}")
             if not isinstance(sd, dict):
                 raise ValueError("settings: JSON object expected")
-            sd.setdefault("orient_level", "normal")
+            sd.setdefault("orient_level", v7.V7_DEFAULTS["orient_level"])
             rq = json.loads(qs.get("rules", ["null"])[0] or "null")
             rules = part_rules(rq if isinstance(rq, dict) else t.rules)
         except (ValueError, TypeError, AttributeError) as ex:
@@ -1061,7 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
             R = np.eye(3) if B is None else np.asarray(B, float)
         full = bool(_qint(qs, "full", 1, lo=0, hi=1))
         sd = _qjson(qs, "settings")
-        sd.setdefault("orient_level", "normal")
+        sd.setdefault("orient_level", v7.V7_DEFAULTS["orient_level"])
         s = request_settings(sd)
         rules = {k: v for k, v in part_rules(t.rules).items() if k != "R"}
         c = rate_part(t, s, rules, json.dumps(["panel", sd, rules], sort_keys=True, default=str))

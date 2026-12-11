@@ -22,7 +22,7 @@ selection of a layout compares (unplaced copies, J).
 from __future__ import annotations
 
 __version__ = "7.0"                # v7: knapsack 7 (E6)
-__date__ = "2026-12-07"          # the release date: the app and every report show it beside the version
+__date__ = "2026-12-11"          # the release date: the app and every report show it beside the version
 
 import hashlib, heapq, json, math, os, random, tempfile, threading, time, warnings, zlib
 from dataclasses import dataclass, field, asdict

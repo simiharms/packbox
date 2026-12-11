@@ -43,7 +43,7 @@ REPO = Path(__file__).resolve().parents[1]
 REF_COMMIT = "03bb25e"
 SEARCH, QUALITY, LEVEL = ("fast", "exact"), (0.0, 0.5), ("fast", "normal")
 VARIANTS = {f"{s}-q{q:g}-{lv}": dict(search=s, quality=q, orient_level=lv) for s in SEARCH for q in QUALITY for lv in LEVEL}
-PINNED_NOW = "fast-q0.5-normal"                    # knapsack_v7.V7_PINNED as provisionally written
+PINNED_NOW = "fast-q0.5-fast"                      # knapsack_v7.V7_PINNED and V7_DEFAULTS (the release comparison)
 DEFAULT_BOX = (380.0, 284.0, 380.0)                # the testbench's box of holistic jobs
 # settings a build may not set for either side: knapsack 7 pins them (the reference keeps the 6.3 defaults)
 PINNED_KEYS = ("learn_log", "use_learned", "learned_weights", "loosen", "relax_orientation", "priority", "emphasis",
@@ -315,7 +315,7 @@ def decide(results, builds, seeds, variants):
                                f"pass - height ratio {pick['h_ratio']:.3f}, density ratio {pick['d_ratio']:.3f} vs 6.3"))
     if pick["name"] in VARIANTS:
         v = VARIANTS[pick["name"]]
-        lines.append(f"V7_PINNED: search={v['search']!r}, quality={v['quality']:g}; Settings.orient_level default "
+        lines.append(f"V7_PINNED: search={v['search']!r}, quality={v['quality']:g}; V7_DEFAULTS: orient_level "
                      f"{v['orient_level']!r}" + ("" if pick["name"] == PINNED_NOW else f" (now {PINNED_NOW})"))
     return rows, pick["name"], lines
 

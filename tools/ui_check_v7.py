@@ -287,7 +287,7 @@ async function rowsStatus(page) { return page.$$eval('#pd-rb .rb-row', (els) => 
   const setOrient = (v) => page.evaluate((x) => { const e = document.getElementById('orient'); e.value = x; e.dispatchEvent(new Event('input', { bubbles: true })); }, v);
   await setOrient('thorough'); await page.waitForTimeout(300);
   const fixedTxt = (await page.textContent('#job-summary')) + ' ' + (await page.textContent('#pinned-hint'));
-  await setOrient('normal'); await page.waitForTimeout(300);
+  await setOrient('fast'); await page.waitForTimeout(300);
   check('4b run: the fixed-settings text names the chosen turn step', (fixedTxt.match(/\(15° steps\)/g) || []).length === 2 && !/45° steps/.test(fixedTxt), fixedTxt.replace(/\s+/g, ' ').slice(-200));
   const bid = await page.inputValue('#build-id');
   const now = new Date(), p2 = (n) => String(n).padStart(2, '0');

@@ -78,17 +78,24 @@ def coerce_rules(p):
 
 
 # ============================================================================ pinned build settings
-# PROVISIONAL: quality and search are decided by the benchmark gate (tools/bench_v7.py, spec 2.10) before the release
+# quality and search as chosen by the release comparison against knapsack 6.3 (tools/bench_v7.py, spec 2.10; the table
+# is in NOTES.md): fast search at quality 0.5 with turns in 90 deg steps was lowest and had the fewest P-JUMPS violations
 V7_PINNED = dict(learn_log=False, use_learned="off", learned_weights=None,
                  loosen="off", relax_orientation=False,           # inert for upright parts; pinned so logs and reports say so
                  priority="balanced", emphasis=None,               # no goal UI in v7
-                 quality=0.5, search="fast",                       # PROVISIONAL: decided by the benchmark gate
+                 quality=0.5, search="fast",                       # chosen by the release comparison
                  optimize=True)
+
+
+# defaults of knapsack 7 that the operator can still change (app, command line); the step of the turns about Z is the
+# one the release comparison chose. Settings keeps its own default, which the 6.x tests and the testbench rely on
+V7_DEFAULTS = dict(orient_level="fast")
 
 
 def pinned_text(settings=None):
     """the operator report's Setup line on the pinned values (spec 2.6)"""
-    step = rb.V7_STEP.get(str(getattr(settings, "orient_level", "normal")), rb.V7_STEP["normal"])
+    step = rb.V7_STEP.get(str(getattr(settings, "orient_level", V7_DEFAULTS["orient_level"])),
+                          rb.V7_STEP[V7_DEFAULTS["orient_level"]])
     return (f"Orientation: set by the operator; the packer turns parts about Z only ({step:g}° steps). Goal mix "
             f"{V7_PINNED['priority']} and quality {V7_PINNED['quality']:g} are fixed in knapsack 7.")
 

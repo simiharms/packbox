@@ -67,9 +67,13 @@ testbench and in the benches).
 | learning (`learn_log`, `use_learned`, `learned_weights`) | off | the Learning section is removed |
 | `relax_orientation`, `loosen` | off | both change a part's orientation; the operator's tilt is kept |
 | goal mix (`priority`, `emphasis`) | Balanced, no emphasis | knapsack 7 has no goal controls |
-| `quality` | 0.5 | provisional: the release comparison below has to confirm it |
-| `search` | fast | provisional: the release comparison below has to confirm it |
+| `quality` | 0.5 | chosen by the release comparison below |
+| `search` | fast | chosen by the release comparison below |
 | `optimize` (the global optimizer) | on | |
+
+The step of the turns about Z is not fixed, but its default is the one the release comparison chose: 90° (`fast`,
+`knapsack_v7.V7_DEFAULTS`, in the app and on the command line; `Settings` itself keeps `normal`, which the older tests
+and the testbench use). The operator can still choose 45° or 15°.
 
 A job file or a command-line option that sets one of them gets one log line (`knapsack 7: <key> is fixed at
 <value>`). Everything else can still be set: the box and the material, the gaps and clearances, the floor rule, the
@@ -119,7 +123,42 @@ lowest mean height wins, within 2 % of it the fewest P-JUMPS violations, then th
 chosen variant is more than 3 % worse than 6.3 in mean height or mean density, the release stops and the owner
 decides.
 
-<!-- gate-table -->
+**Result (2026-12-11).** 14 builds, seeds 0, 1 and 2, run time *quick* (the automatic budgets of the Quick button), 2
+workers, one job at a time: 42 jobs per side, 378 in all, none failed. Height and density "vs 6.3" are the mean over
+the builds of each build's mean ratio to its own 6.3 result; P-JUMPS violations are summed over the 42 jobs; run time
+is the sum of the jobs' wall times.
+
+| side / variant | jobs | placed / requested | builds with fewer copies than 6.3 | mean height mm | height vs 6.3 | mean density % | density vs 6.3 | P-JUMPS violations | worst / limit | cross-section (J jumps) | run time s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| ref63 | 42 | 495 / 495 | - | 104.2 | 1.000 | 5.08 | 1.000 | 457 | 4.00 | 75.093 | 650 |
+| fast-q0-fast | 42 | 495 / 495 | - | 104.5 | 1.002 | 5.07 | 1.000 | 422 | 4.00 | 90.650 | 520 |
+| fast-q0-normal | 42 | 495 / 495 | - | 103.6 | 0.992 | 5.14 | 1.012 | 444 | 3.98 | 93.273 | 556 |
+| fast-q0.5-fast | 42 | 495 / 495 | - | 103.0 | 0.983 | 5.22 | 1.025 | 418 | 4.00 | 78.316 | 555 |
+| fast-q0.5-normal | 42 | 495 / 495 | - | 103.9 | 0.996 | 5.21 | 1.008 | 427 | 3.96 | 80.794 | 612 |
+| exact-q0-fast | 42 | 495 / 495 | - | 104.4 | 1.001 | 5.06 | 1.001 | 425 | 4.00 | 91.233 | 514 |
+| exact-q0-normal | 42 | 495 / 495 | - | 103.4 | 0.988 | 5.16 | 1.017 | 427 | 3.98 | 92.908 | 593 |
+| exact-q0.5-fast | 42 | 495 / 495 | - | 103.2 | 0.988 | 5.26 | 1.021 | 420 | 4.00 | 77.958 | 567 |
+| exact-q0.5-normal | 42 | 495 / 495 | - | 104.6 | 1.003 | 5.11 | 1.000 | 418 | 3.96 | 76.021 | 677 |
+
+* Rule 1: every variant placed every copy (495 of 495) on every build and seed.
+* Rule 2: the lowest mean height is `fast-q0.5-fast` (0.983 of 6.3); within 2 % of it are six variants, of which
+  `fast-q0.5-fast` also has the fewest P-JUMPS violations (418, with `exact-q0.5-normal`, which is outside the 2 %).
+* Rule 3: pass. `fast-q0.5-fast` is 1.7 % lower and 2.5 % denser than 6.3, with 8.5 % fewer P-JUMPS violations and
+  15 % less run time.
+
+So knapsack 7 packs with fast search at quality 0.5 (`V7_PINNED`, as written before the comparison) and turns parts
+about Z in 90° steps by default (`V7_DEFAULTS`; before the comparison the default was 45°).
+
+Per build (mean height over the 3 seeds, `fast-q0.5-fast` against 6.3): lower on `v7_bars12` (40.6 against 52.4 mm),
+`thermal_ends` (124.0 / 132.4), `scarce` (93.3 / 99.2), `pa12w` (55.1 / 56.0) and `v7_small40` (80.6 / 81.4); higher
+on `dense_fr` (127.0 against 121.1 mm: seed 0 136.3 against 116.0, seeds 1 and 2 equal or lower), `group_levels`
+(63.0 / 60.7: seed 0 69 against 58), `group_plane` (106 / 104 on every seed) and `v7_roomy_hosts` (88.4 / 87.7);
+equal on the four builds whose height is set by one part (`tpu`, `floor_off`, `floor_always`, `mix`) and on
+`jump_limits`. Three seeds at the Quick budgets are a coarse measurement: the variants within 2 % of each other
+are not told apart by it, and the release keeps the rule's choice rather than reading more into it.
+
+Reproduce: `python tools/bench_v7.py --ref <6.3 checkout> -o <out> --variants all --seeds 0,1,2 --run-time quick`
+(about 1.5 h on 2 workers; the folder keeps finished jobs, so an interrupted run continues).
 
 ## What knapsack 7 changed in the engine (research of 2026-12-10)
 

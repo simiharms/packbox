@@ -58,8 +58,8 @@ def main(argv=None):
                          "5 mm, peak ratio (default 0.40 0.25 1.5)")
     ap.add_argument("--big-part", type=float, help="parts longer than this (mm) count as big (default 200)")
     ap.add_argument("--thin-wall", type=float, help="walls thinner than this (mm) count as thin (default 2)")
-    ap.add_argument("--orient", choices=("fast", "normal", "thorough"), help="turns about Z: 90 deg steps (fast), 45 deg "
-                    "(normal, default) or 15 deg (thorough)")
+    ap.add_argument("--orient", choices=("fast", "normal", "thorough"), help="turns about Z: 90 deg steps (fast, default), "
+                    "45 deg (normal) or 15 deg (thorough)")
     ap.add_argument("--attempts", type=int, help="chains of the global optimizer (with --optimizer off: part orders to try)")
     ap.add_argument("--optimizer", choices=("on", "off"), help="global optimizer: parallel tempering over order and turns" + FIXED)
     ap.add_argument("--optimizer-time", type=float, help="time budget of the global optimizer in s (default 0 = automatic)")
@@ -134,6 +134,8 @@ def main(argv=None):
                run_time=a.run_time, loosen=a.loosen, group_stagger=a.group_stagger,
                wall_xy=a.wall_xy if a.wall_xy is not None else a.wall, wall_z=a.wall_z if a.wall_z is not None else a.wall)
     cfg.update({k: v for k, v in cli.items() if v is not None})
+    for k, v in v7.V7_DEFAULTS.items():                  # knapsack 7's defaults where the job and the options set none
+        cfg.setdefault(k, v)
     if a.emphasis:
         cfg["priority"] = "custom"; cfg["emphasis"] = dict(zip(pc.GOALS, a.emphasis))
     if a.cross_section:
