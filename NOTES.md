@@ -173,6 +173,11 @@ The terms of J on the roomy job (means of seeds 0-4), and the fused-area profile
   above it are in the way, and a few mm up do not lower the cost (the move of a host with its guests happened twice in
   the 51 runs). So the price is the price of the lower, denser layout and of an optimizer that chooses by the J before
   those passes - a point for the optimizer work, not for the placement.
+* *The optimizer is not held back by the cavity terms.* With the preference it kept the first layout in 3 of 5 runs
+  of the roomy job because no layout it decoded at full resolution had a lower J (the best 46.0, 48.0 and 51.5
+  against 45.0) - the first layout is simply 6.7 J better than without the preference. The choice by nests
+  (`CAVITY_J_TOL`) took a layout other than the one with the lowest J in 7 of the 51 runs, 0.4 to 1.5 J above it
+  (roomy job, seeds 1 and 3: 17 and 18 nests for 0.4 J).
 * *Tried against the price.* A weaker bonus (`CAVITY_W` 0.3): the roomy job's J 37.4 against 38.3 on seeds 0-2 (lower
   on 2 of 3), as many nests there - but in the roomy four-cup test build one cup goes into the open box instead of
   three. Kept at 0.6: the owner asked for the nests. `DEC_J_WEIGHTS` on: see the defaults.
