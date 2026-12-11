@@ -158,7 +158,7 @@ RULES = [
               "the gap), and the whole layout must come apart part by part: the parts taken out one after the other, "
               "each with one straight move that keeps the gap to every part still there whose box overlaps its own "
               "(a set locked together, like three rings of which no two are linked, is invalid too; such a part is "
-              "left out as a last resort, the layout editor marks the set invalid); summary 'nesting' lists every "
+              "left out as a last resort); summary 'nesting' lists every "
               "copy with at least half of its surface in the convex hull of a "
               "larger part, with its host and the direction it comes out. Nesting only adds room: it changes no "
               "orientation, grouping or term of J.",
@@ -2224,8 +2224,8 @@ def explain_rows(explain):
 
 
 def rate_orientation(t, R, settings=None, prio=None, with_xsec=True, mask=True, issues=True):
-    """the rating of part t in orientation R: one function for the app's issue views, the layout editor and the
-    learning views, built on hp_penalty, explain_terms and issue_map - the numbers the packer computes for the same R.
+    """the rating of part t in orientation R: one function for the app's issue views and the rule-book panel,
+    built on hp_penalty, explain_terms and issue_map - the numbers the packer computes for the same R.
     R is projected to the nearest rotation (ValueError for a non-finite matrix or a mirror image). with_xsec=False
     leaves out the slow O-XSEC term (an estimate, e.g. while a part is dragged); mask=False leaves out the face mask,
     issues=False the issue map. Returns dict(penalty, terms, explain: [{term, rule, title, value, weight,

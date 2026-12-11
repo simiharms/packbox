@@ -7,7 +7,7 @@ orientation of its file (or its rules R) and is turned about Z only (knapsack_v7
 knapsack 7 fixes are pinned (knapsack_v7.pin_settings), as in the app and on the command line.
 
     python testbench.py --profile quick                  # smoke test: few classes, one format, short budgets
-    python testbench.py --profile standard --random 8    # every class and goal, every scenario
+    python testbench.py --profile standard --random 8    # every class, every scenario
     python testbench.py PARTS_DIR --profile quick        # your STEP / STL / 3MF files too (optional parts.csv)
     python testbench.py --profile quick --api            # plus a smoke test of the app endpoints
 
@@ -15,7 +15,7 @@ Jobs (--jobs, default all but api):
   parts    the rule-book analysis of every test part (classes, holes, cavities, thin walls) vs. what was built
   issue    issue map (knapsack_rules.issue_map) of test parts in known orientations, consistent with hp_penalty
   region   face regions (segment_region): stop at sharp edges, do not swallow a smooth part
-  single   one part per job: class x goal x quality, audited
+  single   one part per job, every class (the goal mix and the quality are fixed in knapsack 7), audited
   holistic many parts per job and rule scenarios: per-part grouping (one plane, further levels), thermal start /
            finish, floor modes, materials, scarce volume, audited
   trap     optimizer traps: instances with a known better layout that greedy placement misses; traps of the rule

@@ -8,7 +8,7 @@ set BOX=380 284 380
 set GAP=5
 rem  WALL_XY: to the side walls (at least 10 mm, HP56 p39, C-BOX); WALL_Z / WALL_TOP: floor / top (knapsack defaults)
 set WALL_XY=10
-set WALL_Z=5
+set WALL_Z=10
 set WALL_TOP=10
 rem  The goal mix and the quality are fixed in knapsack 7 (knapsack_v7.V7_PINNED).
 rem  GROUPING: scattered (copies fill gaps) / grouped (identical parts side by side, bottoms in one plane)

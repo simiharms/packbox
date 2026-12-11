@@ -1723,7 +1723,7 @@ def overview_contents(doc):
     for j, (k, lab, pg) in enumerate(have):
         end = (have[j + 1][2] - 1) if j + 1 < len(have) else n
         rng[k] = (pg, end)
-        pgs = f"p{pg}" if end <= pg else (f"p{pg}-{end}" if k != "Build views" else f"p{pg}-")
+        pgs = f"p{pg}" if end <= pg else f"p{pg}-{end}"
         parts.append(f"{j + 1} {lab} {pgs}")
     txt = "  ·  ".join(parts)
     pr = []

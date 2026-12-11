@@ -5,8 +5,8 @@
    - Rows are updated in place, keyed by rule id: a row is never rebuilt, so its open / closed state and the focus
      survive a rating. They re-sort (red, yellow, green; then by contribution) only on release (sort()): rows that jump
      while the part turns cannot be read.
-   - Status is never colour alone: an icon and the word (✕ red, ▲ yellow, ✓ green, … while a rule waits for the full
-     rating). The red limits are knapsack defaults (PB), not HP numbers; the tooltip says so.
+   - Status is never colour alone: each status has its own icon (✕ red, ▲ yellow, ✓ green, … while a rule waits for
+     the full rating); the word is the icon's tooltip and aria-label. The red limits are knapsack defaults (PB), not HP numbers; the tooltip says so.
    - Click a row: its faces are highlighted in the 3D view (onHighlight(row) / onHighlight(null)); click again or Esc
      clears it (the hover of that row stays off until the pointer leaves it); hover shows it until the pointer leaves
      (only when the pointer moves: a row re-sorted under a resting pointer does not take it). A row shows a "faces",
