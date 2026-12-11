@@ -69,19 +69,138 @@ optimizer 51.1, after the cross-section pass 46.0; nothing cut). The tilts of th
 
 ### Cavity-aware placement
 
-(Entry to be written with its measurements in the knapsack 7 mode. The code: `knapsack_core` `CAVITY_PREFER` and its
-constants, `DEC_EXACT_RERANK`, `DEC_ABOVE_TOP`, `DEC_J_WEIGHTS`, `DEC_CONTACT`; tests `test/test_research_place.py`.
-The values of the switches are provisional until that entry gives the numbers.)
+The owner (2026-12-10): small parts go into the large open cavities of other parts, also when the build is roomy.
+6.3 looked into a cavity precisely only for a copy that fitted nowhere else. The code: `knapsack_core`
+`CAVITY_PREFER` and its constants, `CAVITY_KEEP`, `CAVITY_J_TOL`, `DEC_EXACT_RERANK`, `DEC_ABOVE_TOP`,
+`DEC_J_WEIGHTS`, `DEC_CONTACT`; tests `test/test_research_place.py` and
+`test_v7_engine.CavityTest.test_cavity_when_roomy`, the test knapsack 7.0 waited for.
 
-State at the port (2026-12-10), for whoever writes that entry. Two tests show the placement is not finished:
+**What the engine does now.**
 
-* `test_research_place.CavityTest.test_roomy_build_nests` fails: one of the four cups lies in the open box, the test
-  asks for three. The port did not cause it - the research code fails the same way on its own, and it passed one change
-  earlier (since then the snug bonus is read at the safe spacing).
-* `test_v7_engine.CavityTest.test_cavity_when_roomy`, the test knapsack 7.0 waits for, still fails and keeps its
-  expected-failure mark: the block lies on the floor beside the open box with `nest_cavities` on and off (height
-  80.05 mm both ways, J 65.6 / 65.4, no nesting row), although the decoder put a copy into a cavity 6 times during
-  the run (`timing.cavity_placed_n`). Which stage drops the nested layout is not yet known.
+* *The decoder* (`Packer.run`, `CAVITY_PREFER`). A large cavity is the space a part encloses along a straight line and
+  that stays open behind an opening of at least 30 mm (`cavity_large`; closed voids are solid). A copy that fits a
+  large cavity of a placed part - the host at least as large on every axis, half of the copy's voxels in the cavity -
+  gets its positions there as candidates beside the open ones: at the packer's spacing, at the safe spacing and at the
+  tight one, every one through the exact gap check and the take-apart check. A position in a cavity gets a bonus
+  (`CAVITY_W`, smaller for a small copy and in a roomy build, larger snug against the cavity's walls and floor), and
+  the copy's height above its host's bottom does not count against it up to the cavity's floor, so a cavity fills from
+  its floor. No bonus where the copy's top would be above the run's height target, and none for a thin and long or a
+  critical part (the floor rules decide for those). The optimizer's coarse decoder does the same on its grid and tests
+  the way out there too. The search uses the part's own poses only: a knapsack 7 part (upright in the operator's
+  rotation, turned about Z, no relaxed orientations) nests in one of its Z turns and keeps its tilt.
+* *After the decoder* (`CAVITY_KEEP`). J and the costs of the later passes have no term for a nest, so compaction and
+  the cross-section pass took nests apart for a fraction of a J point. They now leave a copy that lies in a large
+  cavity in a large cavity, and move a host only with its guests, all by the same number of layers.
+* *The optimizer's choice* (`CAVITY_J_TOL`, 3 %). Of the layouts within 3 % of the lowest J the one with the most copies
+  in large cavities is taken.
+* Every nested copy has its row in summary `nesting` (host, direction, path), `nest_check.order_ok` holds, and
+  `enrich_summary` lists it in `unpacking.nested`.
+
+**The 7.0 gate** (spec 2.9) passes: an open box and one small block in a 300 mm box with the pinned settings - the
+block lies in the box, the build is no higher than with `nest_cavities` off, the row has a direction and a path, the
+unpacking list has it, every copy keeps its tilt. The test fails with `CAVITY_PREFER`, `CAVITY_KEEP` or `CAVITY_J_TOL`
+off.
+
+**Measurement.** `bench_seeds.py` in the knapsack 7 mode, 150 evaluations, one worker, `compact_time` and `cs_time`
+600 (no stage was cut by the clock), every layout audited; 51 runs. Jobs: `cavity` (roomy: an open box, a bowl, a tube
+and a frame with 34 small parts in a 300 x 250 x 200 mm box; discs and blocks tilted by 30 deg), `cavity_scarce` (four
+hosts that fill the floor of a 90 mm high box, 26 small parts; cubes tilted by 30 deg), `mix` (32 parts, no large
+cavity; discs and rings 30 deg, clips 60 deg). Variants: `base` (the defaults), `nocav` (`CAVITY_PREFER` off), and one
+switch changed at a time. Mean and [lowest - highest] over the seeds; "start kept" counts the runs in which no layout
+of the optimizer beat the first one.
+
+| job | variant | seeds | placed | nested | height mm | J | J first layout | J after optimizer | 1 mm jump % | 5 mm jump % | start kept | run s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cavity | base | 0-4 | 38 / 38 | 15.4 [14 - 18] | 97.6 [94.0 - 112.0] | 39.53 [31.96 - 41.53] | 45.03 | 43.98 [42.13 - 45.03] | 64 [58 - 66] | 58 [57 - 58] | 3 of 5 | 182 [151 - 211] |
+| cavity | nocav | 0-4 | 38 / 38 | 3.0 [1 - 5] | 108.1 [94.7 - 112.0] | 33.84 [30.11 - 39.80] | 51.77 | 43.16 [40.31 - 47.16] | 56 [48 - 69] | 52 [46 - 63] | 0 of 5 | 176 [156 - 199] |
+| cavity | `DEC_J_WEIGHTS` on | 0-4 | 38 / 38 | 18.4 [17 - 20] | 88.8 [86.0 - 90.7] | 38.22 [35.07 - 41.67] | 50.01 | 43.55 [41.13 - 44.78] | 54 [46 - 70] | 52 [46 - 69] | 0 of 5 | 175 [147 - 214] |
+| cavity | `CAVITY_W` 0.3 | 0-2 | 38 / 38 | 15.7 [12 - 18] | 91.3 [86.0 - 94.0] | 37.38 [33.43 - 39.61] | 43.97 | 41.38 [41.05 - 41.88] | 60 [50 - 65] | 54 [50 - 58] | 0 of 3 | 182 [171 - 190] |
+| cavity | `DEC_EXACT_RERANK` off | 0-1 | 38 / 38 | 19.0 | 98.0 [86.0 - 110.0] | 38.83 [34.59 - 43.07] | 52.74 | 44.89 [42.80 - 46.97] | 62 [52 - 71] | 60 [52 - 67] | 0 of 2 | 187 [167 - 208] |
+| cavity | `DEC_ABOVE_TOP` off | 0-1 | 38 / 38 | 15.0 | 101.0 [92.0 - 110.0] | 39.76 [38.06 - 41.46] | 44.76 | 43.51 [42.25 - 44.76] | 69 [65 - 72] | 64 [59 - 68] | 1 of 2 | 194 [160 - 229] |
+| cavity | `CAVITY_COARSE_WAYOUT` off | 0 | 38 / 38 | 14 | 94.0 | 41.53 | 45.03 | 45.03 | 65 | 57 | 1 of 1 | 169 |
+| cavity_scarce | base | 0-2 | 30 / 30 | 21.7 [20 - 24] | 65.1 | 63.56 [63.01 - 63.92] | 69.15 | 66.16 [65.31 - 67.00] | 52 [50 - 55] | 50 [48 - 52] | 0 of 3 | 90 [88 - 94] |
+| cavity_scarce | nocav | 0-2 | 30 / 30 | 20.0 | 65.1 | 63.78 [63.75 - 63.80] | 65.10 | 65.08 [65.05 - 65.10] | 54 | 51 | 2 of 3 | 64 [55 - 69] |
+| cavity_scarce | `DEC_J_WEIGHTS` on | 0 | 30 / 30 | 20 | 65.1 | 63.01 | 69.15 | 66.16 | 50 | 48 | 0 of 1 | 128 |
+| cavity_scarce | `CAVITY_W` 0.3 | 0 | 30 / 30 | 20 | 65.1 | 63.16 | 66.15 | 65.85 | 51 | 49 | 0 of 1 | 89 |
+| cavity_scarce | `DEC_EXACT_RERANK` off | 0-1 | 30 / 30 | 22.0 [20 - 24] | 65.1 | 64.43 [63.63 - 65.23] | 69.15 | 66.70 [66.08 - 67.33] | 52 [51 - 53] | 50 [48 - 52] | 0 of 2 | 114 [93 - 135] |
+| cavity_scarce | `DEC_ABOVE_TOP` off | 0 | 30 / 30 | 20 | 65.1 | 63.01 | 69.15 | 66.16 | 50 | 48 | 0 of 1 | 108 |
+| cavity_scarce | `DEC_CONTACT` on | 0-2 | 30 / 30 | 20.0 | 65.1 | 62.99 [62.73 - 63.19] | 69.16 | 66.10 [65.66 - 66.69] | 51 [50 - 52] | 47 [47 - 48] | 0 of 3 | 123 [102 - 135] |
+| cavity_scarce | `CAVITY_COARSE_WAYOUT` off | 0 | 30 / 30 | 20 | 65.1 | 63.01 | 69.15 | 66.16 | 50 | 48 | 0 of 1 | 108 |
+| mix | base | 0-2 | 32 / 32 | 0 | 62.7 [61.0 - 63.8] | 45.45 [44.57 - 46.83] | 52.84 | 48.70 [47.46 - 50.79] | 67 | 66 [65 - 68] | 0 of 3 | 125 [109 - 142] |
+| mix | nocav | 0 | 32 / 32 | 0 | 63.4 | 46.83 | 52.84 | 50.79 | 67 | 65 | 0 of 1 | 132 |
+| mix | `DEC_J_WEIGHTS` on | 0-2 | 32 / 32 | 0 | 61.5 [56.7 - 66.8] | 45.02 [44.60 - 45.28] | 51.17 | 49.60 [47.83 - 51.17] | 67 | 66 [64 - 69] | 1 of 3 | 154 [149 - 163] |
+| mix | `DEC_EXACT_RERANK` off | 0-2 | 32 / 32 | 0 | 65.6 [59.3 - 70.7] | 42.82 [36.60 - 46.06] | 55.51 | 49.63 [46.44 - 52.10] | 62 [54 - 67] | 64 [53 - 73] | 0 of 3 | 145 [136 - 151] |
+| mix | `DEC_ABOVE_TOP` off | 0-2 | 32 / 32 | 0 | 58.9 [55.0 - 65.0] | 50.46 [48.08 - 51.69] | 53.16 | 52.70 [52.36 - 52.99] | 74 [66 - 80] | 69 [67 - 72] | 0 of 3 | 133 [121 - 146] |
+
+The run times are wall times on a machine other jobs shared: the same work took 89 to 128 s (`cavity_scarce` base,
+`DEC_J_WEIGHTS` on and `DEC_ABOVE_TOP` off are the same layouts). They say little below 30 %. A variant that is the same
+layout as `base` in every number (`CAVITY_COARSE_WAYOUT` off; `DEC_J_WEIGHTS` on and `DEC_ABOVE_TOP` off on the scarce
+job; `nocav` on `mix`, which has no host) was not run at further seeds.
+
+The terms of J on the roomy job (means of seeds 0-4), and the fused-area profile:
+
+| variant | J | height | jumps | homogeneity | centre | jump cost | largest layer x reference | start of the build x reference |
+|---|---|---|---|---|---|---|---|---|
+| base | 39.53 | 10.99 | 21.83 | 2.69 | 3.86 | 1.49 [0.77 - 1.70] | 2.34 | 1.79 [0.86 - 2.02] |
+| nocav | 33.84 | 12.86 | 13.72 | 1.96 | 4.96 | 0.90 [0.59 - 1.59] | 2.23 | 1.29 [1.09 - 2.00] |
+| `DEC_J_WEIGHTS` on | 38.22 | 10.04 | 20.88 | 2.09 | 5.07 | 1.41 [1.16 - 1.72] | 2.24 | 1.55 [1.21 - 2.06] |
+
+**What the numbers say.**
+
+* *The cavities are used.* In the roomy job 14 to 18 of the 34 small parts lie in a host (1 to 5 without the
+  preference), in the scarce job 20 to 24 of 26 (20 without). No copy was left out in any run.
+* *The build is not higher.* On every seed the height with the preference is at most that without it: roomy 94.0 /
+  112.0 / 94.0 / 94.0 / 94.0 mm against 110.0 / 112.0 / 94.7 / 112.0 / 112.0 mm, scarce 65.1 mm both ways.
+* *Every nest comes apart.* The audit of all 51 layouts has no FAIL row (overlap, spacing, trapped copies; smallest gap
+  5.1 mm at a 5 mm spacing), no copy is trapped or removed by the final check. On the roomy job's layout (seeds 0, 2
+  and 4) all 14 nests were checked one by one: each has its row with a direction and a path (the shortest 26 mm), the
+  engine's own list of guests and the rows are the same 14 copies, `order_ok` holds, `unpacking.nested` has all 14,
+  every copy keeps its tilt. `test_every_nest_is_listed_with_its_way_out` keeps that check.
+* *The price: J is higher in the roomy job.* J 39.5 against 33.8 (+5.7, 17 %); per seed +5.2, +0.2, +1.7, +11.0,
+  +10.3. The 1 mm and 5 mm jumps are 64 / 58 % against 56 / 52 %. What grows is the jump term (+8.1) and homogeneity
+  (+0.7); the height term (-1.9) and the centre term (-1.1) fall. In the scarce job J is the same (63.6 against 63.8),
+  in a job without large cavities nothing changes.
+* *Where the price comes from.* Not from the guests: on seed 1 the optimizer found a layout with 17 nests at J 32.0,
+  as good as the 31.8 without nests. It comes from where the hosts lie. In 4 of the 5 runs with the preference the
+  hosts stand at the bottom of a 94 mm build, and the build starts with the open box's floor: 100 cm2, twice the
+  reference area, in the first layers (start 2.0 x; that alone is 0.76 of the jump cost 1.70, the peak term another
+  0.66). Without the preference the usual layout (seeds 1, 3, 4) is spread over 112 mm: small parts on the floor, the
+  open box 20 mm above it (start 1.1 x, jump cost 0.6). The first layout is the better one with the preference (J 45.0
+  against 51.8), and after the optimizer the two are level (44.0 against 43.2). The difference arises in the passes
+  after it: on the seven layouts that start with the open box's floor they gain 1.6 to 3.8 J, on seven of the eight
+  that do not 8 to 11 J, whichever variant the layout came from (`nocav` seed 2 and `DEC_J_WEIGHTS` seeds 1 and 4
+  start with that floor too and end at 38.5 to 40.3). A host with guests is not lifted off the floor later: the parts
+  above it are in the way, and a few mm up do not lower the cost (the move of a host with its guests happened twice in
+  the 51 runs). So the price is the price of the lower, denser layout and of an optimizer that chooses by the J before
+  those passes - a point for the optimizer work, not for the placement.
+* *Tried against the price.* A weaker bonus (`CAVITY_W` 0.3): the roomy job's J 37.4 against 38.3 on seeds 0-2 (lower
+  on 2 of 3), as many nests there - but in the roomy four-cup test build one cup goes into the open box instead of
+  three. Kept at 0.6: the owner asked for the nests. `DEC_J_WEIGHTS` on: see the defaults.
+
+**Defaults, each by the measurement.** A switch other than `CAVITY_PREFER` goes on only if the final J is better or
+equal on a majority of seeds and jobs and it costs no more than about 10 % run time.
+
+| switch | value | why |
+|---|---|---|
+| `CAVITY_PREFER` | on | the owner's decision; the build was never higher, no copy lost, every nest comes apart. The roomy job pays 5.7 J for it (see above) |
+| `CAVITY_KEEP`, `CAVITY_J_TOL` 0.03 | on | the 7.0 gate fails without either |
+| `CAVITY_W` 0.6, `CAVITY_ROOMY` 0.3, `CAVITY_REF_MM` 40, `CAVITY_SNUG` 0.5 | kept | 0.3 for `CAVITY_W` nests one cup of four instead of three in the roomy test build; the others were not varied - a difference of 1 to 2 J is below the spread between seeds (up to 10 J on the roomy job), and the runs for it were not in the budget |
+| `CAVITY_COARSE_WAYOUT` | on | the same layouts with it off on both cavity jobs (their hosts are open, no way out is ever refused); it is the safe side for a host that traps |
+| `DEC_EXACT_RERANK` | on | without it J was higher on 2 of 2 seeds of both cavity jobs (+1.6, +2.6; +0.6, +1.3) and the first layout was worse on the roomy and the mix job (52.7 against 45.0, 55.5 against 52.8). On mix the final J was lower without it on 2 of 3 seeds (-1.1, +1.5, -8.4): there the data is against it. Costs about 1 % of a decode |
+| `DEC_ABOVE_TOP` | on | without it the mix job's J was higher on 3 of 3 seeds (+4.8, +3.5, +6.7; 1 mm jump 74 against 67 %), the roomy cavity job's on 1 of 2 (-0.1, +6.1), the scarce job did not change |
+| `DEC_J_WEIGHTS` | off | the data does not decide. J lower on 3 of 5 seeds of the roomy job (-6.0, +6.6, -6.5, +0.6, -1.2) and on 1 of 3 of mix (-2.2, +0.7, +0.2), no change on the scarce job: 4 better, 4 worse. With it the roomy job was lower on every seed (88.8 against 97.6 mm) with 2 to 4 more nests, but its first layout is worse (J 50.0 against 45.0) |
+| `DEC_CONTACT` | off | on the scarce job J fell on 3 of 3 seeds, by 0.3 to 0.7 (under 1 %), with 20 nests instead of 20 to 24; the run took about 40 % longer (the optimizer's 160 decodes 60 to 66 s against 34 to 47 s). Off in roomy builds by design |
+
+**Decoder speed.** One greedy decode of `mix` (no large cavity): 6.30 s with `CAVITY_PREFER`, 6.20 s without (the
+lowest of three runs each, the same layout): +1.6 %. With large cavities the decode takes longer: the roomy cavity job
+19.3 s against 11.7 s (1.65 x), and the scarce job's whole run 90 s against 64 s. That time goes into scoring every
+free position instead of the lowest per column (the bonus makes the score not monotone in z) and into the cavity
+lookups; it was not reduced.
+
+**Open.** The owner's call: the roomy job's J with nests (39.5 against 33.8; the 1 mm jump 64 against 56 %) for a build
+10 mm lower with 15 instead of 3 parts in cavities. `DEC_J_WEIGHTS` on would give lower builds with more nests at
+about the same J; five seeds do not decide it. The run time of a build with large cavities (decode 1.65 x) is paid in
+evaluations when the run has a time budget.
 
 ### Optimizer
 

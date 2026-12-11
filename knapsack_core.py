@@ -1963,16 +1963,27 @@ TH_CAP = 2.5                        # ... saturated below TH_CAP (after every co
 # especially more aware of part placement in large cavities"): the placement decoder (Packer.run). Every switch is a
 # module attribute, so a bench can turn it off (knapsack_core.DEC_J_WEIGHTS = False).
 DEC_J_WEIGHTS = False               # the decoder's profile cost (ProfileCost) weighs peaks and start / end as J does
-                                    # (PEAK_W, ONSET_W = 0.25) instead of 1, 4x J's (research item 2a). Off: measured,
-                                    # the first layout's J rose on 3 of 5 jobs (mix 37.3 -> 49.6, peaks 1.7 -> 2.0x) -
-                                    # a greedy decoder must steer harder against peaks than J weighs the finished one
+                                    # (PEAK_W, ONSET_W = 0.25) instead of 1, 4x J's (research item 2a). Off: the data
+                                    # does not decide. Knapsack 7 mode, 150 evaluations: the final J was lower on 3 of
+                                    # 5 seeds of the roomy cavity job (mean 38.2 against 39.5, per seed -6.5 to +6.6)
+                                    # and on 1 of 3 of the mix job (45.0 against 45.5), the scarce cavity job did not
+                                    # change; the first layout's J rose on the cavity job (45.0 -> 50.0) and fell on
+                                    # mix (52.8 -> 51.2). With it the cavity job was lower (89 against 98 mm) and held
+                                    # 2 - 4 more nests on every seed (NOTES.md, cavity-aware placement)
 DEC_EXACT_RERANK = True             # the best RERANK_N positions of an orientation re-ranked by J's own cost change on
-                                    # the 1 mm profile (jump_cost_rows), while the thermal term is on (item 2b; sparrow)
+                                    # the 1 mm profile (jump_cost_rows), while the thermal term is on (item 2b; sparrow).
+                                    # On: without it the final J was higher on 2 of 2 seeds of the roomy cavity job
+                                    # (+1.6, +2.6) and of the scarce one (+0.6, +1.3) and the first layout's J on the
+                                    # cavity and mix jobs (52.7 against 45.0, 55.5 against 52.8); on mix the final J
+                                    # was lower without it on 2 of 3 seeds (-1.1, +1.5, -8.4). About 1 % of a decode
 RERANK_N = 12
 RERANK_TOP = True                   # ... the hull held open up to the expected build top H_ref (the decoder's proxy)
 DEC_ABOVE_TOP = True                # free anchors up to TH_GROW_MM + one full-resolution layer above the dilated top while
                                     # the score is not monotone in z (thermal, group, room), never above H_cap +
-                                    # TH_GROW_MM; 2 layers for a monotone score (item 3; Magics 'distribute in height')
+                                    # TH_GROW_MM; 2 layers for a monotone score (item 3; Magics 'distribute in height').
+                                    # On: without it the mix job's final J was higher on 3 of 3 seeds (+4.8, +3.5,
+                                    # +6.7; 1 mm jump 74 against 67 %), the roomy cavity job's on 1 of 2 (-0.1, +6.1);
+                                    # the scarce cavity job did not change
 # P-NEST large cavities (USER 2026-12-10; Cui et al. 2023 spectral packing fills concavities, Magics / Netfabb nest
 # small parts in hollow ones): a copy that can lie in an open cavity of a placed part (a host at least as large on every
 # axis, the cavity's opening at least CAVITY_MIN_OPENING_MM) gets those positions as candidates - at the packer's
@@ -1983,6 +1994,9 @@ CAVITY_MIN_OPENING_MM = 30.0        # 'large cavity': an opening of at least max
 CAVITY_SHARE = 0.5                  # ... a position is in a cavity when this share of the copy's voxels lies in it
 CAVITY_W = 0.6                      # ... bonus (placement score units; gravity spans gw over the box height), and the
                                     # copy's gravity above its host's bottom is waived there (it raises nothing) ...
+                                    # (0.3, measured: one of four 46 mm cups goes into the open box of a roomy build
+                                    # instead of three; on the roomy cavity job as many nests, the first layout's J
+                                    # 44.0 against 45.0, the final J lower on 2 of 3 seeds - not a decision)
 CAVITY_ROOMY = 0.3                  # ... x (CAVITY_ROOMY + (1 - CAVITY_ROOMY) x the height's scarcity) ...
 CAVITY_REF_MM = 40.0                # ... x min(1, cube root of the copy's box volume / CAVITY_REF_MM): a big guest saves more
 CAVITY_VERIFY = 12                  # ... tight-spacing cavity positions per orientation added to the candidates
@@ -2002,6 +2016,7 @@ CAVITY_FLOOR = True                 # a guest's gravity is waived only up to its
                                     # under them room no other copy can reach)
 CAVITY_COARSE_WAYOUT = True         # the coarse decoder (no way-out test, NEST_COARSE) tests a cavity position's way out
                                     # of its hosts on its grid, so it proposes no nest the exact decode must refuse
+                                    # (the bench's cavity jobs have open hosts only: the same layouts with it off)
 CAVITY_J_TOL = 0.03                 # the optimizer's choice: of the layouts within this share of the lowest J (and with
                                     # as few copies left out) the one with the most copies in large cavities - J has
                                     # no term for a nest, and a roomy build's J moves by a percent with where one small
@@ -2011,7 +2026,9 @@ CAVITY_KEEP = True                  # the passes after the decoder (compaction, 
                                     # in it: their own costs know nothing of the nest (the cross-section pass took the
                                     # one guest of a roomy build out of its host for 0.5 J)
 DEC_CONTACT = False                 # contact term for scarce builds (Cui 2023's proximity, item 15): one more correlation
-                                    # of the copy with a one-voxel shell around the placed parts and the walls
+                                    # of the copy with a one-voxel shell around the placed parts and the walls. Off:
+                                    # on the scarce cavity job J fell on 3 of 3 seeds, by 0.3 - 0.7 (under 1 %), for
+                                    # about 40 % more run time (the optimizer's 160 decodes 60 - 66 s against 34 - 47 s)
 CONTACT_W = 0.3                     # ... bonus x the share of the copy's surface voxels touching the shell ...
 CONTACT_SCH = 0.7                   # ... ramping in above this height scarcity (floor mode 'always': full); off in roomy
                                     # builds (HP56: space parts out)
