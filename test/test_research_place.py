@@ -457,6 +457,50 @@ class CavityTest(unittest.TestCase):
                 self.assertTrue(np.allclose(np.asarray(p.R)[2], B[2], atol=1e-6))
                 self.assertTrue(np.isinf(p.template.pen_lock))
 
+    def test_every_nest_is_listed_with_its_way_out(self):
+        """a knapsack 7 build through every pass (pinned settings, a short search): each copy the engine counts as lying
+        in a large cavity has its row in summary 'nesting' with a direction and a path, the take-apart order holds,
+        the audit finds no overlap, no gap below the spacing and no trapped copy, and enrich_summary's unpacking list
+        has every row"""
+        import knapsack_audit as pa
+        import knapsack_v7 as v7
+        from scipy.spatial.transform import Rotation
+        B = Rotation.from_euler("x", 30.0, degrees=True).as_matrix()
+        up = lambda **kw: v7.coerce_rules(dict(kw))
+        ts = [stl("open_box_120x120x70.stl", 1, up(), "obox"), stl("cup_46x46x30.stl", 2, up(), "cup"),
+              T("block", trimesh.creation.box((24.0, 14.0, 10.0)), 3, up(R=B.tolist()))]
+        s = v7.pin_settings(pc.Settings.from_dict(dict(run_time="quick", optimizer_evals=8, workers=1, seed=0,
+                                                        box=(300.0, 300.0, 300.0))))
+        summ, placed, unplaced = pack(ts, s)
+        self.assertEqual(len(unplaced), 0)
+        rows = summ["nesting"]
+        self.assertGreaterEqual(len(rows), 3, rows)
+        for r in rows:
+            self.assertTrue(str(r["host"]).startswith("obox"))
+            self.assertIsNotNone(r["direction"])
+            self.assertGreater(r["path_mm"], 0.0)
+        self.assertTrue(summ["nest_check"]["order_ok"])
+        self.assertEqual(summ["nest_check"].get("trapped") or [], [])
+        self.assertTrue(pc.nesting_check(placed)["ok"])
+        pk = pc.Packer(s, log=None)
+        for t in ts:
+            pk.prepare(t)
+        guests = {p.name for p in pk.cavity_guests(placed)}
+        self.assertGreaterEqual(len(guests), 3)
+        self.assertLessEqual(guests, {r["copy"] for r in rows})                    # every guest has its row
+        bad = [(r["rule"], r["part"], r["value"]) for r in pa.audit(summ, placed, unplaced, ts, s)
+               if r["status"] in ("FAIL", "ERROR")]
+        self.assertEqual(bad, [])
+        S = v7.enrich_summary(dict(summ), placed, unplaced, ts, s, dict(build_id="build_20261210_1432"))
+        self.assertEqual(sorted(r["copy"] for r in S["unpacking"]["nested"]), sorted(r["copy"] for r in rows))
+        self.assertTrue(S["unpacking"]["order_ok"])
+        for r in S["unpacking"]["nested"]:
+            self.assertIsNotNone(r["dir_text"])
+            self.assertGreater(r["path_mm"], 0.0)
+        for p in placed:                                                           # the operator's tilt stays
+            want = B[2] if p.template.name == "block" else np.array([0.0, 0.0, 1.0])
+            self.assertTrue(np.allclose(np.asarray(p.R)[2], want, atol=1e-6))
+
     def test_no_copy_lost_to_refused_nests(self):
         """a copy whose positions in the cavities are all refused still takes its best position outside (the open
         candidates beside the cavity ones): with CAVITY_TRIES 0 no position in a cavity is checked at all, and every
