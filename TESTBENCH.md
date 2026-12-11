@@ -1,69 +1,69 @@
-# knapsack testbench 5
+# knapsack testbench (knapsack 7)
 
 The testbench packs test jobs with the real engine and audits every finished layout against the rule book
-(`knapsack_rules`, rule book 6.0: HP documents and HP partners only, and the owner's requirements), one or more result
+(`knapsack_rules`, rule book 6.3: HP documents and HP partners only, and the owner's requirements), one or more result
 rows per rule id - every rule 1:1, **isolated** (one part per job, and scenarios that exercise one rule) and
 **holistic** (many parts per job). It answers two questions of the owner (requirement 2, 2026-10-17): **where does the
 code break** (FAIL / ERROR) and **where are the guides ambiguous** (AMBIG, with the conflict id K* of
-`knapsack_rules.CONFLICTS`), plus the question of the v4 review: **did the packer really avoid stair-stepping?**
-(ORI-lock: the stair-stepping share of the chosen vs. the best orientation, per part and over the build).
+`knapsack_rules.CONFLICTS`).
 
 ```
-python testbench.py --profile quick                  # smoke test: 6 classes, STL, every rule id, short budgets
-python testbench.py --profile standard --random 8    # every class in STEP / STL / 3MF and goal, every scenario
-python testbench.py --profile full                   # + qualities 0.2 / 0.8, every holistic job and trap
+python testbench.py --profile quick                  # smoke test: 6 classes, STL, short budgets
+python testbench.py --profile standard --random 8    # every class in STEP / STL / 3MF, every scenario
+python testbench.py --profile full                   # + every holistic job and trap, longer budgets
 python testbench.py PARTS_DIR --profile quick        # your own files too (optional PARTS_DIR/parts.csv)
-python testbench.py --profile quick --api            # + smoke test of the app endpoints
-python testbench.py --profile quick --jobs parts,issue,region   # only the checks that do not pack (~30 s; with the
+python testbench.py --profile quick --api            # + the app endpoints and the consumer reports
+python testbench.py --profile quick --jobs parts,issue,region   # only the checks that do not pack (with the
                                                      # default profile standard: every class in 3 formats, minutes)
 python knapsack_testparts.py -o parts_out             # generate the test parts and verify their analysis
-python -m unittest discover -s test -p "test_*.py"   # the unit tests (~11 min, below)
+python -m unittest discover -s test -p "test_*.py"   # the unit tests (below)
 ```
 
-**New in 6.1:** O-RAMP is judged per part (PASS when the part's start and end areas are at most half of its size; INFO otherwise, with the reason: no orientation in the lock starts small, or K32 - the build's objective took a low orientation). The trap boxes (TRAPS, NEST-TUBE) and the static NEST-AUDIT fixtures keep 6.0's clearances (dense parts 10 mm apart, 5 mm to the floor): they are sized for them, and 6.1's defaults (15 / 10 mm) would change the instance instead of testing the engine.
+**knapsack 7.** The operator orients the parts, so the testbench packs every part in the orientation of its file (or
+its rules `R`) and lets the packer turn it about Z only (`knapsack_v7.coerce_rules`, as the app and the command line
+do). The build settings knapsack 7 fixes are pinned in every job (`knapsack_v7.pin_settings`: the goal mix Balanced,
+the quality, no learning). What follows from that:
 
-**New in 5.0** (each is described below):
+* The orientation rules (O-*) judge the orientation the part has in its file, turned about Z by the packer. A rule
+  that is not met is a WARN or an INFO about that orientation, not a fault of the packer.
+* ORI-optimal and ORI-lock give an INFO row per part (orientation 'upright': the rule book does not choose). The
+  relaxed searches, the loosened orientations and reshape never run.
+* The part settings knapsack 7 dropped are never set, so their rules report "not applicable" in every job: U-FACE,
+  U-HOLES, U-LOAD, U-CRIT and C-PARALLEL. The audit still has these checks; they are described below. The coverage
+  line at the end of a run names the rule ids no job judged.
+* Single-part jobs run once per part class (goal Balanced, the pinned quality). The goal and quality variants of the
+  6.x profiles and the scenarios orient_lock, orient_relax, orient_norelax, flat_parallel and critical are gone.
+* The trap boxes (TRAPS, NEST-TUBE) and the static NEST-AUDIT fixtures keep 6.0's clearances (dense parts 10 mm
+  apart, 5 mm to the floor): they are sized for them, and the newer defaults (15 / 10 mm) would change the instance
+  instead of testing the engine. The traps `centre` and `plates` were built with critical parts; knapsack 7 drops
+  that setting, so they now test the fit alone.
 
-* **P-NEST** (the audit, every packed layout): every pair of parts whose bounding boxes overlap comes apart along a
-  straight path keeping the pair's gap (exact FCL sweep); the engine's `nesting` list is checked against the audit's
-  own nested copies. 52 rule ids now (51 in v4).
-* **Traps** NEST-BOX, NEST-GROUP, NEST-TUBE, NEST-CLOSED, NEST-LIP, NEST-RING (cavity nesting: used where it can come apart,
-  never in a closed cavity, behind a lip or around a peg; the gain against `nest_cavities` off) and **NEST-AUDIT**
-  (hand-made layouts: the audit and `knapsack_core.detangle_ok` must find the trapped cup and the way out of a tilted
-  tube).
-* **api**: the layout editor (validate the packed layout, a collision that blocks the exports with 409, valid again),
-  the rating of any rotation (v6: a part while it is turned, a packed copy as the editor rates it, a turn about X in
-  the editor), rate / flag the run (`run_flag` label) and the sharing status - 21 endpoint checks.
-* **Unit tests** in `test/` (not part of `testbench.py`; 221 in all). New in 6.2: `test_profile.py` (10) - the owner's builds of 2026-12-07: the placement steers by the fused area at quality 0 (a disc family stands up instead of one flat layer), grouped copies staggered within a band (levels as a band, at most the copy height; a 24-copy family on one staggered level with a lower jump cost than one plane; the level room check; old jobs read as one plane), the cross-section pass's height limit and raise price, compaction's stagnation stop, the report's budgets and finish lines; `test_loosen.py` (9) - effort scaling, the spread target and allowance, loosened orientations and their price, make room, a loosening job with its reports; `test_reshape.py` (9) - the owner's flat base plate: reshape tilts it (two side by side too), the cross-section pass's loosened try runs, flat-part tilts, the rating cache, make room's turn records and oversize copies, oversize parts out of the scarcity volume, the spread target's parsing, hand turns vs loosened copies; `test_learn.py` / `test_edit_api.py` - the adjustment trails of the layout editors (recording, kept / undone / reset, weights, the endpoint). New in 6.1: `test_guide.py` (7) - a job with every part type of HP's build-layout rules (RapidMade MJF guide ch. 5) measured directly: gaps, the 15 mm dense gap, walls and the 10 mm floor, long rods low on a staircase, plates, critical parts, the cage, dense parts at an angle and never lined up in rows in one pose, the density advice. `test_engine.ScarcityTest` (1): a part too large for the box does not make the build scarce. New in v6: `test_orientation_keep.py` (5) - the orientation turned in the part popup kept by the packer, the audit, the preview and the app's check of it; `test_engine.py` (22) - the exact
-  speed-ups give the same anchors and layouts as v5's search (FFT free space, spectrum caches and their bound, one
-  kernel cache per process, lowest anchors per column, the tracked build top, the refill), the same layout for one and
-  two workers, the cross-section pass's moves judged by J, the cage's turns (its contents' locks preferred, a cage
-  that fits only turned out of them still placed, the editor marking such a turn), deadlines,
-  stage budgets, a relaxed step given up at the run-time target, cancel during the finish; `test_layout.py` (10) - one
-  packer spacing, the level quota, the safe-spacing fallback, the slide pass, the move at the build top, the
-  stagnation stop and the finish on the workers; `test_report.py` (19) - the part reports and the measurement sheet
-  (copies and centres, face roles per copy orientation, holes, an edited layout, the CLI flag, the app's export).
-  From v5 on: `test_edit.py` (26) and `test_edit_api.py` (7) - the
-  layout editor: the unedited layout reproduces the engine's figures, moves, turns (v6: about X / Y, absolute
-  orientations, the cage about Z only, a tilt out of the lock, its own O-XSEC, rounded rotations scoring as exact ones),
-  the cage as one part, collisions, a part inside a solid, the engine's detangling test and the nested parts as the
-  engine lists them, the writers and the audit on an edited layout, the app endpoints (closing the editor lifts the
-  export block of an invalid draft; v6: the rate endpoints - shape, 400 on a bad R, warm timings - and the orientation
-  labels of the Label tab, a training-box save and a Result-step save) and the training box; `test_nest.py` (5) - three frames linked as a set (every pair comes apart, the three never do) fail the
-  engine's final check, the audit and the editor's validation, with and without the engine's take-apart order;
-  `test_learn.py` (32; its Parquet test needs pyarrow) - flags, layout-edit labels, orientation edits (v6: rated on
-  the server, MIN_DIFF, the model moving towards the preferred orientation, collector and tables),
-  the dataset tables, exports, merging, model plugins, evaluation and model cards, hostile labels; `test_share_collect.py` (31) -
-  the share client (consent, outbox, retries) and the collection server (token, size and time limits, zip-slip,
-  schema and value checks, merging, provenance), the app's flag and share endpoints; `test_learn_e2e.py` (4) - two
-  installs pack, label, flag, edit and share to a local collection server, which merges them; a model is trained there
-  and packs; job ids of one second differ; a job packed with a model logs rule-book build terms.
+**Unit tests** in `test/` (not part of `testbench.py`; about 310 tests in 18 files):
 
-Options: `--jobs` (comma list: parts, issue, region, single, holistic, trap, robust, random, api), `--random N`
-and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps and the scenarios that need a
-particular box use their own), `--workers` (engine processes per job, default 1), `--no-files` (no preview images),
-`-o` (output folder). Every packing job of the testbench runs with `learn_log` off and `use_learned` "off": it never
-writes to your learning folder and never uses an activated model, so it judges the plain rule book.
+| file | tests | what it covers |
+|---|---|---|
+| `test_names.py` | 47 | the file-name parser: recognised and unreadable names, extra text before the material, the near-miss detector, the material check, ASCII file names, the build-ID privacy check |
+| `test_consumers.py` | 18 | the consumer table: order, code letters, colours and stripes, one name with two orders |
+| `test_v7_engine.py` | 25 | the turns about Z, the tilt readout, the coerced part rules and the pinned settings; packed jobs: every copy keeps its tilt, no orientation search, no learning |
+| `test_v7_summary.py` | 9 | `knapsack_v7.enrich_summary`: build, consumers, copy fields, the unpacking list, the material check |
+| `test_rulepanel.py` | 44 | the rule-book panel of the part dialog: statuses at known rotations, parity with the audit, highlights, the fit test, speed while dragging, the surface grades |
+| `test_report_v7.py` | 21 | the operator report: page order, issue numbering and markers, unpacking, sorting checklists |
+| `test_privacy.py` | 22 | the consumer reports: one PDF per consumer, no other consumer's name, number or file on any page, the guard and what it does when it refuses |
+| `test_report.py` | 15 | the part reports and the measurement sheet |
+| `test_app_v7.py` | 17 | the app's endpoints: consumers, part rules, rule-book panel, pre-check, build ID, packing, the consumer export and its restore after a restart, the removed routes, the launchers, running next to knapsack 6 |
+| `test_hygiene.py` | 12 | no real consumer name in a tracked file, a tracked PDF or a commit message |
+| `test_orientation_keep.py` | 5 | an orientation set in the part dialog is kept by the packer and the audit |
+| `test_engine.py`, `test_layout.py` | 22, 10 | the engine's exact speed-ups, spacing, the slide pass, deadlines and budgets |
+| `test_nest.py` | 4 | three frames linked as a set fail the final check and the audit |
+| `test_guide.py` | 7 | a job with every part type of HP's build-layout rules, measured directly |
+| `test_profile.py`, `test_loosen.py`, `test_reshape.py` | 11, 9, 12 | the 6.x engine work on the fused area per layer, run-time scaling, staggered groups and make room, as far as it applies to parts turned about Z only |
+
+Options: `--jobs` (comma list: parts, issue, region, single, holistic, trap, robust, random, api), `--api` (adds
+api), `--lenient`, `--random N` and `--seed`, `--box X Y Z` (box of single, holistic and robustness jobs; traps and
+the scenarios that need a particular box use their own), `--workers` (engine processes per job, default 1),
+`--no-files` (no preview images), `-o` (output folder). knapsack 7 has no learning: the pinned settings keep it off,
+so the results depend on the code alone. `PARTS_DIR/parts.csv` sets quantities and the grouping
+(`file,qty,grouping`); the other columns of older files are ignored.
 
 Output in `-o` (default `testbench_out`): **report.html** (status tiles, the rule x status matrix with level, what is
 checked, the sources and the number of isolated / holistic jobs that judged the rule, the rule ids never judged, every
@@ -71,17 +71,17 @@ FAIL / ERROR / WARN / AMBIG row sorted by severity with its diagnosis, the job t
 **results.json** (one row per check: job, part, rule, status, value, expected, note, source), **jobs.csv** (one row per
 packing job; `density_pct` is the packing density as SmartStream measures it - the part volume over the build volume
 up to the highest part, as B-DENSITY and the report use it -, `box_fill_pct` the part volume over the whole box). The
-console ends with the coverage line ("N of 52 rule ids judged (... isolated, ... holistic); never judged: ..."). Exit
+console ends with the coverage line ("N of 53 rule ids judged (... isolated, ... holistic); never judged: ..."). Exit
 code 1 when any row is FAIL or ERROR.
 
 ## Statuses
 
 | status | meaning |
 |---|---|
-| FAIL | a hard rule (L0) is broken, or a bug: engine bookkeeping that contradicts the layout, a rule-book function that contradicts itself, an optimizer guarantee that does not hold, the orientation lock broken for a part that is not relaxed, a test part the rule book misclassifies |
+| FAIL | a hard rule (L0) is broken, or a bug: engine bookkeeping that contradicts the layout, a rule-book function that contradicts itself, an optimizer guarantee that does not hold, a test part the rule book misclassifies |
 | ERROR | a check or a packing job raised an exception (traceback in the note); every rule the crashed check owns and had not judged yet gets an ERROR row too (never 'not applicable') |
-| WARN | a rule is not met, but the settings allow it (goal mix, quality slider, a relaxed orientation, a soft term of J traded against a heavier one - the note names it) |
-| AMBIG | the guides do not decide: the conflict id (K1-K31) is cited. A conflict the rule book resolves (K2, K4) and a tie of the rule book's own weights are INFO |
+| WARN | a rule is not met, but the settings allow it (the orientation the part was given, a soft term of J traded against a heavier one - the note names it) |
+| AMBIG | the guides do not decide: the conflict id (K*) is cited. A conflict the rule book resolves (K2, K4) and a tie of the rule book's own weights are INFO |
 | PASS | the rule is met |
 | INFO | a measurement, a rule that does not apply to this job (with the reason), or a summary key the engine does not report |
 
@@ -89,15 +89,14 @@ code 1 when any row is FAIL or ERROR.
 
 | profile | single-part jobs (isolated) | holistic jobs and scenarios | traps | formats | budget per stage |
 |---|---|---|---|---|---|
-| quick | plate, bracket, rod_short, thinwall_box, mushroom, relief_emboss x balanced x q 0.5 | mix, tpu, pa12w, flat_parallel, group_plane, group_levels, thermal_ends, orient_lock, orient_relax | centre, hier_fit, hier_group, group_ring, nest_box, nest_group, nest_tube, nest_closed, nest_lip, nest_ring | STL | 4 s, orientation search fast |
-| standard | all 16 classes x look / accuracy / mechanical x q 0.5 | mix, floor_always, floor_off, pa12w, tpu, scarce, flat_parallel, group_plane, group_levels, thermal_ends, jump_limits, orient_lock, orient_relax, orient_norelax | centre, plates, hier_fit, hier_group, group_ring, nest_box, nest_group, nest_tube, nest_closed, nest_lip, nest_ring | STEP, STL, 3MF | 15 s |
-| full | all 16 classes x balanced / look / accuracy / mechanical x q 0.2 / 0.8 | all (+ dense_fr, critical) | all | STEP, STL, 3MF | 40 s |
+| quick | plate, bracket, rod_short, thinwall_box, mushroom, relief_emboss | mix, tpu, pa12w, group_plane, group_levels, thermal_ends | centre, hier_fit, hier_group, group_ring, nest_box, nest_group, nest_tube, nest_closed, nest_lip, nest_ring | STL | 4 s, turns about Z in 90° steps |
+| standard | all 17 classes | mix, floor_always, floor_off, pa12w, tpu, scarce, group_plane, group_levels, thermal_ends, jump_limits | centre, plates, hier_fit, hier_group, group_ring, nest_box, nest_group, nest_tube, nest_closed, nest_lip, nest_ring | STEP, STL, 3MF | 15 s, 45° steps |
+| full | all 17 classes | all (+ dense_fr) | all | STEP, STL, 3MF | 40 s, 45° steps |
 
 Every job runs with 1 attempt, `--workers` processes and the profile's time budget for the optimizer, the
 cross-section optimizer and the compactor (time budgets: results may differ from run to run on a loaded machine);
 the traps of the rule hierarchy, of grouped levels and of cavity nesting (hier_fit, hier_group, group_ring, nest_*) run
-with an evaluation budget instead (`optimizer_evals` 60, seed 0): the same layout on any machine. Single-part jobs take one format per class in turn; the analysis check (parts) covers every format. The quick profile
-judges every rule id at least once.
+with an evaluation budget instead (`optimizer_evals` 60, seed 0): the same layout on any machine. Single-part jobs take one format per class in turn; the analysis check (parts) covers every format.
 
 * **parts** - `knapsack_testparts` builds each class part with cadquery (STEP exact, STL and 3MF from its
   tessellation) and knows the analysis it must get from its own dimensions and the definitions of
@@ -109,12 +108,14 @@ judges every rule id at least once.
   picked cosmetic face up -> required face, embossed text up -> face, embossed text down -> none (K4 resolved: face
   down, HP56 p7-8 Fig 4), a TPU plate -> flat top like PA12 (K31), mushroom -> flat overhang (none when flipped);
   plus the consistency with `hp_penalty` (below).
-* **region** - face picking (requirement 4) on the engine's own mesh of STEP and STL files.
-* **single** - one part per job, audited: every orientation rule of its class in isolation.
+* **region** - face regions (`segment_region`, requirement 4) on the engine's own mesh of STEP and STL files. The
+  app of knapsack 7 has no face roles; the rule book's function is still checked.
+* **single** - one part per job, audited: every orientation rule of its class in isolation, on the orientation of
+  the file.
 * **holistic** - many parts per job, audited. The general jobs: per-part grouping (mix: grouped plates, scattered
   rods), floor modes (floor_always: the settle pass may raise J on purpose, INV-summary judges the stage before it),
-  materials (pa12w, tpu - the normal gap, no TPU gap in v4 -, dense_fr), a scarce box, C-PARALLEL (flat_parallel),
-  critical parts. The scenarios of the v4 rules:
+  materials (pa12w, tpu - the normal gap, no TPU gap in v4 -, dense_fr), a scarce box. The scenarios of the v4
+  rules:
 
   | scenario | parts, settings | rule exercised |
   |---|---|---|
@@ -122,11 +123,8 @@ judges every rule id at least once.
   | group_levels | 12 pins blocks grouped; 150 x 110 x 80 | U-GROUP: a family that does not fit one level - a further level only when the levels below are full, a similar number per level; GROUP-LEVELS: base levels == the audit's needed count (FAIL otherwise) |
   | thermal_ends | ribbed panel, 3 plates, 2 cones, 2 spheres; 300 x 220 x 220 | P-JUMPS: start and finish small (first / last 3 mm <= 1x the reference area), peaks, interior jumps; JUMPS reference area |
   | jump_limits | 3 plates, 2 hollow boxes, 2 cones; Fast, jump_1mm 0.30, jump_5mm 0.20, peak_x 1.3 | JUMPS: the adjustable limits reach the engine's report (1 mm limit 0.40 with Fast's +0.10) |
-  | orient_lock | 2 brackets with a load axis, 2 rods, debossed relief, cone; quality 0.8, roomy box | ORI-lock: every copy in its best orientation (+ Z spins); U-LOAD |
-  | orient_relax | 9 plates 80 x 60 x 4; 90 x 110 x 87, quality 0.8 | ORI-lock: the standing plates fill the floor, a further plate fits only lying flat on top - the relaxed search (relax_orientation) relaxes a copy only when it fits in no locked orientation at its turn (strict D5); the WARN names a relaxed copy for which a locked orientation fits the final layout |
-  | orient_norelax | as orient_relax, relax_orientation off | ORI-lock: the copies stay locked, the rest is unplaced; FLOOR judges the unplaced ones with the lock's tolerance |
-* **trap** - optimizer traps (requirement 3): instances where greedy placement with the centre pull of critical parts
-  takes the middle with the first part and leaves no room for the rest; a known layout places everything.
+* **trap** - optimizer traps (requirement 3): instances where greedy placement takes the middle with the first part
+  and leaves no room for the rest; a known layout places everything.
   Skipped with INFO while `knapsack_optimizer` is not importable. Traps of the rule hierarchy
   (`knapsack_rules.LEVELS`; J = J0 + J1 + Js, every selection by (copies unplaced, J)) and of grouped levels, with
   job files and STL fixtures in `test/traps` (group_ring builds its rings with trimesh):
@@ -160,15 +158,16 @@ judges every rule id at least once.
   that load are packed in one audited job.
 * **random** - `--random N` parts of random kinds, sizes, orientations in the file and formats: analysis check plus
   one audited holistic job.
-* **api** - in-process app server on a free port: config, upload, part mesh / preview, region, rules, pack, job,
-  frames, job geometry, PDF export, rate / flag the run (a label in a learning folder inside the output; nothing is
-  sent) and the sharing status. An endpoint answering 404 / 501 is a FAIL; `--lenient` makes it INFO "not
-  implemented: skipped" for a partial app. The config check FAILs without the `rulebook` key.
-  The layout editor (v5): the packed layout validates with the engine's J, the first copy moved onto the second is
-  invalid and blocks the exports (409), the packed layout validates again (`test/test_edit*.py` test the editor fully).
-  v6: `GET /api/part/<uid>/rate` (a rotation of 45 deg about Y, without mask and O-XSEC) lists the L1 terms among its
-  explain rows, `GET /api/job/<id>/rate` of the first copy as packed equals the editor's `orient.pen_packed`, and a
-  turn about X in the editor marks the copy tilted with its orientation row.
+* **api** - in-process app server on a free port, with a build of three consumers of invented names (the test plate
+  under two consumer file names and once without a name): config (knapsack 7, no learning or layout flags), upload,
+  part mesh / preview, the part rules (only the orientation and the grouping are kept), the rating of a rotation
+  (`GET /api/part/<uid>/rate`), the rule-book panel (`GET /api/part/<uid>/rulebook`: a turn of 45° about Y reads as
+  a tilt of 45°), the consumers (codes A, B, –), the pre-check, pack with a build ID, job, frames, job geometry, the
+  consumers in the summary, the operator report, the part reports with their measurement sheet, and the consumer
+  reports: the zip holds one PDF per consumer and one for the file without a name and nothing else, a consumer's
+  PDF answers on its link, and (with pdftotext installed) no PDF names another consumer or their order number. An
+  endpoint answering 404 / 501 is a FAIL; `--lenient` makes it INFO "not implemented: skipped" for a partial app.
+  The logo and company name of this server are kept inside the output folder.
 
 ## Checks
 
@@ -177,7 +176,9 @@ Thresholds below are the audit's (`knapsack_audit.py`); "weight" is the part's g
 part's goals (the note says whether the rule-book best candidate misses it too or which heavier terms it was traded
 against), INFO when the weight is lower. Orientation rules are judged once per template and up direction. Sources
 are the rule book's (HP56 pages; HP17, HPDG, HPSS, HP1200, FAM-TPU = HP and partner documents known from search
-excerpts only; PB = knapsack default; USER = the owner's decision).
+excerpts only; PB = knapsack default; USER = the owner's decision). The tables describe every check of the audit.
+In knapsack 7 the goal mix is Balanced for every part, and the checks of the dropped part settings and of the
+orientation lock do not apply (see *knapsack 7* at the top).
 
 ### L0 hard constraints and invariants
 
@@ -269,7 +270,7 @@ excerpts only; PB = knapsack default; USER = the owner's decision).
 | ROBUST | load of each robustness file (templates, watertight); oversize part unplaced | as expected | FAIL wrong result; WARN load refused with a message | PB |
 | LOAD | your folders' files load (watertight) | loads | WARN open mesh; ERROR load failed | PB |
 | CRASH | the packing job | no exception (packing and audit time in the value) | ERROR with the traceback | PB |
-| API | endpoint status and content (glTF magic, JSON keys, job finishes) | 200 and the content | FAIL wrong answer or 404 / 501 (INFO with --lenient) | DESIGN 4.1 |
+| API | endpoint status and content (glTF magic, JSON keys, job finishes, the consumer zip and its PDFs) | 200 and the content; one PDF per consumer, none naming another | FAIL wrong answer or 404 / 501 (INFO with --lenient); INFO when pdftotext is missing | DESIGN 4.1 |
 
 ## Files
 
